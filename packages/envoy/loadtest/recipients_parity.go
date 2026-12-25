@@ -663,7 +663,10 @@ func (r *parityReport) write(w io.Writer) {
 	}
 	for _, l := range r.Latency {
 		verdict := "within"
-		if l.HeadOverLimit {
+		switch {
+		case l.Head == nil:
+			verdict = "unjudged"
+		case l.HeadOverLimit:
 			verdict = "OVER"
 		}
 		p("  %s: base %s; head %s; %s", l.Family, cell(l.Base), cell(l.Head), verdict)

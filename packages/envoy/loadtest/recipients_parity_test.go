@@ -683,6 +683,32 @@ func TestRecipientsParityReport(t *testing.T) {
 	}
 }
 
+func TestRecipientsParityReportUnjudgedFamily(t *testing.T) {
+	ok := parityPublished(101, 1, "comment.created", "c1", paritySession("ses-a"))
+	okHead := parityPublished(201, 1, "comment.created", "c1", paritySession("ses-a"))
+	okHead.Rows = parityRows(atCommit("session", "ses-a", "credit"))
+	report := compareParity(parityPair(ok, okHead))
+	baseLog, err := readLatencyLog(strings.NewReader(parityRequestLines("POST", "/api/v1/issues/{key}/comments", 100, 300)), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	headLog, err := readLatencyLog(strings.NewReader(parityRequestLines("POST", "/api/v1/issues/{key}/labels", 100, 300)), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.Latency = parityLatencies(baseLog, headLog)
+	var out bytes.Buffer
+	report.write(&out)
+	for _, want := range []string{
+		"  POST /api/v1/issues/{key}/comments: base p95 300 p99 300 (100 requests); head no request; unjudged\n",
+		"  POST /api/v1/issues/{key}/labels: base no request; head p95 300 p99 300 (100 requests); within\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the report lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func parityRequestLines(method, route string, n int, slowest int64) string {
 	var b strings.Builder
 	for i := range n {

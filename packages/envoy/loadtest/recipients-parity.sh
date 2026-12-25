@@ -7,7 +7,7 @@
 #
 #   recipients-parity.sh --base REV --rate F --from-dir DIR [--to D] [--out DIR]
 #                        [--scratch-head | --base-only]
-#   recipients-parity.sh --base REV --rate F --compare-only [--out DIR]
+#   recipients-parity.sh --base REV --rate F --compare-only [--to D] [--out DIR]
 #   recipients-parity.sh --base REV --rate F --latency writes,answers --deadline UNIX_S [--to D] [--out DIR]
 #
 # A run, for each build, the base's first: stack.sh setup, start, replay-get --from-dir DIR (the
@@ -22,17 +22,18 @@
 # old record goes before the drop, and the new one is moved into place whole after the rename. A
 # later run at the same base, F and --to reuses the base's database and step instead of running
 # them again. Then it runs `loadgen recipients-parity` on the two databases and steps, into
-# <out>/parity.txt and <out>/parity.json, removing the JSON first, and, in a run of a real head,
-# polls-limits.sh <base> <head> <out>/polls-<n> for the answers read's time, n the first number at
-# which no directory stands (first_free makes it). <out>/latency-figures.txt then names each figure
-# whose head exceeds its limit, or that this run's report does not judge: writes (parity.json
-# latency: no parity.json, no write family, a family over its limit, or one the base has samples of
-# and the head has none) and answers (the answers poll's verdict in
-# <out>/polls-<n>/head-polls-latency.txt). It exits with the comparison's status, or 1 where it
-# cannot remove parity.json or write latency-figures.txt. It holds LOADTEST_ROOT for its whole run
-# (common.sh), as run-series.sh does, and its steps, polls-limits.sh and stack.sh calls inherit the
-# lock. The first build's prepare drops each parity_* database whose base is not --base, with its
-# record.
+# <out>/parity.txt and <out>/parity.json, removing the JSON first, once the base's record names
+# --base and the head's this checkout, and both hold F as given and one window, --to's where
+# given; and, in a run of a real head, polls-limits.sh <base> <head> <out>/polls-<n> for the
+# answers read's time, n the first number at which no directory stands (first_free makes it).
+# <out>/latency-figures.txt then names each figure whose head exceeds its limit, or that this run's
+# report does not judge: writes (parity.json latency: no parity.json, no write family, a family over
+# its limit, or one the base has samples of and the head has none) and answers (the answers poll's
+# verdict in <out>/polls-<n>/head-polls-latency.txt). It exits with the comparison's status, or 1
+# where a record is missing or not this run's, or where it cannot remove parity.json or write
+# latency-figures.txt. It holds LOADTEST_ROOT for its whole run (common.sh), as run-series.sh does,
+# and its steps, polls-limits.sh and stack.sh calls inherit the lock. The first build's prepare
+# drops each parity_* database whose base is not --base, with its record.
 #
 # The seed check, in a run of a real head (neither --scratch-head nor --base-only), after the base's
 # prepare and before anything of the head: where the base's prepared template lacks the head's
@@ -46,8 +47,10 @@
 #
 # --scratch-head: a negative control's head, a scratch commit checked out here; no seed check and
 # no polls. --base-only: the base's prepare and step alone (the search for F), printing the step's
-# replay.saturated. --compare-only: stack.sh setup, which builds this checkout's loadgen, and start,
-# then the comparison alone, on the kept databases and the steps their records name.
+# replay.saturated. --compare-only: this checkout's loadgen built alone into $LOADTEST_ROOT/bin (go
+# build ./loadtest, as stack.sh setup builds it), so bin/envoy-dispatch and its record, which a
+# later stack.sh restart-dispatch starts again, stay the build an earlier step left; then stack.sh
+# start and the comparison alone, on the kept databases and the steps their records name.
 #
 # --latency: where a head figure exceeds its limit, the base and the head measured again in turn,
 # with no outbox wait: writes is six whole-window replay steps (base, head, base, head, base,
@@ -58,14 +61,15 @@
 # 3,960 s, answers 4,680 s); a figure stopped part way runs again from its first run, under new step
 # names, in the next Job. An answers run whose polls-limits.sh exits non-zero after its polls step
 # gave a verdict (an over-limit sample) is kept, and one that exits before stops the script. Each
-# figure's verdict (`loadgen recipients-parity -remeasure`) goes into <out>/latency-<figure>.txt
-# and into $LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F x 10000>.json beside its
-# steps, F as given and the window they measured (writes: --to; answers: LOADTEST_POLLS_DURATION as
-# set), so a figure judged at the same F and window is not measured again; a comparison that gives
-# no verdict stops the script and leaves the figure unjudged. It exits 3 where the rest go in a
-# further Job, 4 where a figure it started first cannot finish in this Job, which goes to the
-# architect rather than to another Job, and once every figure is judged, 0 where each passes and 1
-# where one fails.
+# figure's comparison (`loadgen recipients-parity -remeasure`) goes into a new temp file, which
+# alone gives the verdict and is moved onto <out>/latency-<figure>.txt before the verdict goes into
+# $LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F x 10000>.json beside its steps, F as
+# given and the window they measured (writes: --to; answers: LOADTEST_POLLS_DURATION as set), so a
+# figure judged at the same F and window is not measured again; a comparison that gives no verdict,
+# or whose report cannot be moved into place, stops the script and leaves the figure unjudged. It
+# exits 3 where the rest go in a further Job, 4 where a figure it started first cannot finish in
+# this Job, which goes to the architect rather than to another Job, and once every figure is
+# judged, 0 where each passes and 1 where one fails.
 #
 # LOADTEST_REPLAY_ISSUE defaults to INFRA-639, whose file artifacts the parts are (run-step.sh
 # --replay requires it). Postgres is reached through common.sh (pg_tool, as sql_dispatch reaches
@@ -82,7 +86,7 @@ unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 export LOADTEST_REPLAY_ISSUE=${LOADTEST_REPLAY_ISSUE:-INFRA-639}
 
 [ $# -ge 1 ] || usage
-mode=evidence base_rev="" rate="" to="" from_dir="" out="" figures="" deadline=""
+mode=evidence base_rev="" rate="" to="" to_given=false from_dir="" out="" figures="" deadline=""
 set_mode() {
   [ "$mode" = evidence ] || die "$1 and --$mode do not go together"
   mode=${1#--}
@@ -99,7 +103,10 @@ while [ $# -gt 0 ]; do
   case $1 in
     --base) base_rev=$2 ;;
     --rate) rate=$2 ;;
-    --to) to=$2 ;;
+    --to)
+      to=$2
+      to_given=true
+      ;;
     --from-dir) from_dir=$2 ;;
     --out) out=$2 ;;
     --latency)
@@ -278,27 +285,39 @@ kept() {
 
 print_wait() { note "outbox wait of $1: $(jq -c '.replay.outbox_wait // "none"' "$1/meta.json")"; }
 
-# compare: loadgen recipients-parity on the kept base and head, by their records; answers its exit
-# status.
+# compare: loadgen recipients-parity on the kept base and head, by their records, once the records
+# are this run's (header); answers its exit status.
 compare() {
-  local db base_step head_step rc=0
+  local base_rec=$records/$base_db.json head_rec=$records/$head_db.json db rec window base_step head_step rc=0
   for db in "$base_db" "$head_db"; do
-    [ -f "$records/$db.json" ] || die "no record of database $db in $records: run its step first"
+    rec=$records/$db.json
+    [ -f "$rec" ] || die "no record of database $db in $records: run its step first"
+    [ "$(jq -r .rate "$rec")" = "$rate" ] ||
+      die "$rec holds F '$(jq -r .rate "$rec")', not --rate's '$rate': its step is not this run's; a run without --compare-only steps it again"
   done
-  base_step=$(jq -er .step "$records/$base_db.json")
-  head_step=$(jq -er .step "$records/$head_db.json")
+  [ "$(jq -r .base "$base_rec")" = "$base" ] ||
+    die "$base_rec names base '$(jq -r .base "$base_rec")', not --base's $base: its step is not this run's; a run without --compare-only steps it again"
+  [ "$(jq -r .head "$head_rec")" = "$head" ] ||
+    die "$head_rec names head '$(jq -r .head "$head_rec")', not this checkout's $head: its step is not this run's; a run without --compare-only steps it again"
+  window=$(jq -r .to "$base_rec")
+  [ "$(jq -r .to "$head_rec")" = "$window" ] ||
+    die "the base's step ran at --to '$window' and the head's at --to '$(jq -r .to "$head_rec")' ($records): a comparison needs one window; a run without --compare-only steps them again"
+  ! $to_given || [ "$window" = "$to" ] ||
+    die "the kept steps ran at --to '$window', not --to's '$to' ($records); a run without --compare-only steps them again"
+  base_step=$(jq -er .step "$base_rec")
+  head_step=$(jq -er .step "$head_rec")
   rm -f -- "$out/parity.json" || die "cannot remove $out/parity.json, an earlier comparison's, so this comparison is not run"
   "$stack" loadgen recipients-parity -base-db "$base_db" -head-db "$head_db" -base-step "$base_step" -head-step "$head_step" \
     -out "$out/parity.json" >"$out/parity.txt" || rc=$?
   cat -- "$out/parity.txt"
-  note "comparison of $base_db and $head_db: exit $rc ($out/parity.txt, $out/parity.json)"
+  note "comparison of $base_db and $head_db at F $rate and window '$window': exit $rc ($out/parity.txt, $out/parity.json)"
   return "$rc"
 }
 
 # --- the latency figures measured again ---------------------------------------------------------------
 
 latency_runs() {
-  local state=$records/latency-${base:0:12}-${head:0:12}-f$f4.json figure need each window first="" i side now name dir rc verdict sample report
+  local state=$records/latency-${base:0:12}-${head:0:12}-f$f4.json figure need each window first="" i side now name dir rc verdict sample report tmp
   local -a bases heads failed=()
   [ -f "$state" ] || printf '{}\n' >"$state"
   for figure in ${figures//,/ }; do
@@ -356,6 +375,8 @@ latency_runs() {
       done
     done
     report=$out/latency-$figure.txt
+    tmp=$(mktemp "$report.XXXXXX") ||
+      die "figure $figure: no file for its comparison's report could be made in $out; the figure stays unjudged, and a further run measures it again"
     rc=0
     "$stack" loadgen recipients-parity -remeasure "$figure" -remeasure-base "$(
       IFS=,
@@ -363,13 +384,17 @@ latency_runs() {
     )" -remeasure-head "$(
       IFS=,
       printf '%s' "${heads[*]}"
-    )" >"$report" || rc=$?
-    cat -- "$report"
-    case $rc/$(tail -n 1 -- "$report") in
+    )" >"$tmp" || rc=$?
+    cat -- "$tmp"
+    case $rc/$(tail -n 1 -- "$tmp") in
       0/PASS) verdict=pass ;;
       [1-9]*/FAIL*) verdict=fail ;;
-      *) die "figure $figure: the comparison of its six runs gave no verdict (exit $rc, $report); the figure stays unjudged, and a further run measures it again" ;;
+      *) verdict="" ;;
     esac
+    mv -f -- "$tmp" "$report" ||
+      die "figure $figure: its comparison's report $tmp could not be moved onto $report; the figure stays unjudged, and a further run measures it again"
+    [ -n "$verdict" ] ||
+      die "figure $figure: the comparison of its six runs gave no verdict (exit $rc, $report); the figure stays unjudged, and a further run measures it again"
     json_set "$state" '.[$f].verdict = $v' --arg f "$figure" --arg v "$verdict"
     note "figure $figure measured again: $verdict ($report)"
     [ "$verdict" = pass ] || failed+=("$figure")
@@ -396,7 +421,9 @@ answers_verdict() {
 
 case $mode in
   compare-only)
-    "$stack" setup
+    note "building loadgen alone from $SRC/packages/envoy into $ROOT/bin"
+    (cd -- "$SRC/packages/envoy" && go build -o "$ROOT/bin/loadgen" ./loadtest) ||
+      die "go build of loadgen in $SRC/packages/envoy failed (its message above), so no comparison is run"
     "$stack" start
     compare
     exit
