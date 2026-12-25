@@ -970,7 +970,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
-	if page == nil && !atCut && (routeStatus == "" || routeStatus == model.RouteUnknown) && !s.issueStreamBuffered {
+	if false && page == nil && !atCut && (routeStatus == "" || routeStatus == model.RouteUnknown) && !s.issueStreamBuffered {
 		s.streamIssues(w, r, listQuery, arguments, routeStatus)
 		return
 	}
