@@ -1567,7 +1567,11 @@ lane's last copy and cursor, then copies by subject, never from below the read f
 read over one second ends that pass's stretch reads. A drain whose read by subject would start
 below the floor stores one notice on `notifications.envoy.kept.given-up.<role>` naming the
 stretch from past its cursor, and only then moves the cursor past it, so a cursor passes no copy
-unread without a stored notice. A pass drops each held copy below the stream's first sequence,
+unread without a stored notice. A listener stores at most 2,000 such notices an hour
+(`keptGivenUpPerHour`, a token bucket empty at the listener's start and holding at most an hour's):
+a give-up past it stores nothing, ends the walk with the cursor before the stretch, counts on
+`envoy_role_kept_given_up_capped_total`, and the lane's next walk gives the stretch up. A pass
+drops each held copy below the stream's first sequence,
 which left at its age.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds, 0 when it
