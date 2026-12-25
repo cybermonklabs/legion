@@ -354,7 +354,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	t.Parallel()
 	began := time.Now()
 	ctx := t.Context()
-	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
+	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", true
 	w := newR3World(t)
 	tools := requireR3RestoreTools(t, w.database)
 
@@ -766,12 +766,13 @@ func r3ReadPlanBatch(ctx context.Context, tx pgx.Tx, queries []r3Query, cut *aso
 
 func r3RankOnStored(statement string) (string, error) {
 	carried := "v.search from text_versions v"
-	ranked := searchKeywordRank("v.search") + " as r\n"
+	const ordinaryArm = " as r\n    from (select "
+	ranked := searchKeywordRank("v.search") + ordinaryArm
 	if strings.Count(statement, carried) != 2 || strings.Count(statement, ranked) != 2 {
 		return "", fmt.Errorf("the keyword statement does not hold %q twice and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
 	}
 	statement = strings.ReplaceAll(statement, carried, "v.search, v.match_search from text_versions v")
-	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+" as r\n"), nil
+	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+ordinaryArm), nil
 }
 
 func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, latest map[string]bool) {
