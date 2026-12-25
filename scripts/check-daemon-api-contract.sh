@@ -133,7 +133,7 @@ if comparison == "none":
     base_is = "no base (CI_COMPARISON_KIND=none)"
     print(
         f"the daemon API contract check has {base_is}: rules 1, 2, 5 and 6 "
-        "compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD"
+        "compare a change with its base, so they compare nothing; rules 3, 4 and 7 read HEAD"
     )
 elif override:
     base_is = f"LEGION_BASE_SHA ({one_line(override)})"

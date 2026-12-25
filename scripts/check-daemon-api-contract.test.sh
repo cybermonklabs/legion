@@ -604,7 +604,7 @@ CI_COMPARISON_KIND=none run_base "$root" ''
 check "with no base: exits 0" "$(is "$status" 0)"
 check "with no base: refuses nothing" "$(is "$(grep -c '^::error' <<<"$out")" 0)"
 check "with no base: says the comparisons have no base" \
-  "$(contains "$out" '^the daemon API contract check has no base (CI_COMPARISON_KIND=none): rules 1, 2, 5 and 6 compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD$')"
+  "$(contains "$out" '^the daemon API contract check has no base (CI_COMPARISON_KIND=none): rules 1, 2, 5 and 6 compare a change with its base, so they compare nothing; rules 3, 4 and 7 read HEAD$')"
 check "with no base: says it passes at HEAD and compared no change" \
   "$(contains "$out" '^the daemon API contract check passes at HEAD with no base (CI_COMPARISON_KIND=none): L = 2, 1 entries with their fixtures and no committed number; it compared no change with a base$')"
 check "with no base: no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
