@@ -42,7 +42,7 @@ export function publishSummaries(db: Database, generation: string, from: number,
   const insert = db.query("INSERT INTO agent_work_summaries VALUES (?, ?, ?, ?, ?)");
   for (const { project } of projects) {
     for (const start of starts) {
-      const summary = summarizePublishedEvents(db, { from: start, to }, project);
+      const summary = summarizePublishedEvents(db, { from: start, to }, project, generation);
       insert.run(generation, project, start, to, JSON.stringify(summary));
     }
   }
@@ -58,7 +58,11 @@ export function readPreparedSummary(
   if (focus.issue !== null || focus.session !== null) return;
   const { scope, generation } = read.receipt;
   if (scope.kind !== "all" && scope.kind !== "project") return;
-  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'agent_work_summaries'").get()) return;
+  const currentSchema = db
+    .query(`SELECT 1 FROM sqlite_schema WHERE name = 'agent_work_summaries'
+    AND EXISTS (SELECT 1 FROM pragma_table_info('agent_work_generation') WHERE name = 'buckets_id')`)
+    .get();
+  if (!currentSchema) return;
   const row = db
     .query<{ summary: string }, [string, string, number, number]>(`SELECT summary
     FROM agent_work_summaries WHERE generation_id = ? AND project = ? AND from_at = ? AND to_at = ?`)

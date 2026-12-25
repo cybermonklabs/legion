@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { latestVisibleSessions } from "../../sources/queries";
-import type { Params, StoreReader } from "../../sources/store";
+import { type Params, type StoreReader, StoreResponseError } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
+import { commandCategory, deliveryFunctions } from "./compact-sql";
 
 export type AgentWorkSession = readonly [host: string, sessionId: string];
 
@@ -12,9 +13,8 @@ export interface AgentWorkKeys {
   previousTo?: number | null;
 }
 
-const keyBatchSize = 64;
-const pageSize = 2_000;
-const evidencePageSize = 10_000;
+const agentWorkBatchSize = 256;
+const batchExecutionSeconds = 30;
 const eventFrom = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
 const eventTo = "fromUnixTimestamp64Milli({to:Int64}, 'UTC')";
 const observation = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
@@ -40,23 +40,30 @@ const messageId = nativeId(
 );
 const noText = "CAST(NULL, 'Nullable(String)')";
 
-const calls = `WITH committed AS (${committed}), candidates AS (
-    SELECT DISTINCT session_id, host, call_id FROM transcripts.tool_calls
-    PREWHERE ${selectedCall} AND ${within("started_at")}
-    WHERE ${visible} AND call_id != ''
-  )
-  SELECT host, sessionId, id, ${millis("chosen.7")} AS at, chosen.1 AS tool,
-    chosen.2 AS command, chosen.3 AS intent, chosen.4 AS durationMs, chosen.5 AS file, chosen.6 AS line
-  FROM (
-    SELECT host, session_id AS sessionId, call_id AS id,
-      argMax((toString(tool), substringUTF8(command, 1, 1000), substringUTF8(intent, 1, 1000),
-        if(isFinite(duration_s) AND duration_s >= 0, toInt64(round(duration_s * 1000)), NULL),
-        raw_file, ifNull(raw_line, 0), started_at), (rev, batch)) AS chosen
-    FROM transcripts.tool_calls
-    PREWHERE (session_id, host, call_id) IN (SELECT session_id, host, call_id FROM candidates)
-    WHERE ${visible}
-    GROUP BY host, sessionId, id
-  ) WHERE ${within("chosen.7")} AND ifNull(chosen.1, '') != 'user_shell'`;
+function callQuery(evidence: boolean) {
+  const duration =
+    "if(isFinite(duration_s) AND duration_s >= 0, toInt64(round(duration_s * 1000)), NULL)";
+  const columns = evidence
+    ? `toString(tool), substringUTF8(command, 1, 1000), substringUTF8(intent, 1, 1000), ${duration}, raw_file, ifNull(raw_line, 0)`
+    : `${commandCategory}, ${duration}`;
+  const result = evidence
+    ? "chosen.3 AS tool, chosen.4 AS command, chosen.5 AS intent, chosen.6 AS durationMs, chosen.7 AS file, chosen.8 AS line"
+    : "chosen.3 AS name, chosen.4 AS durationMs";
+  return `WITH committed AS (${committed}), candidates AS (
+      SELECT DISTINCT session_id, host, call_id FROM transcripts.tool_calls
+      PREWHERE ${selectedCall} AND ${within("started_at")}
+      WHERE ${visible} AND call_id != '' ${evidence ? "AND ({callId:String} = '' OR call_id = {callId:String})" : ""}
+    )
+    SELECT host, sessionId, id, ${millis("chosen.1")} AS at, ${result}
+    FROM (
+      SELECT host, session_id AS sessionId, call_id AS id,
+        argMax((started_at, ifNull(toString(tool), '') = 'user_shell', ${columns}), (rev, batch)) AS chosen
+      FROM transcripts.tool_calls
+      PREWHERE (session_id, host, call_id) IN (SELECT session_id, host, call_id FROM candidates)
+      WHERE ${visible}
+      GROUP BY host, sessionId, id
+    ) WHERE ${within("chosen.1")} AND NOT chosen.2`;
+}
 
 const usage = `WITH committed AS (${committed})
   SELECT host, sessionId, at, id, chosen.1 AS model, chosen.2 AS outputTokens
@@ -96,37 +103,68 @@ const messages = `WITH committed AS (${committed}), native AS (
     FROM pieces GROUP BY host, sessionId, captureId
   )`;
 
-const captured = `SELECT host, sessionId, at, entryId AS id, kind, label, detail, extra, metric FROM (
-    SELECT host, sessionId, at, concat('command-', id) AS entryId, 'command' AS kind,
-      tool AS label, command AS detail, intent AS extra, durationMs AS metric FROM (${calls})
-    UNION ALL
-    SELECT host, sessionId, at, concat('model-', id), 'model', model, ${noText}, ${noText}, outputTokens FROM (${usage})
-    UNION ALL
-    SELECT host, sessionId, at, captureId, kind, channel, toNullable(text), ${noText}, CAST(NULL, 'Nullable(Int64)')
-    FROM (${messages})
+const durationNull = "CAST(NULL, 'Nullable(Int64)')";
+const messagePieces = `if(startsWith(text, 'envoy:\\n') OR
+  (role = 'developer:harness' AND position(text, '\\nenvoy:\\n') > 0),
+  arrayMap(x -> concat('envoy:\\n', substringUTF8(x, 1, 1600)), arraySlice(splitByString('\\nenvoy:\\n', concat('\\n', text)), 2)),
+  [substringUTF8(text, 1, 1600)])`;
+const compactMessages = `WITH committed AS (${committed}), ${deliveryFunctions}, native AS (
+    SELECT host, session_id AS sessionId, ${millis("ts")} AS at, ${messageId} AS nativeId,
+      argMin(arrayMap(piece -> capturedFact(piece, toString(role), session_id), ${messagePieces}),
+        (seq, -toInt64(batch))) AS facts
+    FROM transcripts.messages
+    PREWHERE ${messageKind} AND ${selected}
+    WHERE ${within("ts")} AND ${visible} AND ((${compaction}) OR (${receivedRoles} AND ${envelope})
+      OR (role = 'inter_agent' AND position(text, '\\nMessage Type: MESSAGE\\n') > 0))
+    GROUP BY host, sessionId, at, nativeId
+  )
+  SELECT host, sessionId, receipt.1 AS at, eventId AS id, receipt.2 AS kind, receipt.3 AS name,
+    ${durationNull} AS durationMs, ${durationNull} AS outputTokens,
+    nullIf(receipt.4, '') AS peerSession, ${noText} AS peerHost, nullIf(receipt.5, '') AS channel
+  FROM (
+    SELECT host, sessionId,
+      multiIf(fact.5 = 'compaction', concat('compaction-', nativeId),
+        notEmpty(fact.1), concat('message-envoy-', fact.1, '-0'),
+        fact.4 IN ('envoy', 'envoy-agent', 'dispatch-relay'), concat('message-', nativeId, '-', toString(ordinal), '-0'),
+        concat('message-', nativeId, '-', toString(ordinal))) AS eventId,
+      argMin((at, fact.5, fact.2, fact.3, fact.4), (at, nativeId, ordinal)) AS receipt
+    FROM native ARRAY JOIN facts AS fact, arrayEnumerate(facts) AS ordinal
+    WHERE notEmpty(fact.5)
+    GROUP BY host, sessionId, eventId
   )`;
 
-const children = `WITH committed AS (${committed}), candidate AS (
+const captured = `SELECT host, sessionId, at, entryId AS id, kind, name, durationMs, outputTokens, peerSession, peerHost, channel FROM (
+    SELECT host, sessionId, at, concat('command-', id) AS entryId, 'command' AS kind,
+      category AS name, durationMs, ${durationNull} AS outputTokens, ${noText} AS peerSession, ${noText} AS peerHost, ${noText} AS channel
+    FROM (SELECT host, sessionId, at, id, name AS category, durationMs FROM (${callQuery(false)}))
+    UNION ALL
+    SELECT host, sessionId, at, concat('model-', id), 'model', coalesce(nullIf(model, ''), 'Unknown model'),
+      ${durationNull}, outputTokens, ${noText}, ${noText}, ${noText} FROM (${usage})
+    UNION ALL
+    SELECT * FROM (${compactMessages})
+  )`;
+
+const childSelection = `WITH committed AS (${committed}), candidate AS (
     SELECT DISTINCT host, session_id FROM transcripts.sessions
     WHERE host IN {hosts:Array(String)} AND ${selectedParent} AND ${within("started_at")} AND ${visible}
-  ), children AS (
-    SELECT host, session_id, parent_session, title, role, format, started_at
-    FROM (${latestVisibleSessions(["parent_session", "title", "role", "format", "started_at"], "(host, session_id) IN (SELECT host, session_id FROM candidate)", "host IN {hosts:Array(String)}")})
-    WHERE ${within("started_at")} AND ${selectedParent} AND notEmpty(parent_session) AND role != 'main'
-  ), briefs AS (
-    SELECT host, session_id, argMin(substringUTF8(text, 1, 1000),
-      (role NOT IN ('user', 'user:agent', 'inter_agent'), ts, seq)) AS brief
-    FROM transcripts.messages
-    PREWHERE kind IN ('user', 'system') AND (host, session_id) IN (SELECT host, session_id FROM children)
-    WHERE ${within("ts")} AND ${visible}
-      AND ((role IN ('user:agent', 'user', 'task_context') AND NOT ${envelope})
-        OR (role = 'inter_agent' AND position(text, '\\nMessage Type: NEW_TASK\\n') > 0))
-      AND text != ''
-    GROUP BY host, session_id
   )
-  SELECT c.host AS host, assumeNotNull(c.parent_session) AS sessionId, ${millis("c.started_at")} AS at,
-    c.session_id AS id, c.title AS title, c.role AS role, toString(c.format) AS format, nullIf(b.brief, '') AS brief
-  FROM children c LEFT JOIN briefs b ON (c.host, c.session_id) = (b.host, b.session_id)`;
+  SELECT host, session_id, parent_session, title, role, format, started_at
+  FROM (${latestVisibleSessions(["parent_session", "title", "role", "format", "started_at"], "(host, session_id) IN (SELECT host, session_id FROM candidate)", "host IN {hosts:Array(String)}")})
+  WHERE ${within("started_at")} AND ${selectedParent} AND notEmpty(parent_session) AND role != 'main'`;
+
+const children = `SELECT host, assumeNotNull(parent_session) AS sessionId, ${millis("started_at")} AS at,
+    session_id AS id, title, role, toString(format) AS format
+  FROM (${childSelection})`;
+
+const brief = `WITH committed AS (${committed})
+  SELECT nullIf(argMin(substringUTF8(text, 1, 1000),
+      (role NOT IN ('user', 'user:agent', 'inter_agent'), ts, seq)), '') AS detail
+  FROM transcripts.messages
+  PREWHERE kind IN ('user', 'system') AND ${selected}
+  WHERE ${within("ts")} AND ${visible}
+    AND ((role IN ('user:agent', 'user', 'task_context') AND NOT ${envelope})
+      OR (role = 'inter_agent' AND position(text, '\\nMessage Type: NEW_TASK\\n') > 0))
+    AND text != ''`;
 
 const childParents = `SELECT host, session_id AS sessionId, assumeNotNull(parent_session) AS parentSession
   FROM (${latestVisibleSessions(["parent_session", "started_at"], selected, "host IN {hosts:Array(String)}")})
@@ -155,8 +193,8 @@ const neighbors = `WITH committed AS (${committed}), timeline AS (
     WHERE ${within("ts")} AND ${visible} AND ((${compaction}) OR (kind = 'assistant' AND role = 'assistant' AND text != ''))
     UNION ALL
     SELECT host, sessionId, at, id, file, line, false AS compact,
-      substringUTF8(coalesce(nullIf(command, ''), nullIf(intent, ''), tool), 1, 600) AS action
-    FROM (${calls})
+      substringUTF8(coalesce(nullIf(command, ''), nullIf(intent, ''), if(chosenTool = '', NULL, chosenTool)), 1, 600) AS action
+    FROM (SELECT host, sessionId, at, id, file, line, command, intent, tool AS chosenTool FROM (${callQuery(true)}))
   )
   SELECT host, sessionId, at, id, before.1 AS beforeAt, before.2 AS beforeText,
     after.1 AS afterAt, after.2 AS afterText
@@ -174,25 +212,7 @@ const usageChanges = `WITH committed AS (
       AND loaded_at >= fromUnixTimestamp64Milli({previous:Int64}, 'UTC') AND loaded_at < ${observation}
   )
   SELECT DISTINCT host, session_id AS sessionId FROM transcripts.resets FINAL
-  WHERE ${selected} AND ${visible} AND scope = 'usage'`;
-
-const tailChanges = `WITH committed AS (${committed})
-  SELECT DISTINCT host, sessionId FROM (
-    SELECT host, session_id AS sessionId FROM transcripts.tool_calls
-    WHERE ${selectedCall} AND ${within("started_at")} AND ${visible}
-    UNION ALL
-    SELECT host, session_id AS sessionId FROM transcripts.usage
-    WHERE ${selected} AND ${within("ts")} AND ${visible} AND role = 'assistant'
-    UNION ALL
-    SELECT host, session_id AS sessionId FROM transcripts.messages
-    PREWHERE kind IN ('user', 'system', 'developer', 'assistant', 'tool_result') AND ${selected}
-    WHERE ${within("ts")} AND ${visible} AND
-      ((${compaction}) OR ${receivedRoles} OR role IN ('assistant', 'inter_agent', 'custom:async-result',
-        'codex:item:SubAgentActivity') OR tool_name IN ('task', 'wait'))
-    UNION ALL
-    SELECT host, assumeNotNull(parent_session) AS sessionId FROM transcripts.sessions
-    WHERE host IN {hosts:Array(String)} AND ${selectedParent} AND ${within("started_at")} AND ${visible}
-  )`;
+  WHERE host IN {hosts:Array(String)} AND ${visible} AND scope = 'usage'`;
 
 const key = z.string().min(1);
 const text = z.string().nullable();
@@ -215,7 +235,7 @@ const capture = row.extend({
   extra: text,
   metric: value,
 });
-const child = row.extend({ title: text, role: text, format: key, brief: text });
+const child = row.extend({ title: text, role: text, format: key });
 const returnedRow = row.extend({ origin: key, text: z.string() });
 const childParent = session.extend({ parentSession: key });
 const neighborhood = row.extend({
@@ -225,23 +245,30 @@ const neighborhood = row.extend({
   afterText: text,
 });
 
-type Event = z.infer<typeof row> & {
-  kind: "command" | "model" | "subagent" | "message" | "compaction";
-  name: string;
-  detail?: string | null;
-  durationMs?: number | null;
-  outputTokens?: number | null;
-  peerSession?: string | null;
-  peerHost?: string | null;
-  channel?: string;
-  result?: string | null;
-  beforeAt?: number | null;
-  beforeText?: string | null;
-  afterAt?: number | null;
-  afterText?: string | null;
-};
+const fact = z.strictObject({
+  ...row.shape,
+  kind: z.enum(["command", "model", "subagent", "message", "compaction"]),
+  name: key,
+  durationMs: value,
+  outputTokens: value,
+  peerSession: text,
+  peerHost: text,
+  channel: text,
+});
 
-export type AgentWorkEvent = Event;
+export type AgentWorkEvent = z.infer<typeof fact>;
+
+export interface AgentWorkEvidence {
+  detail: string | null;
+  result: string | null;
+  before: { at: number; text: string } | null;
+  after: { at: number; text: string } | null;
+}
+
+export type AgentWorkEvidenceKey = Pick<
+  AgentWorkEvent,
+  "host" | "sessionId" | "at" | "id" | "kind"
+>;
 
 function bindings(keys: readonly AgentWorkSession[], cut: ReadCut) {
   return {
@@ -277,72 +304,47 @@ function checkKey(row: z.infer<typeof session>, keys: Set<string>) {
     throw new Error("The transcript store returned a session outside the Agent work batch.");
 }
 
-async function* pages<T extends z.infer<typeof row>>(
+async function* facts<T extends z.infer<typeof row>>(
   store: StoreReader,
   sql: string,
   parse: (raw: unknown) => T,
   batch: readonly AgentWorkSession[],
   cut: ReadCut,
-  signal: AbortSignal,
-  limit = pageSize
-) {
-  const expected = new Set(batch.map(([host, sessionId]) => sessionKey(host, sessionId)));
-  const params = bindings(batch, cut);
-  let last: T | undefined;
-  while (true) {
-    const cursor: Params = last
-      ? {
-          hasAfter: 1,
-          afterHost: last.host,
-          afterSession: last.sessionId,
-          afterAt: last.at,
-          afterId: last.id,
-        }
-      : { hasAfter: 0, afterHost: "", afterSession: "", afterAt: 0, afterId: "" };
-    let count = 0;
+  signal: AbortSignal
+): AsyncGenerator<T> {
+  const expected = new Set(batch.map(([host, id]) => sessionKey(host, id)));
+  let yielded = false;
+  try {
     for await (const entry of store(
-      `SELECT * FROM (${sql})
-       WHERE {hasAfter:UInt8} = 0 OR (host, sessionId, at, id) >
-         ({afterHost:String}, {afterSession:String}, {afterAt:Int64}, {afterId:String})
-       ORDER BY host, sessionId, at, id LIMIT {limit:UInt32}`,
-      { ...params, ...cursor, limit },
+      sql,
+      bindings(batch, cut),
       parse,
-      signal
+      signal,
+      batchExecutionSeconds
     )) {
       signal.throwIfAborted();
       checkKey(entry, expected);
-      if (entry.at < cut.from || entry.at >= cut.to || ++count > limit)
-        throw new Error("The transcript store returned a row outside the Agent work page.");
-      last = entry;
+      if (entry.at < cut.from || entry.at >= cut.to)
+        throw new Error("The transcript store returned Agent work outside the event window.");
+      yielded = true;
       yield entry;
     }
-    if (count < limit) return;
+  } catch (failure) {
     if (
-      last &&
-      last.host === cursor.afterHost &&
-      last.sessionId === cursor.afterSession &&
-      last.at === cursor.afterAt &&
-      last.id === cursor.afterId
+      yielded ||
+      signal.aborted ||
+      !(failure instanceof StoreResponseError) ||
+      (failure.clickHouseCode !== 159 && failure.clickHouseCode !== 241)
     )
-      throw new Error("The Agent work source page did not advance.");
+      throw failure;
+    if (batch.length === 1)
+      throw new Error("One Agent work session exceeded the transcript query budget.", {
+        cause: failure,
+      });
+    const midpoint = Math.floor(batch.length / 2);
+    yield* facts(store, sql, parse, batch.slice(0, midpoint), cut, signal);
+    yield* facts(store, sql, parse, batch.slice(midpoint), cut, signal);
   }
-}
-
-const shellTools: Record<string, true> = {
-  bash: true,
-  shell: true,
-  exec_command: true,
-  terminal: true,
-  run_command: true,
-};
-
-function commandName(tool: string | null, command: string | null) {
-  if (!tool) return "Unknown tool";
-  if (!Object.hasOwn(shellTools, tool.toLowerCase())) return tool;
-  const executable = command?.match(
-    /^\s*(?:[A-Za-z_][A-Za-z_0-9]*=[^\s'"\\]+\s+)*([./A-Za-z0-9_-]+)(?=\s|$)/
-  )?.[1];
-  return executable?.split("/").pop() || "Shell";
 }
 
 const sessionIdentity =
@@ -350,7 +352,7 @@ const sessionIdentity =
 const nativeInterAgent =
   /^(\S+) -> (\S+)\nMessage Type: (MESSAGE|FINAL_ANSWER|NEW_TASK)\nTask name: ([^\n]+)\nSender: ([^\n]+)\nPayload:\n([\s\S]*)$/;
 
-function* deliveries(entry: z.infer<typeof capture>): Generator<Event> {
+function* deliveries(entry: z.infer<typeof capture>) {
   const { host, sessionId, at, id, label: channel } = entry;
   const text = entry.detail ?? "";
   if (channel === "inter_agent") {
@@ -419,70 +421,16 @@ function* deliveries(entry: z.infer<typeof capture>): Generator<Event> {
   }
 }
 
-/** Reads published transcript facts in pages bound to the selected host-qualified sessions. */
+/** Streams normalized metadata for bounded batches of selected host-qualified sessions. */
 export async function* readAgentWork(
   store: StoreReader,
   cut: ReadCut,
   keys: readonly AgentWorkSession[],
-  signal: AbortSignal
-): AsyncGenerator<Event> {
-  for (const batch of batched(keys, keyBatchSize)) {
-    signal.throwIfAborted();
-    const compactions = new Map<string, Event>();
-    const compactionKeys = new Map<string, AgentWorkSession>();
-    for await (const { label, detail, extra, metric, ...entry } of pages(
-      store,
-      captured,
-      decode(capture),
-      batch,
-      cut,
-      signal,
-      evidencePageSize
-    )) {
-      if (entry.kind === "command") {
-        yield {
-          ...entry,
-          name: commandName(label, detail),
-          durationMs: metric,
-          detail: detail || extra,
-        };
-        continue;
-      }
-      if (entry.kind === "model") {
-        yield { ...entry, name: label || "Unknown model", outputTokens: metric };
-        continue;
-      }
-      if (entry.kind === "message") {
-        yield* deliveries({ ...entry, label, detail, extra, metric });
-        continue;
-      }
-      const { host, sessionId, at, id } = entry;
-      compactions.set(sessionKey(sessionKey(host, sessionId), `${at}:${id}`), {
-        host,
-        sessionId,
-        at,
-        id: `compaction-${id}`,
-        kind: "compaction",
-        name: "Context compacted",
-        detail: detail?.slice(0, 1000),
-      });
-      compactionKeys.set(sessionKey(host, sessionId), [host, sessionId]);
-    }
-    if (compactionKeys.size > 0) {
-      for await (const { host, sessionId, at, id, ...context } of pages(
-        store,
-        neighbors,
-        decode(neighborhood),
-        [...compactionKeys.values()],
-        cut,
-        signal
-      )) {
-        const entry = compactions.get(sessionKey(sessionKey(host, sessionId), `${at}:${id}`));
-        if (entry) Object.assign(entry, context);
-      }
-      yield* compactions.values();
-    }
-  }
+  signal: AbortSignal,
+  batchSize = agentWorkBatchSize
+): AsyncGenerator<AgentWorkEvent> {
+  for (const batch of batched(keys, batchSize))
+    yield* facts(store, captured, decode(fact), batch, cut, signal);
 }
 
 /** Reads parent links for dirty children even if the child has no issue or experiment membership. */
@@ -507,96 +455,15 @@ export async function* readAgentWorkParents(
   }
 }
 
-function uniqueName<T>(aliases: Map<string, T | null>, key: string, row: T) {
-  if (!aliases.has(key)) aliases.set(key, row);
-  else if (aliases.get(key) !== row) aliases.set(key, null);
-}
-
-const codexThread = z.object({ agent_thread_id: key, agent_path: key });
-
-/** Reads launches and native return records through the selected parent sessions. */
+/** Streams recorded launches for the selected parents without fetching briefs or returns. */
 export async function* readSubagentWork(
   store: StoreReader,
   cut: ReadCut,
   keys: readonly AgentWorkSession[],
   signal: AbortSignal
-): AsyncGenerator<Event> {
+): AsyncGenerator<AgentWorkEvent> {
   for (const batch of batched(keys, 256)) {
-    const launches = new Map<string, z.infer<typeof child>>();
-    const parents = new Map<string, AgentWorkSession>();
-    const ompAliases = new Map<string, z.infer<typeof child> | null>();
-    for await (const launch of pages(store, children, decode(child), batch, cut, signal)) {
-      launches.set(sessionKey(launch.host, launch.id), launch);
-      const parent = sessionKey(launch.host, launch.sessionId);
-      parents.set(parent, [launch.host, launch.sessionId]);
-      if (launch.format === "omp" && launch.role)
-        uniqueName(ompAliases, sessionKey(parent, launch.role), launch);
-    }
-    if (launches.size === 0) continue;
-    const codexAliases = new Map<string, z.infer<typeof child> | null>();
-    const codexReturns = new Map<string, { at: number; text: string }>();
-    const returns = new Map<z.infer<typeof child>, { at: number; text: string }>();
-    for await (const capture of pages(
-      store,
-      returned,
-      decode(returnedRow),
-      [...parents.values()],
-      cut,
-      signal
-    )) {
-      const parent = sessionKey(capture.host, capture.sessionId);
-      if (capture.origin === "codex:item:SubAgentActivity") {
-        const parsed = codexThread.safeParse(JSON.parse(capture.text));
-        if (!parsed.success) continue;
-        const launch = launches.get(sessionKey(capture.host, parsed.data.agent_thread_id));
-        if (launch?.sessionId === capture.sessionId && launch.format === "codex")
-          uniqueName(codexAliases, sessionKey(parent, parsed.data.agent_path), launch);
-      } else if (capture.origin === "inter_agent") {
-        const native = nativeInterAgent.exec(capture.text);
-        const sender = native?.[1];
-        if (
-          sender &&
-          native?.[3] === "FINAL_ANSWER" &&
-          sender === native[5] &&
-          native[2] === native[4]
-        ) {
-          const key = sessionKey(parent, sender);
-          const previous = codexReturns.get(key);
-          if (!previous || capture.at > previous.at)
-            codexReturns.set(key, {
-              at: capture.at,
-              text: (native[6] ?? "").trim().slice(0, 1000),
-            });
-        }
-      } else {
-        for (const [, attributes = "", body = ""] of capture.text.matchAll(
-          /<task-result\b([^>]*)>([\s\S]*?)<\/task-result>/g
-        )) {
-          const id = /\bid="([^"]+)"/.exec(attributes)?.[1];
-          if (!id || !/\bstatus="completed"/.test(attributes)) continue;
-          const confirmed = launches.get(sessionKey(capture.host, id));
-          const launch =
-            confirmed?.format === "omp" && confirmed.sessionId === capture.sessionId
-              ? confirmed
-              : ompAliases.get(sessionKey(parent, id));
-          if (
-            !launch ||
-            capture.at < launch.at ||
-            (returns.get(launch)?.at ?? -Infinity) >= capture.at
-          )
-            continue;
-          const detail = /<(output|preview)\b[^>]*>([\s\S]*?)<\/\1>/.exec(body)?.[2] ?? body;
-          returns.set(launch, { at: capture.at, text: detail.trim().slice(0, 1000) });
-        }
-      }
-    }
-    for (const [alias, capture] of codexReturns) {
-      const launch = codexAliases.get(alias);
-      if (launch && capture.at >= launch.at && (returns.get(launch)?.at ?? -Infinity) < capture.at)
-        returns.set(launch, capture);
-    }
-    for (const launch of launches.values()) {
-      const nativeBrief = launch.brief ? nativeInterAgent.exec(launch.brief) : null;
+    for await (const launch of facts(store, children, decode(child), batch, cut, signal)) {
       yield {
         host: launch.host,
         sessionId: launch.sessionId,
@@ -604,47 +471,209 @@ export async function* readSubagentWork(
         id: `subagent-${launch.id}`,
         kind: "subagent",
         name: launch.title || launch.role || "Unknown subagent",
-        detail: nativeBrief?.[3] === "NEW_TASK" ? nativeBrief[6]?.trim() || null : launch.brief,
         peerSession: launch.id,
         peerHost: launch.host,
-        result: returns.get(launch)?.text || null,
+        channel: null,
+        durationMs: null,
+        outputTokens: null,
       };
     }
   }
 }
 
-/** Finds dirty sessions from usage-only resets and from records that enter the rolling tail. */
-export async function* readAgentWorkChanges(
+const detailRow = z.strictObject({ detail: text });
+const codexThread = z.object({ agent_thread_id: key, agent_path: key });
+
+async function* evidenceRows<S extends z.ZodType>(
+  store: StoreReader,
+  sql: string,
+  schema: S,
+  params: Params,
+  signal: AbortSignal
+) {
+  for await (const item of store(sql, params, decode(schema), signal)) {
+    signal.throwIfAborted();
+    yield item;
+  }
+}
+
+/** Loads excerpts for one event that the caller has selected in a published generation. */
+export async function readAgentWorkEvidence(
+  store: StoreReader,
+  cut: ReadCut,
+  requested: AgentWorkEvidenceKey,
+  signal: AbortSignal
+): Promise<AgentWorkEvidence> {
+  signal.throwIfAborted();
+  const event = z.strictObject({ ...row.shape, kind: fact.shape.kind }).parse(requested);
+  const evidence: AgentWorkEvidence = { detail: null, result: null, before: null, after: null };
+  if (event.at < cut.from || event.at >= cut.to || event.kind === "model") return evidence;
+  const parent = [[event.host, event.sessionId]] as const;
+  const params = { ...bindings(parent, cut), eventAt: event.at };
+  const instant = { ...params, from: event.at, to: event.at + 1 };
+  if (event.kind === "command") {
+    if (!event.id.startsWith("command-")) return evidence;
+    for await (const { detail } of evidenceRows(
+      store,
+      `SELECT coalesce(nullIf(command, ''), intent) AS detail FROM (${callQuery(true)}) WHERE at = {eventAt:Int64} LIMIT 1`,
+      detailRow,
+      { ...instant, callId: event.id.slice("command-".length) },
+      signal
+    ))
+      evidence.detail = detail;
+    return evidence;
+  }
+  if (event.kind === "message" || event.kind === "compaction") {
+    const prefix = `${event.kind}-`;
+    if (!event.id.startsWith(prefix)) return evidence;
+    const native = event.id.slice(prefix.length);
+    const nativeCandidates = [native, native.replace(/-0$/, "")];
+    const source = z.object({ ...row.shape, channel: key, text: z.string() });
+    for await (const captured of evidenceRows(
+      store,
+      `SELECT host, sessionId, at, captureId AS id, channel, text FROM (${messages})
+        WHERE captureId IN {nativeCandidates:Array(String)} AND at = {eventAt:Int64} LIMIT 2`,
+      source,
+      { ...instant, nativeCandidates },
+      signal
+    )) {
+      if (
+        event.kind === "compaction" &&
+        captured.channel === "compaction" &&
+        captured.id === native
+      ) {
+        evidence.detail = captured.text.slice(0, 1000);
+      } else if (event.kind === "message") {
+        const entry = [
+          ...deliveries({
+            ...captured,
+            kind: "message",
+            label: captured.channel,
+            detail: captured.text,
+            extra: null,
+            metric: null,
+          }),
+        ].find((item) => item.id === event.id);
+        if (entry) evidence.detail = entry.detail ?? null;
+      }
+    }
+    if (event.kind !== "compaction" || evidence.detail === null) return evidence;
+    for await (const row of evidenceRows(
+      store,
+      `SELECT * FROM (${neighbors}) WHERE id = {compactionId:String} AND at = {eventAt:Int64} LIMIT 1`,
+      neighborhood,
+      { ...params, compactionId: native, callId: "" },
+      signal
+    )) {
+      if (row.beforeAt !== null && row.beforeText !== null)
+        evidence.before = { at: row.beforeAt, text: row.beforeText };
+      if (row.afterAt !== null && row.afterText !== null)
+        evidence.after = { at: row.afterAt, text: row.afterText };
+    }
+    return evidence;
+  }
+  if (!event.id.startsWith("subagent-")) return evidence;
+  const childId = event.id.slice("subagent-".length);
+  const siblings = await Array.fromAsync(
+    facts(store, children, decode(child), parent, cut, signal)
+  );
+  const launch = siblings.find((item) => item.id === childId && item.at === event.at);
+  if (!launch) return evidence;
+  for await (const { detail } of evidenceRows(
+    store,
+    brief,
+    detailRow,
+    bindings([[event.host, childId]], cut),
+    signal
+  )) {
+    const native = detail && nativeInterAgent.exec(detail);
+    evidence.detail = native && native[3] === "NEW_TASK" ? native[6]?.trim() || null : detail;
+  }
+  const ompAlias =
+    launch.format === "omp" &&
+    launch.role &&
+    siblings.filter((item) => item.format === "omp" && item.role === launch.role).length === 1
+      ? launch.role
+      : "";
+  let codexAliases: string[] = [];
+  if (launch.format === "codex") {
+    const aliases = new Map<string, Set<string>>();
+    const activity = `WITH committed AS (${committed})
+      SELECT DISTINCT JSONExtractString(text, 'agent_thread_id') AS agent_thread_id,
+        JSONExtractString(text, 'agent_path') AS agent_path FROM transcripts.messages
+      PREWHERE kind = 'system' AND ${selected}
+      WHERE ${within("ts")} AND ${visible} AND role = 'codex:item:SubAgentActivity'
+        AND agent_thread_id != '' AND agent_path != ''`;
+    for await (const row of evidenceRows(store, activity, codexThread, params, signal)) {
+      const ids = aliases.get(row.agent_path);
+      if (ids) ids.add(row.agent_thread_id);
+      else aliases.set(row.agent_path, new Set([row.agent_thread_id]));
+    }
+    codexAliases = [...aliases].flatMap(([alias, ids]) =>
+      ids.size === 1 && ids.has(childId) ? [alias] : []
+    );
+  }
+  if (launch.format !== "omp" && codexAliases.length === 0) return evidence;
+  let latest = -Infinity;
+  for await (const row of evidenceRows(
+    store,
+    `SELECT * FROM (${returned}) WHERE at >= {eventAt:Int64} AND
+      ((origin = 'inter_agent' AND has({codexAliases:Array(String)}, extract(text, '^([^ ]+) -> ')))
+        OR (origin != 'inter_agent' AND {omp:UInt8} = 1 AND
+            (position(text, concat('id="', {childId:String}, '"')) > 0 OR
+              ({ompAlias:String} != '' AND position(text, concat('id="', {ompAlias:String}, '"')) > 0))))`,
+    returnedRow,
+    { ...params, codexAliases, omp: launch.format === "omp" ? 1 : 0, childId, ompAlias },
+    signal
+  )) {
+    if (row.at <= latest) continue;
+    if (row.origin === "inter_agent") {
+      const native = nativeInterAgent.exec(row.text);
+      if (
+        native?.[3] === "FINAL_ANSWER" &&
+        native[1] &&
+        codexAliases.includes(native[1]) &&
+        native[1] === native[5] &&
+        native[2] === native[4]
+      ) {
+        evidence.result = native[6]?.trim().slice(0, 1000) || null;
+        latest = row.at;
+      }
+    } else {
+      for (const [, attributes = "", body = ""] of row.text.matchAll(
+        /<task-result\b([^>]*)>([\s\S]*?)<\/task-result>/g
+      )) {
+        const id = /\bid="([^"]+)"/.exec(attributes)?.[1];
+        if (!id || (id !== childId && id !== ompAlias) || !/\bstatus="completed"/.test(attributes))
+          continue;
+        const detail = /<(output|preview)\b[^>]*>([\s\S]*?)<\/\1>/.exec(body)?.[2] ?? body;
+        evidence.result = detail.trim().slice(0, 1000) || null;
+        latest = row.at;
+        break;
+      }
+    }
+  }
+  return evidence;
+}
+
+/** Finds committed usage-only resets that the model change feed excludes. */
+export async function* readAgentWorkUsageChanges(
   store: StoreReader,
   cut: ReadCut,
   keys: readonly AgentWorkSession[],
-  fromTail: number,
   signal: AbortSignal
 ): AsyncGenerator<AgentWorkSession> {
-  for (const batch of batched(keys, 1024)) {
+  const observedAt = cut.observedAt ?? cut.to;
+  if (cut.previous === null || cut.previous >= observedAt || keys.length === 0) return;
+  const expected = new Set(keys.map(([host, id]) => sessionKey(host, id)));
+  const hosts = [...new Set(keys.map(([host]) => host))];
+  for await (const row of store(
+    usageChanges,
+    { hosts, observedAt, previous: cut.previous },
+    decode(session),
+    signal
+  )) {
     signal.throwIfAborted();
-    const expected = new Set(batch.map(([host, sessionId]) => sessionKey(host, sessionId)));
-    if (cut.previous !== null && cut.previous < (cut.observedAt ?? cut.to)) {
-      for await (const row of store(
-        usageChanges,
-        { ...bindings(batch, cut), previous: cut.previous },
-        decode(session),
-        signal
-      )) {
-        checkKey(row, expected);
-        yield [row.host, row.sessionId];
-      }
-    }
-    if (fromTail < cut.to) {
-      for await (const row of store(
-        tailChanges,
-        bindings(batch, { ...cut, from: fromTail }),
-        decode(session),
-        signal
-      )) {
-        checkKey(row, expected);
-        yield [row.host, row.sessionId];
-      }
-    }
+    if (expected.has(sessionKey(row.host, row.sessionId))) yield [row.host, row.sessionId];
   }
 }

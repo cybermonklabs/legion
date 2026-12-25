@@ -1,13 +1,13 @@
+import { Database } from "bun:sqlite";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import {
-  type AgentWorkEvent,
   type AgentWorkKeys,
   type AgentWorkSession,
   readAgentWork,
-  readAgentWorkChanges,
   readAgentWorkParents,
+  readAgentWorkUsageChanges,
   readSubagentWork,
   sessionKey,
 } from "./source";
@@ -36,6 +36,25 @@ export const migrations: readonly Migration[] = [
       CREATE TABLE agent_work_generation (id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID, STRICT;
     `,
   },
+  {
+    id: "agent-work.003",
+    sql: `
+      ALTER TABLE agent_work_generation ADD COLUMN buckets_id TEXT;
+      DELETE FROM agent_work_events;
+      DELETE FROM agent_work_generation;
+      CREATE INDEX agent_work_messages_session_at ON agent_work_events (host, session_id, at)
+        WHERE kind = 'message';
+      CREATE TABLE agent_work_buckets (
+        host TEXT NOT NULL, session_id TEXT NOT NULL, bucket_at INTEGER NOT NULL,
+        kind TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL, timed INTEGER NOT NULL,
+        duration_ms INTEGER, output_tokens INTEGER,
+        PRIMARY KEY (host, session_id, bucket_at, kind, name)
+      ) WITHOUT ROWID, STRICT;
+      CREATE INDEX agent_work_buckets_at ON agent_work_buckets (bucket_at);
+      CREATE INDEX agent_work_buckets_messages_session_at ON agent_work_buckets (host, session_id, bucket_at)
+        WHERE kind = 'message';
+    `,
+  },
 ];
 
 type AgentWorkStep = RefreshStep & {
@@ -49,7 +68,7 @@ type Published = {
   sessions: Map<string, AgentWorkSession>;
 };
 
-function indexKeys(keys: readonly AgentWorkSession[]) {
+function indexKeys(keys: Iterable<AgentWorkSession>) {
   const sessions = new Map<string, AgentWorkSession>();
   for (const [host, id] of keys) {
     if (!host || !id) throw new Error("Agent work requires nonempty host and session keys.");
@@ -68,7 +87,65 @@ function sessionHosts(sessions: Iterable<AgentWorkSession>) {
   return hosts;
 }
 
-const rowsPerChunk = 512;
+function savedPublication(path: string, id: string): Published | null {
+  using db = new Database(path, { readonly: true });
+  db.run("PRAGMA busy_timeout = 5000");
+  return db.transaction(() => {
+    const saved = db
+      .query<Omit<Published, "sessions">, [string]>(`SELECT g.id, g.start_at AS "from",
+      g.end_at AS "to", g.observed_at AS observedAt FROM generation g JOIN agent_work_generation a
+      ON a.id = g.id AND a.buckets_id = g.id WHERE g.id = ?`)
+      .get(id);
+    if (!saved) return null;
+    const sessions = db
+      .query<{ host: string; session_id: string }, []>(`SELECT host, session_id FROM memberships
+      UNION SELECT host, session_id FROM experiment_memberships`)
+      .all();
+    return {
+      ...saved,
+      sessions: indexKeys(sessions.map(({ host, session_id }) => [host, session_id])),
+    };
+  })();
+}
+
+const minute = 60_000;
+const minuteOfEvent = `e.at - ((e.at % ${minute} + ${minute}) % ${minute})`;
+const bucketInsert = `INSERT INTO agent_work_buckets SELECT e.host, e.session_id, ${minuteOfEvent} AS bucket_at,
+  e.kind, e.name, count(*), count(e.duration_ms), sum(e.duration_ms), sum(e.output_tokens)`;
+const bucketGroup = "GROUP BY e.host, e.session_id, bucket_at, e.kind, e.name";
+
+function replaceBuckets(db: Database, cut: ReadCut, previous: Published | null) {
+  if (!previous) {
+    db.run("DELETE FROM agent_work_buckets");
+    db.run(`${bucketInsert} FROM agent_work_events e ${bucketGroup}`);
+    return;
+  }
+  const edge = Math.floor(cut.from / minute) * minute;
+  if (cut.from > previous.from)
+    db.run("DELETE FROM agent_work_buckets WHERE bucket_at < ?", [edge]);
+  db.run(
+    `DELETE FROM agent_work_buckets WHERE (host, session_id) IN (SELECT host, session_id FROM agent_work_dirty)`
+  );
+  db.run(
+    `${bucketInsert} FROM agent_work_dirty d CROSS JOIN agent_work_events e USING (host, session_id) ${bucketGroup}`
+  );
+  if (cut.from > previous.from && cut.from > edge) {
+    db.run(
+      `DELETE FROM agent_work_buckets WHERE bucket_at = ? AND (host, session_id) IN (
+      SELECT host, session_id FROM agent_work_edge EXCEPT SELECT host, session_id FROM agent_work_dirty)`,
+      [edge]
+    );
+    db.run(
+      `${bucketInsert} FROM (SELECT host, session_id FROM agent_work_edge
+      EXCEPT SELECT host, session_id FROM agent_work_dirty) d CROSS JOIN agent_work_events e
+      USING (host, session_id) WHERE e.at >= ? AND e.at < ? ${bucketGroup}`,
+      [cut.from, edge + minute]
+    );
+  }
+}
+
+const rowsPerChunk = 4096;
+const partitionsPerRefresh = 4;
 
 async function prepare(
   store: StoreReader,
@@ -88,22 +165,19 @@ async function prepare(
       dirty.set(key, pair);
       peerChanges.add(pair[1]);
     }
+    const untouched: AgentWorkSession[] = [];
     for (const [key, pair] of sessions) {
-      if (previous.sessions.has(key)) continue;
-      dirty.set(key, pair);
-      peerChanges.add(pair[1]);
+      if (!previous.sessions.has(key)) {
+        dirty.set(key, pair);
+        peerChanges.add(pair[1]);
+      }
+      if (!dirty.has(key)) untouched.push(pair);
     }
-    for await (const [host, id] of readAgentWorkChanges(
-      store,
-      cut,
-      [...sessions.values()],
-      previous.to,
-      signal
-    ))
+    for await (const [host, id] of readAgentWorkUsageChanges(store, cut, untouched, signal))
       dirty.set(sessionKey(host, id), [host, id]);
   }
   const keys = previous
-    ? [...dirty].flatMap(([key, session]) => (sessions.has(key) ? [session] : []))
+    ? [...dirty.values()].filter(([host, id]) => sessions.has(sessionKey(host, id)))
     : [...sessions.values()];
   const parents = indexKeys(keys);
   if (previous) {
@@ -125,14 +199,34 @@ async function prepare(
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let failed = false;
   const collect = async () => {
-    const pending: AgentWorkEvent[] = [];
+    const pending: (readonly (string | number | null)[])[] = [];
     try {
       while (!failed) {
         const next = partitions.next();
         if (next.done) break;
         for await (const event of next.value) {
           if (failed) break;
-          pending.push(event);
+          const candidates = event.peerSession ? hosts.get(event.peerSession) : undefined;
+          const peerHost =
+            event.peerHost ??
+            (candidates?.includes(event.host)
+              ? event.host
+              : candidates?.length === 1
+                ? (candidates[0] ?? null)
+                : null);
+          pending.push([
+            event.host,
+            event.sessionId,
+            event.at,
+            event.id,
+            event.kind,
+            event.name,
+            event.durationMs,
+            event.outputTokens,
+            event.peerSession,
+            peerHost,
+            event.channel,
+          ]);
           if (pending.length === rowsPerChunk) {
             chunks.push(Bun.gzipSync(JSON.stringify(pending)));
             pending.length = 0;
@@ -145,7 +239,7 @@ async function prepare(
       throw failure;
     }
   };
-  const reads = await Promise.allSettled(Array.from({ length: 4 }, collect));
+  const reads = await Promise.allSettled(Array.from({ length: partitionsPerRefresh }, collect));
   const refused = reads.find((result) => result.status === "rejected");
   if (refused) throw refused.reason;
   signal.throwIfAborted();
@@ -154,10 +248,22 @@ async function prepare(
     if (previous) {
       const current = db
         .query<{ id: string }, []>(`SELECT g.id FROM generation g
-        JOIN agent_work_generation a ON a.id = g.id`)
+        JOIN agent_work_generation a ON a.id = g.id AND a.buckets_id = g.id`)
         .get();
       if (current?.id !== previous.id)
         throw new Error("The published Agent work generation changed during refresh.");
+      db.exec(`CREATE TEMP TABLE IF NOT EXISTS agent_work_dirty (host TEXT, session_id TEXT, PRIMARY KEY (host, session_id)) WITHOUT ROWID;
+        CREATE TEMP TABLE IF NOT EXISTS agent_work_edge (host TEXT, session_id TEXT, PRIMARY KEY (host, session_id)) WITHOUT ROWID;
+        DELETE FROM agent_work_dirty; DELETE FROM agent_work_edge;`);
+      const addDirty = db.query("INSERT OR IGNORE INTO agent_work_dirty VALUES (?, ?)");
+      const removedChildParents = db.query(`INSERT OR IGNORE INTO agent_work_dirty
+        SELECT host, session_id FROM agent_work_events WHERE peer_host = ? AND peer_session = ? AND kind = 'subagent'`);
+      const edge = Math.floor(cut.from / minute) * minute;
+      if (cut.from > previous.from && cut.from > edge)
+        db.run(
+          `INSERT OR IGNORE INTO agent_work_edge SELECT host, session_id FROM agent_work_events WHERE at >= ? AND at < ?`,
+          [edge, cut.from]
+        );
       db.run("DELETE FROM agent_work_events WHERE at < ? OR at >= ?", [cut.from, cut.to]);
       const remove = db.query(
         "DELETE FROM agent_work_events WHERE host = ? AND session_id = ? AND kind != 'subagent'"
@@ -166,16 +272,20 @@ async function prepare(
         "DELETE FROM agent_work_events WHERE peer_host = ? AND peer_session = ? AND kind = 'subagent'"
       );
       for (const [host, session] of dirty.values()) {
+        addDirty.run(host, session);
+        removedChildParents.run(host, session);
         remove.run(host, session);
         removeChild.run(host, session);
       }
       const removeLaunches = db.query(
         "DELETE FROM agent_work_events WHERE host = ? AND session_id = ? AND kind = 'subagent'"
       );
-      for (const [host, session] of parents.values()) removeLaunches.run(host, session);
-      for (const [key, pair] of previous.sessions) {
-        if (!sessions.has(key)) removeLaunches.run(...pair);
+      for (const [host, session] of parents.values()) {
+        addDirty.run(host, session);
+        removeLaunches.run(host, session);
       }
+      for (const [key, pair] of previous.sessions)
+        if (!sessions.has(key)) removeLaunches.run(...pair);
       const resolvePeer = db.query(`UPDATE agent_work_events SET peer_host =
         CASE WHEN host IN (SELECT value FROM json_each(?)) THEN host ELSE ? END
         WHERE kind = 'message' AND peer_session = ?`);
@@ -191,54 +301,17 @@ async function prepare(
       db.run("DELETE FROM agent_work_events");
     }
     const insert = db.query(`INSERT INTO agent_work_events
-      (host, session_id, at, id, kind, name, detail, duration_ms, output_tokens, peer_session, peer_host,
-       channel, result, before_at, before_text, after_at, after_text)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(host, session_id, at, id) DO NOTHING`);
+      (host, session_id, at, id, kind, name, duration_ms, output_tokens, peer_session, peer_host, channel)
+      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
+        json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'),
+        json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]'),
+        json_extract(value, '$[9]'), json_extract(value, '$[10]')
+      FROM json_each(?) WHERE true ON CONFLICT(host, session_id, at, id) DO NOTHING`);
     const decoder = new TextDecoder();
-    for (const chunk of chunks) {
-      const records = JSON.parse(decoder.decode(Bun.gunzipSync(chunk))) as AgentWorkEvent[];
-      for (const event of records) {
-        const candidates = event.peerSession ? hosts.get(event.peerSession) : undefined;
-        const peerHost =
-          event.peerHost ??
-          (candidates?.includes(event.host)
-            ? event.host
-            : candidates?.length === 1
-              ? (candidates[0] ?? null)
-              : null);
-        const before = event.beforeAt != null && event.beforeAt >= cut.from;
-        const after = event.afterAt != null && event.afterAt < cut.to;
-        insert.run(
-          event.host,
-          event.sessionId,
-          event.at,
-          event.id,
-          event.kind,
-          event.name,
-          event.detail ?? null,
-          event.durationMs ?? null,
-          event.outputTokens ?? null,
-          event.peerSession ?? null,
-          peerHost,
-          event.channel ?? null,
-          event.result ?? null,
-          before ? (event.beforeAt ?? null) : null,
-          before ? (event.beforeText ?? null) : null,
-          after ? (event.afterAt ?? null) : null,
-          after ? (event.afterText ?? null) : null
-        );
-      }
-    }
-    if (previous && cut.from > previous.from) {
-      db.run(
-        `UPDATE agent_work_events SET before_at = NULL, before_text = NULL
-        WHERE kind = 'compaction' AND before_at < ?`,
-        [cut.from]
-      );
-    }
+    for (const chunk of chunks) insert.run(decoder.decode(Bun.gunzipSync(chunk)));
+    replaceBuckets(db, cut, previous);
     db.run("DELETE FROM agent_work_generation");
-    db.run("INSERT INTO agent_work_generation VALUES (?)", [id]);
+    db.run("INSERT INTO agent_work_generation (id, buckets_id) VALUES (?, ?)", [id, id]);
     return undefined;
   };
 }
@@ -249,12 +322,15 @@ export function prepareAgentWork(
   cut: ReadCut,
   keys: AgentWorkKeys,
   signal: AbortSignal
-): Promise<WriteGeneration> {
+) {
   return prepare(store, cut, indexKeys(keys.allSessions), null, [], signal);
 }
 
 /** Prepares Agent work from the session keys supplied by the model writer. */
-export function refresh(store: StoreReader): readonly [AgentWorkStep] {
+export function refresh(
+  store: StoreReader,
+  modelPath = process.env.ACTIVITY_DB_PATH
+): readonly [AgentWorkStep] {
   let published: Published | null = null;
   return [
     {
@@ -264,15 +340,20 @@ export function refresh(store: StoreReader): readonly [AgentWorkStep] {
           return () => undefined;
         }
         const sessions = indexKeys(keys.allSessions);
-        const previous =
-          published &&
-          published.observedAt === cut.previous &&
-          (keys.previousGeneration === undefined || published.id === keys.previousGeneration) &&
-          (keys.previousTo === undefined || published.to === keys.previousTo) &&
-          cut.from >= published.from &&
-          cut.from <= published.to &&
-          cut.to >= published.to
+        const preceding =
+          published?.id === keys.previousGeneration || keys.previousGeneration === undefined
             ? published
+            : modelPath && keys.previousGeneration
+              ? savedPublication(modelPath, keys.previousGeneration)
+              : null;
+        const previous =
+          preceding &&
+          preceding.observedAt === cut.previous &&
+          (keys.previousTo === undefined || preceding.to === keys.previousTo) &&
+          cut.from >= preceding.from &&
+          cut.from <= preceding.to &&
+          cut.to >= preceding.to
+            ? preceding
             : null;
         const write = await prepare(store, cut, sessions, previous, keys.changedSessions, signal);
         return (db, id) => {

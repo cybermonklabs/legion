@@ -1,15 +1,19 @@
 import { EmptyState } from "@legion/design/compositions";
 import { Button } from "@legion/design/ui";
-import { useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import {
   detailSchema,
+  evidenceSchema,
   type Section,
   type WorkEvent,
+  type WorkEvidence,
 } from "../../../../server/surfaces/agent-work/contract";
 import type { Selection } from "../../../../shared/contract";
-import { isStaleGeneration } from "../../api";
+import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
+import { readFocus } from "./focus";
 import { duration, number, stamp } from "./format";
 
 export const evidenceId = (section: Section) => `agent-work-${section}-evidence`;
@@ -22,7 +26,7 @@ const deliveryChannels: Record<string, string> = {
   irc: "Agent relay",
 };
 
-function Action({ label, action }: { label: string; action: WorkEvent["before"] }) {
+function Action({ label, action }: { label: string; action: WorkEvidence["before"] }) {
   return (
     <div>
       <dt>
@@ -34,43 +38,98 @@ function Action({ label, action }: { label: string; action: WorkEvent["before"] 
   );
 }
 
-function Transcript({ event }: { event: WorkEvent }) {
-  if (event.kind === "compaction") {
+function RecordedText({ kind, evidence }: { kind: Section; evidence: WorkEvidence }) {
+  if (kind === "compaction") {
     return (
       <dl className="agent-work-compaction">
-        <Action label="Before" action={event.before} />
-        <Action label="After" action={event.after} />
+        <Action label="Before" action={evidence.before} />
+        <Action label="After" action={evidence.after} />
       </dl>
     );
   }
-  if (event.kind === "subagent") {
+  if (kind === "subagent") {
     return (
-      <details className="agent-work-record">
-        <summary>Prompt and result</summary>
-        <dl>
-          <dt>Prompt</dt>
-          <dd className="agent-work-transcript">{event.detail ?? "No prompt recorded"}</dd>
-          <dt>Result</dt>
-          <dd className="agent-work-transcript">{event.result ?? "No result recorded"}</dd>
-        </dl>
-      </details>
+      <dl>
+        <dt>Prompt</dt>
+        <dd className="agent-work-transcript">{evidence.detail ?? "No prompt available"}</dd>
+        <dt>Result</dt>
+        <dd className="agent-work-transcript">{evidence.result ?? "No result available"}</dd>
+      </dl>
     );
   }
-  if (event.detail === null && event.result === null) {
-    return <p className="agent-work-muted">No text recorded.</p>;
+  if (evidence.detail === null && evidence.result === null) {
+    return <p className="agent-work-muted">No text available.</p>;
   }
   return (
-    <details className="agent-work-record">
-      <summary>
-        {event.kind === "message" || event.kind === "between" ? "Message text" : "Recorded details"}
-      </summary>
-      {event.detail !== null && <p className="agent-work-transcript">{event.detail}</p>}
-      {event.result !== null && <p className="agent-work-transcript">{event.result}</p>}
+    <>
+      {evidence.detail !== null && <p className="agent-work-transcript">{evidence.detail}</p>}
+      {evidence.result !== null && <p className="agent-work-transcript">{evidence.result}</p>}
+    </>
+  );
+}
+
+type TranscriptRequest = {
+  event: WorkEvent;
+  selection: Selection;
+  query: Record<string, string>;
+  reloadSummary: () => void;
+};
+
+function TranscriptText({ event, selection, query, reloadSummary }: TranscriptRequest) {
+  const params = {
+    ...readFocus(new URLSearchParams(query)),
+    generation: query.generation ?? "",
+    section: event.kind,
+    entryHost: event.host,
+    entrySession: event.session,
+    entryAt: event.at,
+    entryId: event.id,
+  };
+  const path = "/api/agent-work/evidence";
+  const read = useQuery({
+    queryKey: [path, selection, params],
+    queryFn: ({ signal }) => readActivity(path, evidenceSchema, selection, signal, params),
+  });
+  if (read.isPending) return <p role="status">Loading transcript evidence…</p>;
+  if (read.error) {
+    const stale = isStaleGeneration(read.error);
+    return (
+      <LoadError
+        error={read.error}
+        action={stale ? "Reload agent work" : "Retry"}
+        reload={stale ? reloadSummary : () => void read.refetch()}
+      />
+    );
+  }
+  return <RecordedText kind={event.kind} evidence={read.data} />;
+}
+
+const transcriptLabels: Record<Section, string> = {
+  command: "Recorded command",
+  model: "Model record",
+  subagent: "Prompt and result",
+  message: "Message text",
+  compaction: "Actions before and after",
+  between: "Message text",
+};
+
+function Transcript(request: TranscriptRequest) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="agent-work-record" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{transcriptLabels[request.event.kind]}</summary>
+      {open && <TranscriptText {...request} />}
     </details>
   );
 }
 
-function EventRow({ event, onFocus }: { event: WorkEvent; onFocus?: (event: WorkEvent) => void }) {
+function EventRow({
+  event,
+  selection,
+  query,
+  reloadSummary,
+  onFocus,
+}: TranscriptRequest & { onFocus?: (event: WorkEvent) => void }) {
   const delivered = event.kind === "between" || event.kind === "message";
   const sessionLabel = `${event.host} / ${event.session}`;
   const channel =
@@ -113,7 +172,14 @@ function EventRow({ event, onFocus }: { event: WorkEvent; onFocus?: (event: Work
             : `${number(event.outputTokens)} output tokens`}
         </p>
       )}
-      <Transcript event={event} />
+      {event.kind !== "model" && (
+        <Transcript
+          event={event}
+          selection={selection}
+          query={query}
+          reloadSummary={reloadSummary}
+        />
+      )}
       {onFocus && (
         <button
           className="text-link agent-work-inline-action"
@@ -185,6 +251,9 @@ export function Evidence({
             <EventRow
               key={JSON.stringify([event.at, event.host, event.session, event.id])}
               event={event}
+              selection={selection}
+              query={query}
+              reloadSummary={reloadSummary}
               onFocus={onFocus}
             />
           ))}
