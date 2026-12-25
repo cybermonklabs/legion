@@ -1059,13 +1059,7 @@ go_source_tree(
 
 # keep
 _TWOBUILD_LONG_CASES = [
-    "TestARollbackBuildReadsEveryDeltaRowOfInterleavedSaves",
-    "TestARollbackBuildReadsEveryDeltaRowOfUploadsAlone",
-    "TestARollbackBuildReadsEveryDeltaRowThisBuildWrote",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
-    "TestTheReadingBuildReadsEveryDeltaRowOfInterleavedSaves",
-    "TestTheReadingBuildReadsEveryDeltaRowOfUploadsAlone",
-    "TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
     "TestTwoBuildsPassMessagesBothWays",
@@ -1103,7 +1097,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 30,
+    shard_count = 24,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -1174,7 +1168,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 26,
+    shard_count = 20,
     tag = "twobuild",
     tags = [
         "cpu:2",
