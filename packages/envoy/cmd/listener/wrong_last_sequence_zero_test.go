@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,21 +27,29 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		const role = "refused-at-zero-role"
 		subject := bus.KeptRoleCursorSubject(role)
 		url, expected := serverRefusingAtZero(t, subject)
+		client := bustest.HeldClient(t, url)
 		lane := &roleKeepLaneCursor{
-			cfg:     listenerDeliveryHandlerConfig{client: bustest.HeldClient(t, url), logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
+			cfg:     listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
 			role:    role,
 			subject: subject,
 		}
-		end, err := roleKeepWriteFailed(lane.write(testwait.Context(t), bus.KeptRoleCursor{Claiming: 1}))
-		if end != roleKeepDrainFailed || !errors.Is(err, bus.ErrUnreadableSubject) {
-			t.Fatalf("the walk's first claim refused at sequence 0 ended the drain %d with %v; want the drain failed (%d) on bus.ErrUnreadableSubject, not the lane left to another listener", end, err, roleKeepDrainFailed)
+		requireDrainFailed := func(write string, refused error) {
+			t.Helper()
+			end, err := roleKeepWriteFailed(refused)
+			if end != roleKeepDrainFailed || !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Fatalf("%s refused at sequence 0 ended the drain %d with %v; want the drain failed (%d) on bus.ErrUnreadableSubject, not the lane left to another listener", write, end, err, roleKeepDrainFailed)
+			}
+			if lane.seq != 0 {
+				t.Fatalf("the walk names cursor sequence %d after %s was refused, want 0", lane.seq, write)
+			}
+			if header := testwait.Receive(t, write+" the server refused", expected); header != "0" {
+				t.Fatalf("%s expected the subject's last sequence %q, want 0", write, header)
+			}
 		}
-		if lane.seq != 0 {
-			t.Fatalf("the walk names cursor sequence %d after its refused claim, want 0", lane.seq)
-		}
-		if header := testwait.Receive(t, "the cursor write the server refused", expected); header != "0" {
-			t.Fatalf("the cursor write expected the subject's last sequence %q, want 0", header)
-		}
+		requireDrainFailed("the walk's first claim", lane.write(testwait.Context(t), bus.KeptRoleCursor{Claiming: 1}))
+
+		storeOlderCursor(t, client.JS(), subject, bus.KeptRoleCursor{Kept: 1, EndID: "an-earlier-walks-end"})
+		requireDrainFailed("the walk's end over an older cursor", lane.end(testwait.Context(t), 2))
 	})
 	t.Run("A12", func(t *testing.T) {
 		t.Parallel()
@@ -60,6 +69,32 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 			t.Fatalf("the spent proof's create expected the subject's last sequence %q, want 0", header)
 		}
 	})
+}
+
+// storeOlderCursor stores cursor on subject through a transform of the stream: the server of
+// serverRefusingAtZero refuses every publish to subject itself.
+func storeOlderCursor(t *testing.T, js natsgo.JetStreamContext, subject string, cursor bus.KeptRoleCursor) {
+	t.Helper()
+	seed := bus.KeptRoleCursorSubject("seeds-the-older-cursor")
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	config := info.Config
+	config.SubjectTransform = &natsgo.SubjectTransformConfig{Source: seed, Destination: subject}
+	if _, err := js.UpdateStream(&config); err != nil {
+		t.Fatalf("store %s's messages on %s: %v", seed, subject, err)
+	}
+	body, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(seed, body); err != nil {
+		t.Fatalf("store the older cursor: %v", err)
+	}
+	if held, err := js.GetLastMsg(bus.Stream, subject); err != nil || string(held.Data) != string(body) {
+		t.Fatalf("%s holds %v (read error %v), want the older cursor %s", subject, held, err, body)
+	}
 }
 
 func serverRefusingAtZero(t *testing.T, subject string) (string, <-chan string) {
