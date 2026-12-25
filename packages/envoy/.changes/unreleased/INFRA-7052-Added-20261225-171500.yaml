@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `envoy-infra streams update` and `streams lower` now require `--auth-floor`, the full id of a commit
+  of `main`, and refuse a missing or malformed one before they take a hold. `streams update
+  --barrier-capture` adds its capture only once every ReplicaSet of the auth service with a pod runs
+  that commit or a later one, by GitHub's compare, and the deny of the barrier subject then reads
+  back. This release holds neither read, so it still adds no capture. Both commands also take an
+  optional `--paused-consumer-floor`, checked the same way; no command writes a hold row that lists
+  paused consumers yet.
+
+  `streams lower` drains the context source of `ENVOY_NOTIFICATIONS` before it lowers a byte, message
+  or message size limit there: it puts a sync record in `KV_envoy_context_records` and waits for its
+  copy and the source consumer's acknowledgement. On a hub without that source it records in the
+  journal that it drained nothing. The hold's journal also records, once per store, the broker's time
+  of the first `streams lower` that applied a message size limit.
+
+  Package `infra/roleservice` stops and starts `envoy-role-service` by a get and a merge patch of its
+  scale alone. No command calls it yet.
+time: 2026-12-25T17:15:00Z
+custom:
+  Issue: INFRA-7052

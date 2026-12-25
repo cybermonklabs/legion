@@ -82,8 +82,10 @@ func (r *release) Compare(_ context.Context, base, head string) (authreplicas.Co
 	return "", errors.New("no such commit: " + head)
 }
 
-func gate(c *cluster, floor string, namespaces ...string) authreplicas.PausedConsumerGate {
-	return authreplicas.PausedConsumerGate{Floor: floor, Reader: c.reader(namespaces...), Release: &release{}}
+const pausedConsumerFloor = "--paused-consumer-floor"
+
+func gate(c *cluster, floor string, namespaces ...string) authreplicas.FloorGate {
+	return authreplicas.FloorGate{Input: pausedConsumerFloor, Floor: floor, Reader: c.reader(namespaces...), Release: &release{}}
 }
 
 func TestNoHoldRowListsPausedConsumersWithoutAFloor(t *testing.T) {
@@ -103,7 +105,8 @@ func TestNoHoldRowListsPausedConsumersWithoutAFloor(t *testing.T) {
 	paused := signedrecord.PausedConsumer{Stream: "ENVOY_NOTIFICATIONS", Consumer: "clickhouse-notifications"}
 
 	moved, err := client("").MoveRow(t.Context(), prepared.Gen, natsgrant.OperatorPhaseHeld, "hold-1", "resume", paused)
-	require.ErrorIs(t, err, authreplicas.ErrNoPausedConsumerFloor, "the row was written with no floor: %+v", moved)
+	require.ErrorIs(t, err, authreplicas.ErrNoFloor, "the row was written with no floor: %+v", moved)
+	require.ErrorContains(t, err, pausedConsumerFloor)
 	now, err := client("").Row(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, prepared, now, "the refused list moved the row")
@@ -205,4 +208,30 @@ func TestTheGateRefusesADeploymentThatRunsNoPod(t *testing.T) {
 	c := newCluster(t, deployment(brokerNamespace, nil), replicaSet(brokerNamespace, "live", 1, aheadImage), deployment(authNamespace, nil), replicaSet(authNamespace, "idle", 0, aheadImage))
 	require.NoError(t, gate(c, floorCommit, brokerNamespace).Check(t.Context()))
 	require.ErrorContains(t, gate(c, floorCommit, brokerNamespace, authNamespace).Check(t.Context()), "example-auth/auth")
+}
+
+// A command gives each of its floors through its own input, so every refusal names that input: of no
+// floor, of a value that is no full commit id, and of a build before the floor.
+//
+// Control: a gate that names one input, whichever gave its floor.
+func TestTheGateNamesTheInputThatGaveItsFloor(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t, deployment(authNamespace, nil), replicaSet(authNamespace, "old", 1, behindImage))
+	for _, input := range []string{"--auth-floor", pausedConsumerFloor} {
+		for name, floor := range map[string]string{"no floor": "", "a branch": "main", "a floor ahead of the build": floorCommit} {
+			g := gate(c, floor, authNamespace)
+			g.Input = input
+			require.ErrorContains(t, g.Check(t.Context()), input, name)
+		}
+	}
+}
+
+// CheckFloor is what a command asks before it takes a hold: it reads the value alone.
+func TestAFloorIsAFullCommitID(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, authreplicas.CheckFloor("--auth-floor", floorCommit))
+	require.ErrorIs(t, authreplicas.CheckFloor("--auth-floor", ""), authreplicas.ErrNoFloor)
+	for _, value := range []string{"main", commit("f")[:12], commit("F"), commit("f") + "\n"} {
+		require.ErrorContains(t, authreplicas.CheckFloor("--auth-floor", value), "--auth-floor", "%q", value)
+	}
 }

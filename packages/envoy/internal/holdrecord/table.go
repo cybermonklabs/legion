@@ -34,6 +34,8 @@ const commandBackup = "buckets backup"
 
 const commandBarrierCapture = "streams update --barrier-capture"
 
+const commandStreamsLower = "streams lower"
+
 type entry struct {
 	name              string
 	requires          []string
@@ -92,7 +94,7 @@ func tableFor(r rules) table {
 	}
 	update := []entry{{name: "streams update", final: true}}
 	if r.StreamsLower {
-		update = append([]entry{{name: commandBarrierCapture, repeatable: true}, {name: "streams lower", requires: []string{commandBarrierCapture}}}, update...)
+		update = append([]entry{{name: commandBarrierCapture, repeatable: true}, {name: commandStreamsLower, requires: []string{commandBarrierCapture}}}, update...)
 	}
 	rows := map[Workflow][]entry{
 		WorkflowCutover:           cut,
