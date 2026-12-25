@@ -74,6 +74,23 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	}
 }
 
+// A hub with catchup set renders under no account layout and is refused at every step, naming both
+// inputs: catch-up's component does not ask the layout gate whether its workload may start beside
+// an accounts block.
+func TestACatchupBesideAnAccountLayoutIsRefusedNamingBoth(t *testing.T) {
+	t.Parallel()
+	args := accountLayoutArgs()
+	withCatchup(args)
+	_, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+		args.AccountLayout = string(step)
+		_, err := gcp.ResolveClusteredNatsHub(args)
+		requireInputError(t, err, "accountLayout")
+		require.ErrorContains(t, err, "catchup", "at %s", step)
+	}
+}
+
 // staticPublishDeny reaches every static user the held render writes at each layout step, whatever
 // account holds the user: the clustered hub hands the input to core's render, which adds it after
 // the held grants. At the containment cut the hub leaves out the hand-written user that publishes
