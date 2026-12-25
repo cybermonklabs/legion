@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -33,8 +34,10 @@ var questionMapRevisionsFirstText []byte
 
 // OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
 // 20261203165018, the nine migrations above it that create its triggers, 20261203165019 to
-// 20261203165027, and readRoleColumnsVersion, which grants the columns of the tables 20261203165018
-// makes, as a database where those versions are pending holds them. Each call clones a template
+// 20261203165027, readRoleColumnsVersion, which grants the columns of the tables 20261203165018
+// makes, and 20261225070001 to 20261225070014 (pendingWithReadRoleColumns), five of which grant
+// columns that readRoleColumnsVersion would take back, as a database where those versions are
+// pending holds them. Each call clones a template
 // made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
 // (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
 // skips t when DISPATCH_TEST_DATABASE_URL is unset.
@@ -78,7 +81,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
-		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version == readRoleColumnsVersion) {
+		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version == readRoleColumnsVersion || slices.Contains(pendingWithReadRoleColumns, version)) {
 			leftOut[version] = true
 			continue
 		}
@@ -102,6 +105,11 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	}
 	if !firstText && (!leftOut[questionMapRevisionsVersion] || !leftOut[questionMapRevisionTriggersLast] || !leftOut[readRoleColumnsVersion]) {
 		return nil, fmt.Errorf("the embedded migrations hold no file of %s, of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast, readRoleColumnsVersion)
+	}
+	if !firstText {
+		if err := leftOutWithReadRoleColumns(leftOut); err != nil {
+			return nil, err
+		}
 	}
 	return set, nil
 }

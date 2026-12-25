@@ -34,7 +34,7 @@ func beforeVersionFormSet() (fs.FS, error) {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
 	}
 	set := fstest.MapFS{}
-	leftOut, readRoleLeftOut := map[int]bool{}, false
+	leftOut, readRoleLeftOut, later := map[int]bool{}, false, map[string]bool{}
 	for _, entry := range entries {
 		name := entry.Name()
 		digits, _, _ := strings.Cut(name, "_")
@@ -50,6 +50,10 @@ func beforeVersionFormSet() (fs.FS, error) {
 			readRoleLeftOut = true
 			continue
 		}
+		if slices.Contains(pendingWithReadRoleColumns, digits) {
+			later[digits] = true
+			continue
+		}
 		data, err := fs.ReadFile(embedded, "migrations/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
@@ -63,6 +67,9 @@ func beforeVersionFormSet() (fs.FS, error) {
 	}
 	if !readRoleLeftOut {
 		return nil, fmt.Errorf("the embedded migrations hold no file of %s to leave out", readRoleColumnsVersion)
+	}
+	if err := leftOutWithReadRoleColumns(later); err != nil {
+		return nil, err
 	}
 	return set, nil
 }

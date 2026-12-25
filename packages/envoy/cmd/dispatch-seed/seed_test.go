@@ -600,7 +600,9 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 
 // TestSeedOnTheSchemaBeforeTheVersionForm seeds, with --no-migrate, the schema the release before
 // the version form leaves, which the measurement protocol's "before" side seeds (Seed): this
-// tree's runner migrated the database with every migration but the three of the version form
+// tree's runner migrated the database with every migration but the three of the version form, the
+// read role's grant migration and 20261225070001 to 20261225070014, five of which grant columns
+// the grant migration would take back
 // (storetest.OpenBeforeVersionForm), so it holds neither the table that gives a document version
 // its form nor the functions that read one, and the trigger bodies the version form's migrations
 // replace as they were before it, and it holds every other migration, main's later ones among

@@ -438,6 +438,20 @@ $$`
 
 const readRoleColumnsVersion = "20261224052013"
 
+var pendingWithReadRoleColumns = []string{
+	"20261225070001", "20261225070002", "20261225070003", "20261225070004", "20261225070005", "20261225070006", "20261225070007",
+	"20261225070008", "20261225070009", "20261225070010", "20261225070011", "20261225070012", "20261225070013", "20261225070014",
+}
+
+func leftOutWithReadRoleColumns(leftOut map[string]bool) error {
+	for _, version := range pendingWithReadRoleColumns {
+		if !leftOut[version] {
+			return fmt.Errorf("the embedded migrations hold no file of %s to leave out", version)
+		}
+	}
+	return nil
+}
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
