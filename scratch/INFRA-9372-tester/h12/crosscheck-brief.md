@@ -16,6 +16,9 @@ Verification v36 of INFRA-9372: /legion/scratch/tmp/t9372/h12/v36.md. The five b
 - Carried checks at 0e1fb601 by label: h10/bz-{a02,b02,b04,o01,r01,l02}.log and test.xml under h10/art-*. c-senders-skip controls at 60fe69f9: h11/judge-all.txt and h11/ledger-0e1f.tsv.
 - Earlier carried evidence for c-message-replay, c-no-route-closes and c-edge-frames controls, at 57e7ed01: /legion/scratch/tmp/t9372-restore/scratch/INFRA-9372-tester/h4..h8.
 
+- Added after a first reader's cross-check: shards 8-13 in one six-label 32Gi Job at c6fbda69 (h12/bz-load6.log, test.xml under h12/art-load6), the shape of the run that failed the cap at 0e1fb601 (h10/bz-a02.log). Also an extra control k06w (control 6 run against the second walk test) at 7913ff23 (h12/batches/x1/run.log and k06w.section.log; spec in h12/muts/extra.json).
+- Draft of the tester's section: h12/section-a.md.
+
 ## Planned verdict
 Pass at c6fbda69. Every check passes there, by its own runs or by valid carries, and no defect stands. CI: the PR is a draft, so `ci` was skipped (run 51785554937) and judged nothing.
 

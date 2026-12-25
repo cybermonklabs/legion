@@ -1,0 +1,19 @@
+[
+ {
+  "id": "k06w",
+  "check": "c-guard",
+  "control": "Extra (verdict cross-check): control 6 (itemPrefixCandidates without the skip) run against the second walk test, to show its short-id rows can fail.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/refs/prefix.go",
+    "old": "visible := ItemKind(kind).andOwned(\"item\") + args.andVisible(",
+    "new": "visible := args.andVisible("
+   }
+  ],
+  "expect": [],
+  "from": "G06 (guard-a.json)",
+  "notes": "Edit as G06: itemPrefixCandidates loses ItemKind(kind).andOwned(\"item\"). The old expect named 8bccd2c9's fixed short id d0000002-0000; at 888dfacb the short ids are prefixes of the random post id, so the expect names the row text. hA/G06: /api/v1/comments/<13-character prefix shared with one issue comment> as a person answers 409 holding Heronsong, 'want 200 and the comment on the issue that carries the prefix'; /api/v1/references/questions?id=<8-character prefix>&kind=comment answers 409 holding Heronsong."
+ }
+]

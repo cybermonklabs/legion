@@ -5,4 +5,4 @@ Each of V34's 25 c-guard controls (unchanged in v35 and v36), as 27 mutations pl
 - k11 (the guard refusing an id no row has) fails the second (the short-id and missing-id answers) and the third, and passes the first.
 - k07 (a reason in place of the kind) fails all three, since each builds the walk that checks the route sets. k10 (the guard refusing every comment) fails all four tests it runs.
 - k03, k04 and k05 fail TestTheReferenceReadsSkipAnOwnerlessComment, and k06 fails TestAShortIDSkipsAnOwnerlessComment.
-Per-control failing tests and first failing lines: h12/ledger-c6f.tsv and h12/judge-all.txt on scratch/INFRA-9372-tester.
+An extra beyond V34's words, k06w, is control 6 run against TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing (run 20261225T131240Z-7913ff239db8-0210). It fails that test's short-id rows at ownerless_comment_walk_test.go:318: the 8-character short id of the ownerless post answers 403 THREAD_FORBIDDEN in place of not found. Per-control failing tests and first failing lines: h12/ledger-c6f.tsv and h12/judge-all.txt on scratch/INFRA-9372-tester.
