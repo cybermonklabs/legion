@@ -761,7 +761,7 @@ func TestMarksVLongStop5(t *testing.T) {
 	h.undecodable(t)
 	h.startLate(t, h.quietOptions())
 	h.awaitMarkheld(t, true)
-	shut := h.f.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
+	shut := h.f.Proxy.DropPublishes("$KV." + native.MarksBucket + "." + native.ReconcileGenKey)
 	defer shut.Release()
 	identity := h.r.StreamIdentity(t, "KV_"+native.MarksBucket) + "-gate"
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
