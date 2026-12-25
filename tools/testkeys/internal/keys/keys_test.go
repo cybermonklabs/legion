@@ -1427,3 +1427,17 @@ func TestOnlySelectedRuntimeLinksAreRefusedButEveryAuditedOwnSymbolIsRefused(t *
 		t.Fatalf("an audited own-module reference was not refused: %s", why)
 	}
 }
+
+func TestSelectedAssemblySymbolsAreReadEvenWithoutTheModuleAudit(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "third.s")
+	if err := os.WriteFile(file, []byte("MOVQ example·com∕own·Hidden(SB), AX\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var found links
+	if err := found.read(&golist.Package{Path: "dep"}, []string{file}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(found.Links, link{"dep", "example.com/own.Hidden"}) {
+		t.Fatalf("selected assembly references = %v, want the own-module symbol", found.Links)
+	}
+}
