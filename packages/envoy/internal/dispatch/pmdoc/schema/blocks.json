@@ -224,6 +224,11 @@
           "since": 22,
           "creatable_since": 26
         },
+        "fixes_defect": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
         "role": {
           "kind": "string",
           "since": 24,

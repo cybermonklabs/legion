@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -54,6 +56,58 @@ func TestGitHubReviewKeepsItsReceiptWithoutAdvancingPositionalWork(t *testing.T)
 	}
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("GitHub's dismissal advanced the legacy cursor to %s", got)
+	}
+}
+
+func TestGitHubApprovalKeepsReportedPositionsWithoutCompletingTheirJoin(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "change", steps: []string{"implementer", "tester", "+reviewer"}, agents: []claim.Agent{"implementer", "tester", "reviewer"},
+			state: record.TaskRunning, place: stepPlace(2)})
+	pr := f.pulls["change"]
+	pr.Mergeable, pr.MergeState = record.MergeabilityMergeable, record.MergeStateClean
+	seedPR(t, f.pool, pr)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		for _, item := range []struct {
+			role  claim.Role
+			place int
+		}{{claim.RoleTester, 2}, {claim.RoleReviewer, 3}} {
+			if err := f.engine.store.PutPhase(t.Context(), tx, record.PhaseRow{Issue: f.issue.Key, Role: item.role,
+				Claim: agentClaim(t, f.issue.Key, claim.Agent(item.role)), StepTask: "change", StepPlace: item.place,
+				HandoffCommit: pr.HeadSHA, HandoffRecord: "original-" + string(item.role), HandoffVersion: 1,
+				CompletedAt: stepClock, Verdict: "pass"}); err != nil {
+				return err
+			}
+		}
+		return f.engine.store.ReportJoinedStep(t.Context(), tx, f.issue.Key, f.issue.Generation, "change", 2, 0)
+	})
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["change"]
+	if !slices.Equal(before.JoinReported, []int{2}) {
+		t.Fatalf("the tester report did not reach the stored join: %+v", before)
+	}
+	beforeStarts := len(taskStarts(t, f.pool, f.issue.Key, "change"))
+	const event = "approval-of-retained-joined-review"
+	approval := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 71, State: "approved",
+		CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, SubmittedAt: reviewTestedAt, Author: "maintainer", AuthorCanWrite: true}
+	for range 2 {
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(f.pool), "github", event, approval, f.engine); err != nil {
+			t.Fatalf("record the joined review observation: %v", err)
+		}
+	}
+	applied, err := intake.Applied(t.Context(), testpg.ForProject(f.pool), "github", []string{event})
+	if err != nil || !applied[event] {
+		t.Fatalf("GitHub review receipt = %v, %v, want the original approval retained", applied, err)
+	}
+	if seen := pullRequestsOf(t, f.pool, f.issue.Key)[pr.Number].ReviewSeen.ID; seen != approval.ID {
+		t.Fatalf("GitHub review watermark = %d, want %d", seen, approval.ID)
+	}
+	got := tasksOf(t, f.pool, f.engine, f.issue.Key)["change"]
+	if got.State != before.State || got.Place != before.Place || got.JoinReturnTo != before.JoinReturnTo ||
+		!slices.Equal(got.JoinReported, before.JoinReported) {
+		t.Fatalf("GitHub approval changed the retained join: before %+v, after %+v", before, got)
+	}
+	if after := len(taskStarts(t, f.pool, f.issue.Key, "change")); after != beforeStarts {
+		t.Fatalf("GitHub approval changed the task starts from %d to %d", beforeStarts, after)
 	}
 }
 

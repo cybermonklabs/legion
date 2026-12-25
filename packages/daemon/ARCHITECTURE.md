@@ -76,6 +76,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Task state is derived from those facts.
   Repository history and document contents are outside the engine's decision input.
 
+- The task receiver requests verified close when the selected task work settles.
+  An architect's `close_root` request and the phase workflow's completion path use the same Dispatch close route.
+  Dispatch decides verified close from its own evidence and commits the issue status.
+  The daemon takes the closed state from Dispatch.
+
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
 

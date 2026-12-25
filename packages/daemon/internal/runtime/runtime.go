@@ -535,7 +535,16 @@ func (k Known) Validate() error {
 	return nil
 }
 
+type TaskScopeTracker interface {
+	TrackTaskScope(context.Context, Locator, uint64) error
+}
+
+type TaskScopeStopper interface {
+	StopTaskScope(context.Context, Locator, uint64) error
+}
+
 type SpawnSpec struct {
+	TaskScope         bool
 	Claim             claim.Token
 	Project           string
 	Tree              string

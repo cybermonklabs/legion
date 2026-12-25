@@ -62,7 +62,6 @@ type stepRecordsRig struct {
 	logs             *syncBuffer
 	readClock        *switchClock
 	readHook         atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
-	signOffHook      atomic.Pointer[func(ctx context.Context, issue string)]
 	spawnHold        atomic.Pointer[func(ctx context.Context) error]
 	heldOutbox       outboxHold
 	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
@@ -312,11 +311,6 @@ func (r *stepRecordsRig) boot() {
 			(*hook)(agents, reads)
 		}
 	}
-	o.afterSignOffStatusWrite = func(ctx context.Context, issue string) {
-		if hook := r.signOffHook.Load(); hook != nil {
-			(*hook)(ctx, issue)
-		}
-	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	if r.clock != nil {
@@ -339,14 +333,6 @@ func (r *stepRecordsRig) onRead(f func(agents []claim.Token, reads workflow.Fact
 		return
 	}
 	r.readHook.Store(&f)
-}
-
-func (r *stepRecordsRig) onSignOffStatusWrite(f func(ctx context.Context, issue string)) {
-	if f == nil {
-		r.signOffHook.Store(nil)
-		return
-	}
-	r.signOffHook.Store(&f)
 }
 
 func (r *stepRecordsRig) holdSpawns() (release func()) {

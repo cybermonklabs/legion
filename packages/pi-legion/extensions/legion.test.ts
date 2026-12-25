@@ -207,6 +207,7 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
 const environmentKeys = [
   "ENVOY_NATS_URL",
   "ENVOY_URL",
+  "NATS_AUTH",
   "LEGION_CONTROLLER",
   "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",

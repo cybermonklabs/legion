@@ -7,6 +7,12 @@
     "attempt": {
       "type": "string"
     },
+    "cancel_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "cancelled": {
       "type": "boolean"
     },
@@ -23,6 +29,15 @@
     "closed_at": {
       "format": "date-time",
       "type": "string"
+    },
+    "delegated_result": {
+      "$ref": "#/components/schemas/TaskDependencyResult"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
     },
     "id": {
       "type": "string"
@@ -70,6 +85,7 @@
     "merge_occurrence",
     "readiness_revision",
     "cancelled",
+    "cancel_reason",
     "ready",
     "launch_ready",
     "child"

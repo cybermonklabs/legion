@@ -1,5 +1,6 @@
 import {
   DISPATCH_HANDOFF_BODY_MAX,
+  DISPATCH_KEY_PATTERN,
   type LegionStepRole,
   type SchemaApi,
   zodSchemaApi,
@@ -249,6 +250,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
       task_report: z
         .strictObject(
           {
+            issue: z.string().regex(DISPATCH_KEY_PATTERN).optional(),
             run: requiredString("handoff_complete", "task_report.run"),
             launch: z.number().int().min(1),
             binding_id: z
@@ -989,7 +991,8 @@ async function completeTaskReport(
       "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
     );
   }
-  const { issue, role, sessionID } = runtime.claim;
+  const { role, sessionID } = runtime.claim;
+  const issue = task.issue ?? runtime.claim.issue;
   const identity: TaskReportIdentity = [
     sessionID,
     issue,
@@ -1001,7 +1004,10 @@ async function completeTaskReport(
   const store = new TaskReportStore(runtime.env ?? process.env, sessionID);
   let pending = store.find(identity);
   if (pending === undefined) {
-    const env = runtime.env ?? { LEGION_ISSUE: issue };
+    const env =
+      task.issue === undefined
+        ? (runtime.env ?? { LEGION_ISSUE: issue })
+        : { ...runtime.env, LEGION_ISSUE: issue };
     const { commit, report } = await runtime.handoffReport(
       {
         phase,

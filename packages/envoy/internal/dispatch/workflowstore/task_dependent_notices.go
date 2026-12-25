@@ -1,0 +1,201 @@
+package workflowstore
+
+import (
+	"maps"
+	"slices"
+)
+
+type TaskDependentNotice struct {
+	Session          string
+	DependentTask    string
+	DependentAttempt string
+	InputTask        string
+	InputAttempt     string
+	Revision         string
+	Receipt          string
+	Change           string
+	Check            string
+}
+
+type taskNoticeAttempt struct {
+	current   bool
+	standing  bool
+	delivered bool
+	failed    bool
+}
+
+type taskNoticeRevision struct {
+	key    string
+	commit string
+}
+
+type taskNoticeCIFailure struct {
+	source     string
+	repository string
+	head       string
+	check      string
+}
+
+func (f TaskCIFailure) noticeKey() taskNoticeCIFailure {
+	return taskNoticeCIFailure{f.Source, f.Repository, f.Head, f.Check}
+}
+
+type taskNoticeChange struct {
+	input   *TaskAttempt
+	commit  string
+	receipt string
+	change  string
+	check   string
+}
+
+type TaskNoticeBasis struct {
+	attempts map[string]taskNoticeAttempt
+	attested map[taskNoticeRevision]bool
+	failing  map[string]bool
+	ci       map[taskNoticeCIFailure]bool
+}
+
+func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
+	basis := TaskNoticeBasis{
+		attempts: make(map[string]taskNoticeAttempt, len(w.Attempts)),
+		attested: make(map[taskNoticeRevision]bool),
+		failing:  make(map[string]bool),
+		ci:       make(map[taskNoticeCIFailure]bool, len(w.CIFailures)),
+	}
+	for _, a := range w.Attempts {
+		basis.attempts[a.ID] = taskNoticeAttempt{
+			current: a.Current, standing: a.PassStands, delivered: a.Delivered, failed: a.storedDecision == "fail",
+		}
+	}
+	for _, round := range w.FailureRounds {
+		for _, failed := range round.Failed {
+			basis.failing[failed] = true
+		}
+	}
+	for _, failure := range w.CIFailures {
+		basis.ci[failure.noticeKey()] = true
+	}
+	for _, change := range w.taskAttestations(basis.failing) {
+		basis.attested[taskNoticeRevision{change.input.TaskKey, change.commit}] = true
+	}
+	return basis
+}
+
+func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentNotice {
+	changes := w.taskNoticeChanges(before)
+	if len(changes) == 0 {
+		return nil
+	}
+	children := make(map[string][]*TaskAttempt)
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		for _, input := range a.Inputs {
+			children[input.Attempt] = append(children[input.Attempt], a)
+		}
+	}
+	var notices []TaskDependentNotice
+	for _, change := range changes {
+		pending := []string{change.input.ID}
+		if change.change == "was attested" {
+			// Running tasks keep their old attempt edges when the same input is attested again.
+			for _, a := range w.Attempts {
+				if a.TaskKey == change.input.TaskKey && a.ID != change.input.ID {
+					pending = append(pending, a.ID)
+				}
+			}
+		}
+		seen := make(map[string]bool, len(pending))
+		for _, id := range pending {
+			seen[id] = true
+		}
+		for len(pending) != 0 {
+			id := pending[0]
+			pending = pending[1:]
+			for _, a := range children[id] {
+				if seen[a.ID] {
+					continue
+				}
+				seen[a.ID] = true
+				pending = append(pending, a.ID)
+				launch := a.LatestLaunch()
+				if !a.Current || a.Report != nil || launch == nil || launch.Retired || launch.Session == "" {
+					continue
+				}
+				notices = append(notices, TaskDependentNotice{
+					Session: launch.Session, DependentTask: a.Task, DependentAttempt: a.ID,
+					InputTask: change.input.Task, InputAttempt: change.input.ID, Revision: change.commit,
+					Receipt: change.receipt, Change: change.change, Check: change.check,
+				})
+			}
+		}
+	}
+	return notices
+}
+
+func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeChange {
+	var changes []taskNoticeChange
+	failed := maps.Clone(before.failing)
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		previous := before.attempts[a.ID]
+		if !previous.current || previous.failed || a.storedDecision != "fail" || a.Report == nil {
+			continue
+		}
+		targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+		if !valid {
+			continue
+		}
+		for _, id := range targets {
+			input := w.Attempt(id)
+			if failed[id] || input == nil || input.Report == nil || input.Delivered || !before.attempts[id].current {
+				continue
+			}
+			failed[id] = true
+			changes = append(changes, taskNoticeChange{input: input, commit: input.Report.Commit, receipt: a.Report.ID, change: "failed"})
+		}
+	}
+	for _, failure := range w.CIFailures {
+		input := w.Attempt(failure.Source)
+		if before.ci[failure.noticeKey()] || failed[failure.Source] || input == nil || input.Report == nil || input.Delivered {
+			continue
+		}
+		failed[input.ID] = true
+		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check})
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		previous := before.attempts[a.ID]
+		if failed[a.ID] || !previous.standing || previous.delivered || a.Delivered || a.PassStands || a.Report == nil || !w.InputsCurrent(a) {
+			continue
+		}
+		changes = append(changes, taskNoticeChange{input: a, commit: a.Report.Commit, receipt: a.Report.ID, change: "lost standing"})
+	}
+	attested := maps.Clone(before.attested)
+	for _, change := range w.taskAttestations(failed) {
+		key := taskNoticeRevision{change.input.TaskKey, change.commit}
+		if !attested[key] {
+			attested[key] = true
+			changes = append(changes, change)
+		}
+	}
+	return changes
+}
+
+func (w *TaskWorkflow) taskAttestations(failed map[string]bool) []taskNoticeChange {
+	var attestations []taskNoticeChange
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if a.Definition.Role == "acceptance" || !a.PassStands || a.Report == nil {
+			continue
+		}
+		for _, edge := range a.Inputs {
+			input := w.Attempt(edge.Attempt)
+			if !edge.Attests || failed[edge.Attempt] || input == nil || input.Report == nil || input.Report.Commit == "" ||
+				!slices.Contains(a.Independent, input.TaskKey) {
+				continue
+			}
+			attestations = append(attestations, taskNoticeChange{input: input, commit: input.Report.Commit, receipt: a.Report.ID, change: "was attested"})
+		}
+	}
+	return attestations
+}

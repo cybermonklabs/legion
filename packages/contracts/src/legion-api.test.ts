@@ -91,6 +91,7 @@ import {
   LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
+  LegionTaskTakeResponse,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
@@ -594,6 +595,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
   "claim-task": [LegionClaimTaskResponse],
+  "task-take": [LegionTaskTakeResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
@@ -1300,6 +1302,13 @@ test("register_plan answers what its version added and each task with its steps,
   });
   const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
+  const typedTask = {
+    plan: {
+      version: 1,
+      tasks: [{ id: "a", role: "implementer", agent: "deep", model: "opus", steps: [], needs: [] }],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(typedTask)).toEqual(typedTask);
   const several = {
     plan: {
       version: 2,
@@ -1348,6 +1357,32 @@ test("register_plan answers what its version added and each task with its steps,
   }
   expect(
     LegionPlanRegisterResponse.safeParse({ plan: { version: 0, tasks: none.plan.tasks } }).success
+  ).toBeFalse();
+});
+
+test("claim task authorizes one exact launch with its boot and delivery proof", () => {
+  const proof = {
+    bootToken: "worker-boot",
+    generation: 2,
+    deliveryId: "exact-delivery",
+    taskLaunch: {
+      issue: "LEGION-208",
+      task: "work",
+      attempt: "a588558f-d05e-494c-8a94-4e2af0de0cf7",
+      launch: 3,
+    },
+  };
+  expect(LegionClaimTaskRequest.parse(proof)).toEqual(proof);
+  expect(LegionClaimTaskResponse.parse({ task: "", deliveryId: proof.deliveryId })).toEqual({
+    task: "",
+    deliveryId: proof.deliveryId,
+  });
+  expect(LegionClaimTaskRequest.safeParse({ ...proof, sessionId: "ses_208" }).success).toBeFalse();
+  expect(LegionClaimTaskRequest.safeParse({ ...proof, generation: 0 }).success).toBeFalse();
+  expect(LegionClaimTaskRequest.safeParse({ ...proof, taskLaunch: undefined }).success).toBeFalse();
+  expect(
+    LegionClaimTaskRequest.safeParse({ ...proof, taskLaunch: { ...proof.taskLaunch, launch: 0 } })
+      .success
   ).toBeFalse();
 });
 

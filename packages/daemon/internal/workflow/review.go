@@ -529,7 +529,7 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (cl
 }
 
 func (e *Engine) recordGitHubReview(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) error {
-	pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || fact.ID == 0 {
 		return err
 	}
@@ -881,49 +881,6 @@ func (e *Engine) undecidedReason(row record.PhaseRow, pr record.PullRequest) str
 		reason += "; a review that would otherwise have decided this round was set aside - " + row.Decision.Refused
 	}
 	return reason
-}
-
-func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string) (bool, error) {
-	if s.walk.Wait == record.StepWaitVerifying {
-		return false, nil
-	}
-	issue := s.issue
-	r := e.reviewRound(s.roundAt(), row, pulls)
-	joined := s.walk.joinedPlace(claim.RoleReviewer)
-	if joined > 0 && r.invalidated {
-		task, _ := s.plan.TaskOf(s.walk.Task)
-		if slices.Contains(task.JoinReported, joined) {
-			return false, e.settleJoin(ctx, tx, s, pulls.own)
-		}
-	}
-	switch r.outcome {
-	case roundRejected:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
-		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
-			if err != nil || !ready {
-				return false, err
-			}
-		}
-		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
-		}
-		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
-	case roundApproved:
-		ready, err := e.approveAttestation(ctx, tx, s, row)
-		if err != nil || !ready {
-			return false, err
-		}
-		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
-		}
-		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
-	case roundStuck:
-		return false, e.tellStuckRound(ctx, tx, s, row, r, before, by)
-	}
-	return false, nil
 }
 
 func (e *Engine) tellStuckRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, after, before round, by string) error {

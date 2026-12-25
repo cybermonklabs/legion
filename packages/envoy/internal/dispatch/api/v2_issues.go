@@ -47,7 +47,9 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
 	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
-	"field, or one sent again, appends none. The event is published on " +
+	"field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. " +
+	"An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. " +
+	"A repeat with different input is 400 PLAN_INPUT. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
 	"notifies nobody."
@@ -1299,6 +1301,9 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.PlanGroup != "" {
 		held.PlanGroup = stored.Group
 	}
+	if sent.ProductionCheckRole != nil {
+		held.ProductionCheckRole = &stored.ProductionCheckRole
+	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {
 		document = *stored.Document
@@ -1312,12 +1317,7 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.Tasks != nil {
 		held.Tasks = make([]planTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
-			held.Tasks[index] = planTaskInput{
-				ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs,
-				Attesters: task.Attesters, Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model,
-				Attests: task.Attests, Workspace: task.Workspace, Merges: task.Merges,
-				Repository: task.Repository, PullRequest: task.PullRequest,
-			}
+			held.Tasks[index] = planTaskInputOf(task)
 		}
 	}
 	return held

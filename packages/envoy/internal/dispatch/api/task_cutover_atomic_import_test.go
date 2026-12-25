@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -93,6 +94,13 @@ func TestTaskCutoverImportRecoversAnExactReplayAndRefusesChangedEvidence(t *test
 		},
 		"attempts": []map[string]any{{"id": attemptID, "task": "check", "team_run": teamID, "current": true}},
 	}
+	before := rig.snapshot(t)
+	foreign := outageByItsDaemon(t, rig.routeTour, rig.project(t), nil).As
+	wantStatus(t, "another project's daemon cannot import this public issue's workflow",
+		rig.call(t, http.MethodPut, "/workflow/import", foreign, body), http.StatusForbidden)
+	if rejected := rig.snapshot(t); rejected.Revision != before.Revision || len(rejected.Attempts) != len(before.Attempts) || len(rejected.Plan.Tasks) != len(before.Plan.Tasks) {
+		t.Fatalf("the refused import changed the source workflow: before %+v, after %+v", before, rejected)
+	}
 	first := rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body)
 	checkImportReceipt(t, first, importID, planID, 1)
 	revision := rig.snapshot(t).Revision
@@ -166,9 +174,14 @@ func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 	got := readPeopleSnapshot(t, rig.routeTour, rig.issue, architect).People
 	if len(got.Asks) != 1 || got.Asks[0].ID != ask.ID || got.Asks[0].Answered != nil ||
 		len(got.Waits) != 1 || got.Waits[0].ID != waitID || got.Waits[0].AskRevision != before.Asks[0].Revision ||
-		got.Waits[0].AskID != ask.ID || !got.Waits[0].Current || got.Waits[0].Answer != nil || len(rig.snapshot(t).Plan.Tasks) != 0 {
+		got.Waits[0].AskID != ask.ID || !got.Waits[0].Current || got.Waits[0].Answer != nil {
 		t.Fatalf("import replaced the question, lost its wait, or selected work: %+v", got)
 	}
+	workflow := rig.snapshot(t)
+	if len(workflow.Plan.Tasks) != 0 || len(workflow.Attempts) != 0 {
+		t.Fatalf("importing the original question's wait selected tasks or created attempts on %s: %+v", rig.issue.Key, workflow)
+	}
+	t.Logf("issue %s kept unanswered question %s and wait %s with no task attempt", rig.issue.Key, ask.ID, waitID)
 }
 
 func TestTaskCutoverImportKeepsTheSelectedVersionAndSplitTaskText(t *testing.T) {
@@ -203,4 +216,38 @@ func TestTaskCutoverImportKeepsTheSelectedVersionAndSplitTaskText(t *testing.T) 
 		plan.Tasks[1].ID != "converted-audit-review" || plan.Tasks[0].Text != original || plan.Tasks[1].Text != original {
 		t.Fatalf("imported plan = %+v, want both original task identities and the selected version's text", plan)
 	}
+}
+
+func TestTaskCutoverImportKeepsUnmarkedPlanInOneTask(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const original = "## Change\nUse the pinned input.\n\n## Proof\nInclude the exact revision."
+	document := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", original+"\n")
+	wantStatus(t, "write an unselected revision of the old plan", dispatchRequest(t, rig.handler, http.MethodPost,
+		"/api/v1/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
+			{"op": "replace", "find": "Use the pinned input.", "with": "Use the new input."},
+		}}, "alice"), http.StatusOK)
+	wantStatus(t, "read the unselected revision", dispatchRequest(t, rig.handler, http.MethodGet,
+		"/api/v1/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
+	importID, planID := uuid.NewString(), uuid.NewString()
+	input := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": document.ID, "version": 1, "tasks": []map[string]any{
+				{"id": "default", "role": "implementer", "text": original},
+			}},
+		"attempts": []any{},
+	}
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, input), importID, planID, 1)
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, input), importID, planID, 0)
+	got := decodeBody[struct {
+		Plan     model.PlanRecord  `json:"plan"`
+		Attempts []json.RawMessage `json:"attempts"`
+	}](t, wantStatus(t, "read the converted one-task plan", rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	if got.Plan.ID != planID || got.Plan.ArtifactID == nil || *got.Plan.ArtifactID != document.ID ||
+		got.Plan.Version == nil || *got.Plan.Version != 1 || got.Plan.PlanGroup != "owner" ||
+		len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "default" || got.Plan.Tasks[0].BlockID != "" ||
+		got.Plan.Tasks[0].Text != original || len(got.Attempts) != 0 {
+		t.Fatalf("issue %s lost its selected prose or assigned group, split the original task, or created an attempt: %+v", rig.issue.Key, got)
+	}
+	t.Logf("issue %s kept both unmarked sections of version 1 under task default in group owner, with no task attempt", rig.issue.Key)
 }

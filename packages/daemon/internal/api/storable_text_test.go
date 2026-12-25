@@ -65,10 +65,12 @@ func TestTheBodyDecoderRefusesAStringHoldingANul(t *testing.T) {
 
 func TestACompletionSummaryWithANulIsRefusedAsInput(t *testing.T) {
 	t.Parallel()
+	const attempt = "68c0264a-86dd-427f-ad84-771ab8b393f0"
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	generation := seedImportedHandoffClaim(t, h, implementer, claim.RoleImplementer, attempt)
 	written := implementer.report("implement", 1)
 	complete := func(summary string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -79,21 +81,31 @@ func TestACompletionSummaryWithANulIsRefusedAsInput(t *testing.T) {
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
 		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
 	}
+	if got := stagedHandoffs(t, h, implementer.issue); len(got) != 0 {
+		t.Fatalf("a summary containing NUL staged reports %+v, want none", got)
+	}
 	if served := github.serves(); len(served) != 0 {
 		t.Fatalf("GitHub was asked for %v for a completion refused for its body, want nothing", served)
 	}
 
 	completion(t, complete("implemented"))
-	if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.Summary != "implemented" {
-		t.Fatalf("after the corrected completion LEGION-208 is in %s with implementer row %+v, want testing with the summary recorded", at, row)
+	got := stagedHandoffs(t, h, implementer.issue)
+	if len(got) != 1 || got[0].Attempt != attempt || got[0].Launch != generation || got[0].Session != implementer.session ||
+		got[0].Facts.Summary != "implemented" || got[0].Facts.Commit != headSHA || got[0].Facts.Body != written {
+		t.Fatalf("the corrected report staged %+v, want the imported worker's exact attempt and evidence", got)
+	}
+	if at, row, pr := handoffRecord(t, h, implementer.issue); at != phase.Implementing || row != nil || pr != nil {
+		t.Fatalf("the corrected report changed the positional record to %s, %+v, %+v", at, row, pr)
+	}
+	if served := github.serves(); len(served) != 0 {
+		t.Fatalf("staging the old worker's report read GitHub: %v", served)
 	}
 }
 
 func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Retro)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	implementer, run := newRetroAfterCloseClaim(t, h)
 
 	for _, tc := range []struct {
 		name, commit, members, place string
@@ -111,10 +123,12 @@ func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 		})
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee01",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done",
 		PlanRating: new(4), PlanReason: new("fit")}))
-	if fact := lastCompletion(t, facts); fact.Summary != "retro done" || !ratedAs(fact, 4, "fit") {
-		t.Fatalf("the corrected completion's fact = %+v, want its summary and reason as sent", fact)
+	want := ratedReport(implementer.issue, implementer.token, run)
+	want.PlanRating.Reason = "fit"
+	if got := facts.recorded(); !oneRetroReport(got, want) {
+		t.Fatalf("the corrected retro reached intake as %+v, want the one authorized rating %+v", got, want)
 	}
 }
 
@@ -172,6 +186,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/project/p0-bound/clear":                 reads("reason"),
 		"POST /legion/v1/gates/register":                         reads("artifactId"),
 		"POST /legion/v1/plans/register":                         reads("artifactId"),
+		"POST /legion/v1/tasks/take":                             reads("task"),
 		"POST /legion/v1/tasks/stop":                             reads("task"),
 		"POST /legion/v1/waves/release":                          {map[string]any{"issues": []string{nulText}}, nulError("issues[0]", 2)},
 		"POST /legion/v1/phase/backward":                         reads("reason"),

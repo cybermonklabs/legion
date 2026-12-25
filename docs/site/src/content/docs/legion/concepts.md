@@ -94,9 +94,7 @@ The daemon wakes it when something needs a judgment no tree owns:
 
 The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
-controller posts a report on what Legion finished, closed and is running. That same timer runs the
-daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
+controller posts a report on what Legion finished, closed and is running. A free
 slot is never a reason for the controller to take an issue: it takes only what a person hands over
 and the clear defects Legion's agents report.
 
@@ -143,7 +141,9 @@ Use `dispatch issue blocker add` to record the dependency between the existing i
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
 The child's dependencies, the tree's design gate and admission capacity still apply.
 
-A parent task that needs child work uses the required child result.
+A parent plan can bind a task to an existing child with `issue="dispatch://WIDGETS-43"` in its `plan_task` block.
+Tasks that name that input wait for the child's verified close.
+Independent parent tasks can run and merge while the child is open.
 The parent stays open while any child remains open.
 For a check that needs child code, the parent records its own result and the tested base containing the merges it needs.
 Use the actual revision checked in each repository. For a check that depends on a deployment, record which deployment contains the required work.
@@ -155,6 +155,12 @@ Independent tasks with different agents can run at the same time.
 A reused agent runs one task at a time.
 The project default runs a planner, then an implementer, then a tester and reviewer together, then the architect's acceptance.
 A custom plan runs the tasks it names.
+
+An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
+The taking team uses its existing capacity, and the task, worker reports and results stay on the original issue.
+The daemon checks that team's repository access and tools, and Dispatch checks the task's original approval and custody.
+Use `@plan` as the task key when taking the issue's plan.
+Plan authority belongs to the current holder of that task.
 
 | Role | What it delivers |
 | --- | --- |
@@ -181,7 +187,12 @@ An incidental defect found during merge or retro goes to the architect. A defect
 Write a `plan_task` block for each runnable task in the issue's `plan.md` document.
 Give it a unique lowercase ID, one `role` and text that describes the result and how to check it.
 `needs` gives the task's prerequisites. `attests` gives the tasks whose work a checker judges.
-Use space-separated Dispatch references to blocks in the same `plan.md` for both.
+Use space-separated Dispatch references for both.
+`attests` names task blocks in the same plan.
+`needs` can name a task block in a different issue or project, such as `dispatch://WIDGETS-43/artifact/plan-md#b-index`.
+Use `dispatch://WIDGETS-43/tasks/default/review` for the original `review` task of a documentless default plan.
+An issue reference such as `dispatch://WIDGETS-43` waits until every planned merge has reached its protected base, or until verified close when the issue has no planned merges.
+Dispatch refuses missing references and dependencies that would form a cycle.
 `agent` identifies an agent to reuse across tasks. Omit it for a fresh agent on a new task.
 An available agent normally keeps a retry of its own task. An implementation author assigned to check that work gets an independent replacement.
 Use `model` only to select a model available in the deployment.
@@ -792,25 +803,12 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
-`icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
-verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
-verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
-child is also set back.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
-nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
-checks decide its close.
-Where that cannot be done (a next change of it has merged no pull request of its own, another task
-of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
-`close_root` is refused for a root whose own pull request merged, which closes by its checks.
-Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
-person, whose `done` closes the root.
-A root held before any of its work ran — its task stopped before any worker of it began a turn —
-closes by its architect's `close_root`, as a root that started no phase does:
-no claim of the root but its architect's ever began a turn, no branch of its plan holds a commit
-its default branch lacks, and no pull request of it is open. Every other held root ends through
-its workflow or a person.
+When merged work awaits verification, the controller can pause verification with `backlog` or
+`icebox`; the pause keeps the agreed checks, and `todo` resumes verification.
+The daemon closes nothing itself and sets no status back: `close_root`, on a root or a child, and
+the issue's own close on its checks ask Dispatch's verified close, which closes the issue only
+when its pull requests have merged into their protected bases, its checks pass, and no child,
+defect or ask of it is open. The daemon leaves the workflow when Dispatch's close reaches it.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
@@ -828,7 +826,7 @@ that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
-Another person's `done` closes the issue and leaves that request open; a session's is set back.
+Another person's or a session's `done` closes the issue and leaves that request open.
 Legion's comment on the issue names each request left open and who ends it: that person sets the
 issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.

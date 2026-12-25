@@ -4,6 +4,7 @@ import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
 import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
+import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
 import { legionStepRole } from "./legion-claim-recovery";
 
 export const IssuePrioritySchema = z.union([
@@ -116,11 +117,20 @@ export const issueEventChangesFields = {
   write_id: z.uuid().optional(),
   acceptance_previous_status: issueFields.status.optional(),
   closed_by_person: z.literal(true).optional(),
+  opening_github_reference: z
+    .strictObject({
+      repository: z.string(),
+      number: z.number().int().positive(),
+      kind: z.enum(["issue", "pull_request"]).optional(),
+    })
+    .readonly()
+    .optional(),
   rank_revision: z.number().int().nonnegative().optional(),
   cause: z
     .strictObject({ kind: z.literal("rank"), issue: z.string() })
     .readonly()
     .optional(),
+  close: IssueClosedDispositionSchema.optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -142,6 +152,7 @@ export const IssueEventPayloadSchema = z.object({
   priority_from: issueFields.priority_from,
   rank: issueFields.rank.optional(),
   route: issueFields.route.optional(),
+  opening_github_reference: issueEventChangesFields.opening_github_reference,
   rank_revision: issueEventChangesFields.rank_revision,
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,

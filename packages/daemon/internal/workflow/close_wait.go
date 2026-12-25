@@ -1204,11 +1204,24 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if lingers {
 		return e.closeLingeringMember(ctx, tx, s, row)
 	}
+	scopes, err := e.scopes(ctx, tx, s.issue)
+	if err != nil {
+		return err
+	}
+	for i := range scopes {
+		waiting := &scopes[i]
+		if waiting.walk.Task == s.walk.Task || waiting.walk.Wait != record.StepWaitVerifying {
+			continue
+		}
+		if err := e.moveTask(ctx, tx, waiting, phase.Done, waiting.walk.Place, leaveState(waiting.walk, record.DoneStatus)); err != nil {
+			return err
+		}
+	}
 	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, record.PhaseRow{}, nil, "")
 	if err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
+	return e.leaveClosed(ctx, tx, written, "Legion (the checks of its goal passed)")
 }
 
 func (e *Engine) verifyingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
@@ -1240,7 +1253,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err := e.endTasks(ctx, tx, &s.issue, row.To, record.DoneStatus); err != nil {
 		return err
 	}
-	if status != "" {
+	if status != "" && status != record.DoneStatus {
 		s.issue.Status = status
 	}
 	issue, err := e.putScope(ctx, tx, &s)
@@ -1489,20 +1502,6 @@ func requestLeftOpen(request record.Defect) string {
 		request.ID, request.Person, request.Issue)
 }
 
-func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return false, nil
-	}
-	return e.mergedThisGeneration(ctx, tx, issue)
-}
-
-func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
-		return true, nil
-	}
-	return e.ownPullRequestMergedInRun(ctx, tx, issue)
-}
-
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
 	if err != nil || len(rows) == 0 {
@@ -1519,193 +1518,6 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 		}
 	}
 	return false, nil
-}
-
-func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return err
-	}
-	writer, held := "", false
-	if fact.ActorSession != "" {
-		if writer, held, err = e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession); err != nil {
-			return err
-		}
-	}
-	told, set := issue.Key, fmt.Sprintf("Session %s set %s to %s, and the daemon set it back.", fact.ActorSession, issue.Key, fact.Status)
-	switch {
-	case held:
-		told, set = writer, fmt.Sprintf("The daemon set your %s on %s back.", fact.Status, issue.Key)
-	case fact.ActorSession == "":
-		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
-	}
-	setBack, closes := issue.Status, " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
-	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
-		owns := false
-		if held {
-			if owns, err = e.architectOwns(ctx, tx, *issue, writer); err != nil {
-				return err
-			}
-		}
-		if !owns {
-			closes = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
-		} else {
-			moved, stays, err := e.stoppedMergeVerifies(ctx, tx, *issue)
-			if err != nil {
-				return err
-			}
-			if moved != nil {
-				setBack = moved.Status
-			} else {
-				closes = fmt.Sprintf(" Its pull request merged, but it stays held with its task stopped: %s. Write done on it again once that has changed, or a person closes it.", stays)
-			}
-		}
-	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: the daemon re-asserts its status over a status out of the workflow on an issue whose close waits", "issue", issue.Key,
-		"session", fact.ActorSession, "requester", fact.Requester, "wrote", fact.Status, "status", setBack)
-	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: set + closes}); err != nil {
-		return err
-	}
-	return e.judgeClose(ctx, tx, *issue)
-}
-
-func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
-	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, "", err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, "", err
-	}
-	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, "", err
-	}
-	mergedHere := func(pr *record.PullRequest, task string) bool {
-		if !record.IssueMerged(pr) || e.LeftBehind(&issue, pr) || e.followedMerge(issue, pr) || !madeInRun(pr, true, issue, run) {
-			return false
-		}
-		if stored == nil {
-			return true
-		}
-		owner, owned := stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
-		return !owned || owner == task
-	}
-	var merges, pending []*record.PullRequest
-	var open []string
-	if stored == nil {
-		if pr := pullRequestOfTaskIn(rows, ""); mergedHere(pr, "") {
-			merges = append(merges, pr)
-		}
-	} else {
-		for _, task := range stored.Tasks {
-			if task.State == record.TaskLeft {
-				continue
-			}
-			if !stored.TaskMerges(task.Task) {
-				if task.State == record.TaskDone {
-					continue
-				}
-				if task.State.StepsPassed() {
-					pr, err := e.scopePullRequestRow(ctx, tx, scopeOfTask(issue, stored, task))
-					if err != nil {
-						return nil, "", err
-					}
-					if mergedHere(pr, task.Task) {
-						continue
-					}
-				}
-			} else if pr := pullRequestOfTaskIn(rows, task.Task); mergedHere(pr, task.Task) {
-				delivered := stored.TaskDelivered(task)
-				if (delivered || task.State == record.TaskStopped || scopeOfTask(issue, stored, task).at() == phase.Merging) &&
-					!slices.ContainsFunc(merges, func(other *record.PullRequest) bool { return e.samePullRequest(*other, *pr) }) {
-					merges = append(merges, pr)
-					if !delivered {
-						pending = append(pending, pr)
-					}
-					continue
-				}
-			}
-			open = append(open, task.Task)
-		}
-	}
-	if len(merges) == 0 {
-		if record.OnNextChange(issue) {
-			return nil, "its next change has merged no pull request of its own", nil
-		}
-		return nil, "the record holds no merged pull request of the task of its plan that merges", nil
-	}
-	if len(open) > 0 {
-		return nil, fmt.Sprintf("its plan holds tasks that are not done: %s", strings.Join(open, ", ")), nil
-	}
-	snapshot := e.snapshotRow(issue, nil, rows)
-	pr := e.newestMerge(pending, nil, snapshot)
-	if pr == nil {
-		pr = e.newestMerge(merges, nil, snapshot)
-	}
-	waits, err := e.awaitsBoot(ctx, tx)
-	if err != nil {
-		return nil, "", err
-	}
-	if waits {
-		return nil, "this daemon's boot has still to take the links of the running issues", nil
-	}
-	heldFrom := issue.Hold.From
-	if len(pending) > 1 {
-		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-		if err != nil {
-			return nil, "", err
-		}
-		if len(holds) > 0 {
-			return nil, "pull requests of its set hold its close", e.tellHolds(ctx, tx, issue, holds)
-		}
-		for _, earlier := range pending {
-			if earlier == pr {
-				continue
-			}
-			if err := e.TakeMerge(ctx, tx, issue, earlier.Task, earlier.Repo, earlier.Number, false); err != nil {
-				return nil, "", err
-			}
-			fresh, err := e.store.Issue(ctx, tx, issue.Key)
-			if err != nil {
-				return nil, "", err
-			}
-			if fresh == nil {
-				return nil, "", fmt.Errorf("stand %s in verifying: its record is gone after taking the merge of %s", issue.Key, prName(earlier.Repo, earlier.Number))
-			}
-			issue = *fresh
-		}
-	}
-	s, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
-	if err != nil {
-		return nil, "", err
-	}
-	merge, ok := s.walk.PlaceOf(phase.Merging)
-	if !ok {
-		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: its task %s walks no merge", issue.Key, prName(pr.Repo, pr.Number), s.walk.Task)
-	}
-	s.walk.Place, s.issue.Status = merge, issue.DispatchStatus
-	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	if len(holds) > 0 {
-		return nil, "pull requests of its set hold its close", nil
-	}
-	moved, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, "", err
-	}
-	if moved == nil || moved.Phase != phase.Verifying {
-		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
-	}
-	e.logOnCommit(ctx, "workflow: the owning architect's done stands a merged child held with its task stopped in verifying", "issue", issue.Key,
-		"tree", issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", heldFrom)
-	return moved, "", nil
 }
 
 func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {

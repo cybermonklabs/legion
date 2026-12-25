@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const planArtifact = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
@@ -138,6 +139,60 @@ func assertPlanRefusal(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 
 func architectOf(t *testing.T) claim.Token {
 	return claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+}
+
+func TestTheDaemonDoesNotSelectAPlanFromTheFormerPositionalFact(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	fact := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", planID(root.Key, root.Generation, 1), fact, engine, admissionStub{}); err != nil {
+		t.Fatalf("receive the retired plan fact: %v", err)
+	}
+	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("the retired fact changed the issue or selected a positional plan: before %+v, after %+v", before, after)
+	}
+}
+
+func TestACarriedPlanKeepsThePreparationStopAndArchitectNotice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
+		planTask{id: "reader", steps: []string{"tester:read"}, agents: []claim.Agent{"tester"}, needs: []string{"input"}, state: record.TaskWaiting})
+	earlier := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if earlier == nil {
+		t.Fatal("the old generation has no retained plan")
+	}
+	root.Generation++
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `update issues set generation = $2 where key = $1`, root.Key, root.Generation); err != nil {
+			return err
+		}
+		return engine.takeFirstPlan(t.Context(), tx, root, earlier, nil)
+	})
+	standing := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if standing == nil {
+		t.Fatal("the new generation has no carried plan")
+	}
+	const want = "task reader needs an implementer before step 1, tester:read, to prepare its branch and open its pull request. This release of Legion does not carry it out yet."
+	reader, found := standing.TaskOf("reader")
+	if !found || reader.State != record.TaskStopped || reader.StoppedReason != want {
+		t.Fatalf("carried reader = %+v, want the preparation stop %q", reader, want)
+	}
+	input, found := standing.TaskOf("input")
+	if !found || input.State != record.TaskWaiting {
+		t.Fatalf("carried input = %+v, want the eligible input preserved", input)
+	}
+	notices := noticesOf(t, pool, root.Key, "task-stopped")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != want {
+		t.Fatalf("carry recorded %+v, want one preparation notice to the architect", notices)
+	}
 }
 
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {

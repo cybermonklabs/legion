@@ -466,8 +466,8 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Verifying {
 		t.Fatalf("after GitHub merged the pull request the issue is in %s, want verifying: its close waits for its checks", got)
 	}
-	if statuses := queuedStatuses(t, pool); slices.Contains(statuses, "in_progress") || !slices.Contains(statuses, "retro") || !slices.Contains(statuses, "testing") {
-		t.Fatalf("the run wrote the statuses %q, want retro and testing and never in_progress: no phase went back to the implementer", statuses)
+	if statuses := queuedStatuses(t, pool); len(statuses) != 0 {
+		t.Fatalf("the run wrote the statuses %q, want none: the daemon writes no display stage, and no phase went back to the implementer", statuses)
 	}
 	if pass := implementerPass(t, pool); pass != 0 {
 		t.Fatalf("the implementer counts %d moves back, want none", pass)

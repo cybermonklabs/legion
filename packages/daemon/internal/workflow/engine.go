@@ -262,8 +262,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
-	case intake.PlanGiven:
-		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
@@ -299,10 +297,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
-		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
-			return intake.Result{}, err
-		}
-		return e.statusRepairTick(ctx, tx)
+		return e.controllerTick(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}

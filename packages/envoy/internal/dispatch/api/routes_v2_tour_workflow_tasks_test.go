@@ -20,12 +20,19 @@ func taskWorkflowTourSteps() []tourStep {
 		Setup: func(t *testing.T, tour *routeTour) tourRequest {
 			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
 		}}}
+	steps = append(steps, tourStep{Method: http.MethodGet, Pattern: "/projects/{key}/outside-task-grants", Status: http.StatusOK,
+		Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			project := tour.project(t)
+			return tourRequest{Path: map[string]string{"key": project}, As: outageByItsDaemon(t, tour, project, nil).As}
+		}})
 	for _, operation := range []struct{ method, path string }{
 		{http.MethodPost, task + "/take"}, {http.MethodPost, task + "/release/close"},
 		{http.MethodPost, task + "/release/open"}, {http.MethodGet, launch},
+		{http.MethodPut, launch + "/execution"},
 	} {
 		missing := tourMissing{Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}
-		if operation.path == launch {
+		if operation.path == launch || operation.path == launch+"/execution" {
 			missing = tourMissing{Param: "run", Value: uuid.NewString(), Code: apicode.RunReportMissing}
 		}
 		steps = append(steps, tourStep{Method: operation.method, Pattern: operation.path, Status: http.StatusOK,
@@ -40,10 +47,15 @@ func taskWorkflowTourSteps() []tourStep {
 					return request
 				}
 				attempt := rig.take(t, "work", team)
-				if operation.path == launch {
+				if operation.path == launch || operation.path == launch+"/execution" {
 					worker := rig.worker(t, "session-"+uuid.NewString())
-					rig.confirm(t, attempt, team, worker)
-					request.As, request.Query = worker, url.Values{"task": {"work"}}
+					binding := rig.confirm(t, attempt, team, worker)
+					if operation.path == launch {
+						request.As, request.Query = worker, url.Values{"task": {"work"}}
+					} else {
+						request.Body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "anthropic/claude-opus-5-5"}
+					}
+					delete(request.Path, "task")
 					request.Path["run"], request.Path["number"] = attempt, "1"
 					return request
 				}

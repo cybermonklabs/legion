@@ -86,6 +86,7 @@ type ConsumerSpec struct {
 
 	DispatchGap  func()
 	HandoffIssue func(context.Context, IssueHint, func(error)) bool
+	OutsideIssue func(string) bool
 	GitHubGap    func(context.Context) error
 
 	HandlerLimit time.Duration
@@ -757,22 +758,26 @@ func (c *Consumers) beginConsumer(ctx context.Context, consumer jetstream.Consum
 		metadata *jetstream.MsgMetadata
 	}
 	var rank chan delivery
+	var gaps *taskStreamGaps
 	if c.spec.HandoffIssue != nil && progress == c.progress.dispatch {
 		rank = make(chan delivery, consumerFetchBatch)
+		if c.spec.DispatchGap != nil {
+			gaps = &taskStreamGaps{wake: make(chan struct{}, 1)}
+		}
 	}
-	deliveries := consumer.CachedInfo().Delivered.Consumer
+	delivered := consumer.CachedInfo().Delivered.Stream
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
 		}
 		lag.observe(message, metadata)
-		if rank != nil && metadata != nil {
-			sequence := metadata.Sequence.Consumer
-			if deliveries != 0 && sequence > deliveries+1 && c.spec.DispatchGap != nil {
-				c.spec.DispatchGap()
+		if gaps != nil && metadata != nil {
+			sequence := metadata.Sequence.Stream
+			if sequence > delivered+1 {
+				gaps.enqueue(delivered+1, sequence-1)
 			}
-			deliveries = max(deliveries, sequence)
+			delivered = max(delivered, sequence)
 		}
 		if c.handoffIssue(ctx, message, progress) {
 			return
@@ -789,6 +794,9 @@ func (c *Consumers) beginConsumer(ctx context.Context, consumer jetstream.Consum
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil || rank == nil {
 		return consuming, err
+	}
+	if gaps != nil {
+		go c.watchTaskStreamGaps(ctx, consuming.Closed(), gaps)
 	}
 	go func() {
 		for {

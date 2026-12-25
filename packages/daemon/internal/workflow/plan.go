@@ -127,6 +127,18 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
 }
 
+func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.NameClaims, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return nil, fmt.Errorf("the claims of %s: %w", issue.Key, err)
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	return record.NameClaimsOf(claims), nil
+}
+
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -161,10 +173,11 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 func (e *Engine) stopFreshUnpreparedReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier *record.StoredPlan) error {
 	var copied *record.StoredPlan
 	for _, task := range earlier.Tasks {
-		refusal := plan.MissingPreparation(task.Task, earlier.Steps[task.Task], earlier.TaskMerges(task.Task), len(task.Needs), func(s record.PlanStep) plan.Step {
-			return plan.Step{Role: s.Role, Key: s.AgentKey, Together: s.Together}
+		steps := earlier.Steps[task.Task]
+		refusal := carriedPreparation(task.Task, steps, earlier.TaskMerges(task.Task), len(task.Needs), func(step record.PlanStep) plan.Step {
+			return plan.Step{Role: step.Role, Key: step.AgentKey}
 		})
-		if refusal.Reason == "" {
+		if refusal == "" {
 			continue
 		}
 		if copied == nil {
@@ -178,14 +191,37 @@ func (e *Engine) stopFreshUnpreparedReaders(ctx context.Context, tx pgx.Tx, issu
 		if !ok {
 			return fmt.Errorf("stop task %s of %s: the new generation holds no copy", task.Task, issue.Key)
 		}
-		if err := e.store.StopTask(ctx, tx, taskCopy.ID, refusal.Reason); err != nil {
+		if err := e.store.StopTask(ctx, tx, taskCopy.ID, refusal); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, Reason: refusal.Reason}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, Reason: refusal}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func carriedPreparation[S any](task string, steps []S, merges bool, needs int, stepOf func(S) plan.Step) string {
+	const unavailable = " This release of Legion does not carry it out yet."
+	for i, row := range steps {
+		step := stepOf(row)
+		switch step.Role {
+		case string(claim.RoleImplementer):
+			return ""
+		case string(claim.RoleTester), string(claim.RoleReviewer), "acceptance":
+			return fmt.Sprintf("task %s needs an implementer before step %d, %s, to prepare its branch and open its pull request.", task, i+1, plan.Quoted(step.String())) + unavailable
+		}
+	}
+	switch {
+	case len(steps) == 0:
+		return ""
+	case merges:
+		return fmt.Sprintf("task %s needs an implementer to open the pull request that merges the issue's work.", task) + unavailable
+	case needs > 1:
+		return fmt.Sprintf("task %s needs an implementer to join its input commits before they are checked.", task) + unavailable
+	default:
+		return ""
+	}
 }
 
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
@@ -204,6 +240,18 @@ func planSteps(roles map[string]plan.RoleDef, issue string, generation uint64, t
 			Type: roles[step.Role].Type, AgentKey: step.Key, Together: step.Together}
 	}
 	return rows
+}
+
+func SentTask(held, task string, stored *record.StoredPlan) string {
+	if task == "" {
+		key := stored.Version.Issue
+		task, _ = stored.TaskOfBranch(record.Issue{Key: key}, "", claim.IssueBranch(key))
+	}
+	own, ok := stored.TaskOf(task)
+	if !ok {
+		return held
+	}
+	return WithTaskText(held, own.BlockText)
 }
 
 func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier []record.PlanVersion, runs record.PlanVersion) error {

@@ -48,6 +48,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
 	flags.DurationVar(&given.stopGrace, "stop-grace", 0, "how long the runtime gives this shim to exit after its stop signal before killing it (a pod's terminationGracePeriodSeconds, which the launcher passes); the wait for an in-flight CodeGraph warm-up stays inside it and is never under 3s, so the daemon refuses a worker_stop_timeout_seconds under 9 for pods; unset is the daemon's default worker_stop_timeout_seconds")
 	flags.BoolVar(&given.warmCodegraph, "warm-codegraph", false, "once Oh My Pi has started, build the CodeGraph index of the workspace LEGION_WORKSPACE names, in the background (a role's shim in an issue pod; never a tmux pane's or the controller's)")
+	flags.BoolVar(&given.taskScope, shimwire.TaskScopeFlag, false, "report when the shim has ended everything in the task process scope")
 	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; the controller pod's launcher passes it when no role-init is above the shim, internal/shim's Config.ReapOrphans)")
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
@@ -108,6 +109,7 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
 	sessionEvidenceID                                                                     string
+	taskScope                                                                             bool
 	warmCodegraph, reapOrphans                                                            bool
 	stopGrace                                                                             time.Duration
 }
@@ -180,6 +182,7 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		Grace:             programbound.Of(&workerShimGrace),
 		StopGrace:         given.stopGrace,
 		ReapOrphans:       given.reapOrphans,
+		TaskScope:         given.taskScope,
 		SessionEvidenceID: given.sessionEvidenceID,
 	}
 	if given.warmCodegraph {

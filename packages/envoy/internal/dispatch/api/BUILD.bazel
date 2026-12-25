@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -770,4 +771,44 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_accept_dependency_cycle",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/accept-dependency-cycle.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_access_bypass",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/access-bypass.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_removal_notice",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-removal-notice.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_management_fence",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/management-fence.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_parent_approval",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
 )

@@ -706,7 +706,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		if err := e.status(ctx, tx, issue, status, reason); err != nil {
 			return record.Issue{}, err
 		}
-		if status != "" {
+		if status != "" && status != record.DoneStatus {
 			issue.Status = status
 		}
 		if at != issue.Phase && carriesRun(at) {

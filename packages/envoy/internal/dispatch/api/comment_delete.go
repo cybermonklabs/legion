@@ -78,6 +78,16 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 			}
 		}
 		rejectedInsert = kind == "insert"
+		if rejectedInsert {
+			artifact, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
+			if err == nil {
+				err = s.requirePlanDocumentWrite(r, tx, artifact, actor)
+			}
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 		quoteIsBody = rejectedInsert || storedKind == "insert" ||
 			((markGone || retired) && storedKind == "" && comment.Anchor.Quote == comment.Suggestion.ReplaceWith)
 	}

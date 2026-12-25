@@ -70,6 +70,7 @@ type attributionSource string
 const (
 	sourceTitleBody       attributionSource = "title_body"
 	sourceExternalLink    attributionSource = "external_link"
+	sourceTaskBinding     attributionSource = "task_binding"
 	sourceGitHubIssueLink attributionSource = "github_issue_link"
 	sourceBranch          attributionSource = "branch"
 	sourceCommitMessage   attributionSource = "commit_message"
@@ -86,6 +87,8 @@ const (
 	rankTitleBodyMention
 	rankCommitMention
 )
+
+const rankTaskBinding = -1
 
 // AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
 // row: the issue keys its title and body name, the GitHub issue URLs its body cites, the keys its
@@ -106,6 +109,7 @@ type AttributionInputs struct {
 	BodyTrailerKeys   []string
 	CommitTrailerKeys []string
 	HeadRepo          *string
+	pull              PullRequestKey
 }
 
 var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
@@ -138,6 +142,7 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	pull           PullRequestKey
 }
 
 var (
@@ -198,6 +203,7 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 		CommitKeys:        uniqueKeys(facts.CommitMessages...),
 		BodyTrailerKeys:   trailerKeys(facts.Body),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
+		pull:              facts.pull,
 	}
 }
 
@@ -237,7 +243,7 @@ type attributionColumns struct {
 	URL, TitleKeys, CitedIssues, BranchKeys, CommitKeys, BodyTrailerKeys, CommitTrailerKeys string
 	TitleOnlyKeys                                                                           string
 
-	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
+	Repo, PullRepo, Number, From, CitedKeys, CitedNs, HeldKeys string
 }
 
 const attributionCandidateBound = 25
@@ -245,6 +251,9 @@ const attributionCandidateBound = 25
 func attributionCandidates(c attributionColumns) string {
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
+		select b.issue_key as key, '` + string(sourceTaskBinding) + `' as source, ` + strconv.Itoa(rankTaskBinding) + ` as rank, 0 as n
+			from workflow_task_pull_requests b where b.repo = lower(` + c.PullRepo + `) and b.number = ` + c.Number + `
+		union all
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
 			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
@@ -312,12 +321,16 @@ func attributionHeld(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
+func attributionCandidateHeld(repo string) string {
+	return `(c.source = '` + string(sourceTaskBinding) + `' or ` + attributionHeld(repo) + `)`
+}
+
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
 	BodyTrailerKeys: "$7::text[]", CommitTrailerKeys: "$8::text[]",
 	TitleOnlyKeys: "$9::text[]",
-	Repo:          attributionOneRepo, Number: "0",
+	Repo:          attributionOneRepo, PullRepo: "$10::text", Number: "$11::integer",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
 	HeldKeys: "(select k.keys from keys_held k)::text[]",
 }
@@ -332,7 +345,7 @@ func attributionCandidatesQuery() string {
 	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneRepo) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -344,7 +357,7 @@ var attributionRowColumns = attributionColumns{
 	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
 	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
 	TitleOnlyKeys: "src.attribution_title_only_keys",
-	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
+	Repo:          "src.repo", PullRepo: "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
 }
 
@@ -369,7 +382,7 @@ func attributionBatchQuery() string {
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
 		), ` + attributionRowTerms() + `, judged as (
-			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionHeld("c.pr_repo") + ` as held
+			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld("c.pr_repo") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
@@ -536,7 +549,7 @@ type attributionCandidate struct {
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
-		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
+		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys, inputs.pull.Repo, inputs.pull.Number)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}

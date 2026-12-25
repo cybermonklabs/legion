@@ -103,15 +103,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, _, err := records.SessionClaim(ctx, tx, "TEST", "session-1")
 			return err
 		},
-		"record Postgres.StatusWriteByID": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.StatusWriteByID(ctx, tx, "00000000-0000-4000-8000-000000000001")
-			return err
-		},
-		"record Postgres.PutStatusWriteAttempt": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.PutStatusWriteAttempt(ctx, tx, StatusWriteID{WriteID: "00000000-0000-4000-8000-000000000001",
-				Issue: "TEST-1", OutboxRow: 1, ReadSeq: 1}, "lease-1")
-			return err
-		},
 		"store PodRecords.ClaimBySession": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := pods.ClaimBySession(ctx, tx, "session-1")
 			return err

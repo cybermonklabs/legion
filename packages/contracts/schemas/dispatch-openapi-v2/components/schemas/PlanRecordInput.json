@@ -10,6 +10,9 @@
         }
       ]
     },
+    "architect_session": {
+      "type": "string"
+    },
     "archives": {
       "items": {
         "$ref": "#/components/schemas/TaskArchive"
@@ -22,11 +25,20 @@
         "string"
       ]
     },
+    "cancellations": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskCancellation"
+      },
+      "type": "array"
+    },
     "generation": {
       "type": [
         "null",
         "integer"
       ]
+    },
+    "plan_attempt": {
+      "type": "string"
     },
     "plan_group": {
       "enum": [

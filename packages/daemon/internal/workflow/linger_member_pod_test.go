@@ -151,6 +151,9 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 			r.apply("read-after-the-pass:"+member, intake.CloseChecksRead{Issue: member, Generation: 3, ReadAt: r.clock.now.Add(2 * time.Second),
 				Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: member}}})
 			issueStandsIn(t, r.pool, member, phase.Done)
+			if !tc.lingers {
+				closeAskedThenClosed(t, r.pool, r.apply, member)
+			}
 			stops = stopsOf(supervisesSince(t, r.pool, member, closed), claim.RoleImplementer)
 			suspensions = rowsSince(t, r.pool, member, string(record.OutboxKindIssueSuspend), closed)
 			if tc.lingers && (len(stops) != 0 || len(suspensions) != 0) {

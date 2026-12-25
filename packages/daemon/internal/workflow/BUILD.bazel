@@ -95,7 +95,6 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
-        "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",

@@ -32,6 +32,8 @@ type PullRequestHead struct {
 	Number                   int
 	HeadSHA                  string
 	HeadRef                  string
+	VerifiedHeadRepository   string
+	PullRequestAuthor        string
 	BaseRef                  string
 	State                    string
 	IssueKey                 *string
@@ -597,6 +599,15 @@ func writeHeadAttributionAndLinkRead(
 	var changes []model.Event
 	if recordMove {
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
+	}
+	if broker != nil && head.State != "open" {
+		finalized, err := finalizedEvents(ctx, tx, []string{head.Repo}, []int{head.Number})
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, finalized...)
+	}
+	if len(changes) > 0 {
 		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
 			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 		}
@@ -687,10 +698,6 @@ type headComparisons struct {
 	headColumn, stateColumn, merged string
 }
 
-// headLaidRules also answers facts, the rule of facts_at for a laying that names it: the read
-// time of the write that last carried the pull request's facts. It follows checked_at's rule branch
-// for branch, taking the write's checked_at exactly where checked_at takes it and keeping the stored
-// facts_at on every other branch, so a write the row keeps its own read time for proves nothing new.
 func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard, facts string) {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
@@ -798,9 +805,11 @@ var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
-		attribution_complete, read_via, facts_at
+		attribution_complete, read_via, facts_at,
+		verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_request_author
 	)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''), $12)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''), $12,
+		nullif($20::text, ''), $3, $11, nullif($21::text, ''))
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		facts_at = ` + upsertHeadFacts + `,
@@ -812,6 +821,12 @@ var upsertHeadQuery = `
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
 		url = excluded.url,
+		verified_head_repository = coalesce(excluded.verified_head_repository, stored.verified_head_repository),
+		verified_repository_head_sha = case when excluded.verified_head_repository is not null
+			then excluded.verified_repository_head_sha else stored.verified_repository_head_sha end,
+		verified_repository_event_at = case when excluded.verified_head_repository is not null
+			then excluded.verified_repository_event_at else stored.verified_repository_event_at end,
+		pull_request_author = coalesce(stored.pull_request_author, excluded.pull_request_author),
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end
@@ -829,6 +844,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
+		head.VerifiedHeadRepository, head.PullRequestAuthor,
 	).Scan(&applied)
 	if err != nil {
 		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -1989,6 +2005,10 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	}
 	attributed.named = true
 	attributed.rank = candidates[0].rank
+	if source == sourceTaskBinding {
+		attributed.complete = true
+		return attributed, nil
+	}
 	if !attributed.ownHead {
 		logger.Info("dispatch delivery: a pull request whose head is in another repository names an issue",
 			"repo", facts.Repo, "head_repo", headRepo, "issue", candidates[0].key, "source", string(candidates[0].source))
@@ -2041,9 +2061,17 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 }
 
 func headRow(repoFull, readVia string, payload pullRequestPayload, attributed headAttributionResult, checkedAt *time.Time) PullRequestHead {
+	var verifiedRepository string
+	var author string
+	if strings.EqualFold(payload.Base.Repo.FullName, repoFull) {
+		verifiedRepository = headRepositoryOf(payload, repoFull)
+		author = payload.User.Login
+	}
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
-		BaseRef: payload.Base.Ref, State: PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil),
+		VerifiedHeadRepository: verifiedRepository,
+		PullRequestAuthor:      author,
+		BaseRef:                payload.Base.Ref, State: PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil),
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload.Title, URL: payload.HTMLURL,
 		ReadVia: readVia,
@@ -2136,6 +2164,7 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 	return attributionFacts{
 		Repo: repoFull, URL: payload.HTMLURL, Title: payload.Title, Body: payload.Body,
 		HeadRef: payload.Head.Ref,
+		pull:    PullRequestKey{Repo: payload.Base.Repo.FullName, Number: payload.Number},
 	}
 }
 
@@ -2602,11 +2631,17 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	facts := attributionFacts{
 		Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
 		HeadRef: payload["head_ref"],
+		pull:    PullRequestKey{Repo: repoFull, Number: number},
 	}
 	headRepo := payload["head_repo"]
 	attributed := headAttributionResult{source: string(sourceNone)}
 	if payload["body_truncated"] == "true" {
-		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
+		if headRepo != "" && !headInOwnRepository(repoFull, headRepo) {
+			attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, headRepo)
+			if err != nil {
+				return nil, markHeadNotStored(err)
+			}
+		}
 	} else {
 		var commitReads *CommitMessageReads
 		if w.headCommits != nil {
@@ -2646,7 +2681,9 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	}
 	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
-		BaseRef: payload["base_ref"], State: state,
+		VerifiedHeadRepository: headRepo,
+		PullRequestAuthor:      payload["author"],
+		BaseRef:                payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), CheckedAt: checkedAt,

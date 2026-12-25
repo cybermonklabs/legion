@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/task_take_authority.go
+@@ -113,6 +113,6 @@
+ 		return authority, errReportDaemon
+ 	}
+ 	repository := taskSourceRepository(workflow, task)
+-	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
++	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, repository) {
+ 		return authority, errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
+ 	}

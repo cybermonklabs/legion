@@ -68,10 +68,14 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
+	finalized, err := appendStoredFinalized(ctx, tx, broker, judged)
+	if err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, event := range moved {
+	for _, event := range append(moved, finalized...) {
 		broker.Publish(event)
 	}
 	return writes.changed, nil
@@ -108,6 +112,7 @@ type followedHead struct {
 	repo, state, ref string
 	issue            *string
 	complete         bool
+	source           attributionSource
 }
 
 type ownerRow struct {
@@ -202,7 +207,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
 			order by h.repo collate "C", h.number
 			for no key update of h`, headRepos, headNumbers)
@@ -212,7 +217,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete); err != nil {
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
@@ -273,6 +278,9 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				continue
 			}
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
+			if head.source == sourceTaskBinding && head.issue != nil {
+				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
+			}
 		}
 	}
 	return nil
@@ -480,7 +488,9 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	pr.IssueKey = ownerIssue
 	if headed {
 		pr.IssueKey = headIssue
-		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, *pr.Attribution)
+		inputs := *pr.Attribution
+		inputs.pull = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
+		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
 		if err != nil {
 			return false, err
 		}

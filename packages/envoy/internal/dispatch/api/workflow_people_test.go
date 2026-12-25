@@ -1,9 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -588,11 +591,20 @@ func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
 		events+"?exclude_types=workflow.wait.declared,workflow.wait.acknowledged", f.person, nil), http.StatusOK)
 }
 
-func TestWorkflowPeopleNoticeFollowsExistingReplyAuthority(t *testing.T) {
+func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) {
 	for _, route := range []string{"role", "successor"} {
 		t.Run(route, func(t *testing.T) {
 			listener := newRoleRouteListener(t)
-			brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL, relay: route == "successor"})
+			var authorityReads atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/v1/roles/") ||
+					(strings.HasPrefix(r.URL.Path, "/v1/sessions/") && strings.HasSuffix(r.URL.Path, "/successors")) {
+					authorityReads.Add(1)
+				}
+				listener.serve(w, r)
+			}))
+			t.Cleanup(server.Close)
+			brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: server.URL, relay: route == "successor"})
 			issue := createInteractionIssue(t, brokered.handler, brokerTestProject, "Snapshot reply custody", "before")
 			rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database, issue: issue.Key}
 			const original, receiver, other = "ses_snapshot_original", "ses_snapshot_receiving", "ses_snapshot_other"
@@ -624,16 +636,21 @@ func TestWorkflowPeopleNoticeFollowsExistingReplyAuthority(t *testing.T) {
 				return brokered.serve(caller.presenting(t, method, path, token, body))
 			}
 			path := "/api/v2/issues/" + issue.Key + "/workflow"
-			for _, who := range []string{other, receiver} {
+			before := authorityReads.Load()
+			for _, who := range []string{other, receiver, original} {
 				read := wantStatus(t, "read the workflow snapshot", request(who, http.MethodGet, path, nil), http.StatusOK)
 				snapshot := decodeBody[peopleSnapshotRead](t, read)
 				seen := false
 				for _, notice := range snapshot.People.Notices {
 					seen = seen || notice.ID == message.ID
 				}
-				if seen != (who == receiver) {
-					t.Errorf("%s visible to %s = %t, want %t", message.ID, who, seen, who == receiver)
+				want := route == "successor" && who == original
+				if seen != want {
+					t.Errorf("%s visible to %s = %t, want %t from the committed delivery attempt", message.ID, who, seen, want)
 				}
+			}
+			if after := authorityReads.Load(); after != before {
+				t.Errorf("snapshot performed %d listener authority reads, want zero", after-before)
 			}
 			reply := func(who string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -643,6 +660,9 @@ func TestWorkflowPeopleNoticeFollowsExistingReplyAuthority(t *testing.T) {
 			}
 			wantStatus(t, "refuse an unrelated delivery reply", reply(other), http.StatusForbidden)
 			wantStatus(t, "the existing reply route accepts the rightful session", reply(receiver), http.StatusCreated)
+			if after := authorityReads.Load(); after <= before {
+				t.Error("the reply control made no listener authority read")
+			}
 		})
 	}
 }
@@ -736,5 +756,80 @@ func TestWorkflowPeopleUnpinnedDirectNoticeNeedsExactIntent(t *testing.T) {
 	got := readPeopleSnapshot(t, f.tour, f.issue, caller).People.Notices
 	if len(got) != 1 || got[0].ID != owned.ID {
 		t.Fatalf("recipient sees %+v, want only the attempt named by its committed intent %s", got, owned.ID)
+	}
+}
+
+func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing.T) {
+	const role, former, current = "moved-workflow-role", "ses_kept_old_holder", "ses_kept_new_holder"
+	listener := newRoleRouteListener(t)
+	listener.claim(role, former, true)
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			listener.serve(w, r)
+			return
+		}
+		var send struct {
+			Session string `json:"target_session"`
+			Role    string `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&send); err != nil || send.Session != former {
+			t.Errorf("delivery send = %+v, %v, want the resolved session %s", send, err, former)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if send.Role == "" {
+			WriteJSON(w, http.StatusOK, map[string]any{
+				"event_id": "direct-to-former", "recipient": former, "state": "connected",
+			})
+			return
+		}
+		if send.Role != role {
+			t.Errorf("role send targets %q, want %q", send.Role, role)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		listener.claim(role, current, true)
+		WriteJSON(w, http.StatusAccepted, map[string]any{
+			"event_id": "kept-for-role", "recipient": former, "holder": current, "kept": true,
+			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
+		})
+	}))
+	t.Cleanup(endpoint.Close)
+	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: endpoint.URL, relay: true})
+	issue := createInteractionIssue(t, brokered.handler, brokerTestProject, "Notice pin on a moved role", "before")
+	post := func(target, wantState string) string {
+		t.Helper()
+		message := createIssueMessage(t, brokered.handler, issue.Key, map[string]any{
+			"target": target, "body": "An issue message", "delivery": "btw",
+		}, "alice")
+		attempt := settledMessageDelivery(t, brokered.database, message.ID, 1)
+		if attempt.SessionID != former || attempt.State != "sent" {
+			t.Fatalf("attempt = %+v, want sent with its original pin %s", attempt, former)
+		}
+		var state string
+		var receipt int64
+		if err := brokered.database.Pool.QueryRow(t.Context(), `
+			select state, receipt_event_id from delivery_intents
+			where post_kind = 'message' and post_id = $1 and target = $2 and attempt = 1
+		`, message.ID, target).Scan(&state, &receipt); err != nil || receipt <= 0 || state != wantState {
+			t.Fatalf("delivery of %s intent = %q, receipt %d, err %v, want %s with its exact receipt", message.ID, state, receipt, err, wantState)
+		}
+		return message.ID
+	}
+	direct := post("session:"+former, "sent")
+	kept := post("role:"+role, "kept")
+	caller := newBrokerCaller(t)
+	const token = "notice-kept-original-pin"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = former
+	brokered.broker.Says(token, answer)
+	response := brokered.serve(caller.presenting(t, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", token, nil))
+	got := decodeBody[peopleSnapshotRead](t, wantStatus(t, "read the workflow snapshot as the former holder", response, http.StatusOK))
+	var ids []string
+	for _, notice := range got.People.Notices {
+		ids = append(ids, notice.ID)
+	}
+	if !slices.Contains(ids, direct) || slices.Contains(ids, kept) {
+		t.Fatalf("former holder saw %v, want its committed direct notice %s and no role-kept notice %s", ids, direct, kept)
 	}
 }

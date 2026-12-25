@@ -11,7 +11,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
-        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
@@ -25,7 +24,6 @@ go_library(
         "//packages/daemon/internal/dispatch/blockref",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
-        "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
@@ -48,6 +46,7 @@ go_library(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/workflow",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",

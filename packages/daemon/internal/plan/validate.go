@@ -13,21 +13,20 @@ import (
 )
 
 func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
-	return specifiedRefusals(p, d, false, roleFiles)
-}
-
-func specifiedRefusals(p Plan, d Deployment, recorded bool, roleFiles []Refusal) []Refusal {
 	var files reasons
 	for _, file := range roleFiles {
 		files.add(roleFile, file.Task, func() string { return file.Reason })
 	}
-	return slices.Concat(supported(p, d, recorded), Validate(p, d), files.refusals())
+	return slices.Concat(Supported(p, d), Validate(p, d), files.refusals())
 }
 
-// RefusalsBeforePlanComparison checks the requirements that do not depend on the plan in force.
-// The workflow judges preparation under the fact lock, where it knows which tasks still run.
-func RefusalsBeforePlanComparison(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
-	return specifiedRefusals(p, d, true, roleFiles)
+func DefaultStepRefusals(steps []Step, d Deployment) []Refusal {
+	d.DefaultSteps = true
+	task := Task{ID: DefaultTask, Steps: steps}
+	var sequence, joinKeys reasons
+	defaultStepSequence(task, &sequence)
+	defaultStepJoinKeys(task, &joinKeys)
+	return slices.Concat(sequence.refusals(), Validate(Plan{Tasks: []Task{task}}, d), joinKeys.refusals())
 }
 
 const MostReasons = 20
@@ -70,7 +69,6 @@ const (
 	roleTwice
 	noImplementer
 	readsBeforeImplementer
-	implementationAfter
 	joinOff
 	joinRole
 	noTaskBlock
@@ -105,7 +103,6 @@ var causeWords = [causes]string{
 	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
-	implementationAfter:    "steps of the type implementation after the step implementer",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
 	noTaskBlock:            "plans with no task block",
@@ -267,7 +264,6 @@ func Validate(p Plan, d Deployment) []Refusal {
 				return fmt.Sprintf("step %d of task %s names the role %s, %s.", i+1, task.ID, quoted(step.Role), undefinedRoleWords(d.DefaultSteps))
 			})
 		}
-		joinKeyReasons(task, &found)
 	}
 	sets := cycles(p.Tasks)
 	for _, cycle := range sets {
@@ -665,21 +661,15 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
 }
 
-func Supported(p Plan, d Deployment) []Refusal {
-	return supported(p, d, false)
-}
-
-func supported(p Plan, d Deployment, recorded bool) []Refusal {
+func Supported(p Plan, _ Deployment) []Refusal {
 	var found reasons
-	merging := Merging(p.Tasks)
-	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, slices.Contains(merging, task.ID), recorded, &found)
+		taskReasons(task, &found)
 	}
 	return found.refusals()
 }
 
-func taskReasons(t Task, roles map[string]RoleDef, merges, recorded bool, found *reasons) {
+func taskReasons(t Task, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
@@ -689,7 +679,82 @@ func taskReasons(t Task, roles map[string]RoleDef, merges, recorded bool, found 
 	if t.IssueRef != "" {
 		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
-	if t.NamesSteps() {
-		stepReasons(t, roles, merges, recorded, found)
+}
+
+func defaultStepSequence(t Task, found *reasons) {
+	first := make(map[string]int)
+	var roles []string
+	second := make(map[string]int)
+	for i, step := range t.Steps {
+		at := i + 1
+		switch {
+		case step.Role == "acceptance" && step.Key == "":
+			found.yet(acceptanceNoKey, t.ID, func() string {
+				return fmt.Sprintf("step %d of task %s names acceptance with no key, which asks for a fresh agent of the role acceptance.", at, t.ID)
+			})
+		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
+			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
+		}
+		if first[step.Role] == 0 {
+			first[step.Role] = at
+			roles = append(roles, step.Role)
+		} else if second[step.Role] == 0 {
+			second[step.Role] = at
+		}
+	}
+	for _, role := range roles {
+		if at := second[role]; at > 0 {
+			found.yet(roleTwice, t.ID, func() string {
+				return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), first[role], at)
+			})
+		}
+	}
+	if implementer := first["implementer"]; implementer == 0 {
+		found.yet(noImplementer, t.ID, func() string {
+			return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
+		})
+	} else {
+		for i, step := range t.Steps[:implementer-1] {
+			switch step.Role {
+			case "tester", "reviewer", "acceptance":
+				found.yet(readsBeforeImplementer, t.ID, func() string {
+					word := quoted(step.String())
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of the issue's plan that reports pass or fail needs none.",
+						i+1, t.ID, word, word)
+				})
+			}
+		}
+	}
+	for _, j := range joins(t.Steps) {
+		found.yet(joinOff, t.ID, func() string {
+			return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d.", t.ID, quoted(j.word()), j.at, j.last())
+		})
+		if slices.ContainsFunc(j.steps, func(step Step) bool { return step.Role != "tester" && step.Role != "reviewer" }) {
+			found.yet(joinRole, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs together the steps of the tester and the reviewer alone.",
+					t.ID, quoted(j.word()), j.at, j.last())
+			})
+		}
+	}
+}
+
+func defaultStepJoinKeys(task Task, found *reasons) {
+	for _, j := range joins(task.Steps) {
+		counts := make(map[string]int)
+		var duplicateKeys []string
+		for _, step := range j.steps {
+			if step.Key != "" {
+				counts[step.Key]++
+				if counts[step.Key] == 2 {
+					duplicateKeys = append(duplicateKeys, step.Key)
+				}
+			}
+		}
+		for _, key := range duplicateKeys {
+			found.add(joinKey, task.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, and %d of them name the key %s: the steps of one key are one agent, which does one step at a time.",
+					task.ID, quoted(j.word()), counts[key], quoted(key))
+			})
+		}
 	}
 }

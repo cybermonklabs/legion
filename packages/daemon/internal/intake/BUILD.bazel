@@ -334,16 +334,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "testdata/dispatch-events/scratch-status-walk.json",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
         "testdata/dispatch/server-started.json",
     ],
     visibility = [

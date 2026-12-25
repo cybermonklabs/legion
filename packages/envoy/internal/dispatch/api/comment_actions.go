@@ -541,8 +541,10 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
 			return
 		}
+		var artifact model.Artifact
 		if comment.Anchor != nil {
-			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
+			artifact, err = loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
+			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -564,6 +566,12 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
+			if action == "accept" || projectionKind == "insert" {
+				if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
 			var markErr error
 			if action == "accept" {
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)

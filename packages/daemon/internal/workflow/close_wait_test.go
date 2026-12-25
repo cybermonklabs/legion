@@ -245,10 +245,44 @@ func answerOf(issue string, children []dispatch.IssueChild, checks ...dispatch.C
 
 func (r *waitRig) enteredVerifying(issue string, number int, merge, head string) {
 	r.t.Helper()
-	if got := r.statusWrites(issue, "testing"); got != 1 {
-		r.t.Fatalf("%s's testing status writes = %d, want one", issue, got)
+	if got := r.statusWrites(issue, "testing"); got != 0 {
+		r.t.Fatalf("%s's testing status writes = %d, want none: the daemon writes no display stage", issue, got)
 	}
 	r.entryStands(issue, number, merge, head)
+}
+
+func (r *waitRig) dispatchCloses(key string) {
+	r.t.Helper()
+	dispatchClosed(r.t, r.pool, func(_ string, fact intake.Fact) intake.Result { return r.fact(fact) }, key)
+}
+
+func dispatchClosed(t *testing.T, pool *pgxpool.Pool, apply func(id string, fact intake.Fact) intake.Result, key string) {
+	t.Helper()
+	issue := issueRecord(t, pool, key)
+	parent := ""
+	if issue.Parent != nil {
+		parent = *issue.Parent
+	}
+	seq := issue.LastDispatchSeq + 1
+	apply(fmt.Sprintf("dispatch-closed-%s-%d", key, seq), intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.closed", Status: record.DoneStatus,
+		Title: issue.Title, Parent: parent, Rank: issue.Rank, ResolvedRepo: issue.Repo, HandedOver: issue.HandedOver, DaemonActor: true})
+}
+
+func closeAskedThenClosed(t *testing.T, pool *pgxpool.Pool, apply func(id string, fact intake.Fact) intake.Result, key string) {
+	t.Helper()
+	var closes []record.StatusWrite
+	for _, write := range statusWrites(t, pool, key) {
+		if write.Status == record.DoneStatus {
+			closes = append(closes, write)
+		}
+	}
+	if len(closes) != 1 || closes[0].Kind != record.CloseStatusRow {
+		t.Fatalf("%s's status rows of done = %+v, want the one close request", key, closes)
+	}
+	if got := issueRecord(t, pool, key); got.Status == record.DoneStatus {
+		t.Fatalf("%s holds status done before Dispatch closed it, want the status it had", key)
+	}
+	dispatchClosed(t, pool, apply, key)
 }
 
 func (r *waitRig) entryStands(issue string, number int, merge, head string) {
@@ -349,21 +383,31 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 
 func closedOnChecks(t *testing.T, rig *waitRig, issue string) {
 	t.Helper()
-	rig.stands(issue, phase.Done, "done")
-	if got := rig.statusWrites(issue, "done"); got != 1 {
-		t.Fatalf("%s's done status writes = %d, want one", issue, got)
+	asked := rig.issue(issue)
+	if asked.Phase != phase.Done || asked.Status == record.DoneStatus {
+		t.Fatalf("%s stands at %s with status %s once its checks passed, want done with the status Dispatch has not yet closed", issue, asked.Phase, asked.Status)
 	}
-	closed := rig.issue(issue)
-	if closed.ClosedOnChecksAt == nil {
+	var closes []record.StatusWrite
+	for _, write := range statusWrites(t, rig.pool, issue) {
+		if write.Status == record.DoneStatus {
+			closes = append(closes, write)
+		}
+	}
+	if len(closes) != 1 || closes[0] != record.CloseRequest(asked.DispatchStatus, closes[0].Reason, asked.Generation) {
+		t.Fatalf("%s's status rows of done = %+v, want the one close request", issue, closes)
+	}
+	if asked.ClosedOnChecksAt == nil {
 		t.Fatalf("%s is not marked closed on its checks", issue)
 	}
-	if stored := rig.stored(issue); stored.Closed == nil || !stored.Closed.Equal(*closed.ClosedOnChecksAt) {
-		t.Fatalf("%s's stored wait = %+v, want it closed at %s", issue, stored, closed.ClosedOnChecksAt)
+	if stored := rig.stored(issue); stored.Closed == nil || !stored.Closed.Equal(*asked.ClosedOnChecksAt) {
+		t.Fatalf("%s's stored wait = %+v, want it closed at %s", issue, stored, asked.ClosedOnChecksAt)
 	}
 	publish, done := lastID(t, rig, issue, "close_wait_publish"), rig.firstID(issue, "dispatch_status", "status", "done")
 	if publish == 0 || done == 0 || publish > done {
-		t.Fatalf("close-wait.md's last row %d and the done write %d, want the document's row first", publish, done)
+		t.Fatalf("close-wait.md's last row %d and the close request %d, want the document's row first", publish, done)
 	}
+	rig.dispatchCloses(issue)
+	rig.stands(issue, phase.Done, "done")
 }
 
 func lastID(t *testing.T, rig *waitRig, issue, kind string) int64 {

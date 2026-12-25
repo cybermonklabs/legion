@@ -767,6 +767,7 @@ func TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt(t *testing.T
 		}
 		after, retires := lastOutboxID(t, rig.pool), len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 		mergeRerun(t, rig, rerun)
+		closeAskedThenClosed(t, rig.pool, rig.apply, "LEGION-209")
 		return rig, closeAndSuspendRows(t, rig.pool, after), retires
 	}
 	rig, rows, retires := merge(t, true)
@@ -851,6 +852,7 @@ func ranAgainLeaves() []ranAgainLeave {
 				if result := rig.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"}); result.Refusal != nil {
 					t.Fatalf("close_root of the re-admitted root = %+v, want it accepted", result.Refusal)
 				}
+				closeAskedThenClosed(t, rig.pool, rig.apply, "LEGION-208")
 			},
 		},
 	)

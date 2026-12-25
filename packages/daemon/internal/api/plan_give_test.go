@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,8 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -520,37 +516,6 @@ func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
 			t.Errorf("LEGION-209 holds %+v at generation 2, want %+v", got, want)
 		}
 	})
-}
-
-func daemonHandlers(engine *workflow.Engine) []intake.Handler {
-	records, log := record.NewStore(), slog.New(slog.NewTextHandler(io.Discard, nil))
-	return []intake.Handler{blockers.NewMirror(records, testProject), engine, admit.New(records, engine, 8, testProject, log)}
-}
-
-func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
-	t.Parallel()
-	w := newPlanWorld(t, true)
-	w.firstStep(t)
-	const id = "plan:LEGION-209:1:" + childDoc + ":1"
-	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
-		Tasks: []plan.Task{{ID: plan.DefaultTask, Text: "Do the change."}}}}
-	deliver := func(what string) map[string]string {
-		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), w.h.store.Pool(), "api", id, fact, daemonHandlers(w.engine)...)
-		if err != nil || result.Refusal != nil || result.Duplicate {
-			t.Fatalf("%s = %+v, %v, want it applied with no refusal", what, result, err)
-		}
-		return testdb.TableRows(t, w.h.store.Pool())
-	}
-	before := testdb.TableRows(t, w.h.store.Pool())
-	first := deliver("the first delivery")
-	if changed := testdb.ChangedTables(before, first); len(changed) == 0 {
-		t.Fatal("premise: the first delivery changed no table, want the version stored and its task started")
-	}
-	if changed := testdb.ChangedTables(first, deliver("the second delivery")); len(changed) != 0 {
-		t.Errorf("the second delivery changed the rows of %q, want no table changed", changed)
-	}
-	assertProcessedEvent(t, w.h, id)
 }
 
 func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {

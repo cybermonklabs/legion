@@ -46,13 +46,14 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := workflowIssueFacts{Children: []workflowChildSnapshot{}, Admission: workflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
-	var blockedBy []string
 	if err := tx.QueryRow(ctx, `
-		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
-		       array(select l.target_key from issue_links l join issues b on b.key = l.target_key
-		             where l.issue_key = i.key and l.kind = 'blocked_by' and b.closed_at is null order by l.target_key)
+		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent); err != nil {
+		return workflowIssueFacts{}, err
+	}
+	blockedBy, err := workflow.UnresolvedAdmissionBlockers(ctx, tx)
+	if err != nil {
 		return workflowIssueFacts{}, err
 	}
 	facts.Admission.Eligible = workflow.Open && facts.Labeled && len(blockedBy) == 0 &&

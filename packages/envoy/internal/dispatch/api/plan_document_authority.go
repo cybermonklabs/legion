@@ -1,0 +1,75 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+func managedPlanDocument(ctx context.Context, q store.Queryer, artifact model.Artifact) (bool, error) {
+	if artifact.IssueKey == nil || artifact.Kind != "doc" {
+		return false, nil
+	}
+	issue := *artifact.IssueKey
+	managed, err := taskPlanHasCustody(ctx, q, issue)
+	if err != nil || !managed {
+		return false, err
+	}
+	if documentPlays(artifact, model.ArtifactRolePlan) {
+		return true, nil
+	}
+	plan, err := workflowstore.NewestPlan(ctx, q, issue)
+	if err != nil {
+		return false, err
+	}
+	return plan != nil && plan.Document != nil && plan.Document.ArtifactID == artifact.ID, nil
+}
+
+func (s *server) requirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
+	ctx := r.Context()
+	protected, err := managedPlanDocument(ctx, tx, artifact)
+	if err != nil || !protected {
+		return err
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return err
+	}
+	project, _ := s.callerProject(r)
+	writer := issueWriter{actor: author, caller: caller, credential: caller.Credential, callerProject: project}
+	issue := *artifact.IssueKey
+	err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
+	if err == nil {
+		held, readErr := readTaskPlanHolder(ctx, tx, issue)
+		if readErr != nil {
+			return readErr
+		}
+		if held.TeamIssue != issue {
+			locked, lockErr := store.TryLockOwners(ctx, tx, store.IssueOwner(held.TeamIssue))
+			if lockErr != nil {
+				return lockErr
+			}
+			if len(locked) == 0 {
+				return errorf(apicode.StateStale, "the plan holder's issue is changing")
+			}
+			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
+		}
+	}
+	var refusal *apiError
+	if requestAPIVersion(r) == apiV1 && errors.As(err, &refusal) {
+		switch refusal.code {
+		case apicode.RunReportForbidden:
+			return errorf(apicode.RoleHolderForbidden, "%s", refusal.message)
+		case apicode.RunReportConflict:
+			return errorf(apicode.StateStale, "%s", refusal.message)
+		}
+	}
+	return err
+}

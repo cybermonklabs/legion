@@ -57,6 +57,16 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
 	if m.held == nil {
+		if task, err := m.taskProcessHeld(ctx); task || err != nil {
+			if err != nil {
+				return err
+			}
+			if err := m.endTaskProcessForRecovery(ctx, endStalePlugin); err != nil {
+				return err
+			}
+			m.claim.PluginRelaunchFor = m.deps.PluginContract
+			return m.suspendEndedTaskProcess(ctx)
+		}
 		if err := m.checkLaunch(ctx); err != nil {
 			return err
 		}

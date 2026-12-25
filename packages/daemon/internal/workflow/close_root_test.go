@@ -3,13 +3,12 @@ package workflow
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -18,148 +17,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
-	apply := func(id string, fact intake.Fact) intake.Result {
-		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
-		if err != nil {
-			t.Fatalf("apply %s: %v", id, err)
-		}
-		return result
-	}
-
-	if result := apply("close", intake.CloseRoot{Issue: "LEGION-1", Reason: "the human decided no change is needed"}); result.Refusal != nil {
-		t.Fatalf("close refused: %+v", result.Refusal)
-	}
-	var status string
-	var rootPhase phase.Phase
-	var until *time.Time
-	if err := pool.QueryRow(context.Background(), "select status, phase, linger_until from issues where key = 'LEGION-1'").Scan(&status, &rootPhase, &until); err != nil {
-		t.Fatalf("read the root: %v", err)
-	}
-	if status != "done" || rootPhase != phase.Done || until == nil {
-		t.Fatalf("root status=%s phase=%s linger=%v; want done, parked in done, lingering", status, rootPhase, until)
-	}
-	var write record.StatusWrite
-	if err := pool.QueryRow(context.Background(), `select payload->>'kind', payload->>'status', payload->>'observedStatus', payload->>'reason',
-		coalesce((payload->>'closeGeneration')::bigint, 0) from outbox where kind = 'dispatch_status'`).
-		Scan(&write.Kind, &write.Status, &write.ObservedStatus, &write.Reason, &write.CloseGeneration); err != nil {
-		t.Fatalf("read the status write: %v", err)
-	}
-	if write != record.CloseStatusWrite("done", "in_progress", "Closed by its architect before its first phase: the human decided no change is needed", 2) {
-		t.Fatalf("status write %+v; want the close of generation 2, done over in_progress with the architect's reason", write)
-	}
-	assertOutboxCount(t, pool, "linger_close", 1)
-	var reasons []string
-	rows, err := pool.Query(context.Background(), "select distinct payload->>'reason' from outbox where kind = 'supervise' and payload->>'op' = 'suspend'")
+func queuedStatusRows(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload->>'kind', payload->>'status', coalesce(payload->>'observedStatus', ''),
+		coalesce(payload->>'reason', ''), coalesce((payload->>'closeGeneration')::bigint, 0)
+		from outbox where kind = 'dispatch_status' and issue = $1 order by id`, issue)
 	if err != nil {
-		t.Fatalf("read the suspends: %v", err)
+		t.Fatalf("read the status rows of %s: %v", issue, err)
 	}
-	if reasons, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || fmt.Sprint(reasons) != "[the tree of LEGION-1 lingers]" {
-		t.Fatalf("suspend reasons %q, %v; want the linger's", reasons, err)
+	defer rows.Close()
+	var writes []record.StatusWrite
+	for rows.Next() {
+		var write record.StatusWrite
+		if err := rows.Scan(&write.Kind, &write.Status, &write.ObservedStatus, &write.Reason, &write.CloseGeneration); err != nil {
+			t.Fatalf("scan a status row of %s: %v", issue, err)
+		}
+		writes = append(writes, write)
 	}
-
-	apply("done-event", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: "Root", Rank: "U"})
-	apply("linger", intake.LingerExpired{Issue: "LEGION-1", Generation: 2})
-	want := []string{
-		`msg="workflow: issue left the workflow" issue=LEGION-1 tree=LEGION-1 status=done`,
-		`msg="workflow: tree lingers" tree=LEGION-1 generation=2 until=2026-09-23T01:00:00.000Z`,
-		`msg="workflow: linger closed the tree" tree=LEGION-1 generation=2 issues=1`,
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the status rows of %s: %v", issue, err)
 	}
-	var got []string
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		got = append(got, line[strings.Index(line, "msg="):])
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
+	return writes
 }
 
-func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
+func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	since := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
-	seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress",
-		Rank: "U", Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}}, phase.AwaitingPerson)
-
-	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close",
-		intake.CloseRoot{Issue: "LEGION-1", Reason: "the person answered: close this"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("close = %+v, %v; want it accepted for a root waiting on a person", result.Refusal, err)
-	}
-
-	var status string
-	var rootPhase phase.Phase
-	var until *time.Time
-	if err := pool.QueryRow(context.Background(), "select status, phase, linger_until from issues where key = 'LEGION-1'").Scan(&status, &rootPhase, &until); err != nil {
-		t.Fatalf("read the root: %v", err)
-	}
-	if status != "done" || rootPhase != phase.Done || until == nil {
-		t.Fatalf("root status=%s phase=%s linger=%v; want done, parked in done, lingering", status, rootPhase, until)
-	}
-	var write record.StatusWrite
-	if err := pool.QueryRow(context.Background(), `select payload->>'kind', payload->>'status', payload->>'observedStatus', payload->>'reason',
-		coalesce((payload->>'closeGeneration')::bigint, 0) from outbox where kind = 'dispatch_status'`).
-		Scan(&write.Kind, &write.Status, &write.ObservedStatus, &write.Reason, &write.CloseGeneration); err != nil {
-		t.Fatalf("read the status write: %v", err)
-	}
-	if write != record.CloseStatusWrite("done", "in_progress", "Closed by its architect before its first phase: the person answered: close this", 1) {
-		t.Fatalf("status write %+v; want the close of generation 1, done over in_progress with the architect's reason", write)
-	}
-	assertOutboxCount(t, pool, "linger_close", 1)
-}
-
-func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
-	t.Parallel()
+	root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+		Title: "Root", Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
-		code  string
 	}{
-		{"a root in planning", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Planning, Status: "in_progress"}, "CLOSE_AFTER_PHASE_STARTED"},
-		{"a root already lingering", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "done", LingerUntil: new(time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC))}, "CLOSE_AFTER_PHASE_STARTED"},
-		{"a root moved to backlog", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "backlog"}, "CLOSE_AFTER_PHASE_STARTED"},
-		{"a child", record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Parent: new("LEGION-1"), Phase: phase.Admitted, Status: "in_progress"}, "ROOT_REQUIRED"},
+		{"a root at admitted", root},
+		{"a root in planning", func() record.Issue { r := root; r.Phase = phase.Planning; return r }()},
+		{"a root that waits on a person", func() record.Issue {
+			r := root
+			r.Phase, r.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 1, At: time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)}}
+			return r
+		}()},
+		{"a child", record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Parent: new("LEGION-1"),
+			Project: "LEGION", Title: "Child", Phase: phase.Planning, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
-			if tc.issue.Key != "LEGION-1" {
-				seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+			if tc.issue.Phase == "" {
+				tc.issue.Phase = phase.Admitted
 			}
-			tc.issue.Project, tc.issue.Title, tc.issue.Generation, tc.issue.Rank = "LEGION", tc.issue.Key, 1, "V"
+			if tc.issue.Key != root.Key {
+				seedAt(t, pool, func() record.Issue { r := root; r.Phase = phase.Planning; return r }(), phase.Planning)
+			}
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
-			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "moot"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
-			if err != nil || result.Refusal == nil || result.Refusal.Code != tc.code {
-				t.Fatalf("close = %+v, %v; want refused %s", result.Refusal, err, tc.code)
-			}
-			assertOutboxCount(t, pool, "dispatch_status", 0)
-			assertOutboxCount(t, pool, "linger_close", 0)
-		})
-	}
-}
-
-func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		stands  phase.Phase
-		daemon  bool
-		refused string
-	}{
-		{name: "at admitted, the close is taken", stands: phase.Admitted, daemon: true},
-		{name: "a first phase started since the judgement, the close is refused", stands: phase.Planning, daemon: true, refused: "CLOSE_AFTER_PHASE_STARTED"},
-		{name: "control: a person's done leaves the running tree", stands: phase.Planning},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, tc.stands)
 			seedTreeLifecycle(t, pool, "LEGION-1")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := func(id string, fact intake.Fact) intake.Result {
@@ -171,34 +79,80 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 				return result
 			}
 
-			apply("done-event", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: "Root",
-				Rank: "U", DaemonActor: tc.daemon})
-			after := *issueRecord(t, pool, "LEGION-1")
-			if !tc.daemon {
-				if record.InWorkflow(after) {
-					t.Fatalf("after a person's done, LEGION-1 = %+v, want it out of the workflow", after)
-				}
-				return
+			if result := apply("close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "the human decided no change is needed"}); result.Refusal != nil {
+				t.Fatalf("close refused: %+v; want the request queued for Dispatch's verified close", result.Refusal)
 			}
-			if !record.InWorkflow(after) || after.Phase != tc.stands {
-				t.Fatalf("after the close's own done event, LEGION-1 = %+v, want it still in the workflow at %s", after, tc.stands)
+			want := []record.StatusWrite{record.CloseRequest("in_progress", "Closed at its architect's request: the human decided no change is needed", 2)}
+			if got := queuedStatusRows(t, pool, tc.issue.Key); len(got) != 1 || got[0] != want[0] {
+				t.Fatalf("status rows %+v, want only the close request %+v", got, want)
 			}
+			before := *issueRecord(t, pool, tc.issue.Key)
+			if before.Phase != tc.issue.Phase || before.Status == record.DoneStatus || !record.InWorkflow(before) {
+				t.Fatalf("after the request %s = phase %s status %s, want it still at %s in the workflow until Dispatch closes it", tc.issue.Key, before.Phase, before.Status, tc.issue.Phase)
+			}
+			assertOutboxCount(t, pool, "linger_close", 0)
 
-			result := apply("close", intake.CloseRoot{Issue: "LEGION-1", Reason: "the human decided no change is needed"})
-			var closes int
-			if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = $1", string(record.CloseStatusRow)).Scan(&closes); err != nil {
-				t.Fatalf("count the close rows: %v", err)
-			}
-			if tc.refused != "" {
-				if result.Refusal == nil || result.Refusal.Code != tc.refused || closes != 0 || !record.InWorkflow(*issueRecord(t, pool, "LEGION-1")) {
-					t.Fatalf("the close = %+v with %d close rows, want refused %s, none queued and the tree still running", result.Refusal, closes, tc.refused)
-				}
-				return
-			}
-			if result.Refusal != nil || closes != 1 || record.InWorkflow(*issueRecord(t, pool, "LEGION-1")) {
-				t.Fatalf("the close = %+v with %d close rows, want it taken, one close row with its reason, and the tree out of the workflow", result.Refusal, closes)
+			apply("closed", intake.DispatchIssue{Key: tc.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
+				Title: tc.issue.Title, Rank: tc.issue.Rank, Parent: derefParent(tc.issue.Parent), DaemonActor: true})
+			if after := *issueRecord(t, pool, tc.issue.Key); record.InWorkflow(after) {
+				t.Fatalf("after Dispatch's close %s = phase %s status %s, want it out of the workflow", tc.issue.Key, after.Phase, after.Status)
 			}
 		})
+	}
+}
+
+func derefParent(parent *string) string {
+	if parent == nil {
+		return ""
+	}
+	return *parent
+}
+
+func TestCloseRootReplacesTheIssuesQueuedStatusRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+		Title: "Root", Phase: phase.Planning, Generation: 2, Status: "in_progress", DispatchStatus: "todo", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
+	seedTreeLifecycle(t, pool, "LEGION-1")
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := record.NewOutboxRow("LEGION-1", record.OrdinaryStatusWrite("in_progress", "todo", ""), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.NewStore().Enqueue(ctx, tx, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: "LEGION-1", Reason: "moot"},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("apply the close: %v", err)
+	}
+	if got := queuedStatusRows(t, pool, "LEGION-1"); len(got) != 1 || got[0].Kind != record.CloseStatusRow {
+		t.Fatalf("status rows %+v, want the queued start dropped and the close request alone", got)
+	}
+}
+
+func TestCloseRootOfAnIssueDispatchShowsDoneLeavesWithNoRequest(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+		Title: "Root", Phase: phase.Planning, Generation: 3, NextChange: 3, Status: "in_progress", DispatchStatus: record.DoneStatus, Rank: "U", LastDispatchSeq: 4}, phase.Planning)
+	seedTreeLifecycle(t, pool, "LEGION-1")
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: "LEGION-1", Reason: "the next change is moot"},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("apply the close: %v", err)
+	}
+	if got := queuedStatusRows(t, pool, "LEGION-1"); len(got) != 0 {
+		t.Fatalf("status rows %+v, want none: Dispatch already shows the issue done", got)
+	}
+	if after := *issueRecord(t, pool, "LEGION-1"); record.InWorkflow(after) {
+		t.Fatalf("after the close LEGION-1 = phase %s status %s, want it out of the workflow, as Dispatch shows it done", after.Phase, after.Status)
 	}
 }
 
@@ -226,51 +180,5 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 		if !strings.Contains(got[0]+" ", attr) {
 			t.Fatalf("the phase line %q, want it to carry %q", got[0], strings.TrimSpace(attr))
 		}
-	}
-}
-
-func TestATakenCloseDropsTheSetBackItsRouteQueued(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		stands phase.Phase
-		taken  bool
-	}{
-		{name: "a close that is taken", stands: phase.Admitted, taken: true},
-		{name: "control: a close refused at a started root", stands: phase.Planning},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			pool := migratedPool(t)
-			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, tc.stands)
-			seedTreeLifecycle(t, pool, "LEGION-1")
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				row, err := record.NewOutboxRow("LEGION-1", record.ReassertStatusWrite("in_progress", "done", 1), time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				return record.NewStore().Enqueue(ctx, tx, row)
-			}); err != nil {
-				t.Fatalf("queue the route's set-back: %v", err)
-			}
-			result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: "LEGION-1", Reason: "moot"}, engine, admissionStub{})
-			if err != nil {
-				t.Fatalf("apply the close: %v", err)
-			}
-			var setBacks, closes int
-			if err := pool.QueryRow(ctx, "select count(*) filter (where payload->>'kind' = $1), count(*) filter (where payload->>'kind' = $2) from outbox where issue = 'LEGION-1' and kind = 'dispatch_status'",
-				string(record.ReassertStatusRow), string(record.CloseStatusRow)).Scan(&setBacks, &closes); err != nil {
-				t.Fatalf("count LEGION-1's status rows: %v", err)
-			}
-			if tc.taken && (result.Refusal != nil || setBacks != 0 || closes != 1) {
-				t.Fatalf("the close = %+v with %d set-backs and %d close rows, want it taken, the set-back dropped and the one close row", result.Refusal, setBacks, closes)
-			}
-			if !tc.taken && (result.Refusal == nil || setBacks != 1 || closes != 0) {
-				t.Fatalf("the close = %+v with %d set-backs and %d close rows, want it refused and the set-back standing", result.Refusal, setBacks, closes)
-			}
-		})
 	}
 }

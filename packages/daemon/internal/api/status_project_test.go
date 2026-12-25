@@ -167,8 +167,8 @@ func TestTheControllersParkOfAMergedChildKeepsItsVerificationWait(t *testing.T) 
 				}
 				var setBacks int
 				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status'
-					and payload->>'kind' = $2 and payload->>'status' = 'testing'`, statusChild, string(record.ReassertStatusRow)).Scan(&setBacks); err != nil {
-					t.Fatalf("count the set-backs of %s: %v", statusChild, err)
+					and payload->>'status' = 'testing'`, statusChild).Scan(&setBacks); err != nil {
+					t.Fatalf("count the writes of testing over %s: %v", statusChild, err)
 				}
 				got := recordedChild(t, h, statusChild)
 				if got == nil {

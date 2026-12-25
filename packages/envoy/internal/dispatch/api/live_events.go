@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -181,6 +182,10 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				}
 				resolved, resolvedEpoch = true, d.epoch
 			}
+			if !seesPlanRecord(event.Event, viewer) {
+				after = event.Event.ID
+				continue
+			}
 			if seesUnknownReplySource != nil {
 				changed, err := projectEventRelationships(&event.Event, viewer, seesUnknownReplySource)
 				if err == nil && changed {
@@ -201,7 +206,13 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	return kind == model.PlanRecordedEventType || workflowEventActorScoped(kind) ||
+		contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+}
+
+func seesPlanRecord(event model.Event, viewer model.Viewer) bool {
+	return event.Type != model.PlanRecordedEventType || viewer.All || event.PlanSubjectProject != nil &&
+		(viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, *event.PlanSubjectProject))
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
@@ -262,6 +273,9 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 			return false
 		}
 		for _, frame := range progress.dropped {
+			if frame.wire.Event == nil {
+				continue
+			}
 			frame.epoch = d.epoch
 			if d.stream.SendWait(ctx, frame) != nil {
 				return false
@@ -272,11 +286,16 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEvent) error {
 	last := frames[len(frames)-1]
+	ids := make([]int64, len(frames))
+	for i, frame := range frames {
+		ids[i] = frame.position
+	}
 	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
-		order by e.id asc limit $4
-	`, after, last.position, last.createdAt, len(frames)+1)
+		  and e.id = any($4)
+		order by e.id asc
+	`, after, last.position, last.createdAt, ids)
 	if err != nil {
 		return err
 	}
@@ -299,6 +318,10 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 				return err
 			}
 			resolved = true
+		}
+		if !seesPlanRecord(event, viewer) {
+			frames[i].wire.Event = nil
+			continue
 		}
 		if seesUnknownReplySource != nil {
 			if _, err := projectEventRelationships(&event, viewer, seesUnknownReplySource); err != nil {

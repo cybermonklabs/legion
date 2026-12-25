@@ -2512,18 +2512,38 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed                  []string         `json:"changed,omitzero"`
-	Ancestors                []string         `json:"ancestors,omitzero"`
-	ThreadLogins             []string         `json:"thread_logins,omitzero"`
-	Forced                   *ForcedCreate    `json:"forced,omitempty"`
-	P0Role                   string           `json:"p0_role,omitempty"`
-	StatusRights             bool             `json:"status_rights,omitempty"`
-	StatusRole               string           `json:"status_role,omitempty"`
-	LegionLabelChange        string           `json:"legion_label_change,omitempty" enum:"added,removed"`
-	WriteID                  string           `json:"write_id,omitempty"`
-	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
-	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
-	Cause                    *IssueEventCause `json:"cause,omitempty"`
+	Changed                  []string                `json:"changed,omitzero"`
+	Ancestors                []string                `json:"ancestors,omitzero"`
+	ThreadLogins             []string                `json:"thread_logins,omitzero"`
+	Forced                   *ForcedCreate           `json:"forced,omitempty"`
+	P0Role                   string                  `json:"p0_role,omitempty"`
+	StatusRights             bool                    `json:"status_rights,omitempty"`
+	StatusRole               string                  `json:"status_role,omitempty"`
+	LegionLabelChange        string                  `json:"legion_label_change,omitempty" enum:"added,removed"`
+	WriteID                  string                  `json:"write_id,omitempty"`
+	AcceptancePreviousStatus string                  `json:"acceptance_previous_status,omitempty"`
+	ClosedByPerson           bool                    `json:"closed_by_person,omitempty"`
+	Cause                    *IssueEventCause        `json:"cause,omitempty"`
+	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	Close                    *IssueCloseMark         `json:"close,omitempty"`
+}
+
+// OpeningGitHubReference records the native import's original repository, number and verified kind.
+type OpeningGitHubReference struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Kind       string `json:"kind,omitempty"`
+}
+
+const (
+	IssueCloseVerified = "verified"
+	IssueCloseOrdinary = "ordinary"
+)
+
+type IssueCloseMark struct {
+	Disposition string  `json:"disposition"`
+	RequestID   *string `json:"request_id"`
+	Actor       Actor   `json:"actor"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -4120,20 +4140,24 @@ type IssueSteps struct {
 
 // PlanTask describes either a role and its attested tasks or a list of positional steps.
 type PlanTask struct {
-	ID          string          `json:"id"`
-	BlockID     string          `json:"block_id,omitempty"`
-	Steps       []string        `json:"steps,omitempty"`
-	Needs       *[]string       `json:"needs"`
-	Attesters   *[]PlanAttester `json:"attesters"`
-	Role        string          `json:"role,omitempty"`
-	Type        string          `json:"type,omitempty"`
-	Agent       string          `json:"agent,omitempty"`
-	Model       string          `json:"model,omitempty"`
-	Attests     []string        `json:"attests,omitempty"`
-	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges      *bool           `json:"merges,omitempty"`
-	Repository  string          `json:"repository,omitempty"`
-	PullRequest int             `json:"pull_request,omitempty"`
+	ID               string                 `json:"id"`
+	BlockID          string                 `json:"block_id,omitempty"`
+	Steps            []string               `json:"steps,omitempty"`
+	Needs            *[]string              `json:"needs"`
+	Attesters        *[]PlanAttester        `json:"attesters"`
+	Role             string                 `json:"role,omitempty"`
+	Type             string                 `json:"type,omitempty"`
+	Agent            string                 `json:"agent,omitempty"`
+	Model            string                 `json:"model,omitempty"`
+	Attests          []string               `json:"attests,omitempty"`
+	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges           *bool                  `json:"merges,omitempty"`
+	Repository       string                 `json:"repository,omitempty"`
+	PullRequest      int                    `json:"pull_request,omitempty"`
+	ChildIssue       string                 `json:"child_issue,omitempty"`
+	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
+	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
+	FixesDefect      string                 `json:"fixes_defect,omitempty" format:"uuid"`
 
 	Text       string           `json:"text,omitempty"`
 	Guidance   PlanTaskGuidance `json:"guidance"`
@@ -4143,6 +4167,23 @@ type PlanTask struct {
 type PlanTaskGuidance struct {
 	Skills string `json:"skills"`
 	Docs   string `json:"docs"`
+}
+
+// TaskNeed names the original task occurrence, or the issue's delivery when TaskKey is empty.
+type TaskNeed struct {
+	Reference string `json:"reference"`
+	Issue     string `json:"issue"`
+	TaskKey   string `json:"task_key,omitempty"`
+}
+
+// TaskDependencyResult is the exact Dispatch evidence used to grant an attempt.
+type TaskDependencyResult struct {
+	Issue      string `json:"issue"`
+	TaskKey    string `json:"task_key,omitempty"`
+	Attempt    string `json:"attempt,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Revision   string `json:"revision,omitempty"`
+	Evidence   string `json:"evidence,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
@@ -4518,18 +4559,19 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID         int64                      `json:"id"`
-	IssueKey   *string                    `json:"issue_key"`
-	ArtifactID *string                    `json:"artifact_id"`
-	ProjectKey *string                    `json:"-"`
-	Project    string                     `json:"project"`
-	Seq        int                        `json:"seq"`
-	Type       string                     `json:"type"`
-	Actor      Actor                      `json:"actor"`
-	Notify     bool                       `json:"notify"`
-	CreatedAt  time.Time                  `json:"created_at"`
-	Payload    any                        `json:"payload"`
-	Trees      map[string]json.RawMessage `json:"trees,omitempty"`
+	ID                 int64                      `json:"id"`
+	IssueKey           *string                    `json:"issue_key"`
+	ArtifactID         *string                    `json:"artifact_id"`
+	ProjectKey         *string                    `json:"-"`
+	Project            string                     `json:"project"`
+	Seq                int                        `json:"seq"`
+	Type               string                     `json:"type"`
+	Actor              Actor                      `json:"actor"`
+	Notify             bool                       `json:"notify"`
+	CreatedAt          time.Time                  `json:"created_at"`
+	Payload            any                        `json:"payload"`
+	Trees              map[string]json.RawMessage `json:"trees,omitempty"`
+	PlanSubjectProject *string                    `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

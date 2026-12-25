@@ -70,6 +70,7 @@ func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *test
 	if got := issueAt(t, pool, "LEGION-209"); got != phase.Done {
 		t.Fatalf("the child after the read stands in %s, want done", got)
 	}
+	closeAskedThenClosed(t, pool, apply, "LEGION-209")
 	if check := productionCheck(t, pool, "LEGION-209"); check != nil {
 		t.Fatalf("the production check = %+v, want none where the project checks nothing in production", check)
 	}
@@ -100,6 +101,7 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 	assertPhase(t, pool, phase.Verifying)
 	readPassing(t, rig.apply, "LEGION-208")
 	assertPhase(t, pool, phase.Done)
+	closeAskedThenClosed(t, pool, rig.apply, "LEGION-208")
 	everyClaim := map[string]int{}
 	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
 		for _, role := range claim.Roles {
@@ -142,8 +144,8 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 		t.Fatalf("the lingering member = %s/%s, want verifying/testing", childPhase, childStatus)
 	}
 	var statusWrites int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-209' and payload->>'status' = 'testing'`).Scan(&statusWrites); err != nil || statusWrites != 1 {
-		t.Fatalf("testing status writes = %d, %v; want one", statusWrites, err)
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-209'`).Scan(&statusWrites); err != nil || statusWrites != 0 {
+		t.Fatalf("status writes = %d, %v; want none: the daemon writes no display stage", statusWrites, err)
 	}
 	if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, "child-closed") {
 		t.Fatalf("child notices = %v, want no child-closed: the member waits for its checks", got)
@@ -207,8 +209,8 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	}
 	var done, testing int
 	if err := rig.pool.QueryRow(context.Background(), `select count(*) filter (where payload->>'status' = 'done'), count(*) filter (where payload->>'status' = 'testing')
-		from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'`).Scan(&done, &testing); err != nil || done != 0 || testing != 1 {
-		t.Fatalf("the root's status writes = %d done and %d testing, %v; want the one testing", done, testing, err)
+		from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'`).Scan(&done, &testing); err != nil || done != 0 || testing != 0 {
+		t.Fatalf("the root's status writes = %d done and %d testing, %v; want none: the daemon writes no display stage", done, testing, err)
 	}
 	assertOutboxCount(t, rig.pool, "linger_close", 0)
 	for _, op := range []string{"suspend", "issue_close"} {
@@ -271,6 +273,7 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			rig.apply("child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			rig.apply("child-read", intake.CloseChecksRead{Issue: "LEGION-209", Generation: 3, ReadAt: mergeCloseRead,
 				Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-209"}}})
+			closeAskedThenClosed(t, rig.pool, rig.apply, "LEGION-209")
 		}},
 		{name: "the architect parks the child", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"}, leave: func(t *testing.T, rig mergedRootRig) {
 			rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
@@ -282,14 +285,10 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			assertPhase(t, rig.pool, phase.Verifying)
 			readPassing(t, rig.apply, "LEGION-208")
 			assertPhase(t, rig.pool, phase.Done)
+			closeAskedThenClosed(t, rig.pool, rig.apply, "LEGION-208")
 			var lingering bool
 			if err := rig.pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = 'LEGION-208'").Scan(&lingering); err != nil || !lingering {
 				t.Fatalf("the closed root lingers = %t, %v; want its linger armed", lingering, err)
-			}
-			var statusWrites int
-			if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'
-				and payload->>'status' = 'done' and payload->>'observedStatus' = 'testing'`).Scan(&statusWrites); err != nil || statusWrites != 1 {
-				t.Fatalf("the root's done status writes = %d, %v; want one over testing", statusWrites, err)
 			}
 			assertOutboxCount(t, rig.pool, "linger_close", 1)
 			suspended := superviseRequests(t, rig.pool, "suspend")
@@ -399,6 +398,7 @@ func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing
 	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
 	readPassing(t, rig.apply, "LEGION-208")
 	assertPhase(t, rig.pool, phase.Done)
+	closeAskedThenClosed(t, rig.pool, rig.apply, "LEGION-208")
 	var number, snapshot int
 	var merge, snapshotMerge string
 	if err := rig.pool.QueryRow(context.Background(), `select p.number, p.merge_sha, i.merge_number, i.merge_sha from pull_requests p

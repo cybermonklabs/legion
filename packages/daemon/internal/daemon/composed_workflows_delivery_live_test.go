@@ -1,0 +1,315 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"encoding/json"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type composedCloseBlocker struct {
+	Rule  string   `json:"rule"`
+	Keys  []string `json:"keys"`
+	Count int      `json:"count"`
+}
+
+type composedCloseRecord struct {
+	Issue            string       `json:"issue"`
+	RequestID        string       `json:"request_id"`
+	ExpectedRevision *int64       `json:"expected_revision"`
+	Actor            scratchActor `json:"actor"`
+	Outcome          string       `json:"outcome"`
+	Code             *string      `json:"code"`
+	Revision         *int64       `json:"revision"`
+	AnsweredAt       time.Time    `json:"answered_at"`
+}
+
+type composedCloseState struct {
+	Issue       string                 `json:"issue"`
+	Revision    *int64                 `json:"revision"`
+	State       string                 `json:"state"`
+	Blockers    []composedCloseBlocker `json:"blockers"`
+	Disposition *string                `json:"disposition"`
+	Request     *composedCloseRecord   `json:"request"`
+}
+
+func (f *composedOutside) readClose(label, issue string) composedCloseState {
+	f.t.Helper()
+	path := "/api/v2/issues/" + issue + "/close"
+	status, body := dispatchAnswerAs(f.t, f.board.base, http.MethodGet, path, nil, asPerson)
+	var current composedCloseState
+	if status != http.StatusOK || json.Unmarshal(body, &current) != nil || current.Issue != issue ||
+		current.Revision == nil || *current.Revision < 0 || current.Blockers == nil ||
+		(current.State != "open" && current.State != "closed") {
+		composedCapture(f.t, f.name+"-"+label+".json", map[string]any{
+			"issue": issue, "path": path, "status": status, "verified_close": "UNKNOWN", "body": string(body),
+		})
+		f.t.Fatalf("UNKNOWN: %s did not serve typed verified-close state for %s: HTTP %d %s", path, issue, status, body)
+	}
+	composedCapture(f.t, f.name+"-"+label+".json", json.RawMessage(body))
+	return current
+}
+
+func (f *composedOutside) closeRequest(label string, team composedTeam, state composedCloseState, requestID string, want int) composedCloseRecord {
+	f.t.Helper()
+	client := f.clients[team.rig]
+	session := dispatch.DaemonSession(team.rig.cfg.Project)
+	answer := f.callWith(client, label, http.MethodPost, "/api/v2/issues/"+state.Issue+"/close", map[string]any{
+		"request_id": requestID, "expected_revision": *state.Revision,
+	}, want)
+	var receipt composedCloseRecord
+	if err := json.Unmarshal(answer, &receipt); err != nil || receipt.Issue != state.Issue || receipt.RequestID != requestID ||
+		receipt.ExpectedRevision == nil || *receipt.ExpectedRevision != *state.Revision || receipt.Revision == nil ||
+		receipt.Actor != (scratchActor{Kind: "session", ID: session}) || receipt.AnsweredAt.IsZero() {
+		f.t.Fatalf("close response does not identify %s's request, revision and daemon: %s (%v)", state.Issue, answer, err)
+	}
+	return receipt
+}
+
+func (f *composedOutside) refuseOpenChild(team composedTeam, child string) {
+	f.t.Helper()
+	state := f.readClose("open-child-close-basis", team.issue)
+	var named bool
+	for _, blocker := range state.Blockers {
+		if blocker.Rule == "CLOSE_CHILD_OPEN" && blocker.Count == 1 && len(blocker.Keys) == 1 && blocker.Keys[0] == child {
+			named = true
+		}
+	}
+	if state.State != "open" || !named {
+		f.t.Fatalf("close basis omitted the original open child %s of %s: %+v", child, team.issue, state)
+	}
+	refusal := f.closeRequest("aggregate-close-refused", team, state, uuid.NewString(), http.StatusConflict)
+	if refusal.Outcome != "refused" || refusal.Code == nil || *refusal.Code != "CLOSE_CHILD_OPEN" {
+		f.t.Fatalf("the aggregate close refused for a reason other than its open child: %+v", refusal)
+	}
+	if after := f.readClose("aggregate-still-open", team.issue); after.State != "open" || after.Disposition != nil {
+		f.t.Fatalf("refusing the aggregate close changed its disposition: %+v", after)
+	}
+}
+
+func (f *composedOutside) verifyClose(team composedTeam) string {
+	f.t.Helper()
+	state := f.readClose("pre-verified-close", team.issue)
+	if state.State != "open" || len(state.Blockers) != 0 {
+		f.t.Fatalf("verified-close fixture is not ready at the writer: %+v", state)
+	}
+	requestID := uuid.NewString()
+	receipt := f.closeRequest("verified-close", team, state, requestID, http.StatusOK)
+	if receipt.Outcome != "closed" || receipt.Code != nil {
+		f.t.Fatalf("Dispatch did not verify the original close: %+v", receipt)
+	}
+	after := f.readClose("verified-close-current", team.issue)
+	if after.State != "closed" || after.Disposition == nil || *after.Disposition != "verified" || after.Request == nil || after.Request.RequestID != requestID || after.Request.Actor != receipt.Actor {
+		f.t.Fatalf("Dispatch did not retain the canonical verified close: %+v", after)
+	}
+	replay := f.closeRequest("verified-close-replay", team, state, requestID, http.StatusOK)
+	if replay.Outcome != receipt.Outcome || !replay.AnsweredAt.Equal(receipt.AnsweredAt) || *replay.Revision != *receipt.Revision {
+		f.t.Fatalf("replaying the original close changed its recorded answer: first %+v, replay %+v", receipt, replay)
+	}
+	var seen []scratchEvent
+	for _, event := range scratchEventsOf(f.t, f.board.base, team.issue) {
+		if event.Type != "issue.closed" {
+			continue
+		}
+		var envelope struct {
+			Close struct {
+				Disposition string       `json:"disposition"`
+				RequestID   string       `json:"request_id"`
+				Actor       scratchActor `json:"actor"`
+			} `json:"close"`
+		}
+		if err := json.Unmarshal(event.Payload, &envelope); err != nil {
+			f.t.Fatal(err)
+		}
+		if envelope.Close.Disposition == "verified" && envelope.Close.RequestID == requestID && envelope.Close.Actor == receipt.Actor {
+			seen = append(seen, event)
+		}
+	}
+	if len(seen) != 1 || seen[0].ID <= 0 {
+		f.t.Fatalf("UNKNOWN: expected exactly one verified issue.closed event for %s/%s, got %d", team.issue, requestID, len(seen))
+	}
+	composedCapture(f.t, f.name+"-verified-close-event.json", seen[0])
+	return strconv.FormatInt(seen[0].ID, 10)
+}
+
+type composedFinalization struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+	Merge      string `json:"merge"`
+	State      string `json:"state"`
+	Base       string `json:"base"`
+	Protected  bool   `json:"protected"`
+	Evidence   string `json:"-"`
+}
+
+type composedPull struct {
+	issue, branch, head, base string
+	number                    int
+	object                    map[string]any
+}
+
+func (f *composedOutside) deliveryListener() *statesListener {
+	f.t.Helper()
+	conn, err := pgx.Connect(f.t.Context(), f.board.database)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer conn.Close(f.t.Context())
+	head := f.gitHome.Head(f.t, "main")
+	tag, err := conn.Exec(f.t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, composedSourceRepo, head)
+	if err != nil || tag.RowsAffected() != 1 {
+		f.t.Fatalf("configure the isolated repository's default branch at %s: %s (%v)", head, tag, err)
+	}
+	composedCapture(f.t, f.name+"-repository-default.json", map[string]string{
+		"repository": composedSourceRepo, "default_branch": "main", "head": head,
+	})
+	dir := filepath.Join(composedEvidence(f.t), f.name+"-delivery")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	return startStatesListener(f.t, f.board.natsURL, dir)
+}
+
+func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, branch, base string) composedPull {
+	f.t.Helper()
+	head := f.gitHome.Commit(f.t, branch, map[string]string{branch + ".txt": "work for " + issue + "\n"}, "Produce "+branch)
+	status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
+		"head": branch, "base": base, "title": issue + " " + branch, "body": issue,
+	}, func(*http.Request) {})
+	var object map[string]any
+	if status != http.StatusCreated || json.Unmarshal(answer, &object) != nil {
+		f.t.Fatalf("open %s pull request: HTTP %d %s", issue, status, answer)
+	}
+	number, _ := object["number"].(float64)
+	if number < 1 {
+		f.t.Fatalf("the Git repository opened no numbered pull request: %s", answer)
+	}
+	pull := composedPull{issue: issue, number: int(number), branch: branch, head: head, base: base, object: object}
+	object["user"] = map[string]any{"login": "composed-worker", "type": "User"}
+	object["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	f.deliveryObservation(listener, "opened", pull, object)
+	return pull
+}
+
+func (f *composedOutside) deliveryObservation(listener *statesListener, action string, pull composedPull, object map[string]any) {
+	f.t.Helper()
+	f.pullObservations.Store(pull.path(), maps.Clone(object))
+	listener.post("pull_request", map[string]any{
+		"action": action, "number": pull.number, "pull_request": object,
+		"repository":   map[string]any{"id": 81, "full_name": composedSourceRepo, "name": "source", "default_branch": "main", "owner": map[string]string{"login": "example-org"}},
+		"installation": map[string]int{"id": 1}, "sender": map[string]string{"login": "composed-worker", "type": "User"},
+	})
+}
+
+func (p composedPull) path() string {
+	return "/repos/" + composedSourceRepo + "/pulls/" + strconv.Itoa(p.number)
+}
+
+func (p composedPull) result() *report.ResultPullRequest {
+	return &report.ResultPullRequest{Repository: composedSourceRepo, Number: p.number}
+}
+
+func (f *composedOutside) landDeliveryPull(listener *statesListener, label string, pull composedPull, protected bool) composedFinalization {
+	f.t.Helper()
+	status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/merges", map[string]string{
+		"head": pull.branch, "base": pull.base,
+	}, func(*http.Request) {})
+	var landed struct {
+		SHA     string `json:"sha"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(answer, &landed) != nil || len(landed.Parents) != 2 ||
+		landed.Parents[1].SHA != pull.head || f.gitHome.Head(f.t, pull.base) != landed.SHA {
+		f.t.Fatalf("the repository did not land the exact head %s into %s: HTTP %d %s", pull.head, pull.base, status, answer)
+	}
+	object := maps.Clone(pull.object)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	object["state"], object["merged"], object["merge_commit_sha"] = "closed", true, landed.SHA
+	object["merged_at"], object["closed_at"], object["updated_at"] = now, now, now
+	f.deliveryObservation(listener, "closed", pull, object)
+	want := composedFinalization{Repository: composedSourceRepo, Number: pull.number, Head: pull.head, Merge: landed.SHA,
+		State: "merged", Base: pull.base, Protected: protected}
+	var event scratchEvent
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		for _, seen := range scratchEventsOf(f.t, f.board.base, pull.issue) {
+			if seen.Type != "pull_request.finalized" {
+				continue
+			}
+			var payload composedFinalization
+			if err := json.Unmarshal(seen.Payload, &payload); err != nil {
+				f.t.Fatal(err)
+			}
+			if payload.Number == pull.number && payload.Repository == composedSourceRepo {
+				if payload != want || seen.ID <= 0 || seen.Actor != (scratchActor{Kind: "system", ID: "pull-request-finalized"}) {
+					f.t.Fatalf("finalization was not attributed to the exact protected delivery: got %+v, want %+v", payload, want)
+				}
+				event = seen
+				return true
+			}
+		}
+		return false
+	}) {
+		composedCapture(f.t, f.name+"-"+label+"-unknown.json", map[string]any{"issue": pull.issue, "git_merge": landed.SHA, "finalization": "UNKNOWN"})
+		f.t.Fatalf("UNKNOWN: Dispatch did not publish an attributed pull_request.finalized for %s/%s#%d", pull.issue, composedSourceRepo, pull.number)
+	}
+	composedCapture(f.t, f.name+"-"+label+"-finalization.json", event)
+	want.Evidence = strconv.FormatInt(event.ID, 10)
+	return want
+}
+
+func assertComposedChildInput(t *testing.T, view composedOutsideWorkflow, consumer composedWorker, child, evidence string) {
+	t.Helper()
+	for _, raw := range view.Attempts {
+		var attempt struct {
+			ID         string `json:"id"`
+			Definition struct {
+				Inputs []struct {
+					Issue    string `json:"issue"`
+					Evidence string `json:"evidence"`
+				} `json:"dependency_inputs"`
+			} `json:"definition"`
+		}
+		if err := json.Unmarshal(raw, &attempt); err != nil {
+			t.Fatal(err)
+		}
+		if attempt.ID == consumer.start.Attempt {
+			if len(attempt.Definition.Inputs) != 1 || attempt.Definition.Inputs[0].Issue != child || attempt.Definition.Inputs[0].Evidence != evidence {
+				t.Fatalf("the resumed consumer did not receive the original child's verified close %s/%s: %+v", child, evidence, attempt.Definition.Inputs)
+			}
+			return
+		}
+	}
+	t.Fatalf("UNKNOWN: Dispatch did not enumerate consuming attempt %s for %s", consumer.start.Attempt, view.Issue)
+}
+
+func composedDeliveryTasks(pull composedPull, workID, checkID string) []map[string]any {
+	original := composedOutsideTask(workID)
+	original["merges"], original["repository"], original["pull_request"] = true, composedSourceRepo, pull.number
+	check := composedTaskAs(checkID, "tester", workID)
+	check["attests"] = []string{workID}
+	return []map[string]any{original, check}
+}
+
+func (f *composedOutside) passDeliveryCheck(pull composedPull, task string) (composedWorkerStart, report.Receipt) {
+	f.t.Helper()
+	checker := f.worker(f.home, pull.issue, "tester")
+	f.assertStart(checker, pull.issue, f.workflow("delivery-check-start", pull.issue).slot(f.t, task))
+	return checker.start, f.report(checker, report.Facts{Summary: "Independent pass on the original delivery head", Verdict: "pass", Commit: pull.head, Body: `{}`})
+}

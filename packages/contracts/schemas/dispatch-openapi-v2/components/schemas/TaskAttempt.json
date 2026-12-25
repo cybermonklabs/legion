@@ -75,6 +75,9 @@
     "task_key": {
       "type": "string"
     },
+    "team_issue": {
+      "type": "string"
+    },
     "team_project": {
       "type": "string"
     },

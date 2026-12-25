@@ -26,8 +26,6 @@ type Client interface {
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
-	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
-	SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error)
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
 	PostComment(ctx context.Context, key, body, idempotencyKey string) error
@@ -719,33 +717,8 @@ type Error struct {
 	Status   int
 	Code     string
 	Message  string
-	Issues   []ForeignChild
 	Echoed   bool
 	Replayed bool
-}
-
-type ForeignChild struct {
-	Key     string `json:"key"`
-	Project string `json:"project"`
-	Status  string `json:"status"`
-}
-
-const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
-
-const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
-
-func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
-	var refusal *Error
-	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
-		return nil, false
-	}
-	switch refusal.Code {
-	case ForeignChildOpen:
-		return refusal.Issues, true
-	case ParentStatusConflict:
-		return refusal.Issues, len(refusal.Issues) > 0
-	}
-	return nil, false
 }
 
 func Missing(err error) bool {
@@ -764,10 +737,6 @@ func Contended(err error) bool {
 }
 
 const ParentContended = "PARENT_CONTENDED"
-
-const IssueChecksNotPassing = "ISSUE_CHECKS_NOT_PASSING"
-
-const WriteIDTaken = "WRITE_ID_TAKEN"
 
 const (
 	IssueClaimed   = "ISSUE_CLAIMED"
@@ -804,13 +773,6 @@ const (
 	noRouteCodeV2        = "NO_ROUTE"
 	noRouteMessagePrefix = "no route for "
 )
-
-func NoRouteAtV2(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteAtV2Code
-}
-
-const noRouteAtV2Code = "NO_ROUTE"
 
 func PermanentRefusal(err error) (*Error, bool) {
 	var refusal *Error

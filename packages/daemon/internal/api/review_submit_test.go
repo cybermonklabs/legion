@@ -20,11 +20,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -91,6 +94,9 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 }
 
 func (g *reviewGitHub) create(t *testing.T, w http.ResponseWriter, r *http.Request, number string) {
+	if r.Header.Get("Authorization") != "Bearer review-token-for-acme" {
+		t.Error("the review create did not use the review app for the pull request's owner")
+	}
 	var asked map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 		t.Errorf("decode the review create: %v", err)
@@ -160,8 +166,16 @@ func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 
 func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {
 	t.Helper()
+	return newReviewHarnessOn(t, nil, clock...)
+}
+
+func newReviewHarnessOn(t *testing.T, client dispatch.Client, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {
+	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
+	if client == nil {
+		client = h.handoffs
+	}
 	github := newReviewGitHub(t)
 	var now func() time.Time
 	if len(clock) > 0 {
@@ -175,18 +189,97 @@ func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workf
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs, Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
-		Tokens: reviewTokens{}, GitHubAPI: github.url,
+		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: client, Acceptance: engine,
+		Tokens: reviewTokens{}, GitHubAPI: github.url, Deployment: plan.Deployment{Roles: plan.BuiltinRoles()},
 		Now: now,
 	}).Handler
 	return h, engine, github
 }
 
-func inReview(t *testing.T, h *harness) liveClaim {
+const reviewAttempt = "b59ec7b1-fe45-42ce-9da1-202eb99a3a46"
+
+func newTaskReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub, liveClaim) {
 	t.Helper()
-	owedIssue(t, h)
-	_, tester := implemented(t, h)
-	return tested(t, h, tester)
+	const issue, task = "LEGION-208", "review"
+	const brief = "Review the widget at the assigned head."
+	ctx := t.Context()
+	board := &taskRegistrationDispatch{
+		statusRecorder: &statusRecorder{
+			documents: map[string]string{planDoc: issue},
+			approvals: map[string]dispatch.Approval{planDoc: {LatestVersion: 1, Slug: "plan-md"}},
+			plans:     make(map[string]dispatch.DocumentVersion),
+		},
+		snapshot: dispatch.WorkflowSnapshot{Issue: issue},
+	}
+	board.givePlan(planDoc, 1, dispatch.DocumentBlock{
+		ID: task, BlockID: "LEGION-208/plan-md#review@1", Type: plan.TaskBlockType,
+		Attributes: map[string]string{"role": "reviewer", "pull_request": "https://github.com/acme/widgets/pull/42"},
+		Text:       brief,
+	})
+	h, engine, github := newReviewHarnessOn(t, board, clock...)
+	seedIssueAt(t, h, issue, phase.Admitted)
+	seedPullRequest(t, h, issue, headSHA)
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	if response := registerPlan(h, architect.grant(t), issue, planDoc, 1); response.Code != http.StatusOK {
+		t.Fatalf("select the review task plan: %d %s", response.Code, response.Body)
+	}
+	selected := board.snapshot.Plan
+	if selected == nil || len(selected.Tasks) != 1 || selected.Tasks[0].ID != task ||
+		selected.Tasks[0].Role != "reviewer" || selected.Tasks[0].Repository != "acme/widgets" || selected.Tasks[0].PullRequest != 42 {
+		t.Fatalf("the selected review task must name acme/widgets#42: %+v", selected)
+	}
+
+	token, boot := h.launchIn(issue, issue, claim.RoleReviewer)
+	session := "ses_reviewer_" + issue
+	worker := liveClaim{h: h, token: token, session: session, secret: h.registered(boot, session).Secret, tree: issue, issue: issue}
+	machine := machineOf(t, worker)
+	generation := machine.Claim().Generation
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: session}); err != nil {
+		t.Fatalf("ready the review worker: %v", err)
+	}
+	take, err := h.store.ReserveTaskTake(ctx, issue, task, 1)
+	if err != nil {
+		t.Fatalf("reserve the review take: %v", err)
+	}
+	if err := h.store.RecordTaskTake(ctx, take, reviewAttempt); err != nil {
+		t.Fatalf("record the review attempt: %v", err)
+	}
+	launch, err := h.store.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: issue, Task: task, Attempt: reviewAttempt, Launch: 1}, take.TeamRun, token)
+	if err != nil {
+		t.Fatalf("reserve the review launch: %v", err)
+	}
+	if err := h.store.RecordTaskSession(ctx, launch, session); err != nil {
+		t.Fatalf("record the review launch session: %v", err)
+	}
+	if err := h.store.BindTaskProcess(ctx, launch, generation); err != nil {
+		t.Fatalf("bind the review launch process: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestDeliver{
+		Claim: token, ID: launch.BindingID, Task: brief, PlanTask: task,
+		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof,
+	}); err != nil {
+		t.Fatalf("deliver the selected review attempt: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: launch.BindingID}); err != nil {
+		t.Fatalf("start the selected review attempt: %v", err)
+	}
+	assertReviewTaskHeld(t, h, worker)
+	return h, engine, github, worker
+}
+
+func assertReviewTaskHeld(t *testing.T, h *harness, worker liveClaim) {
+	t.Helper()
+	current := machineOf(t, worker).Claim()
+	if pending := current.Pending; pending == nil || pending.TaskLaunch == nil ||
+		pending.TaskLaunch.Attempt != reviewAttempt || pending.ConfirmedAt.IsZero() {
+		t.Fatalf("review process holds %+v, want its confirmed attempt %s", pending, reviewAttempt)
+	}
+	pending := current.Pending
+	held, err := store.TaskDeliveryHeld(t.Context(), h.store.Pool(), *pending.TaskLaunch, pending.TaskLaunchProof,
+		worker.token, current.Generation, worker.session)
+	if err != nil || !held {
+		t.Fatalf("read custody of the review attempt %s: held %t, %v", reviewAttempt, held, err)
+	}
 }
 
 func submitReview(h *harness, body map[string]any) *httptest.ResponseRecorder {
@@ -209,19 +302,32 @@ func submitted(t *testing.T, recorder *httptest.ResponseRecorder) submittedAnswe
 	return answer
 }
 
-func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
+func reviewReceipt(t *testing.T, h *harness, repo string, id int64) *record.SubmittedReview {
 	t.Helper()
-	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
-	if row == nil {
-		return nil
+	receipt, err := store.ReadOnly(t.Context(), h.store.Pool(), "read the submitted review", func(ctx context.Context, tx pgx.Tx) (*record.SubmittedReview, error) {
+		return record.NewStore().SubmittedReviewOf(ctx, tx, repo, id)
+	})
+	if err != nil {
+		t.Fatalf("read the receipt for %s review %d: %v", repo, id, err)
 	}
-	return row.Decision
+	return receipt
+}
+
+func assertReviewReceipt(t *testing.T, h *harness, worker liveClaim, answer submittedAnswer, pull int, event record.ReviewEvent) {
+	t.Helper()
+	receipt := reviewReceipt(t, h, "acme/widgets", answer.ReviewID)
+	if receipt == nil || receipt.Issue != worker.issue || receipt.Repo != "acme/widgets" || receipt.Number != pull ||
+		receipt.Head != answer.Head || receipt.Event != event || receipt.Claim != worker.token || receipt.Session != worker.session ||
+		receipt.Entry != 0 || receipt.ReviewID != answer.ReviewID || receipt.SubmittedAt.IsZero() {
+		t.Fatalf("stored review = %+v, want %s on acme/widgets#%d at %s as %s/%s with GitHub ID %d",
+			receipt, event, pull, answer.Head, worker.token, worker.session, answer.ReviewID)
+	}
+	assertReviewTaskHeld(t, h, worker)
 }
 
 func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	t.Parallel()
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t)
 
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}))
 
@@ -235,57 +341,45 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	if body := fmt.Sprint(creates[0]["body"]); strings.Contains(body, "legion:") {
 		t.Fatalf("the review posted carries a footer: %q", body)
 	}
-	decision := reviewerDecision(t, h)
-	if decision == nil || decision.State != "approved" || decision.Head != headSHA {
-		t.Fatalf("the reviewer's round holds %+v, want the approval of %s", decision, headSHA)
-	}
-	var recorded map[string][]record.SubmittedReview
-	if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		recorded, err = record.NewStore().SubmittedReviewsOf(ctx, tx, []string{"LEGION-208"})
-		return err
-	}); err != nil {
-		t.Fatalf("read the submitted reviews: %v", err)
-	}
-	if got := recorded["LEGION-208"]; len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Claim != reviewer.token ||
-		got[0].Session != reviewer.session || got[0].Head != headSHA || got[0].Entry != roleEntry(t, h, "LEGION-208", claim.RoleReviewer) {
-		t.Fatalf("the daemon recorded %+v, want review %d of the reviewer's claim %s and session %s at %s and its entry", got, answer.ReviewID,
-			reviewer.token, reviewer.session, headSHA)
+	assertReviewReceipt(t, h, reviewer, answer, 42, record.ReviewApprove)
+	receipts, err := store.ReadOnly(t.Context(), h.store.Pool(), "read the issue's submitted reviews", func(ctx context.Context, tx pgx.Tx) (map[string][]record.SubmittedReview, error) {
+		return record.NewStore().SubmittedReviewsOf(ctx, tx, []string{reviewer.issue})
+	})
+	if err != nil || len(receipts[reviewer.issue]) != 1 {
+		t.Fatalf("stored review receipts = %+v, %v, want one", receipts, err)
 	}
 }
 
 func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
 	t.Parallel()
-	h, _, _ := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t)
 
-	submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes", "body": "The empty list is not covered.",
+	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes", "body": "The empty list is not covered.",
 		"comments": []map[string]any{{"path": "src/main.go", "line": 7, "side": "RIGHT", "body": "Cover the empty list here."}}}))
-
-	assertIssuePhase(t, h, phase.Implementing)
+	if creates := github.creates(); len(creates) != 1 || creates[0]["event"] != "REQUEST_CHANGES" || answer.Head != headSHA {
+		t.Fatalf("request changes posted %+v and answered %+v, want one request at %s", creates, answer, headSHA)
+	}
+	assertReviewReceipt(t, h, reviewer, answer, 42, record.ReviewRequestChanges)
 }
 
 func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	t.Parallel()
-	h, engine := newOwedHarness(t)
-	reviewer := inReview(t, h)
-	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
-		reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
+	h, engine, _, reviewer := newTaskReviewHarness(t)
+	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"1"} -->`, reviewer.session, headSHA)
 
 	applyEntryFact(t, h, engine, "review-with-a-footer", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 77, SubmittedAt: time.Now(),
 		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.\n\n" + footer})
 
-	assertIssuePhase(t, h, phase.Reviewing)
-	if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
-		t.Fatalf("the round holds %+v, want no decision from a review the daemon has no record of", decision)
+	if receipt := reviewReceipt(t, h, "acme/widgets", 77); receipt != nil {
+		t.Fatalf("an unrecorded webhook with a footer acquired a submission receipt: %+v", receipt)
 	}
+	assertReviewTaskHeld(t, h, reviewer)
 }
 
 func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("the daemon's reply lost", func(t *testing.T) {
-		h, _, github := newReviewHarness(t)
-		reviewer := inReview(t, h)
+		h, _, github, reviewer := newTaskReviewHarness(t)
 		request := map[string]any{"event": "request_changes", "body": "Rename the widget."}
 
 		request["grantId"] = reviewer.grant(t)
@@ -299,16 +393,19 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 		if again != first {
 			t.Fatalf("the retry answered %+v, want the first answer %+v", again, first)
 		}
+		assertReviewReceipt(t, h, reviewer, again, 42, record.ReviewRequestChanges)
 	})
 	t.Run("GitHub's reply lost", func(t *testing.T) {
-		h, _, github := newReviewHarness(t)
-		reviewer := inReview(t, h)
+		h, _, github, reviewer := newTaskReviewHarness(t)
 		github.lose = true
 		request := map[string]any{"event": "request_changes", "body": "Rename the widget."}
 
 		request["grantId"] = reviewer.grant(t)
 		refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
-		assertIssuePhase(t, h, phase.Reviewing)
+		if receipt := reviewReceipt(t, h, "acme/widgets", 4201); receipt != nil {
+			t.Fatalf("a lost GitHub reply was recorded before recovery: %+v", receipt)
+		}
+		assertReviewTaskHeld(t, h, reviewer)
 		request["grantId"] = reviewer.grant(t)
 		again := submitted(t, submitReview(h, request))
 
@@ -318,14 +415,13 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 		if again.ReviewID != 4201 || again.Head != headSHA {
 			t.Fatalf("the retry answered %+v, want the review GitHub took, 4201 at %s", again, headSHA)
 		}
-		assertIssuePhase(t, h, phase.Implementing)
+		assertReviewReceipt(t, h, reviewer, again, 42, record.ReviewRequestChanges)
 	})
 }
 
 func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 	t.Parallel()
-	h, engine, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, engine, github, reviewer := newTaskReviewHarness(t)
 	github.posted = func() {
 		result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", "pushed", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42,
 			Branch: "legion/LEGION-208", Base: "main", HeadSHA: pushedSHA, Before: headSHA, Sender: "legion-implementer[bot]"}, engine)
@@ -339,18 +435,21 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 	if answer.Head != headSHA {
 		t.Fatalf("the submission answered head %s, want %s, the head the record held when it posted", answer.Head, headSHA)
 	}
-	if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
-		t.Fatalf("the round holds %+v, want no decision from a review of a head the pull request left", decision)
-	}
-	assertIssuePhase(t, h, phase.Reviewing)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 42)
+		if err == nil && (pr == nil || pr.HeadSHA != pushedSHA || pr.ReviewDecision != nil) {
+			t.Fatalf("pull request after review of the former head = %+v, want %s with no credited review", pr, pushedSHA)
+		}
+		return err
+	})
+	assertReviewReceipt(t, h, reviewer, answer, 42, record.ReviewApprove)
 }
 
 const assignedSideHead = "7777777777777777777777777777777777777777"
 
 func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		var generation, treeGeneration int64
 		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
@@ -371,6 +470,7 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 	if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != assignedSideHead {
 		t.Fatalf("GitHub was asked to create %+v, want one review of #77 at %s", creates, assignedSideHead)
 	}
+	assertReviewReceipt(t, h, reviewer, answer, 77, record.ReviewComment)
 
 	refused := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "Another side change.",
 		"pullRequest": map[string]any{"repo": "acme/widgets", "number": 78}})
@@ -572,8 +672,7 @@ func TestAReviewSubmissionNeverAdoptsAPreexistingReview(t *testing.T) {
 			inline: []ReviewComment{{Path: "main.go", Line: 8, Side: "RIGHT", Body: "A different finding."}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, github := newReviewHarness(t)
-			reviewer := inReview(t, h)
+			h, _, github, reviewer := newTaskReviewHarness(t)
 			existing, err := json.Marshal(map[string]any{"id": 4100, "user": map[string]string{"login": tc.author},
 				"body": "Please cover this.", "state": "COMMENTED", "commit_id": tc.head,
 				"submitted_at": time.Now().UTC().Format(time.RFC3339)})
@@ -595,8 +694,7 @@ func TestALostReviewCreateRefusesAmbiguousRecovery(t *testing.T) {
 	t.Parallel()
 	for _, duplicate := range []bool{false, true} {
 		t.Run(fmt.Sprint("two candidates=", duplicate), func(t *testing.T) {
-			h, _, github := newReviewHarness(t)
-			reviewer := inReview(t, h)
+			h, _, github, reviewer := newTaskReviewHarness(t)
 			request := map[string]any{"event": "comment", "body": "Please cover this.",
 				"comments": []ReviewComment{{Path: "main.go", Line: 7, Side: "RIGHT", Body: "Cover the empty list."}}}
 			github.lose = true
@@ -631,8 +729,7 @@ func TestALostReviewCreateRefusesAmbiguousRecovery(t *testing.T) {
 
 func TestALostReviewCreateRecoversItsExactInlineFindings(t *testing.T) {
 	t.Parallel()
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t)
 	request := map[string]any{"event": "comment", "body": "Please cover this.",
 		"comments": []ReviewComment{{Path: "main.go", Line: 7, Body: "Cover the empty list."}}}
 	github.lose = true
@@ -649,8 +746,7 @@ func TestAReviewSubmissionHoldsTheHeadTheReviewerRead(t *testing.T) {
 	t.Parallel()
 	for _, head := range []string{"", headSHA, pushedSHA} {
 		t.Run("read "+head, func(t *testing.T) {
-			h, _, github := newReviewHarness(t)
-			reviewer := inReview(t, h)
+			h, _, github, reviewer := newTaskReviewHarness(t)
 			request := map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}
 			if head != "" {
 				request["head"] = head
@@ -682,8 +778,7 @@ func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"author", "head", "another claim"} {
 		t.Run(field, func(t *testing.T) {
-			h, _, github := newReviewHarness(t)
-			reviewer := inReview(t, h)
+			h, _, github, reviewer := newTaskReviewHarness(t)
 			request := map[string]any{"event": "comment", "body": "A review."}
 			github.lose = true
 			request["grantId"] = reviewer.grant(t)
@@ -723,8 +818,7 @@ func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 
 func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.T) {
 	t.Parallel()
-	h, engine, _ := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, engine, _, reviewer := newTaskReviewHarness(t)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		var generation, treeGeneration int64
 		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
@@ -737,18 +831,11 @@ func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.
 	})
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "The side change reads well.",
 		"head": assignedSideHead, "pullRequest": map[string]any{"repo": "acme/widgets", "number": 77}}))
-	var recorded record.SubmittedReview
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		owned, err := records.SubmittedReviewOf(ctx, tx, "acme/widgets", answer.ReviewID)
-		if err != nil {
-			return err
-		}
-		if owned == nil {
-			t.Fatal("the route posted no submission record")
-		}
-		recorded = *owned
-		return nil
-	})
+	if answer.Head != assignedSideHead {
+		t.Fatalf("side review answered head %s, want %s", answer.Head, assignedSideHead)
+	}
+	assertReviewReceipt(t, h, reviewer, answer, 77, record.ReviewApprove)
+	recorded := reviewReceipt(t, h, "acme/widgets", answer.ReviewID)
 	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 77, ID: answer.ReviewID, SubmittedAt: recorded.SubmittedAt,
 		State: "approved", CommitID: assignedSideHead, HeadSHA: assignedSideHead, Author: owedReviewApp, Body: "The side change reads well."}
 	now := time.Now().UTC()
@@ -775,29 +862,33 @@ func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.
 		if err != nil {
 			return err
 		}
-		if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "approved" || pr.ReviewDecision.Head != assignedSideHead ||
-			pr.ReviewSeen.ID != answer.ReviewID {
-			t.Fatalf("the side pull request after kept replay = %+v; want its submitted approval seen and decided", pr)
+		if pr == nil || pr.HeadSHA != assignedSideHead || pr.ReviewSeen.ID != answer.ReviewID ||
+			!pr.ReviewSeen.SubmittedAt.Equal(recorded.SubmittedAt) || pr.ReviewApplied.ID != 0 || pr.ReviewDecision != nil {
+			t.Fatalf("the side pull request after kept replay = %+v, want the observed review %d at %s with no task decision",
+				pr, answer.ReviewID, assignedSideHead)
 		}
 		return nil
 	})
-	assertSubmittedWebhookDoesNothing(t, h, engine, review)
+	assertSubmittedWebhookDoesNothing(t, h, engine, reviewer, review)
 }
 
-func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflow.Engine, review intake.PullRequestReview) {
+func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflow.Engine, reviewer liveClaim, review intake.PullRequestReview) {
 	t.Helper()
 	var before, after int
 	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
+	receipt := reviewReceipt(t, h, review.Repo, review.ID)
+	if receipt == nil {
+		t.Fatalf("no submitted review with ID %d before its webhook", review.ID)
+	}
 	var prior *record.PullRequest
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		var err error
 		prior, err = records.PullRequestRowByNumber(ctx, tx, review.Repo, review.Number)
 		return err
 	})
-	review.Body = "A duplicate webhook must not replace the recorded decision."
+	review.Body = "A duplicate webhook must not replace the recorded review."
 	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", fmt.Sprintf("duplicate-submitted-review-%d", review.ID), review, engine); err != nil {
 		t.Fatal(err)
 	}
@@ -807,10 +898,10 @@ func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflo
 	if after != before {
 		t.Fatalf("duplicate webhook queued %d rows, want no new row", after-before)
 	}
-	got := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
-	if !reflect.DeepEqual(got.Decision, row.Decision) || got.ReviewedHead != row.ReviewedHead {
-		t.Fatalf("duplicate webhook changed the reviewer from %+v to %+v", row, got)
+	if got := reviewReceipt(t, h, review.Repo, review.ID); !reflect.DeepEqual(got, receipt) {
+		t.Fatalf("duplicate webhook changed the submission receipt from %+v to %+v", receipt, got)
 	}
+	assertReviewTaskHeld(t, h, reviewer)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		current, err := records.PullRequestRowByNumber(ctx, tx, review.Repo, review.Number)
 		if err != nil {
@@ -825,8 +916,7 @@ func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflo
 
 func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
 	t.Parallel()
-	h, engine, _ := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, engine, _, reviewer := newTaskReviewHarness(t)
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}))
 	var recorded *record.SubmittedReview
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -837,14 +927,13 @@ func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
 	if recorded == nil {
 		t.Fatal("no submitted review was recorded")
 	}
-	assertSubmittedWebhookDoesNothing(t, h, engine, intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: answer.ReviewID,
+	assertSubmittedWebhookDoesNothing(t, h, engine, reviewer, intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: answer.ReviewID,
 		SubmittedAt: recorded.SubmittedAt, State: "approved", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "Ship it."})
 }
 
 func TestAReviewRetryAfterADefiniteRefusalPostsAgain(t *testing.T) {
 	t.Parallel()
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t)
 	request := map[string]any{"event": "comment", "body": "A review.", "grantId": reviewer.grant(t)}
 	github.reject = http.StatusUnprocessableEntity
 	refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
@@ -858,8 +947,7 @@ func TestAReviewRetryAfterADefiniteRefusalPostsAgain(t *testing.T) {
 func TestAnUnknownReviewCreateWaitsBeforePostingAgain(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	h, _, github := newReviewHarness(t, func() time.Time { return now })
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t, func() time.Time { return now })
 	request := map[string]any{"event": "comment", "body": "A review.", "grantId": reviewer.grant(t)}
 	github.reject = http.StatusBadGateway
 	refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
@@ -880,8 +968,7 @@ func TestAnUnknownReviewCreateWaitsBeforePostingAgain(t *testing.T) {
 func TestAReviewVisiblePastTheRetryBoundIsRecoveredBeforePosting(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	h, _, github := newReviewHarness(t, func() time.Time { return now })
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t, func() time.Time { return now })
 	request := map[string]any{"event": "comment", "body": "A review.", "grantId": reviewer.grant(t)}
 	github.lose = true
 	refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
@@ -900,8 +987,7 @@ func TestAReviewVisiblePastTheRetryBoundIsRecoveredBeforePosting(t *testing.T) {
 
 func TestARecordedSubmissionRetriesWithoutGitHub(t *testing.T) {
 	t.Parallel()
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t)
 	request := map[string]any{"event": "comment", "body": "A review.", "grantId": reviewer.grant(t)}
 	first := submitted(t, submitReview(h, request))
 	github.listFail = true
@@ -914,13 +1000,13 @@ func TestARecordedSubmissionRetriesWithoutGitHub(t *testing.T) {
 
 func TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions(t *testing.T) {
 	t.Parallel()
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+	h, _, github, reviewer := newTaskReviewHarness(t)
 	github.at = time.Now().UTC().Truncate(time.Second)
 	first := submitted(t, submitReview(h, map[string]any{"event": "approve", "body": "Ship it.", "grantId": reviewer.grant(t)}))
 	second := submitted(t, submitReview(h, map[string]any{"event": "request_changes", "body": "The last row is missing.", "grantId": reviewer.grant(t)}))
 	if first.ReviewID == second.ReviewID || len(github.creates()) != 2 {
 		t.Fatalf("two reviews in one second = %+v, %+v; want distinct review IDs and two creates", first, second)
 	}
-	assertIssuePhase(t, h, phase.Implementing)
+	assertReviewReceipt(t, h, reviewer, first, 42, record.ReviewApprove)
+	assertReviewReceipt(t, h, reviewer, second, 42, record.ReviewRequestChanges)
 }

@@ -47,6 +47,7 @@ go_library(
         "state_events.go",
         "store.go",
         "task_custody.go",
+        "task_wait.go",
         "task_workflow_import.go",
         "tree_lifecycle.go",
         "update_asks.go",

@@ -1035,3 +1035,12 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 		})
 	}
 }
+
+func seedOutboxRow(t *testing.T, pool *pgxpool.Pool, issue string, payload record.OutboxPayload) {
+	t.Helper()
+	row, err := record.NewOutboxRow(issue, payload, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("build the queued %s row of %s: %v", payload.OutboxKind(), issue, err)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().Enqueue(t.Context(), tx, row) })
+}

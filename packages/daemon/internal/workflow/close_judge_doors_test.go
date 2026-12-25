@@ -4,6 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	gotoken "go/token"
+	"go/types"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -240,6 +246,241 @@ func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
 	until := rig.now.Add(time.Hour)
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+}
+
+var closeDoorSites = map[string]string{
+	"judgeClose: judgeCloseNoting":                                                     "a: common close judge",
+	"waitNamesDefects: judgeCloseNoting":                                               "a: judge reached after a defect withdrawal",
+	"judgeCloseNoting: closeOnChecks":                                                  "a: judge found no outstanding terms",
+	"closeOnChecks: TriggerChecksPassed":                                               "a: select and apply the verifying-to-done row",
+	"closeOnChecks: closeLingeringMember":                                              "a: publish the checked close in a lingering tree",
+	"closeOnChecks: moveTask(phase.Done, leaveState(waiting.walk, record.DoneStatus))": "a: finish sibling tasks already waiting for the checked close",
+	"closeLingeringMember: TriggerChecksPassed":                                        "a: select the verifying-to-done row for a lingering tree member",
+	"closeLingeringMember: endTasks(row.To, record.DoneStatus)":                        "a: end the member's tasks with that row's close",
+	"TableOf: TriggerChecksPassed":                                                     "a: the only row out of verifying",
+	"arrive: moveTask(to, state)":                                                      "a: apply a checked close or finish a step of a line with no merge",
+	"putScopeAt: OwnState = record.IssueStateNone":                                     "n: keep the issue standing when an open change or earlier merge still owns the close",
+	"takeMerge: moveTask(row.To, record.TaskDone)":                                     "n: taken merge enters verifying in a lingering tree",
+
+	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
+	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
+	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
+	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
+	"workflowcore.Save: PutStanding":                            "persist completion receipts at the issue's existing phase and hold",
+	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
+
+	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",
+	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
+	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
+	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
+	"endTaskWithLeave: endTasks(phase.Done, status)":            "b: end the tasks on leave",
+	"endTasks: moveTask(to, leaveState(s.walk, status))":        "b: move to done on leave or verifying when a change ends",
+	"endTasks: OwnState = s.issue.OwnState":                     "b: take the state computed by moveTask",
+	"endTasks: OwnState = record.IssueStateNone":                "b: clear each task scope's own state before its move recomputes it",
+	"closeRoot: leave(record.DoneStatus)":                       "b: its architect's close of an issue Dispatch already shows done",
+	"leaveClosed: leave(record.DoneStatus)":                     "b: the step list or the checks reached done on an issue Dispatch already shows done",
+	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
+	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: put the issue back in verifying",
+	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: mark a task done at the merge gate, never close from verifying",
+	"goBack: moveTask(to, record.TaskRunning)":                  "n: a running task cannot derive done",
+	"holdForChildren: moveTask(to, record.TaskRunning)":         "n: a running task waits for children",
+	"holdFirstStep: moveTask(first, record.TaskRunning)":        "n: a running task waits at its first step",
+	"startAtFirstStep: moveTask(first, record.TaskRunning)":     "n: a task starts running",
+	"stopTask: moveTask(from, record.TaskRunning)":              "n: the task remains in its assigned phase",
+	"waitAtNoAct: moveTask(phase.Admitted, record.TaskWaiting)": "n: the task has not started",
+	"moveTask: OwnState = own":                                  "the shared writer; done comes only from a move to done",
+	"moveIntoTree: OwnState = record.IssueDone":                 "n: forget a prior run while adopting an unstarted issue",
+	"StartNextChange: OwnState = record.IssueAdmitted":          "n: admit the next generation",
+	"enterChild: OwnState: record.IssueAdmitted":                "n: admit a new child",
+	"admit.putNewRoot: OwnState: record.IssueAdmitted":          "n: admit a new root",
+	"admit.readmit: OwnState = record.IssueAdmitted":            "n: admit a later generation",
+	"admit.promoteHolds: OwnState = record.IssueAdmitted":       "n: resume a root that awaited a person",
+	"workflowcore.Load: OwnState: string(issue.OwnState)":       "n: the core's load copies the record's own state into its State; it writes no issue",
+}
+
+func TestTheWritesOfDoneAreTheClassifiedOnes(t *testing.T) {
+	t.Parallel()
+	sources := map[string]string{filepath.Join("..", "admit", "admit.go"): ""}
+	for _, dir := range []string{".", filepath.Join("..", "corerun", "workflowcore")} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(sources)
+		for _, file := range files {
+			if !strings.HasSuffix(file, "_test.go") {
+				sources[file] = ""
+			}
+		}
+		if len(sources) == before {
+			t.Fatalf("no production Go files found in %s", dir)
+		}
+	}
+	sites := doneSites(t, sources)
+	unclassified, stale := classifySites(sites)
+	for _, site := range unclassified {
+		t.Errorf("unclassified write that can stand an issue in done: %q", site)
+	}
+	for _, site := range stale {
+		t.Errorf("classified write no longer in the source: %q", site)
+	}
+	t.Logf("writes read: %d, classified: %d", len(sites), len(sites)-len(unclassified))
+
+	t.Run("control: a door planted outside the judge is named", func(t *testing.T) {
+		t.Parallel()
+		planted := doneSites(t, map[string]string{"planted.go": `package workflow
+func (e *Engine) plantedClose(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	s.issue.OwnState = record.IssueDone
+	return e.moveTask(ctx, tx, &s, phase.Done, s.walk.Place, record.TaskDone)
+}`})
+		unclassified, _ := classifySites(planted)
+		want := []string{"plantedClose: OwnState = record.IssueDone", "plantedClose: moveTask(phase.Done, record.TaskDone)"}
+		if !slices.Equal(unclassified, want) {
+			t.Fatalf("unclassified writes of the planted door = %q, want %q", unclassified, want)
+		}
+	})
+	t.Run("control: a second dispatch leave cannot reuse the existing classification", func(t *testing.T) {
+		t.Parallel()
+		planted := doneSites(t, map[string]string{"engine_dispatch.go": `package workflow
+func (e *Engine) dispatchIssue() error {
+	if bypass {
+		return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+	}
+	e.closeWaitDoor(ctx, tx, *issue, fact)
+	return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+}`})
+		unclassified, _ := classifySites(planted)
+		want := []string{"dispatchIssue: leave(fact.Status)"}
+		if !slices.Equal(unclassified, want) {
+			t.Fatalf("unclassified writes of the planted duplicate = %q, want %q", unclassified, want)
+		}
+	})
+	t.Run("control: a second task state write in the core adapter is named", func(t *testing.T) {
+		t.Parallel()
+		planted := doneSites(t, map[string]string{filepath.Join("..", "corerun", "workflowcore", "save.go"): `package workflowcore
+func (c Core) saveTasks() error {
+	return c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskDone)
+}`})
+		unclassified, _ := classifySites(planted)
+		want := []string{"workflowcore.saveTasks: MoveTask(record.TaskDone)"}
+		if !slices.Equal(unclassified, want) {
+			t.Fatalf("unclassified writes of the planted core writer = %q, want %q", unclassified, want)
+		}
+	})
+}
+
+func classifySites(sites []string) (unclassified, stale []string) {
+	unused := make(map[string]int, len(closeDoorSites))
+	for site := range closeDoorSites {
+		unused[site] = 1
+	}
+	unused["closeOnChecks: TriggerChecksPassed"]++
+	unused["moveTask: OwnState = own"]++
+	unused["putScopeAt: OwnState = record.IssueStateNone"]++
+	for _, site := range sites {
+		if unused[site] == 0 {
+			unclassified = append(unclassified, site)
+		} else {
+			unused[site]--
+		}
+	}
+	for _, site := range slices.Sorted(maps.Keys(unused)) {
+		for range unused[site] {
+			stale = append(stale, site)
+		}
+	}
+	return unclassified, stale
+}
+
+func doneSites(t *testing.T, sources map[string]string) []string {
+	t.Helper()
+	fset := gotoken.NewFileSet()
+	var sites []string
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		var src any
+		if sources[name] != "" {
+			src = sources[name]
+		}
+		parsed, err := parser.ParseFile(fset, name, src, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		prefix := ""
+		if dir := filepath.Dir(name); dir != "." {
+			prefix = filepath.Base(dir) + "."
+		}
+		coreWriter := prefix == "workflowcore." || filepath.Base(name) == "core_doors.go"
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			at := prefix + fn.Name.Name
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				if site := doneSite(node, coreWriter); site != "" {
+					sites = append(sites, at+": "+site)
+				}
+				return true
+			})
+		}
+	}
+	slices.Sort(sites)
+	return sites
+}
+
+func doneSite(node ast.Node, coreWriter bool) string {
+	arg := func(call *ast.CallExpr, at int) string {
+		if at < len(call.Args) {
+			return types.ExprString(call.Args[at])
+		}
+		return "?"
+	}
+	switch n := node.(type) {
+	case *ast.CallExpr:
+		sel, ok := n.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return ""
+		}
+		switch sel.Sel.Name {
+		case "moveTask":
+			return fmt.Sprintf("moveTask(%s, %s)", arg(n, 3), arg(n, 5))
+		case "MoveTask":
+			return fmt.Sprintf("MoveTask(%s)", arg(n, 4))
+		case "PutTaskStanding", "PutStanding":
+			return sel.Sel.Name
+		case "putScope", "putScopeAt", "putScopeWithFinish", "putStanding", "WriteIssue":
+			if coreWriter {
+				return sel.Sel.Name
+			}
+		case "endTasks":
+			return fmt.Sprintf("endTasks(%s, %s)", arg(n, 3), arg(n, 4))
+		case "leave":
+			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "e" {
+				return fmt.Sprintf("leave(%s)", arg(n, 3))
+			}
+		case "endTaskWithLeave", "judgeCloseNoting", "closeOnChecks", "closeLingeringMember":
+			return sel.Sel.Name
+		}
+	case *ast.AssignStmt:
+		for i, lhs := range n.Lhs {
+			if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "OwnState" {
+				rhs := n.Rhs[0]
+				if len(n.Rhs) == len(n.Lhs) {
+					rhs = n.Rhs[i]
+				}
+				return "OwnState = " + types.ExprString(rhs)
+			}
+		}
+	case *ast.KeyValueExpr:
+		if key, ok := n.Key.(*ast.Ident); ok && key.Name == "OwnState" {
+			return "OwnState: " + types.ExprString(n.Value)
+		}
+	case *ast.Ident:
+		if n.Name == "TriggerChecksPassed" {
+			return "TriggerChecksPassed"
+		}
+	}
+	return ""
 }
 
 func TestTheOnlyRowOutOfVerifyingIsTheCloseOnTheChecks(t *testing.T) {

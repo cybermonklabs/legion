@@ -130,53 +130,27 @@ func TestOutboxFinishesMessageAlreadyPostedBeforeCrash(t *testing.T) {
 
 type outboxDispatch struct {
 	noArtifacts
-	issue            dispatch.Issue
-	statuses         []string
-	handOvers        []string
-	handOverHook     func() error
-	bodies           []string
-	messages         []string
-	getErr           error
-	statusErr        error
-	statusApplied    bool
-	messageReadErr   error
-	postErr          error
-	approval         dispatch.Approval
-	approvalErr      error
-	gatedSteps       [][]string
-	gatedStepsOf     []string
-	gatedStepsErr    error
-	recordErr        error
-	t                testing.TB
-	acceptanceWrites []dispatch.AcceptanceWrite
-	events           []json.RawMessage
-	markedWrites     []markedWrite
-	beforeMarked     func(markedWrite)
-	markedAnswers    []markedAnswer
-	statusSeqs       []int64
-	eventLog         []json.RawMessage
-	eventsErr        error
-	afters           []int64
-	issueRead        func()
-}
-
-type markedWrite struct {
-	status, writeID string
-	seq             int64
-	round           int
-}
-
-type markedAnswer struct {
-	err    error
-	landed bool
-}
-
-func markedStatusEvent(key string, seq int64, status, writeID string) json.RawMessage {
-	payload := map[string]any{"key": key, "status": status, "changed": []string{"status"}, "last_seq": seq}
-	if writeID != "" {
-		payload["write_id"] = writeID
-	}
-	return issueEvent(key, seq, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, payload)
+	issue          dispatch.Issue
+	statuses       []string
+	handOvers      []string
+	handOverHook   func() error
+	bodies         []string
+	messages       []string
+	getErr         error
+	statusErr      error
+	statusApplied  bool
+	messageReadErr error
+	postErr        error
+	approval       dispatch.Approval
+	approvalErr    error
+	gatedSteps     [][]string
+	gatedStepsOf   []string
+	gatedStepsErr  error
+	recordErr      error
+	t              testing.TB
+	events         []json.RawMessage
+	eventsErr      error
+	issueRead      func()
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -196,9 +170,8 @@ func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Is
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
+func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
-	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
 	if d.statusApplied {
 		d.issue.Status = status
 		d.issue.LastSeq++
@@ -206,30 +179,6 @@ func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, st
 	return dispatch.Issue{}, d.statusErr
 }
 
-func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	d.acceptanceWrites = append(d.acceptanceWrites, write)
-	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
-}
-
-func (d *outboxDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, writeID string, keyRound int) (dispatch.Issue, error) {
-	write := markedWrite{status: status, writeID: writeID, seq: issue.LastSeq, round: keyRound}
-	d.markedWrites = append(d.markedWrites, write)
-	if d.beforeMarked != nil {
-		d.beforeMarked(write)
-	}
-	if d.markedAnswers == nil {
-		return d.SetStatusAt(ctx, issue, status)
-	}
-	if len(d.markedWrites) > len(d.markedAnswers) {
-		return dispatch.Issue{}, fmt.Errorf("outboxDispatch: marked write %d of %s at sequence %d has no scripted answer", len(d.markedWrites), issue.Key, issue.LastSeq)
-	}
-	answer := d.markedAnswers[len(d.markedWrites)-1]
-	if answer.landed {
-		d.issue.Status, d.issue.LastSeq = status, d.issue.LastSeq+1
-		d.eventLog = append(d.eventLog, markedStatusEvent(d.issue.Key, d.issue.LastSeq, status, writeID))
-	}
-	return d.issue, answer.err
-}
 func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, status string) error {
 	d.handOvers = append(d.handOvers, fmt.Sprintf("%s %s %v", issue.Key, status, issue.Labels))
 	if d.handOverHook != nil {
@@ -249,24 +198,8 @@ func (d *outboxDispatch) NoticeBodiesSince(context.Context, string, time.Time) (
 	}
 	return posts, d.messageReadErr
 }
-func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
-	d.afters = append(d.afters, after)
-	if d.eventsErr != nil || d.eventLog == nil {
-		return d.events, d.eventsErr
-	}
-	var events []json.RawMessage
-	for _, raw := range d.eventLog {
-		var event struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return nil, err
-		}
-		if event.Seq > after {
-			events = append(events, raw)
-		}
-	}
-	return events, nil
+func (d *outboxDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+	return d.events, d.eventsErr
 }
 func (d *outboxDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", key, id)

@@ -3,8 +3,10 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -512,34 +515,84 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 
 func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.PostgresDSN = pool.Config().ConnString()
-	project, err := claim.ProjectToken(cfg.Project)
+	r := newBusRig(t)
+	ctx := t.Context()
+	root := r.key(1)
+	r.seedRoot(r.rootAt(root, phase.Admitted))
+	holdSlot(t, r.st.Pool(), root)
+	worker, err := claim.NewToken(r.project, root, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := cfg.Project + "-1"
-	implementer, err := claim.NewToken(project, root, claim.RoleImplementer)
+	sessionFile := filepath.Join(r.cfg.StateDir, "implementer.jsonl")
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+		Token: worker, Project: r.project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
+		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: sessionFile,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writePrompt(t, r.cfg, worker)
+	hostWorkspace(t, r.cfg.StateDir, liveRepo, root)
+
+	const task, attempt = "build", custodyTestAttempt
+	take, err := r.st.ReserveTaskTake(ctx, root, task, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
-		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
-			State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")})
-	writePrompt(t, cfg, implementer)
-	hostWorkspace(t, cfg.StateDir, "acme/widgets", root)
-	rt := fake.NewRuntime()
-	o := fakeRuntime(rt, &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-
-	startDaemon(t, cfg, o)
-
-	testwait.Eventually(t, "the booted daemon to resume the implementer that owns its issue's phase", func() bool {
-		return len(resumesOf(rt, implementer)) == 1
+	if err := r.st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	key := claim.TaskLaunch{Issue: root, Task: task, Attempt: attempt, Launch: 1}
+	saved, err := r.st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := dispatch.WorkflowTask{ID: task, Role: string(claim.RoleImplementer), Type: "implementation"}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: root, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress", Revision: 6,
+		Repository: new(liveRepo),
+		Plan:       &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{definition}},
+		Tasks:      []dispatch.WorkflowTaskSlot{{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: attempt, ReadinessRevision: 6, LaunchReady: true}},
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, Task: task, Definition: definition,
+			TeamRun: take.TeamRun, TeamProject: r.cfg.Project, PlanID: "selected", Current: true}},
+	}
+	launchPath := "/api/v2/issues/" + root + "/runs/" + attempt + "/launches/1"
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		var body any
+		switch {
+		case cutoverSnapshot(req, root):
+			body = snapshot
+		case req.Method == http.MethodPut && req.URL.Path == launchPath:
+			var binding report.Binding
+			if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun != take.TeamRun ||
+				binding.BindingID != saved.BindingID || binding.ReadinessRevision != 6 {
+				t.Errorf("confirm suspended worker launch = %+v, %v, want its retained task binding", binding, err)
+				w.WriteHeader(http.StatusConflict)
+				return true
+			}
+			body = map[string]any{"placement": report.Placement{
+				Workspace: "issue", PlaceKey: root, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
+			}}
+		default:
+			return false
+		}
+		writeOutsideTaskTestJSON(t, w, body)
+		return true
 	})
-	if resume := resumesOf(rt, implementer)[0]; resume.Spec.ResumeSessionFile != filepath.Join(cfg.StateDir, "implementer.jsonl") {
-		t.Fatalf("resumed %+v, want the implementer's own session", resume.Spec)
+
+	r.boot()
+	resume := testwait.Until(t, "the booted daemon to resume the selected task's suspended claim", func() (fake.Call, bool) {
+		if calls := resumesOf(r.rt, worker); len(calls) > 0 {
+			return calls[0], true
+		}
+		return fake.Call{}, false
+	})
+	if resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.ResumeSessionID != "ses_implementer" {
+		t.Fatalf("resumed %+v, want the suspended worker's own session and file", resume.Spec)
+	}
+	launch, found, err := r.st.LatestTaskLaunch(ctx, root, task, attempt)
+	if err != nil || !found || launch.BindingID != saved.BindingID || launch.Claim != worker || launch.ProcessGeneration != resume.Spec.Generation {
+		t.Fatalf("boot bound the resumed process to %+v, found %t, %v, want the original task launch and process generation %d",
+			launch, found, err, resume.Spec.Generation)
 	}
 }

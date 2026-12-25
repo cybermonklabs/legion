@@ -554,7 +554,7 @@ func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunR
 		return true
 	}
 	if run == nil {
-		return own || !closableAtPhase(issue.Phase)
+		return own || issue.Phase != phase.Admitted && issue.Phase != phase.AwaitingPerson
 	}
 	return !madeBeforeStart(made, run.StartedAt)
 }

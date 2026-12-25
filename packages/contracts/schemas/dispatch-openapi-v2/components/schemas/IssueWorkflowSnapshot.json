@@ -59,7 +59,7 @@
       "type": "boolean"
     },
     "opening_github_reference": {
-      "$ref": "#/components/schemas/WorkflowOpeningGitHubReference"
+      "$ref": "#/components/schemas/OpeningGitHubReference"
     },
     "opening_pull_request": {
       "anyOf": [
@@ -88,6 +88,16 @@
       "anyOf": [
         {
           "$ref": "#/components/schemas/PlanRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan_task": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TaskSlot"
         },
         {
           "type": "null"

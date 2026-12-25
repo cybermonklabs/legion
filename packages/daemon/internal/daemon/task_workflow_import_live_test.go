@@ -57,11 +57,16 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if input.Server.Commit == input.Client.Commit || input.Old != nil || input.ViaSupport || input.Controls["twoTree"] != "" || input.Controls["rollback"] != "" {
 		t.Fatal("this case needs the pinned earlier writer and a separate candidate")
 	}
-	r := newLateCompletionLive(t, runtime.BackendOmp, input, "task-import", "")
+	writerInput := *input
+	writerInput.Old = &writerInput.Server
+	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 	original := r.twoTree.pane(worker)
+	if original.Claim.PluginContract != input.Server.Contract {
+		t.Fatalf("the original implementer uses contract %d, want the released writer's %d", original.Claim.PluginContract, input.Server.Contract)
+	}
 	originalWorkspace := taskImportWorkspace(t, original)
 	workspaceIdentity, err := os.Stat(originalWorkspace)
 	if err != nil {
@@ -81,6 +86,12 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		t.Fatal("the earlier writer did not leave a live, published implementation attempt")
 	}
 	wantPlacement, checkoutHead := retainedWriterPlacement(t, r, run, originalWorkspace)
+	out := filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT"))
+	writeTaskImportEvidence(t, out, "task-import-original-open-launch.json", map[string]any{
+		"issue": r.key, "writer": input.Server.Commit, "attempt": run, "session": original.Session,
+		"launch": original.Claim.Generation, "workerPID": original.HostPID, "workspace": originalWorkspace,
+		"checkoutHead": checkoutHead, "placement": wantPlacement,
+	})
 	origin, err := url.Parse(r.dispatch.base)
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +253,6 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		"boots": h.bootCount, "pause": standing.ID, "workspace": originalWorkspace, "checkoutHead": checkoutHead,
 		"launchPlacement": wantPlacement, "killedDaemons": []int{firstDaemon, secondDaemon, reportDaemon},
 		"writerDispatch": oldDigest, "candidateDispatch": newDigest}
-	out := filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT"))
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
 	if input.Server.Ref == "legion-v35.2.2" {
 		verifyTaskImportRollback(t, r, input.Client, input.Server, worker, run, kept)

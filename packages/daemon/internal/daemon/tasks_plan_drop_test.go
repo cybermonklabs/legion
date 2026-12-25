@@ -2,110 +2,82 @@ package daemon
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	t.Parallel()
-	r := newTasksRig(t, false)
-	p := tasksPlan{
-		order: []string{"a", "b", "c", "d"},
-		needs: map[string][]string{"c": {"a"}, "d": {"a", "b", "c"}},
-		steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer reviewer", "d": "implementer input-check"},
-	}
-	artifact := r.document("plan.md", inputCheckRole+r.planText(p))
+	r, client := newTypedPlanRig(t)
+	const a = ":::plan_task{#a role=\"tester\"}\nCheck the prerequisite.\n:::\n\n"
+	const b = ":::plan_task{#b role=\"implementer\" merges=\"false\"}\nProduce b.\n:::\n\n"
+	const waitingB = ":::plan_task{#b role=\"implementer\" merges=\"false\" needs=\"a\"}\nProduce b.\n:::\n\n"
+	const c = ":::plan_task{#c role=\"tester\" needs=\"a\"}\nCheck after a.\n:::\n\n"
+	artifact := r.document("plan.md", a+b+c)
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register first plan: %d %s", status, body)
 	}
-	give := func(wantVersion int) (int, string) {
+	approveTypedPlan(r)
+	agent, start := takeTypedPlanTask(r, "b")
+	branch := claim.IssueBranch(r.key)
+	head := r.repo.Commit(t, branch, map[string]string{"b.txt": "unmerged work of b\n"}, "produce b")
+	var pull struct{ Number int }
+	r.hub("b", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
+		"title": r.key + ": b", "head": branch, "base": "main", "body": "Dispatch: " + r.key,
+	}, http.StatusCreated, &pull)
+	if pull.Number == 0 || r.openPullOf(branch) != pull.Number {
+		t.Fatalf("fixture did not open the pull request for %s: %+v", branch, pull)
+	}
+	result := report.ResultPullRequest{Repository: liveRepo, Number: pull.Number}
+	receipt := submitTypedPlanReport(t, client, agent, start, report.Facts{Summary: "Produced b.", Commit: head, PullRequest: &result})
+
+	updateTypedPlan(r, artifact, 2, a+waitingB+c, http.StatusOK)
+	before := readTypedPlan(t, client, r.key)
+	bSlot := typedPlanSlot(t, before, "b")
+	if before.Plan == nil || before.Plan.Version == nil || *before.Plan.Version != 2 || bSlot.Ready || bSlot.Attempt != start.Run {
+		t.Fatalf("version 2 did not keep b's reported work while a was unfinished: plan %+v, slot %+v", before.Plan, bSlot)
+	}
+	wantEvidence := func(view dispatch.WorkflowSnapshot) {
 		t.Helper()
-		var written struct {
-			Artifact struct{ ID string }  `json:"artifact"`
-			Version  struct{ Number int } `json:"version"`
+		attempt, found := taskAttemptOf(view, start.Run)
+		if !found || attempt.Report == nil || attempt.Report.ID != receipt.ID || attempt.Report.Commit != head ||
+			attempt.Report.PullRequest == nil || *attempt.Report.PullRequest != result || r.repo.Head(t, branch) != head ||
+			r.openPullOf(branch) != pull.Number {
+			t.Fatalf("b's original attempt, committed work and open pull request were not retained: %+v", attempt)
 		}
-		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", map[string]string{
-			"name": "plan.md", "content": inputCheckRole + r.planText(p),
-		}, http.StatusCreated, &written)
-		if written.Artifact.ID != artifact || written.Version.Number != wantVersion {
-			t.Fatalf("upload plan version %d: got %+v for artifact %s", wantVersion, written, artifact)
-		}
-		return r.registerPlan(artifact, wantVersion)
 	}
-
-	r.openGate(phase.Implementing)
-	starts := r.takeStarts("a", "b")
-	start := starts["b"]
-	step, _ := taskStepOf(start.prompt)
-	r.workStep(start.agent, step)
-	if reviewer, next := r.nextStep("b's reviewer"); next.task != "b" || next.phase != string(phase.Reviewing) {
-		t.Fatalf("next step = %+v, want review of b", next)
-	} else {
-		status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{
-			"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "task": "b",
-		}, false)
-		if status != http.StatusOK {
-			t.Fatalf("stop b: %d %s", status, body)
-		}
-		reviewer.endTurn()
-	}
-
-	p.needs["b"] = []string{"a"}
-	if status, body := give(2); status != http.StatusOK {
-		t.Fatalf("give b an unfinished prerequisite: %d %s", status, body)
-	}
-	generation := r.d.state().Issues[r.key].Generation
-	before := r.storedPlan(r.key, generation)
-	b, _ := before.TaskOf("b")
-	c, _ := before.TaskOf("c")
-	if before == nil || before.Version.Version != 2 || b.State != record.TaskWaiting || b.Branch == "" || c.State != record.TaskWaiting || c.Branch != "" {
-		t.Fatalf("want version 2 with b waiting with a branch and c waiting without one; got b=%+v c=%+v", b, c)
+	wantEvidence(before)
+	if untouched := typedPlanSlot(t, before, "c"); untouched.Attempt != "" || untouched.Ready {
+		t.Fatalf("c already started without its prerequisite: %+v", untouched)
 	}
 	pulls := r.repo.PullRequests()
-	number := r.openPullOf(b.Branch)
-	head := r.repo.Head(t, b.Branch)
-	if number == 0 || head == "" || head != r.lasts["b"] {
-		t.Fatalf("b has branch %s at %q and open pull request %d; want pushed work and an open pull request", b.Branch, head, number)
-	}
 
-	p.order = []string{"a", "c", "d"}
-	p.needs["d"] = []string{"a", "c"}
-	status, body := give(3)
+	body := updateTypedPlan(r, artifact, 3, a+c, http.StatusConflict)
 	var refusal api.PlanRefusal
-	if status != http.StatusConflict || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "PLAN_REFUSED" {
-		t.Fatalf("remove waiting b with work: got %d %s, want 409 PLAN_REFUSED", status, body)
+	if err := json.Unmarshal([]byte(body), &refusal); err != nil || refusal.Code != "PLAN_REFUSED" ||
+		!strings.Contains(body, "task b still holds unmerged work at "+head) || !strings.Contains(body, "verified remote archive") {
+		t.Fatalf("removing b did not identify its unmerged revision and required archive: %s (%v)", body, err)
 	}
-	if !slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool {
-		return reason.Task == "b" && strings.Contains(reason.Reason, b.Branch) && strings.Contains(reason.Reason, fmt.Sprintf("pull request #%d", number))
-	}) {
-		t.Fatalf("refusal does not identify b's branch %s and pull request #%d: %s", b.Branch, number, body)
+	afterRefusal := readTypedPlan(t, client, r.key)
+	if !reflect.DeepEqual(afterRefusal.Plan, before.Plan) || !slices.Equal(r.repo.PullRequests(), pulls) {
+		t.Fatalf("the refusal changed the selected plan or pull requests: plan %+v, expected %+v", afterRefusal.Plan, before.Plan)
 	}
-	if got := r.storedPlan(r.key, generation); !reflect.DeepEqual(got, before) {
-		t.Fatalf("refusal changed the selected plan or its task and step rows: got %+v, want %+v", got, before)
-	}
-	if !slices.Equal(r.repo.PullRequests(), pulls) || r.repo.Head(t, b.Branch) != head {
-		t.Fatal("refusal changed b's branch or pull request")
-	}
+	wantEvidence(afterRefusal)
 
-	p.order = []string{"a", "b", "d"}
-	p.needs["d"] = []string{"a", "b"}
-	if status, body := give(4); status != http.StatusOK {
-		t.Fatalf("remove never-started c: %d %s", status, body)
+	updateTypedPlan(r, artifact, 4, a+waitingB, http.StatusOK)
+	afterRemoval := readTypedPlan(t, client, r.key)
+	if afterRemoval.Plan == nil || afterRemoval.Plan.Version == nil || *afterRemoval.Plan.Version != 4 ||
+		len(afterRemoval.Plan.Tasks) != 2 || slices.ContainsFunc(afterRemoval.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "c" }) {
+		t.Fatalf("version 4 did not remove the never-started c: %+v", afterRemoval.Plan)
 	}
-	after := r.storedPlan(r.key, generation)
-	if kept, ok := after.TaskOf("b"); !ok || kept.Branch != b.Branch || r.openPullOf(b.Branch) != number {
-		t.Fatalf("the accepted version did not retain b's branch and pull request: %+v", kept)
-	}
-	if _, present := after.TaskOf("c"); after.Version.Version != 4 || present {
-		t.Fatalf("accepted version = %+v, want version 4 with no c", after)
-	}
+	wantEvidence(afterRemoval)
 }

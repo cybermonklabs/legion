@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		takes = append(takes, take)
-		if take != takes[0] || take.ReadinessRevision != 7 || take.RequestID == "" {
+		if !reflect.DeepEqual(take, takes[0]) || take.ReadinessRevision != 7 || take.RequestID == "" || take.DependencyInputs != nil {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
@@ -96,7 +97,7 @@ func TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(takes) != 2 || takes[0] != takes[1] {
+	if len(takes) != 2 || !reflect.DeepEqual(takes[0], takes[1]) {
 		t.Fatalf("Dispatch received takes %+v, want the same saved take twice", takes)
 	}
 }

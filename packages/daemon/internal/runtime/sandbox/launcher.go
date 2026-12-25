@@ -657,11 +657,14 @@ func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, 
 	if !result.OK {
 		return fmt.Errorf("launcher %s stop generation %d: %s", token, command.Generation, result.Error)
 	}
+	if command.ProveScope && !result.ScopeEnded {
+		return fmt.Errorf("launcher %s did not prove the process scope of generation %d ended", token, command.Generation)
+	}
 	if session != nil {
 		session.mu.Lock()
 		if child := session.state.Child; child != nil && child.Generation == command.Generation {
 			session.state.Child = nil
-			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation}
+			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation, ScopeEnded: result.ScopeEnded}
 		}
 		session.mu.Unlock()
 	}
@@ -779,7 +782,8 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
-		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
+		TaskScope: l.spec.TaskScope,
+		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
 		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
 	}
 	if !l.spec.ResumeByAgent {

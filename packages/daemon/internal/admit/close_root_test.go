@@ -24,6 +24,8 @@ func TestAClosedRootFreesItsSlotForTheNextWaitingRoot(t *testing.T) {
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("close = %+v, %v", result.Refusal, err)
 	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-750", Index: 0, AdmittedAt: fixedNow}})
+	applyDispatchClose(t, pool, admission, admission.engine, "LEGION-750")
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
