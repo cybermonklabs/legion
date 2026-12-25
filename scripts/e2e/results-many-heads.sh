@@ -30,7 +30,7 @@ timeout_hook=''
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
 prior=${RESULTS_MANY_HEADS_PRIOR:-8e79a10179f1c7ecc5bdb72e02010c3f33810ec3}
 before=${RESULTS_MANY_HEADS_BEFORE:-414408504cf30abd606e70c350baac1ca2f548f0}
-cache=${RESULTS_MANY_HEADS_CACHE_DIR:-${TMPDIR:-/tmp}/results-many-heads-cache}
+cache=${RESULTS_MANY_HEADS_CACHE_DIR:-}
 database_url=${DATABASE_URL:-}
 evidence_root=${RESULTS_MANY_HEADS_EVIDENCE_DIR:-}
 dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-}
@@ -105,7 +105,7 @@ cleanup() {
   elif [ -n "$work" ]; then
     rm -rf "${work:?}/bin" "${work:?}/base-git" "${work:?}/base-src" "${work:?}/prior-git" \
       "${work:?}/prior-src" "${work:?}/before-git" "${work:?}/before-src" "${work:?}/clients" \
-      "${work:?}/pack" "${work:?}/downloads"
+      "${work:?}/pack" "${work:?}/downloads" "${work:?}/cache"
   fi
   if ! run_passed "$rc"; then
     [ -z "$seed_created" ] || kept+=("$seed_db")
@@ -182,7 +182,17 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/results-many-heads.XXXXXXXX")
 if [ -z "$evidence_root" ]; then
   evidence_root=$(mktemp -d "${TMPDIR:-/tmp}/results-many-heads-evidence.XXXXXXXX")
 fi
-mkdir -p "$evidence_root/cells" "$work/bin" "$work/clients" "$work/downloads" "$cache"
+mkdir -p "$evidence_root/cells" "$work/bin" "$work/clients" "$work/downloads"
+if [ -z "$cache" ]; then
+  cache=$work/cache
+fi
+[ ! -L "$cache" ] || fail "the cache directory $cache is a symbolic link; name the directory itself"
+(umask 077 && mkdir -p "$cache") || fail "could not make the cache directory $cache"
+cache_stat=$(stat -c '%u %a' "$cache") || fail "could not read the owner and mode of the cache directory $cache"
+read -r cache_owner cache_mode <<<"$cache_stat"
+if [ "$cache_owner" != "$(id -u)" ] || ((8#$cache_mode & 8#022)); then
+  fail "the cache directory $cache is owner $cache_owner, mode $cache_mode: the run starts binaries it finds there, so it must be this user's and writable by no other"
+fi
 note "work directory $work; evidence directory $evidence_root; cache $cache"
 head_commit=$(git -C "$root" rev-parse HEAD)
 changed=$(git -C "$root" status --porcelain | wc -l)

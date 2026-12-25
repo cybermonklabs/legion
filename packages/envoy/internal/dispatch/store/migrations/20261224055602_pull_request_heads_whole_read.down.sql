@@ -9,11 +9,13 @@
 -- up file, with check_states_owe_head_update as 20261206090020 left it, and none of the trigger,
 -- its function, the check constraint or the added columns. Once the trigger is gone, it sets rule
 -- 13 on each incomplete row of an at-risk source, so the release before's reconcile, which offers
--- an open or merged row of a rule below 18 whether or not it is stamped read, offers each open or
--- merged one again. It locks pull_request_heads alone, so it never holds one table's lock while it
--- waits for another's, and a writer of the release before that runs beside it closes no lock
--- cycle with it. It deletes the migration's version row last, so the next boot of a release that
--- carries it applies it again.
+-- an open or merged row with no read_via of a rule below 18 whether or not it is stamped read,
+-- offers each such open or merged one again, and it clears the read time of each incomplete merged
+-- row with a read_via: neither of that release's head selects takes a row with a read_via, and its
+-- parent pull requests step reads a merged one only while it holds no read time. It locks
+-- pull_request_heads alone, so it never holds one table's lock while it waits for another's, and a
+-- writer of the release before that runs beside it closes no lock cycle with it. It deletes the
+-- migration's version row last, so the next boot of a release that carries it applies it again.
 drop trigger pull_request_heads_whole_read on pull_request_heads;
 drop function pull_request_heads_whole_read();
 
@@ -33,5 +35,8 @@ alter table pull_request_heads
 
 update pull_request_heads set attribution_rule = 13
 where not attribution_complete and attribution_source not in ('branch', 'external_link', 'github_issue_link');
+
+update pull_request_heads set checked_at = null
+where not attribution_complete and state = 'merged' and read_via is not null;
 
 delete from schema_migrations where version = 20261224055602;

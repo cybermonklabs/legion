@@ -128,8 +128,6 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 	}
 }
 
-// newLoggedDiscoveryIssue is newDiscoveryIssue's issue with its pull request 41 open, on a Dispatch
-// whose lines go to a JSON log of its own (newDiagnosticsRig).
 func newLoggedDiscoveryIssue(t *testing.T, appKey string) (*diagnosticsRig, string) {
 	t.Helper()
 	rig := newDiagnosticsRig(t, appKey, "FDQ", nil)
@@ -177,8 +175,6 @@ const (
 	raceReadingThrough racePoint = iota
 	raceClaiming
 	raceClaimed
-	// raceStored is after a writer's read stored GitHub's answer under its claim and before it ends
-	// the claim (server.resultsStored), keepFetched's store among them.
 	raceStored
 )
 
@@ -222,8 +218,6 @@ func (g *raceGates) install(served *server) {
 	served.resultsStored = g.hook(raceStored)
 }
 
-// id is the read id (delivery.ReadIDOf), its request's log_id, that the read named name carried
-// at the first hook it reached.
 func (g *raceGates) id(name string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -284,16 +278,6 @@ func TestLearnReadsTheAnsweredRecordsBeforeTheHeads(t *testing.T) {
 	})
 }
 
-// storeBesideTheHeadsRead lands another process's write of pull request number of parityRepo, open
-// at head and attributed to the rig's issue with a whole read's marker, and its record that GitHub's
-// answer for sha is stored (delivery.RecordCommitPullAnswered), from the rig's next read's first read
-// of the issue's heads (server.resultsReadContext). There a transaction of the test's takes
-// commit_pull_reads, so a read or a write of the records waits on it, and writes the pull request,
-// which no other transaction sees before the commit. It runs on a connection of its own
-// (store.Pool.Dedicated), so it holds none of the connections the read takes from the server's
-// pool. Once a backend waits on the transaction (pg_blocking_pids), or once end is called, it writes
-// the record and commits. end returns once the transaction has ended, and answers whether it
-// committed.
 func storeBesideTheHeadsRead(t *testing.T, rig *discoveryRig, number int, head, sha string) (end func() bool) {
 	t.Helper()
 	pool := rig.stack.rig.database.Pool

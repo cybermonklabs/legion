@@ -181,9 +181,6 @@ func writeHead(t *testing.T, database *store.Store, repo string, number int, sha
 	writeHeadOnBase(t, database, repo, number, sha, state, issueKey, "main")
 }
 
-// writeHeadOnBase's every write is trusted as this build's complete writes are: it writes a fresh
-// whole-read marker (attribution_whole_read_at), so the read takes the row's credit and reads none of
-// it again (api's results_unproven.go), and, since it may move the head or the base, no commit keys.
 func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number int, sha, state, issueKey, baseRef string) {
 	t.Helper()
 	var attributed *string
@@ -357,8 +354,11 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RES", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 
+	const run = "go test ./... -run 'Before|After' -count=1"
+	const observed = "--- PASS: TestBefore (0.00s)\nok\n"
+	const control = "-run 'A|B' with the guard taken out: 2 tests fail"
 	own := recordResult(t, handler, parent.Key, resultBody("k1", "pass", headCommit, map[string]any{
-		"surface": "cli", "run": "go test ./...", "observed": "ok", "negative_control": "broke it",
+		"surface": "cli", "run": run, "observed": observed, "negative_control": control,
 	}))
 	if own.Code != http.StatusCreated {
 		t.Fatalf("record a result on the check's own issue: status=%d body=%s", own.Code, own.Body.String())
@@ -368,7 +368,9 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 		t.Fatalf("result = recorded on %s against %s, want both %s", recorded.Result.IssueKey, recorded.Result.CheckIssueKey, parent.Key)
 	}
 
-	fromChild := recordResult(t, handler, child.Key, resultBody("k1", "fail", newHeadCommit, map[string]any{"failed": 2}))
+	fromChild := recordResult(t, handler, child.Key, resultBody("k1", "fail", newHeadCommit, map[string]any{
+		"failed": 2, "observed": "-", "negative_control": "-",
+	}))
 	if fromChild.Code != http.StatusCreated {
 		t.Fatalf("record a result against an ancestor's check: status=%d body=%s", fromChild.Code, fromChild.Body.String())
 	}
@@ -385,8 +387,17 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	if read.VerificationArtifactID == "" || len(read.Checks) != 2 {
 		t.Fatalf("the parent's results read = %+v, want its Verification document and two checks", read)
 	}
-	if results := checkOf(t, read, "k1").Results; len(results) != 2 || results[0].ID != childResult.Result.ID {
+	results := checkOf(t, read, "k1").Results
+	if len(results) != 2 || results[0].ID != childResult.Result.ID || results[1].ID != recorded.Result.ID {
 		t.Fatalf("k1's results = %+v, want the child's newest of two", results)
+	}
+	if result := results[1]; result.Run != run || result.Observed != observed || result.NegativeControl != control {
+		t.Fatalf("the parent's stored evidence = %q, %q, %q; want %q, %q, %q",
+			result.Run, result.Observed, result.NegativeControl, run, observed, control)
+	}
+	if result := results[0]; result.Run != "" || result.Observed != "-" || result.NegativeControl != "-" {
+		t.Fatalf("the child's stored evidence = %q, %q, %q; want empty run and literal dashes",
+			result.Run, result.Observed, result.NegativeControl)
 	}
 
 	unknown := recordResult(t, handler, child.Key, resultBody("k9", "pass", headCommit, nil))
@@ -2405,21 +2416,11 @@ func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-// pullHeads is the list of a pull request's commits (GET /repos/{owner}/{repo}/pulls/{number}/commits)
-// a GitHub stand-in that scripts none answers: one commit, the pull request's head as the
-// stand-in's newest answer naming the pull request named it, with a message that names no issue,
-// as GitHub lists a pull request of one commit. A list that does not end at the pull request's
-// head is no whole history (delivery's fetchCommitMessagesWithToken), so an empty one would leave
-// every attribution that reads it incomplete.
 type pullHeads struct {
 	mu    sync.Mutex
 	heads map[string]string
 }
 
-// recording is next, a stand-in's handler, with p learning the head of each pull request one of
-// its answers names: an answer naming a commit's pull requests
-// (GET /repos/{owner}/{repo}/commits/{sha}/pulls) or one pull request
-// (GET /repos/{owner}/{repo}/pulls/{number}).
 func (p *pullHeads) recording(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -2462,8 +2463,6 @@ func (p *pullHeads) learn(repo string, body []byte) {
 	}
 }
 
-// commitList is the list of pull request number of repo's commits (pullHeads), and an empty one
-// where no answer of the stand-in named that pull request's head.
 func (p *pullHeads) commitList(repo, number string) string {
 	p.mu.Lock()
 	head := p.heads[strings.ToLower(repo)+"#"+number]

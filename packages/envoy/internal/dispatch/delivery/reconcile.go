@@ -63,6 +63,7 @@ type Reconcile struct {
 	// read through a fork once, at its first pass that found the fleet serving one build
 	// (ReadParentPullRequests): their published key moved from the fork to the parent.
 	parentStatesOwed bool
+	parentFailures   parentReadFailures
 	buildCommit      string
 	log              *slog.Logger
 }
@@ -161,11 +162,15 @@ const deliveryReconcileLease = "delivery-reconcile"
 // and keeps under the parent, where the App is not installed on the parent
 // (pull_request_heads.read_via), once its last read is an hour old (ParentPullRequestReadEvery), at
 // most 50 a pass, with the head repository's installation token (the fork's), since no event of the
-// parent reaches Dispatch; one whose read failed is stamped and read again an hour on.
+// parent reaches Dispatch; one whose read failed is stamped, only while it is still that open row at
+// the head the step listed, and read again an hour on.
 // It also reads each merged such row that no read has stamped, which a read-through leaves where
 // its attribution was incomplete, a read leaves where its history went unanswered and this step
 // leaves where its read failed, at each pass until a read stamps it; a closed one is never read
-// again.
+// again. A merged row whose read failed, and a row a read left unread since its history went
+// unanswered, is listed after the rest, oldest first, for one read period of the process that read
+// it, so rows that fail at every pass leave the batch to the others and are still read where it has
+// room.
 // Before it reads, and only while every live process serves this build
 // (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
 // every other unstamped process), it moves to the parent's key each row the release before keyed
@@ -203,8 +208,6 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce's pass carries an id of its own (WithReadID), which the stamps its writes leave on an
-// incomplete row name (attribution_incomplete_by), its close step's among them.
 func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(WithReadID(ctx, uuid.NewString()), githubreads.DeliveryReconcile)
@@ -423,17 +426,8 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 	return nil
 }
 
-// attributionBackfillCalls bounds the GitHub calls reconcileAttributionInputs counts in one pass. A
-// row reserves its first step, maxAttributionCalls, before it reads, and the rest of its
-// comparison's pages once page 1 names its total (callBudget.tryReserve), so the calls it counts,
-// one a page whatever retries the page took (fetchCommitMessagesWithToken), never pass what it
-// reserved, and the pass's never pass this.
 const attributionBackfillCalls = 120
 
-// maxAttributionCalls is the first step of one row's reservation: the most pages its read can ask
-// before its comparison names a total, each counted once whatever its retries: the pull request,
-// every commit list page fetchCommitMessagesWithToken reads (maxCommitPages, intake.go) and the
-// comparison's page 1.
 const maxAttributionCalls = 1 + maxCommitPages + 1
 
 const attributionBackfillRows = attributionBackfillCalls / 2
@@ -468,11 +462,6 @@ func (b *callBudget) reserve(n int) bool {
 	return true
 }
 
-// tryReserve takes n more calls from the allowance for a read that already holds a reservation,
-// or answers false at once when the allowance cannot cover them. It never waits: reserve waits,
-// while the allowance cannot cover n, for every reservation out to settle, the asking read's own
-// among them, and waits for no context, so a read that waited there for the rest of its calls
-// could wait on itself for good.
 func (b *callBudget) tryReserve(n int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -511,12 +500,6 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 	return nil
 }
 
-// readAttributionInputs reserves within budget in two steps: the first step's most
-// (maxAttributionCalls) before it reads, and once the comparison's page 1 names its total, the
-// pages left of it, a try that never waits (callBudget.tryReserve). A row the budget cannot cover
-// past that page stops there, unread and not backed off, for a later pass. A row whose whole
-// history read GitHub refuses for good (historyRefusedForGood) backs off as a gone row does
-// (backOffAttributionRead), rather than coming back at every pass.
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {

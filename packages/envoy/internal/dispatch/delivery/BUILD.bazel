@@ -288,6 +288,7 @@ go_test(
         "pull_request_whole_read_test.go",
         "push_closed_heads_test.go",
         "read_only_fold_test.go",
+        "read_scope_test.go",
         "reconcile_backfill_test.go",
         "reconcile_delivery_cut_test.go",
         "reconcile_jobs_final_attempt_test.go",
@@ -381,6 +382,8 @@ go_test(
         "cpu:3",
         "resources:memory:1600",
     ],  # keep
+    # mergewindowtest's fixture and the conflicts worker run git.
+    tools = ["git"],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -456,9 +459,10 @@ go_test_part(
         "^TestXidWindow",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    shared_inner = True,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
+        "resources:memory:384",
     ],
 )
 
@@ -468,14 +472,21 @@ go_test_part(
         name = name,
         size = "small",
         timeout = "short",
-        of = "delivery_test",
+        of = "delivery_alone_test",
         args = [
             "-test.run",
             anchored([test]),
         ],
         deadline = 60,
-        env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
+        },
         shared = True,
+        tags = [
+            "cpu:3",
+            "resources:memory:1600",
+        ],
     )
     for name, test in ISOLATED.items()
 ]

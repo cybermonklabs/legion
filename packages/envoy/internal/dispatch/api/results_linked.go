@@ -368,7 +368,6 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	return compared
 }
 
-// readLinkedBranchBases is linkedBranchBases' read, which the memo holds with the causes it met.
 func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	walked := c.spelledOnce(repo)
 	if check.When == checkWhenAfterMerge {
@@ -405,9 +404,6 @@ func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check disp
 	return compared
 }
 
-// linkedMergesAnswer is the repositories where an issue links a merged pull request, whether its
-// links and each linked repository's merges were read (mergeSet.read), and the causes those reads
-// met, which a later answer of the memo meets.
 type linkedMergesAnswer struct {
 	repos  []string
 	read   bool

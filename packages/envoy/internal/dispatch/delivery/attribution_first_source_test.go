@@ -684,12 +684,9 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 		name           string
 		number         int
 		linkDuringRead bool
-		// merged serves a merged pull request of 300 commits whose comparison counts 299, in place
-		// of a commit list that does not decode.
-		merged      bool
-		wantChecked bool
-		// wantReads is the commit list's pages and the comparison's the refresh read.
-		wantReads int32
+		merged         bool
+		wantChecked    bool
+		wantReads      int32
 	}{
 		{name: "nothing else changes", number: 5821, wantChecked: true, wantReads: 1},
 		{name: "overtaken by a link", number: 5822, linkDuringRead: true, wantReads: 1},
@@ -787,8 +784,6 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				})
 				reads = listed.Load
 			} else {
-				// The trailer is in a commit older than the newest 250, which only the whole
-				// history holds.
 				history := historyOfLength(number, 300, func(i int) string {
 					if i == 10 {
 						return pull.commits[0]
@@ -921,8 +916,6 @@ func TestEveryCallerTakesTheIssueOfTheWholeHistory(t *testing.T) {
 		{name: "an older trailer, a newer one and a title that mentions two others", number: 6140, olderKey: older, newerKey: newer, title: mentioned + ", " + alsoMentioned + ": the work", want: older},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// serve serves the row's pull request as number, merged where the caller reads a
-			// merged row, and answers what serving it counts.
 			serve := func(number int, merged bool) (*fakeGitHub, *servedHistory, *historyCalls) {
 				fake := newFakeGitHub(t)
 				h := &servedHistory{repo: "acme/gadgets", number: number, merged: merged, base: fmt.Sprintf("%040d", number),

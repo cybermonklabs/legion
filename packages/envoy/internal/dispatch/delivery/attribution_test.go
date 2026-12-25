@@ -391,8 +391,6 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// long serves a merged pull request of 300 commits whose comparison counts 299 while it
-		// fails, in place of a commit list GitHub answers 500.
 		long bool
 	}{
 		{name: "a 500"},
@@ -415,8 +413,6 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 			commitsFailing.Store(true)
 			fake := newFakeGitHub(t)
 			if row.long {
-				// The issue is named in a commit older than the newest 250, which only the whole
-				// history holds.
 				history := historyOfLength(180, 300, func(i int) string {
 					if i == 10 {
 						return "fix ATTR-181: commits"
@@ -498,8 +494,6 @@ func TestCompletingALongPullRequestStoresEverySession(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed partial #190: %v", err)
 	}
-	// Each commit names one of a session per 50 commits, so the history names twelve, the oldest
-	// of them in commits the cut list leaves out.
 	session := func(i int) string { return "ses-" + strconv.Itoa(i/50) }
 	history := historyOfLength(190, 600, func(i int) string {
 		return "step " + strconv.Itoa(i) + "\n\nOmp-Session: " + session(i)

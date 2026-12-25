@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,33 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// results_fetch_join_test.go holds the join of a writer's fetch of a commit's pull requests by the
-// later reads of the same server (commitPullFlights, comparisonReader.fetchPair): a read whose
-// fetch of a pair starts while another read's fetch of it is under way, or has landed and not been
-// released, takes that fetch's answer instead of asking GitHub, within its own deadline.
-
-// joinDelta is how far a row moves the server's clock between the start of read A and the start of
-// read B, so A's GitHub deadline passes before B's.
 const joinDelta = 10 * time.Second
 
-// heldAskTimeout is the GitHub client's bound of each call of a joinRig's server: longer than any
-// row, so an ask GitHub holds ends only where the row lets it go or a read's deadline cuts it, and
-// never by itself on a loaded runner, whose client would then ask again.
 const heldAskTimeout = time.Hour
 
-// heldAskAnswerBound is how long a row waits for a read that must answer while another read's ask
-// is held at GitHub (heldAskTimeout): long past a read on a loaded runner.
 const heldAskAnswerBound = 15 * time.Second
 
-// raceC and raceD are the names of a third and a fourth read (raceRead).
 const (
 	raceC = "C"
 	raceD = "D"
 )
 
-// joinRig is a diagnostics rig whose issue's Verification document holds k1, whose server runs on
-// serverClock, a fake that stands until the row moves it, with testHistoryDeadline as each results
-// read's GitHub deadline, and whose GitHub, gates and fetch hooks the row drives.
 type joinRig struct {
 	*diagnosticsRig
 	serverClock *clocktest.Fake
@@ -52,8 +37,6 @@ type joinRig struct {
 	fetches     *fetchHooks
 }
 
-// newJoinRig is a joinRig of project whose results computations hold slots call slots, their
-// default where 0, and whose GitHub client bounds each call at heldAskTimeout.
 func newJoinRig(t *testing.T, appKey, project string, slots int) *joinRig {
 	t.Helper()
 	clock := clocktest.New(historyClockStart)
@@ -67,33 +50,36 @@ func newJoinRig(t *testing.T, appKey, project string, slots int) *joinRig {
 	return &joinRig{diagnosticsRig: rig, serverClock: clock, asks: newJoinAsks(t, rig), gates: gates, fetches: newFetchHooks(t, rig.served)}
 }
 
-// behindPull makes GitHub name, for each of shas, pull request 61 of parityRepo, open, titled after
-// rig's issue and headed past them at newHeadCommit.
 func behindPull(rig *diagnosticsRig, shas ...string) {
 	for _, sha := range shas {
 		rig.github.answer(pullsKey(parityRepo, sha), discoveryAnswered(parityOpenPull(61, newHeadCommit, rig.issue)))
 	}
 }
 
-// behindAtUnheaded records k1's pass at unheadedCommit on rig's issue, for which GitHub names pull
-// request 61 headed past it (behindPull).
 func behindAtUnheaded(t *testing.T, rig *diagnosticsRig) {
 	t.Helper()
 	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 	behindPull(rig, unheadedCommit)
 }
 
-// mentionedAtUnheaded is behindAtUnheaded with pull request 61's body mentioning rig's issue under
-// a title that names none, so no source above the commits' trailers decides it and a read of it
-// reads its history.
 func mentionedAtUnheaded(t *testing.T, rig *diagnosticsRig) {
 	t.Helper()
 	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 	rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+parityOpenPullMentioning(61, newHeadCommit, rig.issue)+"]"))
 }
 
-// joinOracle is caller's read alone, in summary's words, of an issue of a Dispatch of its own whose
-// Verification document holds k1, which plant records results on and makes GitHub answer.
+func parentHistoryAtUnheaded(t *testing.T, rig *diagnosticsRig) {
+	t.Helper()
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.stack.github.namesParentPulls(unheadedCommit, fmt.Sprintf(`[{"number":22415,"title":"Fix the popup","body":"",
+		"html_url":"https://github.com/%s/pull/22415","state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
+		"head":{"ref":"fix-the-popup","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+		parityParentRepo, unheadedCommit, parityRepo, parityParentRepo))
+	rig.github.answer(messagesKey(parityParentRepo, 22415), discoveryAnsweredJSON([]map[string]any{
+		{"sha": unheadedCommit, "commit": map[string]any{"message": "Fix the popup\n\nDispatch: " + rig.issue}},
+	}))
+}
+
 func joinOracle(t *testing.T, appKey, project string, caller discoveryCaller, plant func(t *testing.T, rig *diagnosticsRig)) string {
 	t.Helper()
 	rig := newDiagnosticsRig(t, appKey, project, nil)
@@ -103,7 +89,6 @@ func joinOracle(t *testing.T, appKey, project string, caller discoveryCaller, pl
 	return rig.summary(read)
 }
 
-// wantOracle asserts that read answers as the oracle does (joinOracle).
 func wantOracle(t *testing.T, rig *diagnosticsRig, read issueResults, who, oracle string) {
 	t.Helper()
 	if got := rig.summary(read); got != oracle {
@@ -111,22 +96,17 @@ func wantOracle(t *testing.T, rig *diagnosticsRig, read issueResults, who, oracl
 	}
 }
 
-// startNamed starts caller's read of rig's issue under ctx, carrying name (raceRead).
 func startNamed(t *testing.T, rig *diagnosticsRig, ctx context.Context, name string, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.start(t, raceRead(ctx, name), caller)
 }
 
-// logged is every line rig's server wrote from mark, and the log_id of the last request line of a
-// read of rig's issue among them.
 func logged(t *testing.T, rig *diagnosticsRig, mark int) ([]map[string]any, string) {
 	t.Helper()
 	lines := logtest.JSONLines(t, rig.logged.String()[mark:])
 	return lines, rig.logID(t, lines)
 }
 
-// wantOwnCause asserts that lines hold logID's line naming want, and none that names logID's own
-// read as an earlier read's.
 func wantOwnCause(t *testing.T, lines []map[string]any, logID string, want causeWant) {
 	t.Helper()
 	wantCause(t, lines, logID, want)
@@ -137,10 +117,6 @@ func wantOwnCause(t *testing.T, lines []map[string]any, logID string, want cause
 	}
 }
 
-// joinAsks is what a row's GitHub does with the asks of a commit's pull requests and of a pull
-// request's commit list before the rig's answers: it announces each on asked by its key, holds as
-// many of a key as the row asks (holdFirst) until the row answers them (answer, letGo) or their
-// request ends, and counts the asks of a commit's pull requests in flight at once (peak).
 type joinAsks struct {
 	mu             sync.Mutex
 	holding        map[string]int
@@ -158,9 +134,6 @@ func newJoinAsks(t *testing.T, rig *diagnosticsRig) *joinAsks {
 	return a
 }
 
-// holdFirst holds the next count asks of key, and forgets every ask announced before it (a
-// recorded result's read-through among them), so each next that follows waits for an ask made
-// after it.
 func (a *joinAsks) holdFirst(key string, count int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -214,7 +187,6 @@ func (a *joinAsks) hold(w http.ResponseWriter, r *http.Request, key string) bool
 	}
 }
 
-// answer answers the first held ask of key with the rig's answers.
 func (a *joinAsks) answer(key string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -225,7 +197,6 @@ func (a *joinAsks) answer(key string) {
 	a.held[key] = a.held[key][1:]
 }
 
-// letGo answers every held ask, and every later one, with the rig's answers.
 func (a *joinAsks) letGo() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -238,17 +209,17 @@ func (a *joinAsks) letGo() {
 	}
 }
 
-// next waits for the next ask of key.
-func (a *joinAsks) next(t *testing.T, what, key string) {
+func (a *joinAsks) next(t *testing.T, what string, keys ...string) {
 	t.Helper()
-	for {
-		if testwait.Receive(t, what, a.asked) == key {
-			return
-		}
+	owed := map[string]bool{}
+	for _, key := range keys {
+		owed[key] = true
+	}
+	for len(owed) > 0 {
+		delete(owed, testwait.Receive(t, what, a.asked))
 	}
 }
 
-// within reports whether an ask of key comes within d.
 func (a *joinAsks) within(key string, d time.Duration) bool {
 	end := time.Now().Add(d)
 	for {
@@ -262,18 +233,12 @@ func (a *joinAsks) within(key string, d time.Duration) bool {
 	}
 }
 
-// peak is the most asks of a commit's pull requests in flight at once.
 func (a *joinAsks) peak() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.most
 }
 
-// fetchHooks are the server's hooks of a results read's fetches of commits' pull requests that a
-// row watches: each read's end of planning (prefetched, server.resultsPrefetched), each fetch's
-// start (started, server.resultsFetchRefused, which refuses none), each fetch that joins another
-// read's flight (joined, server.resultsJoined), and the first fetch that asked GitHub itself, which
-// a row can hold once it has returned (holdLanding, server.resultsFetched).
 type fetchHooks struct {
 	t          *testing.T
 	prefetched chan struct{}
@@ -310,8 +275,6 @@ func newFetchHooks(t *testing.T, served *server) *fetchHooks {
 	return h
 }
 
-// holdLanding holds the first fetch that asks GitHub itself from now on once it has returned, until
-// the gate opens.
 func (h *fetchHooks) holdLanding() *claimGate {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -320,7 +283,6 @@ func (h *fetchHooks) holdLanding() *claimGate {
 	return h.landing
 }
 
-// drained forgets every start announced so far.
 func (h *fetchHooks) drained() {
 	for {
 		select {
@@ -331,7 +293,6 @@ func (h *fetchHooks) drained() {
 	}
 }
 
-// awaitStarts waits for count fetches to start.
 func (h *fetchHooks) awaitStarts(t *testing.T, what string, count int) {
 	t.Helper()
 	for range count {
@@ -339,8 +300,6 @@ func (h *fetchHooks) awaitStarts(t *testing.T, what string, count int) {
 	}
 }
 
-// startA starts writer A's read of rig's issue, under a context the row ends with the returned
-// leave, and waits for A's planning to end.
 func (r *joinRig) startA(t *testing.T) (<-chan *httptest.ResponseRecorder, context.CancelFunc) {
 	t.Helper()
 	ctx, leave := context.WithCancel(t.Context())
@@ -350,8 +309,6 @@ func (r *joinRig) startA(t *testing.T) (<-chan *httptest.ResponseRecorder, conte
 	return answer, leave
 }
 
-// startB starts caller's read B of rig, an issue of the joinRig's server, under ctx, and waits for
-// its planning to end and for its fetches of starts pairs to start.
 func (r *joinRig) startB(t *testing.T, rig *diagnosticsRig, ctx context.Context, caller discoveryCaller, starts int) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	r.fetches.drained()
@@ -365,18 +322,16 @@ func (r *joinRig) startB(t *testing.T, rig *diagnosticsRig, ctx context.Context,
 // the join: B's fetch of a pair, as it starts, joins A's fetch of it where that is under way or has
 // landed and not been released, and takes A's answer as its own; it asks GitHub itself only where
 // A's fetch was cut before it held a whole answer, and answers a GitHub failure of A's as A's.
+// A fetch is cut where A's deadline cuts A's ask or a history read inside A's answer, the history
+// of a pull request of the fork's parent among them, which the read keys by that pull request's own
+// repository: B then asks GitHub again, and A releases its claim of the commit, so B, held at its
+// claim until A answers, stores its own whole answer.
 func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	pulls := pullsKey(parityRepo, unheadedCommit)
 	commitPulls := map[string]any{"repo": parityRepo, "commit": unheadedCommit}
 
-	// (a) Writer A plans two pairs and GitHub holds its asks; writer B plans while they are held.
-	// GitHub is asked about each pair once, and no more asks are in flight at once than A's. A's
-	// caller then leaves and its asks land within its deadline; B waits at its claim until A's keep
-	// pass holds its store of a landed answer under its claim, and a third read C that starts then
-	// answers from A's answers with no ask. Control: the merged head, where B asks each pair again
-	// and C asks the pair whose claim A holds.
 	t.Run("(a) overlap", func(t *testing.T) {
 		t.Parallel()
 		plant := func(t *testing.T, rig *diagnosticsRig) {
@@ -395,8 +350,7 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		aStored := rig.gates.holdAt(raceStored, raceA, both...)
 		before := rig.github.snapshot()
 		aAnswer, leaveA := rig.startA(t)
-		rig.asks.next(t, "A's ask of the first commit to be held", pulls)
-		rig.asks.next(t, "A's ask of the second commit to be held", second)
+		rig.asks.next(t, "A's asks of both commits to be held", pulls, second)
 		bAnswer := rig.startB(t, rig.diagnosticsRig, t.Context(), discoveryWriter, 2)
 		leaveA()
 		rig.asks.letGo()
@@ -421,12 +375,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		wantOracle(t, rig.diagnosticsRig, cRead, "C", oracle)
 	})
 
-	// (b) GitHub answers each try of A's ask 502, and B joins A's fetch while A's claim is in flight.
-	// B answers the pair not known for read_failed, names A's read by its log_id and error, and asks
-	// GitHub nothing. A read that plans after A has failed the claim is
-	// TestEachNotKnownAnswerNamesItsCause's "a read inside another request's failed claim". Control:
-	// the join removed (commitPullFlights.start never answers a standing flight), under which B asks
-	// GitHub itself.
 	t.Run("(b) a GitHub failure", func(t *testing.T) {
 		t.Parallel()
 		rig := newJoinRig(t, appKey, "JBF", 0)
@@ -446,12 +394,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		wantEarlier(t, lines, bID, causeWant{dependencyCommitPulls, commitPulls, ""}, earlierAt(rig.gates.id(raceA), rig.clock.now(), "502"))
 	})
 
-	// (c) A's deadline cuts A's held ask, or a history read inside A's answer. B fetches the pair
-	// itself within its own deadline and answers as the oracle does. In the first row pull request
-	// 61's title names the issue alone, which decides above the trailers, so no read asks for its
-	// history; in the second its body mentions the issue under a title that names none, so A reads
-	// its history, which the row holds. A guard; its control removes the check of what a joined read
-	// takes, under which B takes A's cut answer and reads not known.
 	t.Run("(c) a cut fetch", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -461,6 +403,8 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		}{
 			{"A's deadline cuts A's ask", pulls, "JCO", behindAtUnheaded, true},
 			{"A's deadline cuts a history read inside A's answer", messagesKey(parityRepo, 61), "JCM", mentionedAtUnheaded, false},
+			{"A's deadline cuts the history read of the fork's parent's pull request inside A's answer",
+				messagesKey(parityParentRepo, 22415), "JCP", parentHistoryAtUnheaded, false},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -468,14 +412,21 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 				rig := newJoinRig(t, appKey, "JCC", 0)
 				row.plant(t, rig.diagnosticsRig)
 				rig.asks.holdFirst(row.held, 1)
+				bClaiming := rig.gates.hold(raceClaiming, raceB)
+				before := rig.github.snapshot()
 				aAnswer, _ := rig.startA(t)
 				rig.asks.next(t, "A's ask to be held", row.held)
 				awaitArmedAt(t, rig.serverClock, "A's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
 				rig.serverClock.Advance(joinDelta)
 				bAnswer := rig.startB(t, rig.diagnosticsRig, t.Context(), discoveryWriter, 1)
+				testwait.Receive(t, "B's fetch to join A's", rig.fetches.joined)
 				rig.serverClock.Advance(testHistoryDeadline - joinDelta)
-				bRead := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
 				testwait.Receive(t, "A's answer", aAnswer)
+				bClaiming.open()
+				bRead := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
+				asked := rig.github.since(before)
+				wantAsked(t, asked, pulls, 2)
+				wantAsked(t, asked, row.held, 2)
 				wantOracle(t, rig.diagnosticsRig, bRead, "B", oracle)
 				if row.titleDecides {
 					wantAsked(t, rig.github.snapshot(), messagesKey(parityRepo, 61), 0)
@@ -484,11 +435,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		}
 	})
 
-	// (d) A's fetch has returned and is held before it lands, at the pair's first call of
-	// server.resultsFetched, past B's own GitHub deadline; a joined read makes no call of that hook.
-	// B's fetch joins A's, and B's pair answers not known with the deadline's cause, and B asks
-	// GitHub nothing for it. Control: the join removed (commitPullFlights.start never answers a
-	// standing flight), under which B's fetch joins nothing and the row's wait for B's join fails.
 	t.Run("(d) the joined read's deadline first", func(t *testing.T) {
 		t.Parallel()
 		rig := newJoinRig(t, appKey, "JDD", 0)
@@ -518,10 +464,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		wantCause(t, lines, bID, causeWant{dependencyCommitPulls, commitPulls, githubDeadlineCause})
 	})
 
-	// (e) A's answer holds pull request 62 headed at the commit, whose commit list GitHub answers
-	// 502, so A's history read of it failed. B joins while A's claim is in flight, takes A's answer
-	// with no ask, and its not-known names A's read as an earlier read's. Control: drop the history
-	// errors a flight carries, under which B names errAttributionIncomplete with no earlier read.
 	t.Run("(e) an earlier read's history", func(t *testing.T) {
 		t.Parallel()
 		rig := newJoinRig(t, appKey, "JEH", 0)
@@ -545,10 +487,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 			earlierAt(rig.gates.id(raceA), rig.clock.now(), "502"))
 	})
 
-	// (f) The database refuses A's write of pull request 61, so A releases its claim. B, which
-	// joined A's fetch and waits at its claim until then, asks nothing, gets the claim and stores the
-	// answer under its own claim once the database takes writes again. Control: a joined read that
-	// rests on A's store, under which B asks GitHub.
 	t.Run("(f) a failed store", func(t *testing.T) {
 		t.Parallel()
 		oracle := joinOracle(t, appKey, "JFO", discoveryWriter, behindAtUnheaded)
@@ -580,9 +518,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		wantOracle(t, rig.diagnosticsRig, bRead, "B", oracle)
 	})
 
-	// (g) B's caller leaves while B waits for A's fetch. A's fetch goes on, lands and is stored with
-	// its whole-answer marker; GitHub is asked about the pair once, by A, and B leaves no claim in
-	// flight. Control: the merged head, where B's own fetch asks.
 	t.Run("(g) cancellation", func(t *testing.T) {
 		t.Parallel()
 		rig := newJoinRig(t, appKey, "JGC", 0)
@@ -611,13 +546,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		}
 	})
 
-	// (h) A read-only caller joins A's fetch while A holds the claim before its store: it answers as
-	// the oracle, asks GitHub nothing for the pair and stores nothing. Control: the merged head,
-	// where the read-only caller asks. A check with no control: a read-only joined read whose own
-	// answers already name, at the same head, the pull request A's answer names answers as the
-	// oracle. A guard: a read-only caller's own fetch registers no flight, so a writer that plans
-	// while it runs fetches the pair itself and answers while that fetch's ask is still held; its
-	// control registers the read-only caller's flight, under which the writer waits on that fetch.
 	t.Run("(h) a read-only joined read", func(t *testing.T) {
 		t.Parallel()
 		t.Run("joins a writer's fetch", func(t *testing.T) {
@@ -684,10 +612,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		})
 	})
 
-	// (j) A's caller leaves while one of its planned pairs waits behind its one call slot, whose ask
-	// GitHub holds. B, another issue whose result sits only at the queued pair's commit, plans after,
-	// fetches that pair itself while A's ask is still held, and waits on no fetch of A's. A guard; its
-	// control registers a flight at planning, under which B waits on a fetch that never starts.
 	t.Run("(j) a queued pair", func(t *testing.T) {
 		t.Parallel()
 		onSecond := func(t *testing.T, rig *diagnosticsRig) {
@@ -716,11 +640,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		wantOracle(t, other, bRead, "B", oracle)
 	})
 
-	// (k) B leads a pair whose answer holds pull request 62 headed at the commit, whose history read
-	// GitHub answered 502. A joins it once B's fetch has returned and, while B waits before its claim,
-	// names B's read as an earlier read's; B's line names its own history read, not itself as an
-	// earlier read. Control: B's recheck naming the row's stamp, under which B names its own read as
-	// an earlier read's.
 	t.Run("(k) a read's own stamp", func(t *testing.T) {
 		t.Parallel()
 		rig := newJoinRig(t, appKey, "JKS", 0)
@@ -751,14 +670,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		wantOwnCause(t, bLines, bID, causeWant{dependencyHistory, history, "502"})
 	})
 
-	// (l) A's fetch fails and A waits before its claim, so B, which joined A's fetch, claims first;
-	// the clock moves between A's fetch and B's claim. B answers read_failed naming A's read and
-	// asks nothing, and the failed mark names A's read at A's fetch moment; A, refused by that mark,
-	// names its own cause with no earlier read, and a later read C names A's read at that moment.
-	// It holds where GitHub answers each try of A's ask 502, and where A's whole answer holds a head
-	// past the commit whose history read GitHub answered 502. Controls: a failed mark under the
-	// joined read's own id, under which A and C name B; a mark that records B's claim moment, under
-	// which C's earlier_at is not A's fetch moment.
 	t.Run("(l) the joined read claims first", func(t *testing.T) {
 		t.Parallel()
 		history := map[string]any{"repo": parityRepo, "number": float64(62)}
@@ -824,9 +735,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		}
 	})
 
-	// (m) B joins A's fetch, B's caller leaves, and then A's deadline cuts A's held ask. B starts no
-	// fetch of the pair once its request has ended, so GitHub is asked about the pair once, by A.
-	// Control: a joined task that fetches on a cut flight after its request has ended.
 	t.Run("(m) a cut flight after the joined read's caller has gone", func(t *testing.T) {
 		t.Parallel()
 		rig := newJoinRig(t, appKey, "JMG", 0)
@@ -846,13 +754,6 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		wantAsked(t, rig.github.since(before), pulls, 1)
 	})
 
-	// (n) Writers B and C join A's fetch, and A's deadline cuts A's held ask while neither B's nor
-	// C's has passed. GitHub gets one more ask for the pair, from B and C together. B and C are held
-	// before their claims until D has answered, since either may lead the new fetch, and A before
-	// its claim until both are held, so A's learn returns only after the new flight stands; a read
-	// D that plans then joins that flight and asks nothing. Controls: a cut task that fetches
-	// without looking at the map again, under which B and C ask twice; a removal by key alone,
-	// under which D asks.
 	t.Run("(n) several reads on one cut flight", func(t *testing.T) {
 		t.Parallel()
 		rig := newJoinRig(t, appKey, "JNS", 0)
@@ -942,9 +843,9 @@ func TestAJoinedReadNamesItsLeadersErrorCutToTheCauseLimit(t *testing.T) {
 			}},
 		{name: "the leader's history read of a pull request failed", flight: commitPullFlight{
 			pulls:     delivery.CommitPulls{Heads: []delivery.PullRequestHead{{Repo: parityRepo, Number: 62, HeadSHA: unheadedCommit, State: "open"}}},
-			histories: map[int]error{62: failed},
+			histories: map[pullHistoryKey]error{{repo: parityRepo, number: 62, head: unheadedCommit}: failed},
 		}, earlier: func(t *testing.T, read commitPullRead) delivery.EarlierRead {
-			earlier, named := read.earlier[62]
+			earlier, named := read.earlier[pullHistoryKey{repo: parityRepo, number: 62, head: unheadedCommit}]
 			if !named {
 				t.Fatalf("the joined read names no earlier read of #62's history: %v", read.earlier)
 			}
@@ -1015,11 +916,9 @@ func TestAFailedMarkNamesTheLeaderOnlyForCausesOfItsFlight(t *testing.T) {
 // read of the API server, another issue's default read, has the branch compare it takes from the
 // pool answered while they are held. Control: the merged head, where the second read's own
 // fetches fill the pool and the third read's call waits.
+//
+//nolint:paralleltest // its reads keep 32 of the pool's calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestOverlappingCutReadsLeaveAThirdReadItsPoolCall(t *testing.T) {
-	// Not parallel: its reads keep 32 of the pool's calls in flight, and each call's fetch takes a
-	// connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, more than one slot of the test connection budget
-	// (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	cut := rig.issue(t, "the cut reads", "POOLJ", parityRepo, parityBeforeMergeCheck, "k1", 40)
 	third := rig.issue(t, "the third read", "POOLK", parityRepo, parityDefaultBranchCheck, "d1", 2)

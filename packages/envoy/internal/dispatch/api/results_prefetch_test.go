@@ -100,14 +100,8 @@ func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	}
 }
 
-// pipelineHoldBound is how long a stand-in in the tests below holds an answer for an event of the
-// read that should come first. On a correct read the event ends each hold; a read in the wrong
-// order meets the bound, and the row fails naming the order, well inside the GitHub client's own
-// timeout.
 const pipelineHoldBound = 5 * time.Second
 
-// commitPullRecorded is whether a commit_pull_reads row records sha of parityRepo as answered for
-// every process.
 func commitPullRecorded(t *testing.T, database *store.Store, sha string) bool {
 	t.Helper()
 	var recorded bool
@@ -136,7 +130,6 @@ func TestTheWalkAppliesAnAnswerBeforeTheLastFetchLands(t *testing.T) {
 	undelayed := readResults(t, handler, issue)
 	forgetCommitPullReads(t, served)
 
-	// Results are planned and walked newest first.
 	first, last := commits[len(commits)-1], commits[0]
 	reached := make(chan struct{})
 	var reaching sync.Once
@@ -186,18 +179,15 @@ func TestTheWalkAppliesAnAnswerBeforeTheLastFetchLands(t *testing.T) {
 // fetches run on a mark of their own, so that fetch is not refused. Each commit is asked once, the
 // walk asks only the two alone (each fetch that lands calls server.resultsFetched), and no more of
 // the read's calls are in flight at once than its slots.
+//
+//nolint:paralleltest // its read's fetches, 32 at once, each take a connection of the server's shared pool (store's shared pool) for their statements and the rate-limit ledger's read before each call, which held 36 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestAPipelinedReadAsksEachCommitOnceAndKeepsItsSlots(t *testing.T) {
-	// Not parallel: its read's fetches, 32 at once, each take a connection of the server's shared
-	// pool (store's shared pool) for their statements and the rate-limit ledger's read before each
-	// call, which held 36 connections in the pod, more than one slot of the test connection budget
-	// (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	handler, database, served, fake := readThroughGitHub(t, parityRepo)
 	clock := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "PIPS", parityRepo, "More commits than slots").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
 	const planned = 40
 	commits, ids := latencyResults(t, handler, issue, "k1", planned+2)
-	// Results are walked newest first, so the two the walk asks alone are its last.
 	refusedAtPlanning, moved := commits[0], commits[1]
 	writeHead(t, database, parityRepo, 77, moved, "open", "")
 	awaitBackgroundWrites(t, served)
@@ -288,7 +278,6 @@ func TestASkippedFetchIsAskedOnceByTheWalk(t *testing.T) {
 	undelayed := readResults(t, handler, issue)
 	forgetCommitPullReads(t, served)
 
-	// Results are planned and walked newest first: the walk reaches the refused commit first.
 	refused := commits[len(commits)-1]
 	served.resultsFetchRefused = func(_, sha string) bool { return sha == refused }
 	var mu sync.Mutex

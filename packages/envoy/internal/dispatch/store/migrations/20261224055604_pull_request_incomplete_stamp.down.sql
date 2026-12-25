@@ -6,39 +6,33 @@
 -- pull_request_heads_whole_read as 20261224055602 left it, and none of the stamp's trigger, its
 -- function or its three columns. It deletes the migration's version row last, so the next boot of
 -- a release that carries it applies it again.
---
--- The function's body is a standard string, its quotes doubled, rather than a dollar quote, so the
--- comment it holds is restored with it: a reader of a file's statements (pgmigrate.Statements)
--- blanks every comment in a dollar quote, as PL/pgSQL's, and none in a string.
 drop trigger pull_request_heads_whole_read_stamp on pull_request_heads;
 drop function pull_request_heads_whole_read_stamp();
 
-create or replace function pull_request_heads_whole_read() returns trigger language plpgsql as '
+create or replace function pull_request_heads_whole_read() returns trigger language plpgsql as $$
 begin
-  if tg_op = ''UPDATE'' and new.attribution_whole_read_at is not distinct from old.attribution_whole_read_at then
+  if tg_op = 'UPDATE' and new.attribution_whole_read_at is not distinct from old.attribution_whole_read_at then
     if (new.head_sha, new.base_ref) is distinct from (old.head_sha, old.base_ref) then
       new.attribution_whole_read_at := null;
       new.attribution_commit_trailer_keys := null;
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
       new.attribution_history_decided := null;
-    elsif (new.issue_key, new.attribution_source, new.attribution_complete)
-          is distinct from (old.issue_key, old.attribution_source, old.attribution_complete) then
+    elsif (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
+          is distinct from (old.issue_key, old.attribution_source, old.attribution_complete, old.title) then
       new.attribution_whole_read_at := null;
     end if;
   end if;
-  -- The row an upsert proposes is no insert where its key is stored: its conflict arm writes it as
-  -- an update, which this trigger judges then, and the arm reads the proposed row as excluded.
   if new.attribution_complete and new.attribution_whole_read_at is null
-     and new.attribution_source not in (''branch'', ''external_link'', ''github_issue_link'')
-     and (tg_op = ''UPDATE''
+     and new.attribution_source not in ('branch', 'external_link', 'github_issue_link')
+     and (tg_op = 'UPDATE'
           or not exists (select from pull_request_heads stored where stored.repo = new.repo and stored.number = new.number))
   then
     new.attribution_complete := false;
     new.attribution_rule := least(new.attribution_rule, 18);
   end if;
   return new;
-end ';
+end $$;
 
 alter table pull_request_heads
   drop column attribution_incomplete_by,

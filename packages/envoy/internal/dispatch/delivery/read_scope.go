@@ -28,9 +28,7 @@ type ReadScope struct {
 	candidates map[string]*candidatesRead
 	branches   map[branchCommitKey]branchCommitRead
 	histories  map[pullRequestKey]heldHistory
-	// drops is how many times a write dropped each pull request's stored row
-	// (forgetStoredHistory).
-	drops map[pullRequestKey]uint64
+	drops      map[pullRequestKey]uint64
 }
 
 type readScopeKey struct{}
@@ -40,15 +38,11 @@ func WithReadScope(ctx context.Context, scope *ReadScope) context.Context {
 	return context.WithValue(ctx, readScopeKey{}, scope)
 }
 
-// readScopeOf is the scope ctx carries (WithReadScope), nil for none.
 func readScopeOf(ctx context.Context) *ReadScope {
 	scope, _ := ctx.Value(readScopeKey{}).(*ReadScope)
 	return scope
 }
 
-// writtenHead is a pull request row's facts as a write stores them, all but its read time
-// (CheckedAt), which each answer of a read stamps anew. A time is held as its nanoseconds and
-// whether it is set, so two rows compare by moment.
 type writtenHead struct {
 	headSHA, headRef, baseRef, state, mergeCommit, before, readVia string
 	issueKey, source, reason, title, url                           string
@@ -59,7 +53,6 @@ type writtenHead struct {
 	stamp                                                          stampedProof
 }
 
-// moment is a time as writtenHead compares it.
 type moment struct {
 	nanos int64
 	set   bool
@@ -72,7 +65,6 @@ func momentOf(at *time.Time) moment {
 	return moment{nanos: at.UnixNano(), set: true}
 }
 
-// writtenHeadOf is head's facts as its write stores them (writtenHead).
 func writtenHeadOf(head PullRequestHead) writtenHead {
 	facts := writtenHead{
 		headSHA: head.HeadSHA, headRef: head.HeadRef, baseRef: head.BaseRef, state: head.State,
@@ -101,8 +93,6 @@ func writtenHeadOf(head PullRequestHead) writtenHead {
 	return facts
 }
 
-// wrote reports whether head's facts (writtenHead) are those the read's last write of head's pull
-// request sent (keepWritten).
 func (s *ReadScope) wrote(head PullRequestHead) bool {
 	if s == nil {
 		return false
@@ -113,7 +103,6 @@ func (s *ReadScope) wrote(head PullRequestHead) bool {
 	return held && last == writtenHeadOf(head)
 }
 
-// keepWritten records head as the read's last write of its pull request.
 func (s *ReadScope) keepWritten(head PullRequestHead) {
 	if s == nil {
 		return
@@ -126,20 +115,12 @@ func (s *ReadScope) keepWritten(head PullRequestHead) {
 	s.written[pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}] = writtenHeadOf(head)
 }
 
-// candidatesRead is one read of an attribution's candidates a scope holds: done is closed once
-// candidates holds its answer, and abandoned says, by then, that the read failed or its caller went
-// away, so it is no answer of its key.
 type candidatesRead struct {
 	done       chan struct{}
 	candidates []attributionCandidate
 	abandoned  bool
 }
 
-// attributionCandidates is resolve's answer for the pull request whose bound inputs key names
-// (candidatesKey), read once for each key of s: a later caller of the key takes the first's answer,
-// waiting while it is under way, and gives up when its own ctx ends first. A read that fails, its
-// caller's end among the causes, is no answer: s forgets it, and a caller that waited on it reads
-// again. A nil s reads every time.
 func (s *ReadScope) attributionCandidates(ctx context.Context, key string, resolve func() ([]attributionCandidate, error)) ([]attributionCandidate, error) {
 	if s == nil {
 		return resolve()
@@ -189,7 +170,7 @@ func candidatesKey(heldName, keptIssue, url string, inputs AttributionInputs) st
 	writeKeyText(&key, strings.ToLower(heldName))
 	writeKeyText(&key, keptIssue)
 	writeKeyText(&key, url)
-	for _, list := range [][]string{inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys} {
+	for _, list := range [][]string{inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys} {
 		writeKeyList(&key, list)
 	}
 	return key.String()
@@ -213,8 +194,6 @@ func writeKeyList(key *strings.Builder, list []string) {
 	}
 }
 
-// branchCommitKey is one branch_commits row's key as readBranchCommit reads it: the repository
-// lowercased, the branch and the commit.
 type branchCommitKey struct {
 	repo, branch, sha string
 }
@@ -223,14 +202,11 @@ func branchCommitKeyOf(repoFull, branch, sha string) branchCommitKey {
 	return branchCommitKey{repo: strings.ToLower(repoFull), branch: branch, sha: sha}
 }
 
-// branchCommitRead is what one read of a branch_commits row answered: the row, and whether there
-// was one.
 type branchCommitRead struct {
 	answer BranchCommit
 	found  bool
 }
 
-// branchCommit is the read of key s holds, and whether it holds one.
 func (s *ReadScope) branchCommit(key branchCommitKey) (branchCommitRead, bool) {
 	if s == nil {
 		return branchCommitRead{}, false
@@ -241,8 +217,6 @@ func (s *ReadScope) branchCommit(key branchCommitKey) (branchCommitRead, bool) {
 	return read, held
 }
 
-// keepBranchCommit holds read as key's answer until the read ends or a write under it drops the
-// key (forgetBranchCommit).
 func (s *ReadScope) keepBranchCommit(key branchCommitKey, read branchCommitRead) {
 	if s == nil {
 		return
@@ -255,7 +229,6 @@ func (s *ReadScope) keepBranchCommit(key branchCommitKey, read branchCommitRead)
 	s.branches[key] = read
 }
 
-// forgetBranchCommit drops key's answer, so the next read of it reads the row.
 func (s *ReadScope) forgetBranchCommit(key branchCommitKey) {
 	if s == nil {
 		return
@@ -265,21 +238,12 @@ func (s *ReadScope) forgetBranchCommit(key branchCommitKey) {
 	delete(s.branches, key)
 }
 
-// heldHistory is what one read of a pull request's stored row answered (storedHistoryKeys): the
-// row, whether there was one, and the version of the request's answers of the pull request it was
-// read under (HeadAnswers.version), since the answers laid on are part of the row the read reads.
 type heldHistory struct {
 	history storedHistory
 	found   bool
 	version uint64
 }
 
-// storedHistories is read's answer for repo's pull requests numbers, each asked under the version
-// of the request's answers of it that version gives: the stored row s holds of each read under the
-// same version, and read's answer for the rest, which it reads in one call and s keeps, a number
-// it finds no row of held as none. What it read of a pull request whose row a write dropped after
-// it began (forgetStoredHistory) is not kept, since it may be the row as it stood before that
-// write; a read that fails is kept by nothing. A nil s reads every time.
 func (s *ReadScope) storedHistories(repo string, numbers []int32, version func(pullRequestKey) uint64,
 	read func([]int32) (map[int]storedHistory, error),
 ) (map[int]storedHistory, error) {
@@ -334,8 +298,6 @@ func (s *ReadScope) storedHistories(repo string, numbers []int32, version func(p
 	return stored, nil
 }
 
-// forgetStoredHistory drops the stored row s holds of repo's pull request number, so the next read
-// of it reads the row, and counts the drop, so a read of it already under way keeps nothing.
 func (s *ReadScope) forgetStoredHistory(repo string, number int) {
 	if s == nil {
 		return

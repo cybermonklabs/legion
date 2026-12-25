@@ -150,9 +150,6 @@ func commitTrailerKeys(messages []string) []string {
 	return keys.List()
 }
 
-// historyKeys is the commit keys of a stored row's whole read (storedHistory.keysFor), which stand
-// in for the commit messages where no messages were read (readCommitPulls, headStandIn). Nil
-// wherever messages were read or no keys stand in.
 type attributionFacts struct {
 	Repo           string
 	URL            string

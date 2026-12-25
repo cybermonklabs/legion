@@ -438,9 +438,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}
 			return "[" + parityOpenPullUpdated(5, newHeadCommit, issue+" the work", "2026-11-05T07:15:08Z") + "]"
 		})
-		// GitHub holds 5 at headCommit, the head the newer answer names, and lists its commits up to
-		// it, so the history read of the older answer's view of 5 is the one that reads short,
-		// whichever of the two read-throughs asks for its history first.
 		pair.github.headsAt(5, headCommit)
 
 		read := pair.read(t, issue, "the first read")
@@ -547,8 +544,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			return "[" + parityOpenPullMentioning(61, newHeadCommit, issue) + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})
-		// GitHub holds 61 at headCommit, the head the applied fetch names, and lists its commits up
-		// to it, so the discarded fetch's other view of 61 is the one whose history reads short.
 		pair.github.headsAt(61, headCommit)
 		read := pair.read(t, issue, "the read that discards an attributed fetch")
 		fromPull61(t, pair, read)
@@ -638,8 +633,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROT", parityBeforeMergeCheck)
-		// No whole read wrote 51's credit, and the refresh GitHub refused proves none, so 51 stays
-		// unproven and the result at its head is not known (results_unproven.go).
 		learned := pair.clock.now().Add(-time.Hour)
 		pair.each(func(stack *parityStack) {
 			if _, err := stack.rig.database.Pool.Exec(context.Background(), `
@@ -952,9 +945,6 @@ func (g *parityGitHub) limitsCommitsOf(number int) {
 	g.limited[number] = true
 }
 
-// limitsCommitsOfAfter is limitsCommitsOf for number, whose refusal GitHub answers only once it has
-// served the commit list of pull request after: a reader that reads the two side by side records
-// the refusal's rate-limit hold only after it sent after's read, which the hold would refuse.
 func (g *parityGitHub) limitsCommitsOfAfter(number, after int) {
 	g.limitsCommitsOf(number)
 	g.mu.Lock()
@@ -971,8 +961,6 @@ func (g *parityGitHub) limitsCommitsOfAfter(number, after int) {
 	g.waits[number] = g.served[after]
 }
 
-// listsRuns makes GitHub list runs as the check runs of sha, which a read lists only in legacy
-// serving.
 func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -982,9 +970,6 @@ func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
 	g.runs[sha] = runs
 }
 
-// headsAt makes GitHub list the commits of parityRepo's pull request number up to head from now
-// on, the head it holds for that pull request now, whatever head an answer of a moment before
-// named for it.
 func (g *parityGitHub) headsAt(number int, head string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1447,10 +1432,6 @@ func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	return p.stackWith(t, who, token, nil)
 }
 
-// stackWith is stack whose server configure sets more of the options of, where configure is not
-// nil: a row that reads the server's lines, runs its server on a clock of its own, gives it the
-// process's memo of whole histories, puts it on another stack's database, or holds its results
-// computations to fewer call slots.
 func (p *parityPair) stackWith(t *testing.T, who, token string, configure func(*testServerOptions)) *parityStack {
 	t.Helper()
 	stack := &parityStack{t: t, who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}},
@@ -1655,11 +1636,6 @@ func parityStored(t *testing.T, database *store.Store) string {
 	return parityStoredAs(t, database, "to_jsonb(head)", "to_jsonb(answer)")
 }
 
-// parityStoredAcross is parityStored as the rows of two stacks compare: each whole-read marker
-// (pull_request_heads.attribution_whole_read_at, commit_pull_reads.answered_whole_at) as whether
-// it is set. A write stamps the marker with its own database's clock (clock_timestamp()), which no
-// two stacks share, and every read of a row's proof takes only whether it is set (delivery's
-// storedProof and AnsweredCommitPulls).
 func parityStoredAcross(t *testing.T, database *store.Store) string {
 	t.Helper()
 	return parityStoredAs(t, database,

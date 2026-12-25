@@ -105,10 +105,6 @@ export function normalizeText(text: string, origins: readonly string[] = []): No
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-// A derived result's CI job link (ci.url) and a check's own repository (repo) are served only by
-// builds that know the fields: the frozen baseline, prior and before builds serve neither. An
-// answer held to such a build's answer is compared without the fields that answer lacks, and two
-// answers that both carry one compare it.
 export function withoutFieldsTheOracleLacks(
   got: JsonValue,
   want: JsonValue | undefined
@@ -134,9 +130,6 @@ export function withoutFieldsTheOracleLacks(
   return out;
 }
 
-// The printed text of a --json read is its answer as JSON.stringify prints it with two spaces, so
-// it is compared without the fields the printed answer it is held to lacks, as the answer is. Text
-// that is not that print of a JSON answer is returned as it is.
 export function printedWithoutFieldsTheOracleLacks(got: string, want: string): string {
   const parsed = (text: string): JsonValue | undefined => {
     try {
@@ -687,9 +680,6 @@ export function oncePerKeyProblems(routes: JsonValue): string[] {
   return problems;
 }
 
-// The calls the App's key signs for a repository's token. The client keeps no failed lookup or
-// mint, so one read asks a key of these routes again at each later ask of the token
-// (githubapp.Client.RepositoryToken).
 export const appRoutes: readonly string[] = [
   "installation",
   "installation_grant",

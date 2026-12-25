@@ -200,55 +200,43 @@ type testServerOptions struct {
 	app                      *auth.AppConfig
 	githubAPIBase            string
 	resultsGitHubTokenSource githubapp.RepositoryTokenSource
-	// githubRequestTimeout bounds each call of the server's GitHub client
-	// (withGitHubRequestTimeout); zero keeps githubapp.RequestTimeout.
-	githubRequestTimeout  time.Duration
-	githubOAuth           *githuboauth.Client
-	settle                time.Duration
-	deferBlockIndexBlocks int
-	documentClock         clock.Clock
-	oidc                  ServiceTokenVerifier
-	admins                []string
-	accessAccounts        []ServiceSubject
-	privacyStores         PrivacyStores
-	brokerTokens          func(*store.Store) *ciphertoken.Verifier
-	agentSecretsURL       string
-	identity              identity.Identity
-	identityCache         *identity.Cache
-	identityCacheOff      bool
-	envoyURL              string
-	envoyTimeout          time.Duration
-	persistence           func(*store.Store) docs.VersionedStore
-	documentSocket        bool
-	documentLogger        *slog.Logger
-	logger                *slog.Logger
-	agentStream           agentstream.Source
-	agentPublisher        AgentPublisher
-	noAgentPublisher      bool
-	podView               PodReader
-	embedder              embed.Embedder
-	answerer              Answerer
-	answerModel           string
-	files                 files.Store
-	largeFileStorage      string
-	lifetime              context.Context
-	clock                 clock.Clock
-	credentialCheck       time.Duration
-	pageWaits             interface {
+	githubRequestTimeout     time.Duration
+	githubOAuth              *githuboauth.Client
+	settle                   time.Duration
+	deferBlockIndexBlocks    int
+	documentClock            clock.Clock
+	oidc                     ServiceTokenVerifier
+	admins                   []string
+	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
+	brokerTokens             func(*store.Store) *ciphertoken.Verifier
+	agentSecretsURL          string
+	identity                 identity.Identity
+	identityCache            *identity.Cache
+	identityCacheOff         bool
+	envoyURL                 string
+	envoyTimeout             time.Duration
+	persistence              func(*store.Store) docs.VersionedStore
+	documentSocket           bool
+	documentLogger           *slog.Logger
+	logger                   *slog.Logger
+	agentStream              agentstream.Source
+	agentPublisher           AgentPublisher
+	noAgentPublisher         bool
+	podView                  PodReader
+	embedder                 embed.Embedder
+	answerer                 Answerer
+	answerModel              string
+	files                    files.Store
+	largeFileStorage         string
+	lifetime                 context.Context
+	clock                    clock.Clock
+	credentialCheck          time.Duration
+	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
-	// commitHistories is the process's memo of whole histories (DepsInput.CommitHistories); nil
-	// is a server whose Attributor holds none and reads every history from GitHub. Two servers a
-	// test builds as one process's pass one memo to both.
-	commitHistories *delivery.CommitHistories
-	// resultsCallSlots is the cap of the process's results calls one results computation keeps in
-	// flight (server.resultsCallSlots); zero keeps production's resultsReadCallCap. A case that
-	// shows what the cap bounds passes 1.
-	resultsCallSlots int
-	// resultsGitHubDeadline is how long a results read's GitHub calls, and a recorded result's
-	// read-through's, may run (server.resultsGitHubDeadline); zero keeps production's
-	// resultsGitHubTimeout. A case that holds a call past it passes a bound it moves its clock past,
-	// or a shorter one it waits out, so the stop costs no 40 s.
+	commitHistories              *delivery.CommitHistories
+	resultsCallSlots             int
 	resultsGitHubDeadline        time.Duration
 	takeoverWindow               time.Duration
 	defineBound                  time.Duration
@@ -610,7 +598,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	return mux, database, deps, served
 }
 
-// Keep the test's per-call bound out of the production dependency input.
 func withGitHubRequestTimeout(t testing.TB, deps Deps, options testServerOptions, database *store.Store, broker *events.Broker) Deps {
 	t.Helper()
 	timed := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRequestTimeout(options.githubRequestTimeout)}

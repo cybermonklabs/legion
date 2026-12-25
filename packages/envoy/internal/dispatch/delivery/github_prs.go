@@ -37,10 +37,7 @@ type FetchedPullRequest struct {
 	HeadRef        string
 	HeadRepo       string
 	FirstCommitAt  *time.Time
-	// history is what FetchPullRequest's read of the pull request says of its history, which its
-	// history read takes rather than reading the pull request again (completePullRequest); nil on
-	// a search result.
-	history *pullHistory
+	history        *pullHistory
 }
 
 type githubLabel struct {
@@ -67,12 +64,9 @@ type pullRequestPayload struct {
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
 	ChangedFiles   int           `json:"changed_files"`
-	// Commits is GitHub's count of the pull request's commits, which a history read holds its
-	// commit list and comparison to (fetchCommitMessagesWithToken). It is nil in the list form of a
-	// commit's pull requests, which carries no count.
-	Commits *int `json:"commits"`
-	Locked  bool `json:"locked"`
-	Head    struct {
+	Commits        *int          `json:"commits"`
+	Locked         bool          `json:"locked"`
+	Head           struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
 		Repo *struct {
@@ -237,9 +231,6 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-// fetchAttributionFacts reads the pull request and then its whole history
-// (fetchCommitMessagesWithToken), which takes the pull request's count, base and head from that
-// read rather than reading it again.
 func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, history historyOptions) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()

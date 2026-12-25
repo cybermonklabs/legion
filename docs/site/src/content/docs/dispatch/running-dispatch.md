@@ -12,9 +12,8 @@ sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves 
 
 Pin the image by digest. Each `ghcr.io/cybermonklabs/legion/envoy:<commit>` image that
 `.github/workflows/release-envoy-listener.yaml` publishes carries a GitHub artifact attestation
-from that workflow (images published before attestation began carry none), and a tag does not say
-which run pushed it (a branch's run gets one too, pushed by `.github/workflows/image-candidate.yaml`
-with no attestation), so accept a digest only when a run on `main` built it:
+from that workflow (images published before attestation began carry none).
+A tag alone does not identify the run that pushed it, so verify the digest against a run on `main`:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -1695,6 +1694,23 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 
 which widens the check as the cutover's own widening does, so the announcer's next pass makes the
 cutover again.
+
+Rolling Dispatch back to a release before migrations `20261224055601` to `20261224055604`, which
+mark the rows a whole commit-history read wrote and record the read that left a head row
+incomplete, takes one of two forms.
+An image rollback, which runs the release before over the schema these migrations left, runs
+nothing by hand: the release before names none of their columns, and their triggers judge its
+writes.
+A lasting rollback runs their down files by hand, with no process of the release that carries
+them serving, the last first:
+`20261224055604`'s, then `20261224055603`'s, `20261224055602`'s and `20261224055601`'s, each with
+`psql --single-transaction -v ON_ERROR_STOP=1`, so each file is one transaction that runs its
+statements in order and rolls back whole at its first error.
+`20261224055604`'s comes first because that migration replaces the trigger function
+`pull_request_heads_whole_read`, which `20261224055602`'s down file drops: it puts the function
+back as `20261224055602` made it and drops the stamp's trigger, its function and its three
+columns. Each down file deletes its version row last, so the next boot of a release that carries
+the migration applies it again.
 
 ## The HTTP API
 

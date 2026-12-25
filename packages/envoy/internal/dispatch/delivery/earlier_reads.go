@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// earlier_reads.go names the read an answer rests on where that read is not the one answering
-// (EarlierRead, EarlierReadError), by the id its context carries (WithReadID, ReadIDOf).
-
 // EarlierRead is a read an answer believes, made before the read that answers: the id it carried
 // (By, ReadIDOf, "" where it carried none), when it was made (At), and why it failed (Cause, cut
 // to githubreads.CauseLimit bytes).
@@ -19,7 +16,6 @@ type EarlierRead struct {
 	Cause string
 }
 
-// moment is At, nil where the read names none.
 func (r EarlierRead) moment() *time.Time {
 	if r.At.IsZero() {
 		return nil
@@ -27,8 +23,6 @@ func (r EarlierRead) moment() *time.Time {
 	return &r.At
 }
 
-// earlierReadOf is the stamp a row holds, by its nullable columns (attribution_incomplete_by,
-// _cause and _at), as an EarlierRead, zero where the row holds none.
 func earlierReadOf(by, cause *string, at *time.Time) EarlierRead {
 	var read EarlierRead
 	if by != nil {
@@ -74,8 +68,6 @@ func ReadIDOf(ctx context.Context) string {
 	return deliveryIDOf(ctx)
 }
 
-// readIDAttrs is read_id, the attribute that names the read ctx carries (ReadIDOf) on a line of
-// it, and none where ctx carries no id.
 func readIDAttrs(ctx context.Context) []any {
 	if id := ReadIDOf(ctx); id != "" {
 		return []any{"read_id", id}
@@ -83,8 +75,6 @@ func readIDAttrs(ctx context.Context) []any {
 	return nil
 }
 
-// causeText is err's text as an earlier read keeps it: storable and cut to githubreads.CauseLimit
-// bytes, "" for nil.
 func causeText(err error) string {
 	if err == nil {
 		return ""

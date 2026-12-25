@@ -76,10 +76,6 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	return writes.changed, nil
 }
 
-// moveHeadRow is the walk's move of head row $1#$2 to issue $3 by source $4, with a fresh marker, a
-// moment past the row's own. It keeps the row's stored completeness, and its credit, judged from
-// the delivery row's stored inputs rather than from a history read at the row's head, is not
-// history decided.
 const moveHeadRow = `
 	update pull_request_heads set issue_key = $3, attribution_source = $4,
 		attribution_whole_read_at = greatest(clock_timestamp(), attribution_whole_read_at + interval '1 microsecond'),

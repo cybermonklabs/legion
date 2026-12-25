@@ -24,16 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// results_unproven_test.go holds what a read does with a pull request head or merge a cut commit
-// list credited: migration 20261224055602 takes its trust, a read that names no commit reads its
-// history again (results_unproven.go), the check states settler reads it not known, and a read
-// that names a commit answers from the stored row.
-
-// wholeCommitListDowns are the rollbacks of the three migrations that mark the rows a whole read
-// wrote, 20261224055602 among them, which takes trust from the rows no whole read wrote, led by
-// that of 20261224055604, which changes 20261224055602's trigger function, in the order an
-// operator runs them; rollBackTheWholeCommitList runs them to stand a database where the release
-// before served.
 var wholeCommitListDowns = []string{
 	"migrations/20261224055604_pull_request_incomplete_stamp.down.sql",
 	"migrations/20261224055603_delivery_pull_requests_whole_read.down.sql",
@@ -41,9 +31,6 @@ var wholeCommitListDowns = []string{
 	"migrations/20261224055601_commit_pull_reads_whole_answer.down.sql",
 }
 
-// rollBackTheWholeCommitList runs the down files of 20261224055604, 20261224055603,
-// 20261224055602 and 20261224055601 on database, in that order, so its schema stands as the
-// release before those migrations served it.
 func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, name := range wholeCommitListDowns {
@@ -59,9 +46,6 @@ func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
 	}
 }
 
-// seedBeforeTheMigration rolls database back before 20261224055601 (rollBackTheWholeCommitList),
-// runs statement there, as the release before that migration wrote, and migrates database again,
-// as this build's boot does over a deployment that release served.
 func seedBeforeTheMigration(t *testing.T, database *store.Store, statement string, args ...any) {
 	t.Helper()
 	ctx := context.Background()
@@ -74,10 +58,6 @@ func seedBeforeTheMigration(t *testing.T, database *store.Store, statement strin
 	}
 }
 
-// seedCutListHead stores, before the migration, pull request number of parityRepo open at head,
-// credited complete to issue by a commit trailer of the newest 250 commits GitHub listed, as the
-// release before stored one, its event and read times a fortnight before every answer of the
-// stand-in.
 func seedCutListHead(t *testing.T, database *store.Store, number int, head, issue string) {
 	t.Helper()
 	seedBeforeTheMigration(t, database, `
@@ -88,8 +68,6 @@ func seedCutListHead(t *testing.T, database *store.Store, number int, head, issu
 		parityRepo, number, head, issue)
 }
 
-// storedCredit is pull request number of parityRepo as database stores its credit: its issue, and
-// whether its attribution is complete with the marker a whole read writes.
 func storedCredit(t *testing.T, database *store.Store, number int) (issue string, proven bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -100,11 +78,6 @@ func storedCredit(t *testing.T, database *store.Store, number int) (issue string
 	return issue, proven
 }
 
-// seedCutListMerge stores, before the migration, pull request number of parityRepo merged into
-// main at head by merge commit merge, credited complete to issue by a commit trailer of the newest
-// 250 commits GitHub listed, as the release before stored one, with its time of merge, so no
-// merge-time refresh reads it, and the yes that release recorded for merge on main; its merge,
-// event and read times a fortnight before every answer of the stand-in.
 func seedCutListMerge(t *testing.T, database *store.Store, number int, head, merge, issue string) {
 	t.Helper()
 	seedBeforeTheMigration(t, database, `
@@ -117,9 +90,6 @@ func seedCutListMerge(t *testing.T, database *store.Store, number int, head, mer
 	writeBranchAnswer(t, database, parityRepo, "main", merge, true)
 }
 
-// cutListHistory is the message of the i-th of pull request 62's 300 commits: the newest 250
-// trailer newest, and the tenth trailers older, which commit order ranks first, so the newest 250
-// GitHub lists credit newest and the whole history older.
 func cutListHistory(newest, older string) func(i int) string {
 	return func(i int) string {
 		switch {
@@ -132,11 +102,6 @@ func cutListHistory(newest, older string) func(i int) string {
 	}
 }
 
-// answersHistoryAt makes GitHub answer pull request 62 of parityRepo, open at head, as a pull
-// request of 300 commits from longHistoryBase whose i-th commit's message is message(i): its
-// commit list the newest 250, on one page, its read naming the 300, and its comparison compared,
-// or the whole history on one page where compared is nil. Where merge is set, the pull request
-// merged into main by that merge commit when seedCutListMerge's row says.
 func answersHistoryAt(rig *discoveryRig, head, merge string, message func(i int) string, compared *discoveryAnswer) {
 	commits := make([]map[string]any, 300)
 	for i := range commits {
@@ -164,8 +129,6 @@ func answersHistoryAt(rig *discoveryRig, head, merge string, message func(i int)
 	rig.github.answer(parityCompare+" of "+parityRepo, *compared)
 }
 
-// The results of the merged row's checks (TestARowCreditedFromACutListIsNeverTrusted): k4's and
-// k5's passes at the merge commit.
 const (
 	afterMergePass   = "k4's pass at the merge commit"
 	defaultMergePass = "k5's pass at the merge commit"
@@ -255,7 +218,6 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, other := newRow(t, "UPD")
-			// view is the rig read as the other issue's: its checks, its results and its reads.
 			view := *rig
 			view.issue, view.ids, view.names = other, map[string]string{}, map[string]string{}
 			view.upload(t, parityBeforeMergeCheck)
@@ -488,17 +450,6 @@ func TestTheFlipOwesTheCreditedIssuesStates(t *testing.T) {
 		stateWant{"k1", formerA, "unknown", "read_failed"}, stateWant{"k2", formerA, "unknown", "read_failed"})
 }
 
-// What a read at headCommit answers over TestACommitNamingReadOfAnUnprovenRowAnswersAsToday's issue
-// where no row holds a marker and no migration takes any trust. Read on 2026-12-21 at main
-// e8e1d26bdf25, the release before 20261224055601: in a jj workspace at that commit, a test of this
-// one's name wrote the same seed rows in that commit's schema, recorded the same results, made the
-// same reads and logged their answers, run from packages/envoy with
-//
-//	DISPATCH_TEST_DATABASE_URL=<a test database> go test -count=1 -v ./internal/dispatch/api \
-//		-run '^TestACommitNamingReadOfAnUnprovenRowAnswersAsToday$'
-//
-// commitNamingAtMain is the `?at=` read of either caller (discoveryRig.summary), and
-// commitNamingGateAtMain the merge bot gate's read at the head (GateReader.ResultsAt).
 const (
 	commitNamingAtMain = "k1 compared with [commit 1111111], pass_stands yes at []: k1's pass at the merged head other_commit; " +
 		"k1's pass at the open head at_basis commit 1111111 | " +
@@ -574,11 +525,6 @@ func TestACommitNamingReadOfAnUnprovenRowAnswersAsToday(t *testing.T) {
 	reads("after the flip")
 }
 
-// storeUnprovenHead stores pull request number of repo, in state at head, credited to issue by a
-// commit trailer with no whole read's marker, as the release before writes such a row while a
-// release rolls: the whole-read trigger leaves it incomplete, so no read that names no commit
-// trusts its credit. It has no time of merge, and its event and read times are a fortnight before
-// every answer of the stand-in.
 func storeUnprovenHead(t *testing.T, database *store.Store, repo string, number int, state, head, issue string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -650,7 +596,6 @@ func TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven(t *t
 func TestARefusedUnprovenRowNamesWhatGitHubRefused(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
-	// The stamp keeps the refusal's text, which holds that of the error the App's client refuses with.
 	refusal := githubapp.ErrNoInstallation.Error()
 	linked := map[string]any{"repo": parityLinkedRepo, "number": float64(7)}
 	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
@@ -681,8 +626,6 @@ func TestARefusedUnprovenRowNamesWhatGitHubRefused(t *testing.T) {
 	})
 }
 
-// wantCauseIs asserts that records hold a cause line of the read logID names whose dependency is
-// dependency and whose error is target (errors.Is).
 func wantCauseIs(t *testing.T, records []slog.Record, logID, dependency string, target error) {
 	t.Helper()
 	var errs []error
@@ -725,8 +668,6 @@ func TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp(t *testing.T) {
 	appKey := fixtureAppPEM(t)
 	const by, cause = "the read that left #62 unproven", "the history read stopped"
 	row := map[string]any{"repo": parityRepo, "number": float64(62)}
-	// stampHead stamps the row of pull request number with the read by, made ten minutes before the
-	// rig's clock, whose error is cause, and answers that moment.
 	stampHead := func(t *testing.T, rig *diagnosticsRig, number int, by, cause string) time.Time {
 		t.Helper()
 		at := rig.clock.now().Add(-10 * time.Minute).Truncate(time.Microsecond)
@@ -807,8 +748,6 @@ func TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp(t *testing.T) {
 		at := stamped(t, rig)
 		ctx, end := context.WithCancel(t.Context())
 		defer end()
-		// The request ends at its first read of the issue's heads, resolveUnproven's, and each read of
-		// them answers all the same, as one under way at the request's end does.
 		rig.served.resultsReadContext = func(ctx context.Context, dependency string) context.Context {
 			if dependency != dependencyIssueHeads {
 				return ctx
@@ -874,7 +813,6 @@ func TestAProvenHeadKeepsTheCIOfItsCommitBesideAnUnprovenOne(t *testing.T) {
 	for _, row := range []struct {
 		name, project string
 		proven        bool
-		// unprovenRepo is the repository as 62's row spells it.
 		unprovenRepo  string
 		state, ciCase string
 	}{
@@ -996,8 +934,6 @@ func TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain(t *testing.T) {
 			if err := delivery.UpsertPullRequestHead(ctx, database.Pool, nil, cut); err != nil {
 				t.Fatalf("write the cut envelope's copy of #62: %v", err)
 			}
-			// The intake's write names its delivery and the cut beside the copy (recordPullRequestHead),
-			// which a PullRequestHead built outside delivery cannot carry.
 			if _, err := database.Pool.Exec(ctx, `
 				update pull_request_heads set attribution_incomplete_by = 'the delivery of the cut envelope',
 					attribution_incomplete_cause = 'the envelope''s body was cut', attribution_incomplete_at = clock_timestamp()
@@ -1083,18 +1019,12 @@ func TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain(t *testing.T) {
 	})
 }
 
-// headStamp is what the row of a pull request of parityRepo holds of the read that last left it
-// incomplete (storedStamp): the read its stamp names, "" for none, and whether the stamp records a
-// refusal (delivery.AttributedHead.Refused). complete is whether its attribution is complete.
 type headStamp struct {
 	complete bool
 	by       string
 	refused  bool
 }
 
-// storedStamp is the headStamp of parityRepo's pull request number, a head of rig's issue: its
-// completeness and the read its stamp names as its row holds them, and whether the stamp records a
-// refusal as the issue's heads read answers it (delivery.Attributor.HeadsAttributedTo).
 func storedStamp(t *testing.T, rig *diagnosticsRig, number int) headStamp {
 	t.Helper()
 	pool := rig.stack.rig.database.Pool

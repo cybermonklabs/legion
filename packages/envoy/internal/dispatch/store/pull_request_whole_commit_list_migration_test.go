@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The migrations that mark the rows a whole read of a pull request's commits wrote, one table
-// each: the commit_pull_reads answers; the pull_request_heads attributions, with the commit keys
-// of the history that proved a head row, taking an at-risk attribution no whole read wrote out of
-// trust; and the delivery_pull_requests attribution inputs.
 const (
 	commitPullReadsWholeAnswerVersion    = 20261224055601
 	pullRequestHeadsWholeReadVersion     = 20261224055602
@@ -67,7 +63,9 @@ func TestTheWholeCommitListMigrationsLockOneTableEach(t *testing.T) {
 // its rule, and owes its issue's check states; a row of a safe source stays complete and, judged
 // by rule 16 or 18, reads rule 20, and judged by an older rule keeps it; a closed row stays as it was.
 // After them, the release before's writes, which name no marker, leave an at-risk attribution
-// untrusted, and this build's writes, which write the marker, keep it. The delivery row's and the
+// untrusted, and this build's writes, which write the marker, keep it; a write of the release
+// before that changes the title alone takes the marker, since a key the edit moved from the title
+// to the body keeps the issue and the source a cut list gives. The delivery row's and the
 // commit-pulls row's markers go with a write of the release before. The stored commit keys never
 // outlive the head and base they were read at, and the check constraint refuses a set the writers
 // cannot mean.
@@ -167,7 +165,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Errorf("the check states owed after the migration = %v, want the issues the flip took trust from, [ACME-1 ACME-2]", got)
 	}
 
-	// The release before's upsert names no marker and no key column.
 	const releaseBeforeUpsert = `
 		insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
@@ -178,8 +175,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 			(excluded.head_sha, excluded.base_ref, excluded.state, excluded.issue_key, excluded.event_at,
 				excluded.checked_at, excluded.attribution_rule, excluded.attribution_complete),
 			attribution_source = excluded.attribution_source, title = excluded.title`
-	// This build's form writes a fresh marker beside a complete attribution, and the keys of the
-	// history it read with the head they were read at.
 	const thisBuildsUpsert = `
 		insert into pull_request_heads as stored (repo, number, head_sha, base_ref, state, issue_key,
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,
@@ -223,9 +218,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Errorf("#1 after the release before's stamp = %+v, want it incomplete at rule 18, offered once more", got)
 	}
 
-	// The delivery row's marker: this build writes it with the inputs; a write of other inputs
-	// that names none takes it away; the same inputs keep it; and a write of the marker alone logs
-	// no change.
 	deliveryMarked := func() bool {
 		t.Helper()
 		var marked bool
@@ -276,8 +268,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Errorf("delivery_pull_requests_attribution_unread = %s, want its predicate to take a row with no marker", definition)
 	}
 
-	// commit_pull_reads: this build's answer carries its marker; the release before's upsert of the
-	// same pair takes it away.
 	exec("this build records an answer", `
 		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at)
 		values ('acme/widgets', 'c1', now() + interval '1 hour', true, clock_timestamp())`)
@@ -294,7 +284,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Error("the commit pulls row after the release before's upsert holds its marker, want it cleared: a settle of cut lists holds no read off GitHub")
 	}
 
-	// The keys of the history that proved a row.
 	type keys struct {
 		trailers, mentions []string
 		head               *string
@@ -349,10 +338,13 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	if got := readKeys(30); !held(got, "k6") || len(got.trailers) != 0 || len(got.mentions) != 0 {
 		t.Errorf("#30 after this build's write of empty keys over empty keys at a new head = %+v, want empty keys at k6", got)
 	}
-	exec("the release before writes at the same head and base", `
+	exec("the release before retitles #30 at the same head and base", `
 		update pull_request_heads set title = 'retitled', checked_at = now() where repo = 'acme/widgets' and number = 30`)
 	if got := readKeys(30); !held(got, "k6") {
 		t.Errorf("#30 after a write at its head and base = %+v, want its keys kept", got)
+	}
+	if got := read(30); got != (head{rule: 18, issue: "ACME-1", source: "commit_message"}) {
+		t.Errorf("#30 after the release before retitled it = %+v, want incomplete with no marker at rule 18, offered again", got)
 	}
 
 	refused := func(why, statement string) {
@@ -437,7 +429,7 @@ func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testin
 	}
 	if _, err := writer.Exec(ctx, `
 		insert into pull_request_heads (repo, number, head_sha, base_ref, state, attribution_source, event_at, checked_at, attribution_rule, attribution_complete)
-		values ('acme/widgets', 1, 'h1', 'main', 'open', 'none', now(), now(), 14, false)
+		values ('acme/widgets', 1, 'h1', 'main', 'open', 'none', now(), now(), 18, false)
 	`); err != nil {
 		t.Fatalf("the head write's write of pull_request_heads while the migration waits: %v", err)
 	}

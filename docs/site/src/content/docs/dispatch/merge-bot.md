@@ -12,8 +12,8 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
 - **Off** performs no merge-bot work.
 - **Print** records changed proposals, queue outcomes and failed-run causes. It creates no branch,
   starts no CI run and merges no pull request.
-- **Stage** also builds and pushes staging refs, where `ci.yaml`'s push trigger runs each staged
-  tree, observes that run and records results. It posts no `merge-bot` success and merges nothing.
+- **Stage** also builds and pushes staging refs and records the results it can read. It posts no
+  `merge-bot` success and merges nothing.
   When switched from land, it discards the landing in flight and posts no check: a `merge-bot`
   success that landing posted on a head it did not merge stands until a later land or drain start
   sweep posts failure on it. Leave land through drain, never straight to stage, off or print.
@@ -110,8 +110,7 @@ flight when no staging has a null `ended_at` and the journal's latest entry is `
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
 [ParseModes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/modes.go),
-[ParseGroupSizes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/size.go)
-and the retry gate in [FlakyRecordFor](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotgithub/flaky_record.go).
+and [ParseGroupSizes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/size.go).
 
 GitHub's queue capacity and recorded outcomes do not change N. A label, numeric level or fix of
 `main` does not jump the shared delivery-rank order. Among equally ranked heads, the earliest
@@ -122,8 +121,9 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. Its current head needs strict success for
-each check main's ruleset requires, the whole-CI check (`ci-ok` or `ci`) first, at a stacked layer as at any other; no
-repository adds a check of its own. While stage or land mode is active, the window uses the same
+each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` covers
+affected builds and small tests at the pull-request head; it does not test the combined group.
+While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
 `merge-window` or `Legion merge order`, and the bot's own `merge-bot` check: a run of App 5341240,
@@ -330,18 +330,17 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-The staging's push starts its CI: `ci.yaml` runs on a push of the bot's `automation/merge-bot/`
-branches, on `ci-route.sh`'s `group` route, measured from the staged tree's merge base with main.
-The bot lists the push runs at the staged commit and binds the lowest one on the push's own
-branch; a run of another branch is not the push's run, and the bot starts and cancels no workflow
-run, so it needs no Actions write. It reads attempt 1 even after a human reruns the run. The judge
-reads the completed jobs and the exact verdict at the staging head: `ci-ok` when present, otherwise
-`ci` only when it is the run's sole job.
-A run GitHub ended failed is red even without a verdict.
-A push whose run no listing shows within
-**10 database-time minutes** of its send takes the `start` restart below.
-Before a verdict, the bot records the selected run's completion using database time and
-requires fresh readiness for the exact built heads.
+Legion's `.github/workflows/ci.yaml` runs `ci` on pull requests and `main-cache` on pushes to `main`.
+Both jobs build affected targets and run affected small tests with the same steps. Only `main-cache`
+saves the Bazel repository cache. Neither job runs on a staging push or supplies a staging verdict.
+
+For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
+`push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
+ID and reads attempt 1. It reads `ci-ok` for a split workflow or `ci` for a one-job workflow.
+A completed failed run is red even when it published no verdict job. With no matching run after
+**10 database-time minutes** from the send, the reader takes the `start` restart below. Before
+accepting a verdict, it records the run's completion using database time and rereads readiness
+for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
@@ -392,9 +391,8 @@ uses the failed-target artifacts and the staged members' changed files. An ordin
 reaches a member through its recorded inputs and the global and package rules in its artifact.
 A target marked as depending on `//:tree` that records named paths reaches a member only
 through a named path, a file in its Bazel package, a `BUILD` or `BUILD.bazel` file in an
-ancestor directory, or a global file. For Biome, a `biome.json`, `biome.jsonc` or `.gitignore`
-in an ancestor directory, or any file under `.github/biome/`, also reaches it. A target
-without named paths uses the ordinary reach rule.
+ancestor directory, or a global file. A target without named paths uses the ordinary reach
+rule.
 
 - `leaves` names members that alone reach a failed target.
 - `splits` applies when a failed target reaches several members without a uniquely attributable
@@ -404,62 +402,31 @@ without named paths uses the ordinary reach rule.
 - `runs_again` applies to cancellation when no member is uniquely named and no shared failure
   requires a split.
 
-Missing, unreadable, incomplete or inconsistent job artifacts and changed-file reads produce
-unknown evidence, not success. The cause reader excludes the aggregate `ci-ok` job from failed
-targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
-A target that failed to build names no member where the file marks its failure class as
-infrastructure, or gives it no class or no log line: the cause is unknown, and the group splits.
-Infrastructure is every class but the action's own error, `spawn.NON_ZERO_EXIT`
-(`ownFailureClasses` in `merge-bot-check`'s `failed_targets.go`): a remote, cache, file-system,
-sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error, or a class Bazel
-adds later. A member's own compile
-error still names that member, and the comment on its issue prints the failing action's log line.
-One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
-leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result; a target of the
-leg's verdict failed to build, and the kernel's out-of-memory killer ended a process while the
-leg's Bazel run lasted, by the machine's count (`/proc/vmstat` `oom_kill`) or the job cgroup's
-(`memory.events` `oom_kill`), or neither count read; or a target of the leg's verdict failed to
-build with an infrastructure class, a spawn a signal ended (exit 128 or more), no class or no log
-line. The out-of-memory killer can end the compiler or linker that rules_go's builder runs, and
-the builder then exits 1, as it does for a compile error, so only the kernel's count tells the two
-apart. `ci-leg.sh` reads both counts before and after the run. Before the first reading it plants
-one kill, `tail /dev/zero` in a 32 MiB systemd scope. Where the kill ran, a count it does not raise
-by 1 reads as unread. Where it cannot run, as in test-browser's job container, which has no
-systemd, the counts are used as read, and the file records `oom_control: not_run (exit N)` beside
-them: that count is the same kernel counter that the other legs prove each run. The scope lies
-outside the job cgroup, so on a hosted runner the job cgroup's count reads as unread, and the
-machine's count is the one that decides. The step logs whether
-systemd-oomd or earlyoom runs, since their kills raise neither count. The out-of-memory counts
-mark no file whose failures are all failed tests: R5 names the member a failed test reaches. A
-test that the out-of-memory killer ends directly still names the member whose change reaches it.
-The file records each count's rise as `oom_kills`, null where it could not be read. The writer
-reads every target of the verdict for the rule, before it leaves out a target whose inputs did not
-read whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
-merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
-ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
-that did not test it.
+For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
+`bazel-failed-<check run id>` artifact. The file must explain the job's failed `Judge this leg`
+step. The aggregate `ci-ok` does not itself supply target evidence. An action's own failure,
+`spawn.NON_ZERO_EXIT`, can identify a member when its inputs and diagnostic are known.
+Infrastructure failures, signals and incomplete or inconsistent evidence do not identify a
+member. Where a build failure coincided with a rise in the recorded machine or job-cgroup
+out-of-memory kill count, the reader treats the file as infrastructure evidence.
 
-In the split workflow, the reader takes each failed test leg's `failed-targets.json` from the
-`bazel-failed-<check run id>` artifact.
-In the one-job workflow, the reader takes `bep.json` at the root of `bazel-bep`.
-It can report failed tests and targets that failed to build.
-Their labels alone cannot identify which member broke them.
-Failed target labels without input files leave the cause incomplete, even when a member changed a file in the same package.
-The bot keeps the cause unknown if a signal ended a test and Bazel did not report a pass for
-that test in the same configuration. A summary from a different configuration or an incomplete
-summary cannot clear the signal, even when the same invocation reported a compile error.
-A build failure caused by infrastructure or a signal, or one without a failure class and
-diagnostic, also stays unknown.
-Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
-For one unit, a known failed test or target action ends the staging as `failed_alone` only if
+For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
+The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed
+to attribute them. A test signal leaves the cause unknown unless Bazel reports a pass for that
+test in the same configuration. Build failures caused by infrastructure or a signal, or without
+a failure class and diagnostic, also stay unknown. Missing or unreadable evidence leaves the
+cause unknown and splits a group, or ends a one-unit group as `unknown`.
+
+A known failed test or target action can end a one-unit staging as `failed_alone` only if
 `oom-kills.json` in the same archive reports at least one readable count and no increase.
 The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.before` and
 `cgroup.after` for the job. A count the runner cannot read is null, not zero.
 This describes the staging result, not a file-based match to a member.
-Neither a cache hit nor a main push's target result supplies a failed input key.
-For comparison, the bot reads existing failed-target files from stagings at the exact base
-commit and dispatches of `ci.yaml` on `main` at that commit. It starts no base run and does
-not wait for one. It reads only a completed run's newest attempt. A dispatch must have
+The job listing supplies separate setup and cancellation evidence.
+
+For a base comparison, the bot reads existing failed-target files from stagings at the exact
+base commit and recorded dispatches of `ci.yaml` on `main` at that commit. It starts no base run
+and does not wait for one. It reads only a completed run's newest attempt. A dispatch must have
 readable event fields and may set only `request_id`, `migration-base`, `fresh=false`,
 `daily-comparison=false`, or an empty `job` or `two-builds-previous`.
 
@@ -469,7 +436,9 @@ out when the base contains every record at least as many times. Record order doe
 matter. If sources disagree on the target, neither clears it. Build failures, timeouts and
 flaky results stay in the verdict. After leaving out a target, known-empty leg defects and
 no defects in the remaining failed targets are required for complete evidence.
-Setup and cancellation recovery use the job listing; they do not need a target artifact.
+
+The current `ci` and `main-cache` jobs each publish `bazel-bep` for their own run. Neither
+that artifact nor a cache hit supplies a failed input key or authorizes a merge.
 
 The live bot does not start or continue keyed retries. A staging with a stored retry ends
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
@@ -682,9 +651,9 @@ Land mode posts no `merge-bot` check and merges nothing, in its landing or in it
 while the rules GitHub applies to the default branch, as the merge window's last read of
 `/rules/branches/{branch}` recorded them, do not require `merge-bot` from App 5341240 alone, still
 hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
-the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`). Once a
-read shows the cutover's rules, the same staging lands. So the order of the mode change and the
-ruleset write does not matter. Drain is not held, so a rollback still clears standing successes.
+the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`).
+A successful `required-set` check for a ruleset requiring only `ci` does not meet this landing
+guard. Drain is not held, so it still clears standing successes.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
 stage mode started was built at stage's group size: it ends with its passing verdict and lands
@@ -984,9 +953,10 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks that ruleset 12331919 requires `ci` from App 15368 for the one-job workflow,
-  or `ci-ok` and `pr-title` from App 15368 for the split workflow.
-  It requires `merge-bot` from App 5341240 and accepts `Dispatch verification` from App 5341305.
+- `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
+  Actions (App 15368), not the `main-cache` job. It also accepts `private-names` from that App,
+  `merge-bot` from App 5341240 and `Dispatch verification` from App 5341305. A recorded split workflow instead
+  requires `ci-ok`, `pr-title` and `merge-bot`.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
@@ -996,9 +966,11 @@ retains the collected evidence, including an unsuccessful check.
   The check also requires that only the repository Admin role can bypass the ruleset, through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch
-  protection. It verifies `ci.yaml` on `main` by its git blob hash and checks that it still has
-  the `merge_group` trigger for rollback.
-- `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
+  protection. It verifies `ci.yaml` on `main` by its Git blob hash. The current workflow
+  runs `ci` only on pull requests and `main-cache` only on pushes to `main`; a recorded split
+  workflow must have `merge_group`.
+- `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
+  GitHub Actions staging push. The current Legion workflow does not produce those runs.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
   one plain pull request and a native stack. An agent profile's token of an App other than App
   5341240 opens the pull requests, App 5341240 approves each one at its tested head through its

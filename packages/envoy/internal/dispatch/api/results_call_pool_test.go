@@ -20,44 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// results_call_pool_test.go holds the process's pool of results calls (resultsCallPool): a lone
-// read keeps up to its cap (resultsReadCallCap) of them in flight, the process never more than the
-// pool holds, with the check-run reads and the branch compares, holds
-// compares and default-branch reads among them, a read waits only for a free call, and a
-// check-run read's wait for one ends at that read's own bound.
-
-// poolHoldBound is how long a row waits for the calls it holds at GitHub to reach the number the
-// pool lets through, or for the answer of a request that waits for no call. A correct read gets
-// there in milliseconds; a read held narrower, or one waiting for a call it should not wait for,
-// never does, and the row then lets every call go and fails naming what it saw, well inside the
-// GitHub client's own timeout.
 const poolHoldBound = 5 * time.Second
 
-// poolQuietSpan is how long a row watches, once the calls it holds fill what the pool lets through,
-// for a call past it (poolQuietWhy).
 const poolQuietSpan = 500 * time.Millisecond
 
-// poolQuietWhy is why a row holds poolQuietSpan rather than reading state or a later action's
-// effect.
 const poolQuietWhy = "a channel shows the calls it holds, not the calls waiting on it, so a call let past the pool shows itself only " +
 	"by a network trip to the stand-in, and network I/O cannot run in a synctest bubble"
 
-// poolCIHeads is how many open heads the check-run rows' check is read at: ciHeadReadConcurrency,
-// the heads the check-run read reads at once.
 const poolCIHeads = ciHeadReadConcurrency
 
-// poolRepositoryKey is the key the stand-in counts a read of repo's default branch under
-// (poolGitHub).
 func poolRepositoryKey(repo string) string { return "the repository " + repo }
 
-// poolGitHub is the GitHub of the call pool's rows: an App installed on every repository, each
-// with main as its default branch, that answers each call the pool bounds (a commit's pull
-// requests, none; a comparison, diverged; a repository's read; a commit's check runs, a success of
-// ciCheckRun where a row set one) and counts those in flight at once, over all and for each read
-// by the read a row named for the call's key (owns): a commit's pull requests and check runs by
-// the commit, a comparison by its side that is not main, a repository's read by poolRepositoryKey.
-// It holds each call of the reads a row holds (hold), announcing its key on arrived, until the row
-// lets it go (letGoOf) or lets every call go (letGo).
 type poolGitHub struct {
 	mu       sync.Mutex
 	owners   map[string]string
@@ -81,7 +54,6 @@ func newPoolGitHub(t *testing.T) *poolGitHub {
 	return g
 }
 
-// upstream is the stand-in's address, which serves until t ends.
 func (g *poolGitHub) upstream(t *testing.T) string {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -128,8 +100,6 @@ func (g *poolGitHub) serveCheckRuns(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// call counts each request of a route under the read that owns its key (keyOf) while it is in
-// flight, holds it where its read is held, and answers it with answer.
 func (g *poolGitHub) call(keyOf func(*http.Request) string, answer http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := keyOf(r)
@@ -163,7 +133,6 @@ func (g *poolGitHub) call(keyOf func(*http.Request) string, answer http.HandlerF
 	}
 }
 
-// owns counts each call about one of keys as read's.
 func (g *poolGitHub) owns(read string, keys ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -172,21 +141,18 @@ func (g *poolGitHub) owns(read string, keys ...string) {
 	}
 }
 
-// ownerOf is the read that owns key.
 func (g *poolGitHub) ownerOf(key string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.owners[key]
 }
 
-// passesAt makes GitHub list a success of ciCheckRun, run id, at sha.
 func (g *poolGitHub) passesAt(sha string, id int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[sha] = id
 }
 
-// hold holds each call of reads from now on.
 func (g *poolGitHub) hold(reads ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -195,7 +161,6 @@ func (g *poolGitHub) hold(reads ...string) {
 	}
 }
 
-// letGoOf answers the held call of key.
 func (g *poolGitHub) letGoOf(key string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -205,7 +170,6 @@ func (g *poolGitHub) letGoOf(key string) {
 	}
 }
 
-// letGo answers every held call, and holds none from now on.
 func (g *poolGitHub) letGo() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -216,15 +180,12 @@ func (g *poolGitHub) letGo() {
 	g.held = map[string]bool{}
 }
 
-// reset forgets the peaks the row's setup made, so the row counts only its own reads' calls.
 func (g *poolGitHub) reset() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.peaks, g.peak = map[string]int{}, g.total
 }
 
-// awaitHeld waits for count calls to be held, each within poolHoldBound of the one before, and
-// answers the keys of those that came, in the order they came, and whether all of them did.
 func (g *poolGitHub) awaitHeld(count int) ([]string, bool) {
 	var keys []string
 	for range count {
@@ -237,21 +198,18 @@ func (g *poolGitHub) awaitHeld(count int) ([]string, bool) {
 	return keys, true
 }
 
-// mostInFlight is the most calls in flight at once since the last reset.
 func (g *poolGitHub) mostInFlight() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.peak
 }
 
-// peakOf is the most of read's calls in flight at once since the last reset.
 func (g *poolGitHub) peakOf(read string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.peaks[read]
 }
 
-// inFlightOf is how many calls of reads are in flight now.
 func (g *poolGitHub) inFlightOf(reads ...poolRead) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -262,9 +220,6 @@ func (g *poolGitHub) inFlightOf(reads ...poolRead) int {
 	return total
 }
 
-// poolRig is a Dispatch holding an App key whose GitHub is a poolGitHub, its results clock standing
-// (standingResultsClock) and parityRepo's default branch read, so a read's first calls are those
-// of its results.
 type poolRig struct {
 	handler http.Handler
 	served  *server
@@ -273,8 +228,6 @@ type poolRig struct {
 	issues  int
 }
 
-// newPoolRig serves in legacy serving (stagedCI with no activation), where a results read lists a
-// head's check runs at GitHub, which the check-run rows count against the pool.
 func newPoolRig(t *testing.T) *poolRig {
 	t.Helper()
 	github := newPoolGitHub(t)
@@ -288,8 +241,6 @@ func newPoolRig(t *testing.T) *poolRig {
 	return &poolRig{handler: handler, served: served, deps: deps, github: github}
 }
 
-// warmDefaultBranch reads repo's default branch into served's cache (server.branches), as a read
-// within delivery.BranchCommitStaleAfter before would have.
 func warmDefaultBranch(t *testing.T, served *server, repo string) {
 	t.Helper()
 	if branch, read, err := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, repo, served.resultsNow()); read != delivery.RepositoryReadable || branch != "main" {
@@ -297,15 +248,11 @@ func warmDefaultBranch(t *testing.T, served *server, repo string) {
 	}
 }
 
-// poolRead is one issue a row reads: its key, and the commits of its results with their ids, each
-// commit's calls counted as name's (poolGitHub.owns).
 type poolRead struct {
 	name, issue  string
 	commits, ids []string
 }
 
-// issue makes an issue of project in repo whose Verification document is verification, with a
-// pass of check at each of count commits of its own.
 func (r *poolRig) issue(t *testing.T, name, project, repo, verification, check string, count int) poolRead {
 	t.Helper()
 	issue := issueInRepository(t, r.handler, project, repo, "Reads that share the process's calls")
@@ -326,7 +273,6 @@ func (r *poolRig) issue(t *testing.T, name, project, repo, verification, check s
 	return read
 }
 
-// fillers are the two reads of 32 commits each that hold, between them, every call of the pool.
 func (r *poolRig) fillers(t *testing.T) []poolRead {
 	t.Helper()
 	return []poolRead{
@@ -335,8 +281,6 @@ func (r *poolRig) fillers(t *testing.T) []poolRead {
 	}
 }
 
-// fill starts fillers, whose calls GitHub holds, and waits until their calls fill the pool,
-// answering the keys of those calls in the order they came and the fillers' answers.
 func (r *poolRig) fill(t *testing.T, fillers []poolRead) ([]string, []<-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	answers := make([]<-chan *httptest.ResponseRecorder, len(fillers))
@@ -351,8 +295,6 @@ func (r *poolRig) fill(t *testing.T, fillers []poolRead) ([]string, []<-chan *ht
 	return keys, answers
 }
 
-// ciIssue makes an issue of project whose Verification document holds c1, a check CI proves, open
-// at heads commits of its own, each passing c1's run, its check runs counted as name's.
 func (r *poolRig) ciIssue(t *testing.T, name, project string, heads int) poolRead {
 	t.Helper()
 	read := r.issue(t, name, project, parityRepo, ciCheckBlock("c1", ciCheckKept), "c1", 0)
@@ -366,7 +308,6 @@ func (r *poolRig) ciIssue(t *testing.T, name, project string, heads int) poolRea
 	return read
 }
 
-// start starts the results read of read's issue, and answers where its response arrives.
 func (r *poolRig) start(t *testing.T, read poolRead) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+read.issue+"/results", nil, "alice")
@@ -379,7 +320,6 @@ func (r *poolRig) start(t *testing.T, read poolRead) <-chan *httptest.ResponseRe
 	return answered
 }
 
-// finish is read's answer, each of whose results of check stands at another commit.
 func (r *poolRig) finish(t *testing.T, read poolRead, check string, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	response := testwait.Receive(t, "the read of "+read.name+" to answer", answered)
@@ -389,17 +329,12 @@ func (r *poolRig) finish(t *testing.T, read poolRead, check string, answered <-c
 	assertLatencyResults(t, decodeBody[issueResults](t, response), check, read.ids, model.CommitOtherCommit)
 }
 
-// prefetched answers where served's results reads say that their planning has ended and their
-// fetches have started (server.resultsPrefetched).
 func prefetched(served *server) <-chan struct{} {
 	planned := make(chan struct{}, 16)
 	served.resultsPrefetched = func() { planned <- struct{}{} }
 	return planned
 }
 
-// wantWithinPool asserts that the calls held filled the pool (full), that no more of the pool's
-// calls than it holds were in flight at once, and that no read of reads kept more than its cap in
-// flight.
 func (r *poolRig) wantWithinPool(t *testing.T, full bool, reads ...poolRead) {
 	t.Helper()
 	peak := r.github.mostInFlight()
@@ -420,11 +355,9 @@ func (r *poolRig) wantWithinPool(t *testing.T, full bool, reads ...poolRead) {
 // TestALoneReadUsesUpToItsCap: one read of forty planned commits, each asked of GitHub by a fetch of
 // its own and held there, keeps its cap of them in flight at once (resultsReadCallCap), and no
 // more, and answers once they are let go.
+//
+//nolint:paralleltest // its read's fetches, 32 at once, each take a connection of the server's shared pool (store's shared pool) for their statements and the rate-limit ledger's read before each call, which held 36 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestALoneReadUsesUpToItsCap(t *testing.T) {
-	// Not parallel: its read's fetches, 32 at once, each take a connection of the server's shared
-	// pool (store's shared pool) for their statements and the rate-limit ledger's read before each
-	// call, which held 36 connections in the pod, more than one slot of the test connection budget
-	// (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	lone := rig.issue(t, "the lone read", "POOLONE", parityRepo, parityBeforeMergeCheck, "k1", 40)
 	rig.github.reset()
@@ -445,12 +378,9 @@ func TestALoneReadUsesUpToItsCap(t *testing.T) {
 // commits whose calls GitHub holds, keep every one of the pool's calls in flight and no more
 // (resultsCallPoolSize), each read no more than its cap, and every read answers once the calls are
 // let go.
+//
+//nolint:paralleltest // each row's reads keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held 68 connections in the pod for each row, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took, and its rows run one after another, so it holds one row's connections at once.
 func TestTheProcessKeepsItsResultsCallsUnderItsPool(t *testing.T) {
-	// Not parallel: each row's reads keep the pool's 64 calls in flight, and each call's fetch takes
-	// a connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 68 connections in the pod for each row, more than one slot
-	// of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its
-	// binary took, and its rows run one after another, so it holds one row's connections at once.
 	t.Run("three results reads", func(t *testing.T) {
 		rig := newPoolRig(t)
 		reads := []poolRead{
@@ -486,16 +416,12 @@ func TestTheProcessKeepsItsResultsCallsUnderItsPool(t *testing.T) {
 // process's results calls than the pool holds are in flight, and once the calls are let go the
 // check-run read takes them and answers each head inside its bound (ciReadDeadline), which the
 // server's real clock runs.
+//
+//nolint:paralleltest // its fillers keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held 36 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestCheckRunReadsTakeTheirCallsFromThePool(t *testing.T) {
-	// Not parallel: its fillers keep the pool's 64 calls in flight, and each call's fetch takes a
-	// connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 36 connections in the pod, more than one slot of the test
-	// connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	fillers := rig.fillers(t)
 	checks := rig.ciIssue(t, "the check-run read", "POOLCI", poolCIHeads)
-	// A first read mints the installation's token and reads the runs while the pool is free, so the
-	// read below makes no call before its check-run read.
 	ciEachHeadSubjectsOf(t, checks.issue, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+checks.issue+"/results", nil, "alice"))
 	began := make(chan struct{}, 2*poolCIHeads)
 	rig.served.ciReadHold = func(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -525,11 +451,9 @@ func TestCheckRunReadsTakeTheirCallsFromThePool(t *testing.T) {
 // pool's calls at GitHub. A third read, whose fetches have started, makes no call while they hold
 // them, and its first call starts once any one call ends: GitHub answers one held call of the
 // fillers, and the third read's first call reaches GitHub while their other calls stay held.
+//
+//nolint:paralleltest // its fillers keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held 37 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestAReadWaitsForAFreeCallNotForAnotherRead(t *testing.T) {
-	// Not parallel: its fillers keep the pool's 64 calls in flight, and each call's fetch takes a
-	// connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 37 connections in the pod, more than one slot of the test
-	// connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	fillers := rig.fillers(t)
 	third := rig.issue(t, "the third read", "POOLT", parityRepo, parityBeforeMergeCheck, "k1", 8)
@@ -575,17 +499,12 @@ func TestAReadWaitsForAFreeCallNotForAnotherRead(t *testing.T) {
 // holds compares of two after_merge checks whose commits the branch carries; and the reads of two
 // cold default branches. Once the first of those calls reaches GitHub on the one free call, no
 // other does, so the calls in flight stay within the pool.
+//
+//nolint:paralleltest // each row's fillers keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held from 52 to 69 connections in the pod for each row, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took, and its rows run one after another, so it holds one row's connections at once.
 func TestBranchComparesTakeTheirCallsFromThePool(t *testing.T) {
-	// Not parallel: each row's fillers keep the pool's 64 calls in flight, and each call's fetch takes
-	// a connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held from 52 to 69 connections in the pod for each row, more
-	// than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every
-	// test slot its binary took, and its rows run one after another, so it holds one row's
-	// connections at once.
 	for _, row := range []struct {
 		name, check string
-		// reads makes the reads the row starts beside the fillers.
-		reads func(t *testing.T, rig *poolRig) []poolRead
+		reads       func(t *testing.T, rig *poolRig) []poolRead
 	}{
 		{
 			name: "a default_branch check's compares", check: "d1",
@@ -665,8 +584,6 @@ func TestACheckRunWaitEndsAtItsOwnBound(t *testing.T) {
 	t.Parallel()
 	rig := newPoolRig(t)
 	checks := rig.ciIssue(t, "the check-run read", "POOLCW", 2)
-	// A first read mints the installation's token and reads the runs while the pool is free, so the
-	// read below makes no call before its check-run read.
 	ciEachHeadSubjectsOf(t, checks.issue, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+checks.issue+"/results", nil, "alice"))
 	bounds := holdCIReadBounds(t, rig.served)
 	began := make(chan struct{}, 8)

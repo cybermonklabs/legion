@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -1208,5 +1210,181 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 		if len(heads) != 2 || ranks[forkRepo] != 1 || ranks[parentRepo] != 2 {
 			t.Errorf("%s: the heads of %s = %+v, want the fork's own #%d ranked 1 and the parent's ranked 2", tc.name, issue, heads, tc.number)
 		}
+	}
+}
+
+func mergedParentPullJSON(number int, head string) map[string]any {
+	pull := parentPullJSON(number, "Tidy the popup", "fix", head, "closed")
+	pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = true, "2026-12-11T09:00:00Z", fmt.Sprintf("%040x", 0xa000+number)
+	pull["updated_at"] = "2026-12-11T09:00:00Z"
+	return pull
+}
+
+func dueParentRow(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) bool {
+	t.Helper()
+	heads, err := listDueParentPullRequests(ctx, pool, at.Add(-ParentPullRequestReadEvery), ParentPullRequestBatch)
+	if err != nil {
+		t.Fatalf("list the parent pull requests due a read: %v", err)
+	}
+	return slices.ContainsFunc(heads, func(head PullRequestHead) bool { return head.Repo == parentRepo && head.Number == number })
+}
+
+// TestARowAReadThroughMergesWhileTheStepsReadIsOutStaysOffered: the step lists an open parent row due
+// its read, and while GitHub holds that read a read-through of the fork's commit stores the row
+// merged, its history unanswered, so incomplete and unread. GitHub then fails the held read with a
+// 500. The step stamps only the open row at the head it listed, so it stamps nothing, and the merged
+// row stays unread and due the next pass's step.
+func TestARowAReadThroughMergesWhileTheStepsReadIsOutStaysOffered(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	const number = 77
+	head := fmt.Sprintf("%040x", number)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	storeParentRow(t, ctx, pool, number, head, issue, now.Add(-2*time.Hour))
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	var released sync.Once
+	letGo := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case held <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"message":"Server Error"}`)
+	})
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{mergedParentPullJSON(number, head)})
+	})
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"message":"Server Error"}`)
+	})
+	client := fake.newTestClient()
+	reconcile := NewReconcile(pool, client, nil, NewAttributor())
+	reconcile.log = silentLog
+
+	stepped := make(chan error, 1)
+	go func() { stepped <- reconcile.ReadParentPullRequests(ctx, now) }()
+	testwait.Receive(t, "the step's read of the open parent row", held)
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, head, now); err != nil {
+		t.Fatalf("read through the fork's commit: %v", err)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, number); row.state != "merged" || row.complete || row.checkedAt != nil || row.readViaText() != forkRepo {
+		t.Fatalf("premise: the read-through left (%s, %d) = %+v; want it merged, incomplete, unread and read via %s", parentRepo, number, row, forkRepo)
+	}
+	letGo()
+	if err := testwait.Receive(t, "the step to end", stepped); err != nil {
+		t.Fatalf("the step answered %v; want no error: one row's failed read is the row's failure", err)
+	}
+	row, _ := readParentRow(t, ctx, pool, parentRepo, number)
+	if row.state != "merged" || row.checkedAt != nil {
+		t.Fatalf("after the step's failed read (%s, %d) = %+v; want it merged and unread, as the read-through left it", parentRepo, number, row)
+	}
+	if !dueParentRow(t, ctx, pool, number, now.Add(5*time.Minute)) {
+		t.Errorf("(%s, %d) = %+v is not due the next pass's step; want it offered until a read stamps it", parentRepo, number, row)
+	}
+}
+
+// TestMergedParentRowsThatFailEveryReadLeaveTheBatchToTheRest: a full batch of merged parent rows
+// (ParentPullRequestBatch) whose reads fail at every pass, half at their pull request and half at
+// their history, which leaves the row unread, sort before one healthy merged row, all unread. The
+// first pass reads the failing rows alone. The second reads the healthy row, which its read stamps,
+// and the third reads the failing rows again. A fresh Reconcile, as a process the lease moves to,
+// holds none of those failures: its first pass takes the failing rows ahead of a second healthy row,
+// and its second pass reads that row.
+func TestMergedParentRowsThatFailEveryReadLeaveTheBatchToTheRest(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	failing := ParentPullRequestBatch
+	healthy, later := failing+1, failing+2
+	storeMerged := func(from, to int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, attribution_source, title, url,
+				read_via, event_at, attribution_rule, attribution_complete, merge_commit_sha, merged_at)
+			select $1, n, lpad(to_hex(n), 40, '0'), 'fix', 'main', 'merged', 'none', 'Tidy the popup',
+				'https://github.com/' || $1 || '/pull/' || n, $2, '2026-12-11T08:00:00Z', $3, false,
+				lpad(to_hex(40960 + n), 40, '0'), '2026-12-11T08:00:00Z'
+			from generate_series($4::integer, $5::integer) n
+		`, parentRepo, forkRepo, AttributionRuleVersion, from, to); err != nil {
+			t.Fatalf("store (%s, %d..%d): %v", parentRepo, from, to, err)
+		}
+	}
+	storeMerged(1, healthy)
+	fake := newFakeGitHub(t)
+	reads := &parentReads{}
+	fake.handle("GET /repos/upstream/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		number, _ := strconv.Atoi(r.PathValue("number"))
+		reads.add(fmt.Sprintf("%s#%d", parentRepo, number), installationIDFromToken(r))
+		if number <= failing && number%2 == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		mustEncode(t, w, mergedParentPullJSON(number, fmt.Sprintf("%040x", number)))
+	})
+	fake.handle("GET /repos/upstream/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		number, _ := strconv.Atoi(r.PathValue("number"))
+		if number <= failing {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: fmt.Sprintf("%040x", number), Message: "fix: the popup\n\nDispatch: " + issue}}))
+	})
+	readsOf := func(number int) int { return len(reads.of(fmt.Sprintf("%s#%d", parentRepo, number))) }
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	pass := func(reconcile *Reconcile, index int) {
+		t.Helper()
+		if err := reconcile.ReadParentPullRequests(ctx, now.Add(time.Duration(index)*5*time.Minute)); err != nil {
+			t.Fatalf("pass %d: read the parent pull requests: %v", index+1, err)
+		}
+	}
+
+	first := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	first.log = silentLog
+	pass(first, 0)
+	if got := readsOf(healthy); got != 0 {
+		t.Fatalf("premise: the first pass read the healthy row %d times; want none, the failing rows sorting first fill its batch", got)
+	}
+	pass(first, 1)
+	if got := readsOf(healthy); got != 1 {
+		t.Fatalf("after two passes the healthy row was read %d times; want once: rows whose reads failed go after it", got)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, healthy); !row.complete || row.checkedAt == nil || creditedTo(row.issueKey) != issue {
+		t.Fatalf("after its read (%s, %d) = %+v; want it complete, stamped read and credited to %s", parentRepo, healthy, row, issue)
+	}
+	pass(first, 2)
+	for number := 1; number <= failing; number++ {
+		if got := readsOf(number); got < 2 {
+			t.Errorf("after three passes failing row #%d was read %d times; want at least twice: a failed row is still read where the batch has room", number, got)
+		}
+		if row, _ := readParentRow(t, ctx, pool, parentRepo, number); row.checkedAt != nil {
+			t.Errorf("failing row #%d is stamped read at %v; want it unread", number, row.checkedAt)
+		}
+	}
+	if got := readsOf(healthy); got != 1 {
+		t.Errorf("after three passes the healthy row was read %d times; want once, its read stamped it", got)
+	}
+
+	storeMerged(later, later)
+	fresh := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	fresh.log = silentLog
+	pass(fresh, 3)
+	t.Logf("a fresh Reconcile's first pass read #%d %d times", later, readsOf(later))
+	pass(fresh, 4)
+	if got := readsOf(later); got != 1 {
+		t.Errorf("after a fresh Reconcile's two passes #%d was read %d times; want once: its first pass learns the failing rows, its second lists them after the rest", later, got)
 	}
 }

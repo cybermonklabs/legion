@@ -22,25 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// commit_history_cost_test.go holds what a whole history costs: the process's memo of validated
-// histories (CommitHistories), the stored keys of a whole read that stand in for a history
-// (attributionFacts.historyKeys), the call slots a context carries (WithCallSlots), the histories
-// one commit-pulls read reads side by side, the history deadline a context carries
-// (WithHistoryDeadline), and the line a Delivery read writes of its calls.
-
-// testCallPool is the size of the pool of calls a test's call slots take from beside their cap
-// (withCallSlots), larger than any cap a test gives one read.
 const testCallPool = 64
 
-// withCallSlots is ctx carrying a cap of limit calls over a pool of testCallPool of its own
-// (WithCallSlots).
 func withCallSlots(ctx context.Context, limit int) context.Context {
 	return WithCallSlots(ctx, make(chan struct{}, testCallPool), limit)
 }
 
-// longHistory is pull request number of repo as serveHistory serves it: 300 commits from a base of
-// its own, past the 250 GitHub lists, so its read lists 3 pages and compares 2, the 161st commit
-// carrying a trailer that names trailer where trailer is not "".
 func longHistory(repo string, number int, trailer string) *servedHistory {
 	return &servedHistory{repo: repo, number: number, base: fmt.Sprintf("%08x%032x", number, 0), title: "Tidy the build", branch: "topic",
 		history: historyOfLength(number, 300, func(i int) string {
@@ -51,8 +38,6 @@ func longHistory(repo string, number int, trailer string) *servedHistory {
 		})}
 }
 
-// historyOptionsOf is what a caller that read h's pull request holds of it: its count, base and
-// head.
 func historyOptionsOf(h *servedHistory) historyOptions {
 	count := h.count()
 	return historyOptions{head: h.headSHA(), base: h.base, pull: &pullHistory{commits: &count, base: h.base, head: h.headSHA(), open: true}}
@@ -517,8 +502,6 @@ func TestEachTryOfAPageTakesACallSlot(t *testing.T) {
 		ctx := withCallSlots(t.Context(), 1)
 		slots := ctx.Value(callSlotsKey{}).(callSlots)
 		release := make(chan struct{})
-		// A row that fails while the first try is held lets it go, so the bubble ends with no
-		// goroutine blocked.
 		letGo := sync.OnceFunc(func() { close(release) })
 		defer letGo()
 		first := make(chan error, 1)
@@ -577,12 +560,9 @@ func TestEachTryOfAPageTakesACallSlot(t *testing.T) {
 func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// pool is the size of the pool and limit the waiting read's cap; own and other are the
-		// calls the waiting read and another read on the same pool took before the wait.
+		name                    string
 		pool, limit, own, other int
-		// holding is the calls of the cap the wait holds while it waits.
-		holding int
+		holding                 int
 	}{
 		{name: "a wait for the pool", pool: 1, limit: 2, other: 1, holding: 1},
 		{name: "a wait for the cap", pool: 2, limit: 1, own: 1},
@@ -637,10 +617,6 @@ func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 	}
 }
 
-// commitPullsHistories serves on fake the pull requests of one commit of repo, each with its
-// history (serveHistory's formats), the list of the commit's pull requests naming them all in their
-// order; hold sees each comparison request first and answers it where it returns true. It answers
-// the most requests of the histories that were under way at once.
 func commitPullsHistories(t *testing.T, fake *fakeGitHub, repo string, hold func(w http.ResponseWriter, r *http.Request, h *servedHistory) bool, histories ...*servedHistory) *atomic.Int32 {
 	t.Helper()
 	var inFlight, peak atomic.Int32
@@ -749,16 +725,12 @@ func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
 		t.Parallel()
 		fake := newFakeGitHub(t)
 		thirdAsked, releaseThird := make(chan struct{}), make(chan struct{})
-		// A row that fails while the third history is held lets it go, so the fake's close does not
-		// wait on its held request.
 		letThirdGo := sync.OnceFunc(func() { close(releaseThird) })
 		defer letThirdGo()
 		limited := make(chan struct{})
 		commitPullsHistories(t, fake, deliveryRepo, func(w http.ResponseWriter, r *http.Request, h *servedHistory) bool {
 			switch h.number {
 			case 822:
-				// Answered once the third history's comparison is under way, so the rate limit the
-				// client keeps holds no request of the third history off GitHub before it is asked.
 				select {
 				case <-thirdAsked:
 				case <-r.Context().Done():
@@ -782,9 +754,8 @@ func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
 			return false
 		}, histories()...)
 		type answer struct {
-			pulls CommitPulls
-			err   error
-			// thirdEnded is whether the third history's read had ended as the read answered.
+			pulls      CommitPulls
+			err        error
 			thirdEnded bool
 		}
 		reads := &CommitMessageReads{}
@@ -810,8 +781,6 @@ func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
 	})
 }
 
-// historyReadEnded is whether reads holds a read of pull request number of repo's history that has
-// ended.
 func historyReadEnded(reads *CommitMessageReads, repo string, number int) bool {
 	reads.mu.Lock()
 	defer reads.mu.Unlock()
@@ -876,8 +845,6 @@ func TestAReadWithNoRequestMemoReadsItsHistoriesInTurn(t *testing.T) {
 func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 	t.Parallel()
 	pool, _ := deliveryTestPool(t)
-	// direct is a read of h on the context on gives, by a caller that holds h's count, base and
-	// head.
 	direct := func(on func(context.Context) context.Context) func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
 		return func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
 			client, ctx := fake.newHoldingClient(), on(t.Context())
@@ -891,8 +858,6 @@ func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 			}
 		}
 	}
-	// writtenComplete fails unless pool holds h's head row complete, as a write from its whole
-	// history stores it.
 	writtenComplete := func(ctx context.Context, pool *store.Pool, h *servedHistory) error {
 		var complete bool
 		if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`, h.repo, h.number).Scan(&complete); err != nil {
@@ -906,8 +871,6 @@ func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 	for i, row := range []struct {
 		name  string
 		width int
-		// start readies the row's read of h in the test's goroutine and answers the read, which
-		// runs in another.
 		start func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error
 	}{
 		{name: "a results read's call slots", width: 3, start: direct(func(ctx context.Context) context.Context { return withCallSlots(ctx, 3) })},
@@ -925,7 +888,6 @@ func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 			}
 		}},
 		{name: "a reconcile pass's refresh", width: 1, start: func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
-			// A pool of the row's own, since the pass reads every unread row its pool holds.
 			pool, ctx := deliveryTestPool(t)
 			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 				Repo: h.repo, Number: h.number, HeadSHA: h.headSHA(), HeadRef: h.branch, BaseRef: "main", State: "open",
@@ -1023,12 +985,6 @@ func TestAnIntakeHistoryOfMaxCommitsPassesItsDeadlineAtWidthOne(t *testing.T) {
 	}
 }
 
-// writeIntakeHeadOfMaxCommits runs the intake's head write of pull request number, a history of
-// 9,999 commits whose every page GitHub answers 1.37 s after it is asked on the intake's fake
-// clock, width pages of its comparison at a time, and answers whether the row is stored complete
-// and how far the clock moved. It moves the clock one latency only once the round's pages, the
-// commit list's 3, the pull request and the comparison's page 1 one at a time and then
-// min(width, pages left), are waiting on it, and fails where a round asks more.
 func writeIntakeHeadOfMaxCommits(t *testing.T, number, width int) (complete bool, took time.Duration) {
 	t.Helper()
 	const latency = 1370 * time.Millisecond

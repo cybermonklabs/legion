@@ -306,9 +306,10 @@ var _ = declareRoute(routeDecl{
 		"of the API's " + countWord(resultsComputationConcurrency) + " results slots, and waits while every slot " +
 		"is taken, until its caller stops waiting. It waits on no GitHub call past " +
 		countInWords(wholeDurationUnits(resultsGitHubTimeout, time.Second), "second") + " after it starts to wait " +
-		"for its slot, so its wait for the slot counts against them, and its read of the check runs of all its " +
-		"heads ends sooner where its own " +
-		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " end first. " +
+		"for its slot, so its wait for the slot counts against them. In legacy mode its read of the check runs " +
+		"of all its heads ends sooner where its own " +
+		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " end first; in event mode " +
+		"it reads them from Dispatch's CI record, a read of the database that neither bound ends. " +
 		"A GitHub call the deadline cuts is a GitHub read that failed (above), so an answer that needed it reads " +
 		"not known, with that failure as its cause, and the deadline leaves an answer that needed no GitHub call " +
 		"as it would otherwise be. The read goes on and answers.\n\n" +

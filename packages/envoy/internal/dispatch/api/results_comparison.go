@@ -684,7 +684,7 @@ type commitPullRead struct {
 	joinOnly         bool
 	flight           *commitPullFlight
 	leader           delivery.EarlierRead
-	earlier          map[int]delivery.EarlierRead
+	earlier          map[pullHistoryKey]delivery.EarlierRead
 }
 
 type commitPullFetches struct {
@@ -1062,7 +1062,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 		return false
 	}
 	heads, err := c.headStoredAt(ctx, repo, sha, issue)
-	unattributed := c.unattributedCauses(ctx, repo, sha, heads)
+	unattributed := c.unattributedCauses(ctx, sha, heads)
 	switch {
 	case err != nil:
 		c.discoveryFailed(issue, repo, storedHeadsCause(repo, sha, err))
@@ -1091,7 +1091,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	causes := discovered.causes
 	if len(causes) == 0 && (len(unattributed) > 0 || discovered.recheck) {
 		heads, err := c.headStoredAt(ctx, repo, sha, issue)
-		stillUnattributed := c.unattributedCauses(ctx, repo, sha, heads)
+		stillUnattributed := c.unattributedCauses(ctx, sha, heads)
 		switch {
 		case err != nil:
 			causes = []readCause{storedHeadsCause(repo, sha, err)}
@@ -1172,7 +1172,7 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		c.logFailedDiscovery(repo, sha, readErr)
 	}
 	causes := c.discoveryCauses(repo, sha, issue, pulls, readErr, read.earlier)
-	incomplete := c.incompleteAt(repo, sha, pulls, read.earlier)
+	incomplete := c.incompleteAt(sha, pulls, read.earlier)
 	claimCauses := slices.Clip(causes)
 	for _, cause := range incomplete {
 		if cutByItsDeadline(cause) {
@@ -1286,7 +1286,7 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	if causes := c.discoveryCauses(repo, sha, issue, pulls, readErr, read.earlier); len(causes) > 0 {
 		return commitDiscovery{learned: learned, causes: causes}
 	}
-	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha), incomplete: c.incompleteAt(repo, sha, pulls, read.earlier)}
+	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha), incomplete: c.incompleteAt(sha, pulls, read.earlier)}
 }
 
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
@@ -1302,7 +1302,7 @@ func unattributedPast(head delivery.PullRequestHead, sha, issueKey string) bool 
 		!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
 }
 
-func (c *comparisonReader) discoveryCauses(repo, sha, issueKey string, pulls delivery.CommitPulls, readErr error, earlier map[int]delivery.EarlierRead) []readCause {
+func (c *comparisonReader) discoveryCauses(repo, sha, issueKey string, pulls delivery.CommitPulls, readErr error, earlier map[pullHistoryKey]delivery.EarlierRead) []readCause {
 	var causes []readCause
 	if readErr != nil {
 		dependency := dependencyCommitPulls
@@ -1313,24 +1313,27 @@ func (c *comparisonReader) discoveryCauses(repo, sha, issueKey string, pulls del
 	}
 	for _, head := range pulls.Heads {
 		if unattributedPast(head, sha, issueKey) {
-			causes = append(causes, c.historyCause(repo, head.Number, earlier[head.Number]))
+			causes = append(causes, c.pullHistoryCause(head, earlier))
 		}
 	}
 	return causes
 }
 
-func (c *comparisonReader) incompleteAt(repo, sha string, pulls delivery.CommitPulls, earlier map[int]delivery.EarlierRead) []readCause {
+func (c *comparisonReader) incompleteAt(sha string, pulls delivery.CommitPulls, earlier map[pullHistoryKey]delivery.EarlierRead) []readCause {
 	var causes []readCause
 	for _, head := range pulls.Heads {
 		if incompleteHeadAt(head, sha) {
-			causes = append(causes, c.historyCause(repo, head.Number, earlier[head.Number]))
+			causes = append(causes, c.pullHistoryCause(head, earlier))
 		}
 	}
 	return causes
 }
 
-func (c *comparisonReader) historyCause(repo string, number int, earlier delivery.EarlierRead) readCause {
-	err := c.messages.ReadError(repo, number)
+func (c *comparisonReader) pullHistoryCause(head delivery.PullRequestHead, earlier map[pullHistoryKey]delivery.EarlierRead) readCause {
+	return historyReadCause(head.Repo, head.Number, c.messages.ReadErrorAt(head.Repo, head.Number, head.HeadSHA), earlier[pullHistoryOf(head)])
+}
+
+func historyReadCause(repo string, number int, err error, earlier delivery.EarlierRead) readCause {
 	if err == nil {
 		err = earlierReadErr(errAttributionIncomplete, earlier)
 	}

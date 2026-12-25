@@ -24,15 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// results_history_cost_test.go holds what a pull request's whole history costs a results read: the
-// histories one computation reads side by side on its call slots (delivery.WithCallSlots), the
-// results read's GitHub deadline (startResultsComputation), the process's memo of whole histories
-// (delivery.CommitHistories), and the stored whole read that stands in for a history.
-
-// historyPull is one pull request of parityRepo whose history historyGitHub serves: open, from the
-// branch legion/x into baseRef, titled title with body, its commits oldest first, the last its
-// head, and base the commit its comparison starts from. pages, where set, is each page of its
-// comparison whole, as GitHub served a history of that size (sizePages).
 type historyPull struct {
 	number        int
 	title, body   string
@@ -41,16 +32,12 @@ type historyPull struct {
 	pages         [][]byte
 }
 
-// historyCommit is one commit of a history: its sha and its message.
 type historyCommit struct {
 	sha, message string
 }
 
 func (p *historyPull) head() string { return p.commits[len(p.commits)-1].sha }
 
-// longHistory is pull request number of parityRepo, open from legion/x into main and titled with no
-// issue's key: count commits from a base commit of its own, the last at head, the i-th's message
-// message(i).
 func longHistory(number int, head string, count int, message func(i int) string) *historyPull {
 	pull := &historyPull{number: number, title: "Tidy the build", baseRef: "main", base: fmt.Sprintf("b5%02x%036x", number, 0)}
 	for i := range count {
@@ -63,10 +50,8 @@ func longHistory(number int, head string, count int, message func(i int) string)
 	return pull
 }
 
-// quietStep is the message of a commit that names no issue.
 func quietStep(int) string { return "A step of the work" }
 
-// trailerAt is the messages of a history whose commit at names issue in its trailer, and no other.
 func trailerAt(at int, issue string) func(i int) string {
 	return func(i int) string {
 		if i == at {
@@ -76,7 +61,6 @@ func trailerAt(at int, issue string) func(i int) string {
 	}
 }
 
-// historyEntries is commits as GitHub lists them.
 func historyEntries(commits []historyCommit) []map[string]any {
 	entries := make([]map[string]any, len(commits))
 	for i, commit := range commits {
@@ -85,8 +69,6 @@ func historyEntries(commits []historyCommit) []map[string]any {
 	return entries
 }
 
-// payload is the pull request as GitHub answers its own read, with the count of its commits where
-// counted, and as a commit's pull requests list it, which carries no count, where not.
 func (p *historyPull) payload(counted bool) map[string]any {
 	answer := map[string]any{
 		"number": p.number, "title": p.title, "body": p.body,
@@ -101,12 +83,8 @@ func (p *historyPull) payload(counted bool) map[string]any {
 	return answer
 }
 
-// comparePerPage is the commits a history read asks of each page of a comparison (delivery's
-// comparePageSize).
 const comparePerPage = 250
 
-// comparison is page of the comparison of p's base and head, 250 commits a page, and whether a page
-// follows it.
 func (p *historyPull) comparison(page int) ([]byte, bool) {
 	if p.pages != nil {
 		if page > len(p.pages) {
@@ -122,8 +100,6 @@ func (p *historyPull) comparison(page int) ([]byte, bool) {
 	return encoded, to < len(p.commits)
 }
 
-// sizePages makes p's comparison GitHub's pages of the bytes sizes names, in order, 250 commits a
-// page, page 1 naming files files as well: each commit's message is padded so the page is that size.
 func sizePages(t *testing.T, p *historyPull, sizes []int, files int) {
 	t.Helper()
 	for index, size := range sizes {
@@ -162,14 +138,6 @@ func sizePages(t *testing.T, p *historyPull, sizes []int, files int) {
 	}
 }
 
-// historyGitHub serves the histories of a row's pull requests of parityRepo before the stand-in's
-// script (discoveryGitHub.holds): the pull requests GitHub names for each commit, each one's read,
-// its commit list (its newest 250, 100 a page) and the comparison of its base and head (250 a page),
-// each page naming the next as GitHub's do. It counts its requests by route and pull request, and
-// the requests of those four routes in flight at once, the reads a computation asks on its call
-// slots, with the most it saw. It holds page 1 of the comparison of each pull request the row names
-// (holdComparisons) until the row lets them go, or the request ends, and answers each call of a
-// pull request's history latency late (slow).
 type historyGitHub struct {
 	mu       sync.Mutex
 	pulls    map[int]*historyPull
@@ -198,29 +166,24 @@ func (g *historyGitHub) add(pulls ...*historyPull) {
 	}
 }
 
-// change changes pull request number from now on.
 func (g *historyGitHub) change(number int, change func(pull *historyPull)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	change(g.pulls[number])
 }
 
-// name makes GitHub name numbers, in that order, as the pull requests of sha from now on.
 func (g *historyGitHub) name(sha string, numbers ...int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.named[sha] = numbers
 }
 
-// slow answers each call of a pull request's history, its read, its commit list's pages and its
-// comparison's pages, latency late from now on.
 func (g *historyGitHub) slow(latency time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.latency = latency
 }
 
-// holdComparisons holds page 1 of the comparison of each of numbers as it arrives.
 func (g *historyGitHub) holdComparisons(numbers ...int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -229,7 +192,6 @@ func (g *historyGitHub) holdComparisons(numbers ...int) {
 	}
 }
 
-// letGo answers every comparison page held, and holds none from now on.
 func (g *historyGitHub) letGo() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -238,8 +200,6 @@ func (g *historyGitHub) letGo() {
 	g.release = make(chan struct{})
 }
 
-// awaitHeld waits until count comparisons are held, and answers their pull requests in the order
-// they arrived.
 func (g *historyGitHub) awaitHeld(t *testing.T, count int) []int {
 	t.Helper()
 	var arrived []int
@@ -249,7 +209,6 @@ func (g *historyGitHub) awaitHeld(t *testing.T, count int) []int {
 	return arrived
 }
 
-// historyRoute is the key a request of route about pull request number is counted under.
 func historyRoute(route string, number int) string {
 	return fmt.Sprintf("%s #%d", route, number)
 }
@@ -260,7 +219,6 @@ func (g *historyGitHub) snapshot() map[string]int {
 	return maps.Clone(g.asked)
 }
 
-// since is the requests served after before was taken, by key.
 func (g *historyGitHub) since(before map[string]int) map[string]int {
 	made := map[string]int{}
 	for key, count := range g.snapshot() {
@@ -271,15 +229,10 @@ func (g *historyGitHub) since(before map[string]int) map[string]int {
 	return made
 }
 
-// historyCalls is the pages of pull request number's commit list and comparison made holds: the
-// calls of its history read but its read of the pull request, which the read-through makes too.
 func historyCalls(made map[string]int, number int) int {
 	return made[historyRoute(parityPullCommits, number)] + made[historyRoute(parityCompare, number)]
 }
 
-// wantStoodIn asserts that a read, which made the requests made by key, asked GitHub once for the
-// pull requests of commit, so it attributed pull request 62, which GitHub names for it, and made no
-// call of 62's history.
 func wantStoodIn(t *testing.T, made map[string]int, commit string) {
 	t.Helper()
 	if made[pullsKey(parityRepo, commit)] != 1 || historyCalls(made, 62) != 0 {
@@ -287,15 +240,12 @@ func wantStoodIn(t *testing.T, made map[string]int, commit string) {
 	}
 }
 
-// mostInFlight is the most of the computation's reads in flight at GitHub at once so far.
 func (g *historyGitHub) mostInFlight() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.peak
 }
 
-// wantPeak asserts that no more than most of the computation's reads were in flight at GitHub at
-// once, and, where least is above 0, that at least least were.
 func (g *historyGitHub) wantPeak(t *testing.T, least, most int) {
 	t.Helper()
 	if peak := g.mostInFlight(); peak > most || peak < least {
@@ -392,9 +342,6 @@ func (g *historyGitHub) serve(w http.ResponseWriter, r *http.Request, _ string) 
 	return true
 }
 
-// historyRig is a discovery rig (newDiscoveryRigWith) whose issue's Verification document holds k1,
-// whose stand-in serves the row's histories first (historyGitHub), and whose server writes its
-// lines to logged.
 type historyRig struct {
 	*discoveryRig
 	histories *historyGitHub
@@ -416,9 +363,6 @@ func newHistoryRig(t *testing.T, appKey, project string, configure func(*testSer
 	return &historyRig{discoveryRig: rig, histories: histories, logged: logged}
 }
 
-// beside is a second Dispatch on the rig's database, of the rig's identity, reading the rig's issue:
-// a stand-in of its own that serves the row's histories first, and its server's lines in a buffer
-// of its own.
 func (r *historyRig) beside(t *testing.T) *historyRig {
 	t.Helper()
 	logged, logger := serverLog()
@@ -438,24 +382,16 @@ func (r *historyRig) beside(t *testing.T) *historyRig {
 	}
 }
 
-// historyClockStart is where the server's clock of a row that moves it starts.
 var historyClockStart = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-// testHistoryDeadline is the results read's GitHub deadline of a row's server that holds a history
-// past it, which the row reaches by moving the server's clock
-// (testServerOptions.resultsGitHubDeadline).
 const testHistoryDeadline = 30 * time.Second
 
-// onTheClock is the options of a server on clock, whose results read's GitHub deadline is
-// testHistoryDeadline and whose results computations hold slots call slots, its default where 0.
 func onTheClock(clock *clocktest.Fake, slots int) func(*testServerOptions) {
 	return func(options *testServerOptions) {
 		options.clock, options.resultsGitHubDeadline, options.resultsCallSlots = clock, testHistoryDeadline, slots
 	}
 }
 
-// historyStopLines is each line logged holds of a history read the results read's GitHub deadline
-// stopped (historyStopMessage).
 func historyStopLines(logged *logBuffer) []string {
 	var lines []string
 	for _, line := range strings.Split(logged.String(), "\n") {
@@ -466,8 +402,6 @@ func historyStopLines(logged *logBuffer) []string {
 	return lines
 }
 
-// wantHistoryStops asserts that logged holds count lines of a history read the deadline stopped,
-// each with the deadline's cause, and answers them.
 func wantHistoryStops(t *testing.T, logged *logBuffer, count int) []string {
 	t.Helper()
 	lines := historyStopLines(logged)
@@ -482,10 +416,6 @@ func wantHistoryStops(t *testing.T, logged *logBuffer, count int) []string {
 	return lines
 }
 
-// storedHistoryRow is pull request number of parityRepo as database stores it: its head, base
-// branch, issue and source, whether its attribution is complete, holds the marker and was read, its
-// rule, the keys of the whole history its write read, with the head they were read at, and whether
-// that history decided its credit.
 type storedHistoryRow struct {
 	head, base, issue, source string
 	complete, marked, checked bool
@@ -510,7 +440,6 @@ func readStoredHistoryRow(t *testing.T, database *store.Store, number int) store
 	return row
 }
 
-// keysAt is whether the row holds the keys of a history read at head.
 func (r storedHistoryRow) keysAt(head string) bool {
 	return r.keysHead != nil && *r.keysHead == head && r.trailers != nil && r.mentions != nil
 }
@@ -526,10 +455,6 @@ func (r storedHistoryRow) String() string {
 		r.head, r.base, r.issue, r.source, r.complete, r.marked, r.checked, r.rule, keys, r.historyDecided())
 }
 
-// provenHistory is a row of pull request 62 of parityRepo as a whole read stored it (seedProven): at
-// head on base, crediting issue by source, complete with the marker, read at rule, and, where
-// keysHead is set, the keys of the whole history its write read at keysHead, which decided its
-// credit where decided says.
 type provenHistory struct {
 	head, base, issue, source string
 	rule                      int
@@ -538,7 +463,6 @@ type provenHistory struct {
 	decided                   bool
 }
 
-// seedProven stores row, read and written a fortnight before every answer of the stand-in.
 func seedProven(t *testing.T, database *store.Store, row provenHistory) {
 	t.Helper()
 	var keysHead *string
@@ -563,8 +487,6 @@ func seedProven(t *testing.T, database *store.Store, row provenHistory) {
 	}
 }
 
-// unproveHistory takes the marker and the keys from pull request number's row of parityRepo, as no
-// whole read had written it, so the next read reads its history again rather than standing it in.
 func unproveHistory(t *testing.T, database *store.Store, number int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -575,7 +497,6 @@ func unproveHistory(t *testing.T, database *store.Store, number int) {
 	}
 }
 
-// owedLinkReads is how many reads of pull request number of parityRepo the merge window is owed.
 func owedLinkReads(t *testing.T, database *store.Store, number int) int {
 	t.Helper()
 	var owed int
@@ -586,9 +507,6 @@ func owedLinkReads(t *testing.T, database *store.Store, number int) int {
 	return owed
 }
 
-// reconcileUntil runs the delivery reconcile of deps' GitHub client and Attributor on database, its
-// first pass as it starts (delivery.Reconcile.FirstPassAtStart), until done says what the row waits
-// for is stored, and then stops it.
 func reconcileUntil(t *testing.T, deps Deps, database *store.Store, what string, done func() (storedHistoryRow, bool)) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
@@ -603,13 +521,10 @@ func reconcileUntil(t *testing.T, deps Deps, database *store.Store, what string,
 	testwait.Receive(t, "the reconcile to stop", stopped)
 }
 
-// movedFromHead is the head a row's stored whole read was read at before the pull request moved on.
 const movedFromHead = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
 
-// pastHeadBasis is pull request 62 at pastHeadCommit as a basis, in short (parityBasisName).
 var pastHeadBasis = fmt.Sprintf("pull request 62 at %.7s", pastHeadCommit)
 
-// sideBySidePass is the name of k1's pass at the index-th commit of the side-by-side row.
 func sideBySidePass(index int) string {
 	return fmt.Sprintf("k1's pass at side-by-side commit %d", index)
 }
@@ -681,9 +596,6 @@ func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 		rig := newRow(t, "SBO", []string{unheadedCommit}, onTheClock(clock, 1))
 		response := rig.start(t, t.Context(), discoveryWriter)
 		rig.histories.awaitHeld(t, 1)
-		// The held comparison holds the one slot, so no other call of the read reaches GitHub
-		// however long it is held: the other two histories wait for the slot until the deadline
-		// stops them. A second's watch is what lets a read that took no slot show its other calls.
 		if testwait.Holds(time.Second, testwait.Poll, func() bool { return rig.histories.mostInFlight() > 1 }) {
 			t.Errorf("another call of the read reached GitHub while the one call slot was held")
 		}
@@ -696,24 +608,13 @@ func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 	})
 }
 
-// sizedPageBytes is the bytes of each of the 28 pages of GitHub's comparison of
-// cybermonklabs/legion#10241's history at per_page=250 (6,829 commits, compare/059bc752...9a92c717).
-// Page 1 is GitHub's, 1,347,317 bytes. The pages after it are not measured: they repeat the bytes of
-// the 17 pages GitHub answered for the same pull request's comparison c2d56297...e96f11bd of 4,205
-// commits, its pages 2 to 16 and then 2 to 12, and end with its last page.
 var sizedPageBytes = []int{1_347_317,
 	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960,
 	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343,
 	359_029}
 
-// sizedHead is the head of the sized history (TestASizedHistoryAnswersInsideTheBound).
 const sizedHead = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 
-// sizedHistoryDeadline is the results read's GitHub deadline of the sized history's server, and
-// sizedPageLatency how late its stand-in answers each call of that history: production's 40 s
-// (resultsGitHubTimeout) against the 1.37 s of GitHub's slowest page of #10241's comparison, scaled
-// to a deadline a row can wait out that still leaves the side-by-side read room under the race
-// detector.
 const (
 	sizedHistoryDeadline = 20 * time.Second
 	sizedPageLatency     = sizedHistoryDeadline * 137 / 4000
@@ -961,11 +862,6 @@ func TestARecordedResultsReadThroughAsksItsComparisonOnePageAtATime(t *testing.T
 	}
 }
 
-// newStandInRow is a rig whose issue holds k1's pass at unheadedCommit, recorded while GitHub names
-// no pull request for it, and the row of pull request 62 row says, seeded before; GitHub then names
-// 62 for that commit, open at pastHeadCommit on main, titled title with body, its history of 300
-// commits whose tenth trailers the issue where trailered, and names none otherwise. The issue's row
-// is the issue's own key where row.issue is "", and other is a second issue of the repository.
 func newStandInRow(t *testing.T, project string, row provenHistory, title, body string, trailered bool) (rig *historyRig, other string) {
 	t.Helper()
 	rig = newHistoryRig(t, fixtureAppPEM(t), project, nil)
