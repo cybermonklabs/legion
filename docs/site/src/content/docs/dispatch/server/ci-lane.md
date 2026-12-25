@@ -210,12 +210,16 @@ So before the first serve in a deployment, and before any release that deletes t
    Record each stream's stored bytes, each server's storage and memory high-water marks, the publishes accepted and refused, and the expiry.
 
 2. An outage longer than 12 hours is repaired with one GitHub read for each object it missed.
-   While CI deliveries arrive, keep Dispatch's CI reader from reading for more than 12 hours and well under the 72 hours that `ENVOY_CI_RECEIPTS` keeps each delivery's receipt, so the hub expires copies that Dispatch never read while their receipts remain, then let it read again.
+   The proof runs off production: an end-to-end run that boots a hub, the listener and `envoy-dispatch` against a fake GitHub, with both streams' ages shortened, and a read of the deployed `ENVOY_CI_COPIES` (`MaxAge` 12 hours) and `ENVOY_CI_RECEIPTS` (`MaxAge` 72 hours) from the live hub.
+   No production reader is held for it.
+   In the run, while CI deliveries arrive, keep Dispatch's CI reader from reading for longer than the copies' age and well under the receipts' age, so the hub expires copies that Dispatch never read while their receipts remain, then let it read again.
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
    Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and check that each one's copy expired while its receipt survived.
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
    It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
    The gap also leaves each commit status stored before it reading `status_before_lane_gap`, so a head reads whole again only after `ci-backfill --statuses-only`, whose reads count under `ci_backfill`, not `ci_repair`.
+   The run includes two controls that must fail it: a second read of a missed object, and the repair turned off.
+   The repair's limit also drains, inside the receipts' 72 hours, the objects of an outage that loses one hour at the busiest hour's object count; a test of that drain at the deployed limit and pass interval is part of the proof.
 
 ## An outage nobody planned
 
