@@ -854,6 +854,51 @@ func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
 	}
 }
 
+// The same holds for the head row: an unlabeled merge whose first head-row write failed is
+// handed back first, and saved once its head row is stored.
+func TestAnUnlabeledMergeWhoseHeadRowWriteFailedIsHandedBackFirst(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `
+		create sequence head_row_test_writes;
+		create function refuse_first_head_row_write() returns trigger language plpgsql as $$
+		begin
+			if nextval('head_row_test_writes') = 1 then
+				raise exception 'first head row write refused';
+			end if;
+			return new;
+		end;
+		$$;
+		create trigger refuse_first_head_row_write before insert on pull_request_heads
+			for each row execute function refuse_first_head_row_write()`); err != nil {
+		t.Fatalf("refuse the first head row write: %v", err)
+	}
+	logs := captureIntakeLogs(t)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var pulls atomic.Int32
+	answerUnlabeledMergedPull(t, fake, 42, nil, &pulls)
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
+	awaitAcknowledged(t, natsClient)
+	var heads int
+	if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 42`).Scan(&heads); err != nil {
+		t.Fatal(err)
+	}
+	handBacks := len(messagesOf(logs(), headRowHandBackLine))
+	if saved := owedCount(t, ctx, pool); handBacks != 1 || heads != 1 || saved != 1 {
+		t.Errorf("an unlabeled merge whose first head-row write failed: handed back %d times, %d head rows, %d saved envelopes; want handed back once, its head row stored, then saved", handBacks, heads, saved)
+	}
+}
+
 func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
