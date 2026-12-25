@@ -52,13 +52,25 @@ test("a chart whose code does not load leaves a plain note, not a broken page", 
   const load = spyOn(minimapChunk, "load").mockImplementation(() =>
     Promise.reject(new Error("The chunk answered 503."))
   );
+  const style = document.createElement("style");
   try {
     const Chart = (await loadChart()).default as unknown as ComponentType;
     const { container } = render(<Chart />);
-    expect(within(container).getByRole("note").textContent).toBe(
+    const note = within(container).getByRole("note");
+    expect(note.textContent).toBe(
       "The activity chart could not load. Reload the page to try again."
     );
+    // Fails if the note takes the chart's colour: that colour on the page background is too faint
+    // to read as text.
+    style.textContent = (
+      await Bun.file(new URL("../../styles.css", import.meta.url)).text()
+    ).replace(/^@(import|source) .*$/gm, "");
+    // The colour tokens come from the design system, which the Vite build imports.
+    style.textContent += ":root { --activity-medium: rgb(1, 2, 3); --color-text: rgb(4, 5, 6); }";
+    document.head.append(style);
+    expect(getComputedStyle(note).color).toBe("rgb(4, 5, 6)");
   } finally {
+    style.remove();
     load.mockRestore();
   }
 });

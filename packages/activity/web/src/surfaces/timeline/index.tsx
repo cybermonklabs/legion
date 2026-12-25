@@ -59,7 +59,7 @@ type MinimapModule = typeof import("./minimap");
 /** What the page shows where the chart would be, when its code does not load. */
 function ChartUnavailable(_: ComponentProps<MinimapModule["default"]>) {
   return (
-    <p className="minimap-plot" role="note">
+    <p className="minimap-plot chart-unavailable" role="note">
       The activity chart could not load. Reload the page to try again.
     </p>
   );
