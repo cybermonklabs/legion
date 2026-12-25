@@ -52,6 +52,10 @@ type invariants struct {
 	// started says each context's ContextConfig.Activated.
 	started map[string]bool
 	// calls are the host calls outstanding, writes the position writes in flight by context.
+	// results counts each context's registration results and registration_moved refusals, as the
+	// machine's registrations does; moved says a context's registration was refused
+	// registration_moved and no tail check sent after that refusal has named the registration in
+	// force, which the machine takes as the registration's result.
 	calls         []invariantCall
 	writes        map[string]map[uint64]native.NativePosition
 	held          map[string]map[uint64]native.NativePosition
@@ -61,6 +65,7 @@ type invariants struct {
 	tails         map[string]tailCheck
 	registrations map[string]registrationAttempt
 	results       map[string]int
+	moved         map[string]bool
 	challenges    map[string]native.ContextBinding
 	recoveries    map[string]string
 	took          []string
@@ -162,7 +167,7 @@ type contextSnapshot struct {
 func newInvariants(t *testing.T, m *nativeclient.Machine, started, recorded map[string]bool) *invariants {
 	v := &invariants{t: t, m: m, fail: t.Errorf, started: started, writes: map[string]map[uint64]native.NativePosition{},
 		held: map[string]map[uint64]native.NativePosition{}, armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{},
-		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{},
+		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{}, moved: map[string]bool{},
 		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
 		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, markers: map[string][]native.Frame{},
 		captures: map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark{}, faults: map[any]bool{}, confirmed: map[string]string{}}
@@ -400,7 +405,14 @@ func (v *invariants) tailAnswer(in nativeclient.TailAnswer, b contextSnapshot) {
 		}
 		return
 	}
-	if r := in.Answer.Result; r != nil && in.Answer.Refusal == nil && in.RestoredThrough != nil {
+	r := in.Answer.Result
+	if r == nil || in.Answer.Refusal != nil {
+		return
+	}
+	if v.moved[in.Context] && sent.results == v.results[in.Context] && !v.ending {
+		v.registered(in.Context)
+	}
+	if in.RestoredThrough != nil {
 		kept := b.known && (b.stream == "" || b.stream == r.MailboxStreamID)
 		v.bounds[in.Context] = restoreBound{stream: r.MailboxStreamID, through: *in.RestoredThrough, kept: kept}
 	}
@@ -418,11 +430,20 @@ func (v *invariants) registrationAnswer(in nativeclient.RegistrationAnswer) {
 	switch {
 	case in.Challenge != nil:
 		v.challenge(in.Context, in.Challenge.Challenge, sent.acknowledges)
-	case in.Refusal == nil && in.Result != nil:
+	case in.Refusal != nil && in.Refusal.Refused == native.ContextRefusalRegistrationMoved:
 		v.results[in.Context]++
-		delete(v.challenges, in.Context)
-		delete(v.recoveries, in.Context)
+		v.moved[in.Context] = true
+	case in.Refusal == nil && in.Result != nil:
+		v.registered(in.Context)
 	}
+}
+
+// registered takes the registration in force of context cid, which ends the challenge it was in.
+func (v *invariants) registered(cid string) {
+	v.results[cid]++
+	delete(v.challenges, cid)
+	delete(v.recoveries, cid)
+	delete(v.moved, cid)
 }
 
 func (v *invariants) challenge(cid string, b native.ContextBinding, acknowledged bool) {
@@ -434,6 +455,7 @@ func (v *invariants) challenge(cid string, b native.ContextBinding, acknowledged
 		return
 	}
 	v.challenges[cid], v.recoveries[cid] = b, key
+	delete(v.moved, cid)
 	v.took = append(v.took, cid)
 }
 

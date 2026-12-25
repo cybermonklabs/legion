@@ -233,8 +233,9 @@ type contextState struct {
 	// startActivated is the start's ContextConfig.Activated: a record a first write meets takes
 	// activation point 0 by it (reconcilePosition).
 	startActivated bool
-	// registrations counts the registration results the context took, so a tail answer to a
-	// request sent before a registration committed is told apart from one sent after it.
+	// registrations counts the registration results the context took and the registration_moved
+	// refusals it met, so a tail answer to a request sent before a registration committed is told
+	// apart from one sent after it.
 	registrations uint64
 	reg           *registration
 
@@ -422,11 +423,9 @@ type tailRequest struct {
 	purpose tailPurpose
 	pending bool
 	// recheck says the request went after a retired or unknown refusal, so its result decides it,
-	// pair that it went while a registration marker waits for it (pairMarker), and moved that it
-	// went while the registration was refused registration_moved (registration.moved).
+	// and pair that it went while a registration marker waits for it (pairMarker).
 	recheck bool
 	pair    bool
-	moved   bool
 	// registrations is the context's registrations when the request went.
 	registrations uint64
 	progress      native.ProgressReport
@@ -436,8 +435,8 @@ type tailRequest struct {
 // it, which every attempt keeps, and the request id of its latest attempt, which is pending until
 // that attempt has its answer; and, for the registration that follows a challenge's report or a
 // host's answer new, the binding it acknowledges, as the challenge carried it. moved says catch-up
-// refused it registration_moved: it committed nothing, it goes no more, and a tail check sent after
-// that refusal decides the context in its place.
+// refused it registration_moved: it committed nothing and goes no more, and a tail check sent after
+// that refusal, which raised the context's registrations, decides the context in its place.
 type registration struct {
 	change       string
 	id           string

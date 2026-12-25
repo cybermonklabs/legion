@@ -130,12 +130,13 @@ type roleMailbox struct {
 
 	// reading is an ordered read wanted or in progress, read its page in flight, and readHold a
 	// page that waits for its timer. owed says a hold owes the read, which then goes on until a
-	// page brings no frame. through is the last sequence under stream of a frame the mailbox
-	// discarded or set aside, which stays stored, so the read goes on past it. asked says a page of
-	// the read went from from, answered that its answer took it, and rested that Periods.Retry
-	// passed since it ended.
+	// page brings no frame, and missed that the connection owes one (readRoles). through is the
+	// last sequence under stream of a frame the mailbox discarded or set aside, which stays stored,
+	// so the read goes on past it. asked says a page of the read went from from, answered that its
+	// answer took it, and rested that Periods.Retry passed since it ended.
 	reading  bool
 	owed     bool
+	missed   bool
 	read     *roleRead
 	readHold bool
 	through  uint64
@@ -891,15 +892,17 @@ func (m *Machine) replaceRole(mb *roleMailbox) {
 	mb.reading = true
 }
 
-// readRoles wants an ordered read of each role mailbox the context holds. A hold's read that a lost
-// connection ended is still owed.
+// readRoles takes a tail answer that names the identity, whatever the request's purpose: each role
+// mailbox that owes the connection's read (missed) wants it now, so the first such answer since the
+// live subscription was confirmed starts it and no later answer starts another. Live role frames
+// go to the confirmed subscription only, so each held mailbox reads what it missed; a challenge
+// before that answer leaves the read owed, and a role whose held pair ended owes it no more. A
+// hold's read that a lost connection ended is still owed.
 func (m *Machine) readRoles(c *contextState) {
 	for _, r := range c.roles {
-		if r.ended {
-			continue
-		}
 		for _, mb := range r.mailboxes {
-			mb.reading = true
+			mb.reading = mb.reading || mb.missed && !r.ended
+			mb.missed = false
 		}
 	}
 }
@@ -1299,12 +1302,13 @@ func (m *Machine) rolesDisconnected(c *contextState) {
 	}
 }
 
-// rolesReconnected reads the lease for each receipt whose result the lost connection left unknown,
-// and sends each receipt answered input_claimed whose retry timer fired while the connection was
-// down.
+// rolesReconnected owes each mailbox the read of what it missed (readRoles), reads the lease for
+// each receipt whose result the lost connection left unknown, and sends each receipt answered
+// input_claimed whose retry timer fired while the connection was down.
 func (m *Machine) rolesReconnected(c *contextState, now time.Time) {
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
+			mb.missed = true
 			switch rc := mb.receipt; {
 			case rc == nil:
 			case rc.state == receiptUnknown:

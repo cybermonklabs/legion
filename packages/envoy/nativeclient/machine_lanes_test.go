@@ -126,8 +126,6 @@ func TestAReleasedRoleHandleReturningDuringTheEndLetsTheEndClose(t *testing.T) {
 	after := r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{RequestID: tail, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 3, TailAt: r.now, Registration: r.registrationOf(n)}}})
 	after = append(after, r.retirementAnswer(retireN, nil)...)
 	none[nativeclient.Close](t, after)
-	// A machine that resumes the released mailbox's holders past the end's check loops inside this
-	// step, so the step runs on its own goroutine and the test's bounded wait names it.
 	stepped := make(chan []nativeclient.Effect, 1)
 	go func() { stepped <- r.host(delivery.Ticket, nativeclient.HostApplied) }()
 	answered := testwait.Receive(t, "the step of O's host answer, which closes the end", stepped)

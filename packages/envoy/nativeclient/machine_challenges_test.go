@@ -443,6 +443,65 @@ func TestATailCheckSentBeforeRegistrationMovedGoesAgain(t *testing.T) {
 	}
 }
 
+// The Machine checker follows the machine through registration_moved. A tail check sent before the
+// refusal and answered with another challenge, which the machine sends again, gives the checker no
+// recovery. The registered answer of the check sent after the refusal ends the reported challenge
+// in the checker as in the machine, so a later challenge of that same state is taken again, with
+// its recovery. Catches: a checker that takes the challenge of a check sent before the refusal,
+// and one that keeps the reported challenge after the registration in force, so it holds no
+// recovery for the machine's next report of that state.
+func TestTheInvariantCheckerTakesTheChallengesTheMachineTakesAroundRegistrationMoved(t *testing.T) {
+	t.Parallel()
+	r, b, g := challengedRig(t, native.ContextChallengeUnknown)
+	ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+	early := one[nativeclient.SendTail](t, r.live(r.liveCopyOf(streamB, 5, 0))).Request.RequestID
+	none[nativeclient.SendTail](t, r.movedRegistration(r.ctx, ack))
+	again := one[nativeclient.SendTail](t, r.challengeTail(r.ctx, early, r.laterChallenge())).Request.RequestID
+	if key, ok := r.inv.recoveries[r.ctx]; ok {
+		t.Fatalf("the checker holds the recovery of %q from the challenge of the check sent before registration_moved, which the machine sent again", key)
+	}
+	read := one[nativeclient.SendCatchup](t, r.tailOK(again, streamA, 3)).Request.RequestID
+	r.readDone(read, 3, 3)
+
+	r.now = r.now.Add(nativeclient.DefaultHeartbeat)
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now)).Request.RequestID
+	b.At = r.now
+	report := one[nativeclient.ReportGap](t, r.challengeTail(r.ctx, tail, b))
+	if key := r.inv.recoveries[r.ctx]; key != report.Gap.RecordKey {
+		t.Fatalf("the checker holds the recovery of %q, want the one the machine reports again over the reported state, %q", key, report.Gap.RecordKey)
+	}
+}
+
+// A context restarted at its position holds role architect, whose role copy 15 is stored above the
+// handled position 10. Its connect tail check meets a lost head, the host applies its report, and
+// catch-up refuses the registration that acknowledges the head registration_moved. The tail check
+// the refusal sends answers registered: the first answer since the subscription that names the
+// identity, so the role mailbox reads what the connection missed, and copy 15 reaches the host
+// with no later frame. A heartbeat's tail check after that read starts no other role read.
+// Catches: a machine that starts the connection's role read only on a connect tail check's
+// answer, one that drops it at the challenge, and one that reads every role mailbox again on each
+// registered tail answer.
+func TestARoleCopyStoredBeforeAChallengedConnectReachesTheHostAfterRegistrationMoved(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.items = []stored{roleCopy(15, 10)}
+	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
+	report := oneAt[nativeclient.ReportGap](t, "the report of the lost head", r.challengeTail(r.ctx, r.subscribe(), head))
+	reg := oneAt[nativeclient.SendRegistration](t, "the registration that acknowledges the lost head", r.host(report.Ticket, nativeclient.HostApplied)).Request
+	recheck := oneAt[nativeclient.SendTail](t, "the tail check registration_moved sends", r.movedRegistration(r.ctx, reg)).Request.RequestID
+	r.tailed(recheck, streamA)
+	if v := r.view(); !v.Registered || v.Held != streamA {
+		t.Fatalf("precondition: view %+v after the tail check named the registration in force; want it registered holding %s", v, streamA)
+	}
+	r.wantShown("copy 15")
+
+	r.now = r.now.Add(nativeclient.DefaultHeartbeat)
+	beat := oneAt[nativeclient.SendTail](t, "the heartbeat's tail check", r.fire(nativeclient.TimerHeartbeat, r.now)).Request.RequestID
+	if reads := all[nativeclient.SendRoleCatchup](r.tailed(beat, streamA)); len(reads) != 0 {
+		t.Fatalf("the heartbeat's tail check answered registered after the role mailbox read what the connection missed, and the context sent role reads %+v; want none", reads)
+	}
+}
+
 // go-v-report-before-replacement, at the session's end: a challenge taken at the end asks nothing,
 // reports nothing and registers nothing, and a report's success at the end sends no registration.
 // Catches: a machine that keeps recovering during the end, which registers a context the end retires.

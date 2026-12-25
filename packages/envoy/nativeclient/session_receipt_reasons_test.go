@@ -766,8 +766,6 @@ func TestAHandledReceiptAnsweredInputClaimedHoldsOnlyItsMailboxsLaterReceipts(t 
 // while the connection is down, where it goes nowhere.
 func TestAnInputClaimedReceiptKeepsItsClaimAcrossALostConnection(t *testing.T) {
 	t.Parallel()
-	// claimed starts the rig with the session's reconnect period reconnect, settles mailbox B, and
-	// answers mailbox A's refusal receipt input_claimed; it returns the rig and that send.
 	claimed := func(t *testing.T, reconnect time.Duration) (*reasonsRig, sentReceipt) {
 		t.Helper()
 		r := startReasonsRigWith(t, func(cfg *nativeclient.SessionConfig) { cfg.ReconnectPeriod = reconnect }, hourOld(refusedCopy(roleCopyAt(t, 11))), roleCopyAt(t, 12))
