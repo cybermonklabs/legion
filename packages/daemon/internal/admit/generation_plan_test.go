@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const (
@@ -118,24 +119,19 @@ func seedTwoTasks(t *testing.T, pool *pgxpool.Pool, key, root string, generation
 		step.Task = "b"
 		steps = append(steps, step)
 	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
-			t.Fatalf("read %s before replacing its plan: %v", key, err)
+			return err
 		}
-		if err := records.DeletePlan(ctx, tx, key, generation); err != nil {
-			t.Fatalf("replace the seeded plan of %s: %v", key, err)
+		if issue == nil || issue.Generation != generation || issue.Phase == phase.Done {
+			return fmt.Errorf("issue %s is not active at generation %d", key, generation)
 		}
-		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
-			t.Fatalf("seed the plan of tasks a and b of %s at generation %d: %v", key, generation, err)
-		}
-		if issue != nil && issue.Generation == generation && issue.Phase != phase.Done {
-			if err := seedIssueAt(ctx, tx, records, *issue, issue.Phase); err != nil {
-				t.Fatalf("place %s on its plan of tasks a and b: %v", key, err)
-			}
-		}
-	})
+		return replaceSeededPlan(ctx, tx, records, key, version, tasks, steps, issue.Phase)
+	}); err != nil {
+		t.Fatalf("seed the plan of tasks a and b of %s at generation %d: %v", key, generation, err)
+	}
 	return storedPlanAt(t, pool, key, generation)
 }
 

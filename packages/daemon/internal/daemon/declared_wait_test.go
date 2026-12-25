@@ -604,7 +604,7 @@ func TestATaskWaitKeepsTheIssueSlotUntilTheOtherTasksWait(t *testing.T) {
 		}
 		applyFact(t, r.pool, "outbox", "wait-test-joined-"+id, intake.TaskJoined{
 			Issue: leftRoot, Generation: issue.Generation, Task: id, Branch: task.BranchOf(leftRoot),
-			Attempt: task.JoinAttempt,
+			Attempt: task.JoinAttempt, Head: branchBaseCommit,
 		}, r.engine)
 	}
 	if held := slotHolders(t, r.pool); !slices.Equal(held, []string{leftRoot}) {
