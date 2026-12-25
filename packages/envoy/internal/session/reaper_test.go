@@ -389,6 +389,7 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_absolute_budget"
+	const wantStoredReadBudget = 5 * time.Second
 	projectSubject := contracts.AgentSubject("INFRA", sessionID)
 	legacySubject := contracts.LegacyAgentSubject(sessionID)
 
@@ -457,7 +458,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			}
 			start := time.Now()
 			fake := clocktest.New(start)
-			deadline := start.Add(reapStoredReadBudget)
+			deadline := start.Add(wantStoredReadBudget)
 			ctx, cancel := context.WithCancel(t.Context())
 			t.Cleanup(cancel)
 
@@ -498,7 +499,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 
 			awaitHeld("the relay to hold the legacy subject's count read")
 			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
-			fake.Advance(reapStoredReadBudget / 2)
+			fake.Advance(wantStoredReadBudget / 2)
 			releaseThird := holdNext()
 			releaseSecond()
 
