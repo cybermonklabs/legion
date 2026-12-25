@@ -1367,7 +1367,7 @@ genrule(
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
     ],
-    outs = ["layout-postgres.tar"],
+    outs = ["layout-postgres.sql"],
     cmd = " ".join([
         "bash $(location e2e/build-layout-postgres.sh)",
         '"$(location //bazel/postgres:bin_postgres)"',
@@ -1404,7 +1404,7 @@ _LAYOUT_SHARDS = 26
         deadline = 59,
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | {
-            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+            "BUN_RUNNER_RUNFILE_ONLY_PG_DUMP": "$(rlocationpath :layout_postgres_template)",
         },
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
@@ -1416,7 +1416,7 @@ _LAYOUT_SHARDS = 26
             "exclusive-if-local",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["tar"],
+        tools = _HOST_BROWSER_TOOLS,
     )
     for shard in range(
         1,

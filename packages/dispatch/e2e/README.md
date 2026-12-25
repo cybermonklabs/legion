@@ -1056,7 +1056,30 @@ Both specs run only in `chromium-layout`.
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 Each shard starts at most five server stacks, and no more stacks than the selected rows need.
-Bazel prepares one PostgreSQL template for all the shards. Each stack runs a private copy of it.
+Bazel caches a logical SQL dump, not the build job's PostgreSQL data directory.
+The dump keeps user-defined objects and data, including migration identities, seed graph history
+and stored dashboard asset bytes. It keeps extension definitions; the pinned extensions recreate
+their own objects on restore. It does not copy heap or index bytes, PostgreSQL statistics,
+catalog object IDs or cluster transaction state. SQL collation declarations remain, but the
+dump does not preserve the build host's collation implementation.
+The dump uses a fixed `psql` restriction key because PostgreSQL 18 otherwise generates a different key on each export.
+The fixture assigns fixed times in migration transaction order, so graph facts and fill receipts written in those transactions keep their time relative to migration records.
+Before replacing the release clocks, the producer checks that receipt times follow the latest
+actual migration time and are no later than the guard transaction's start. A fresh dashboard
+build must start after the last receipt and no later than that same bound; its first and last
+start times must agree, its last-live time must be null, and every stored asset must be linked
+and have the same creation time as its build's start. A dist with no assets needs no asset rows.
+The producer gives each distinct receipt or dashboard clock the next millisecond after the latest
+fixed migration time. Equal clocks stay equal, and their order stays the same; elapsed times do not.
+
+Before export, the producer scans stored columns of ordinary `public` tables, including leaf
+partitions and stored generated columns. It rejects timestamps later than the latest fixed release
+clock, dates later than its UTC date, and nonzero `xid8` transaction IDs. It checks those types as
+scalars and as array elements, including domains over the types or arrays. It does not check for
+unfixed older times, clocks inside other types such as JSON, arbitrary UUIDs, sequence order,
+or tables in other schemas.
+The restored database does not wait for transactions from the source cluster: no writer predates its restored triggers.
+Each shard restores the dump once with the pinned PostgreSQL and its extensions, stops that server, and gives each worker a private copy.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.
