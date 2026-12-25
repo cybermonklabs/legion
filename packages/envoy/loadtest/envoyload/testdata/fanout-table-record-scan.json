@@ -188,7 +188,8 @@
       "layout": "scan",
       "artifact": "fanout-table-trace-scan.jsonl.gz",
       "requests": 514,
-      "admission_requests": 0
+      "admission_requests": 0,
+      "room_refusals": 0
     },
     "native_setup": {
       "changes": [],

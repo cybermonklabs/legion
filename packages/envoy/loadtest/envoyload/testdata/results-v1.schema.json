@@ -833,14 +833,15 @@
           }
         },
         "fanout_requests": {
-          "$comment": "A native run's trace of every request each fan-out replica sent through its delay proxies from its program's first start to the run's end, kept beside the record as the artifact it names (one JSON object a line, gzip, each a replica_requests request with its replica), with the run's arm, how many requests it holds, and how many name envoy_admission, which must be 0: each one fails the run.",
+          "$comment": "A native run's trace of every request each fan-out replica sent through its delay proxies from its program's first start to the run's end, kept beside the record as the artifact it names (one JSON object a line, gzip, each a replica_requests request with its replica), with the run's arm, how many requests it holds, how many name envoy_admission, which must be 0: each one fails the run, and how many ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and ENVOY_CONTROL refused for room (refused_for_room) outside the full-store phase, from its step's preparation to its settle's end, which must be 0 too: each one fails the run. A record of a harness from before that count has no room_refusals.",
           "type": "object",
           "required": ["layout", "artifact", "requests", "admission_requests"],
           "properties": {
             "layout": { "enum": ["scan", "router"] },
             "artifact": { "type": "string", "minLength": 1 },
             "requests": { "$ref": "#/$defs/count" },
-            "admission_requests": { "$ref": "#/$defs/count" }
+            "admission_requests": { "$ref": "#/$defs/count" },
+            "room_refusals": { "$ref": "#/$defs/count" }
           }
         },
         "native_storage": {
@@ -2484,7 +2485,7 @@
       }
     },
     "replica_requests": {
-      "$comment": "Requests of fan-out's replicas, by replica, in the order its proxies read them: the NATS server, the subject of each PUB or HPUB, the sequence a message delete names (seq), the subjects filter a stream info names (subjects_filter) and the first multi_last subject a direct get of a stream names (multi_last), each absent where the body names none, when the proxy read it, when it read the server's first message to its reply subject (null for none) and that message's header status (a direct get of a missing key answers 404).",
+      "$comment": "Requests of fan-out's replicas, by replica, in the order its proxies read them: the NATS server, the subject of each PUB or HPUB, the sequence a message delete names (seq), the subjects filter a stream info names (subjects_filter) and the first multi_last subject a direct get of a stream names (multi_last), each absent where the body names none, when the proxy read it, when it read the server's first message to its reply subject (null for none), that message's header status (a direct get of a missing key answers 404) and the stream whose answer refused the publish for room, 'maximum bytes exceeded' or 'insufficient resources' (refused_for_room), absent for any other answer.",
       "type": "array",
       "items": {
         "type": "object",
@@ -2504,7 +2505,8 @@
                 "multi_last": { "type": "string", "minLength": 1 },
                 "read_at": { "$ref": "#/$defs/time" },
                 "reply_at": { "$ref": "#/$defs/nullable_time" },
-                "reply_status": { "type": "string" }
+                "reply_status": { "type": "string" },
+                "refused_for_room": { "type": "string", "minLength": 1 }
               }
             }
           }

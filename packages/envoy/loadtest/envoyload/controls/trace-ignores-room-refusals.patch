@@ -1,0 +1,18 @@
+Control trace-ignores-room-refusals of the request trace: the trace counts no write of fan-out's
+that ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or ENVOY_CONTROL refused for room, so a refusal outside
+the full-store phase fails no run.
+It must fail the outside row of TestAStreamsRefusalForRoomOutsideTheFullStorePhaseFailsTheRun:
+  go -C packages/envoy test -count=1 -run '^TestAStreamsRefusalForRoomOutsideTheFullStorePhaseFailsTheRun$/outside' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/request_trace.go
++++ b/packages/envoy/loadtest/envoyload/request_trace.go
+@@ -171,7 +171,8 @@
+ 		if strings.Contains(r.Subject, admissionName) {
+ 			t.admission++
+ 		}
+-		if slices.Contains(fanoutStreams, r.RefusedForRoom) {
++		// Control trace-ignores-room-refusals: no refusal for room is counted.
++		if false && slices.Contains(fanoutStreams, r.RefusedForRoom) {
+ 			t.refused = append(t.refused, TracedRequest{Replica: replica, ProxyRequest: r})
+ 		}
+ 		for window := range t.windows {

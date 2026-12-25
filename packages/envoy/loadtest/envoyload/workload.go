@@ -5069,6 +5069,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		frames := sessions.Transcripts()
 		comparisonCut := time.Now().UTC()
+		if fill != nil && w.native.trace != nil {
+			w.native.trace.excuseRoomRefusals(prepared, comparisonCut)
+		}
 		stored := []StoredMessage{}
 		var window windowEligible
 		var bytesRead uint64

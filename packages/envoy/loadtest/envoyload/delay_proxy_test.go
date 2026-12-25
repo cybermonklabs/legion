@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +16,8 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // delayProxyTestServer accepts one connection on a loopback port and hands it to serve.
@@ -394,5 +397,93 @@ func TestTheDelayProxyKeepsAStateReadsFilterAndFirstMultiLastSubject(t *testing.
 			t.Errorf("request %d is %s with filter %q and multi_last %q, want %s with %q and %q", i, r.Subject, r.SubjectsFilter, r.MultiLast,
 				want[i].Subject, want[i].SubjectsFilter, want[i].MultiLast)
 		}
+	}
+}
+
+// The delay proxy names the stream whose answer refused a publish for room, a stream at its byte
+// limit ("maximum bytes exceeded") or a server whose store is full ("insufficient resources"), each
+// answer as nats-server encodes it, however the server's messages split across reads; a stored
+// message's acknowledgement, another store failure, a header's status and an answer longer than the
+// proxy keeps name none. Through the proxy, the publish a stream refused keeps its answer's time and
+// the stream.
+func TestTheDelayProxyNamesTheStreamThatRefusedAPublishForRoom(t *testing.T) {
+	t.Parallel()
+	answer := func(stream string, apiErr *natsserver.ApiError) string {
+		body, err := json.Marshal(natsserver.JSPubAckResponse{Error: apiErr, PubAck: &natsserver.PubAck{Stream: stream}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	full := answer(native.MailboxStream, natsserver.NewJSStreamStoreFailedError(natsserver.ErrMaxBytes))
+	type emitted struct{ subject, status, refused string }
+	answers := []struct {
+		body string
+		want emitted
+	}{
+		{full, emitted{"_INBOX.r.1", "", native.MailboxStream}},
+		{answer(topology.ControlStream, natsserver.NewJSInsufficientResourcesError()), emitted{"_INBOX.r.2", "", topology.ControlStream}},
+		{`{"stream":"ENVOY_NOTIFICATIONS","seq":9}`, emitted{"_INBOX.r.3", "", ""}},
+		{answer(native.MailboxStream, natsserver.NewJSStreamStoreFailedError(natsserver.ErrMaxMsgs)), emitted{"_INBOX.r.4", "", ""}},
+		{strings.TrimSuffix(full, "}") + `,"pad":"` + strings.Repeat("x", natsAnswerBody) + `"}`, emitted{"_INBOX.r.5", "", ""}},
+	}
+	var wire strings.Builder
+	var want []emitted
+	for _, a := range answers {
+		fmt.Fprintf(&wire, "MSG %s 9 %d\r\n%s\r\n", a.want.subject, len(a.body), a.body)
+		want = append(want, a.want)
+	}
+	wire.WriteString("HMSG _INBOX.r.6 9 34 34\r\nNATS/1.0 404 Message Not Found\r\n\r\n\r\n")
+	want = append(want, emitted{"_INBOX.r.6", "404", ""})
+	data := wire.String()
+	for split := range len(data) + 1 {
+		var got []emitted
+		s := &natsLines{server: true}
+		for _, part := range []string{data[:split], data[split:]} {
+			s.read([]byte(part), time.Time{}, func(subject, _ []byte, status string, body proxyBody, _ time.Time) {
+				got = append(got, emitted{string(subject), status, body.RefusedForRoom})
+			})
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the server's messages split at byte %d read as %+v, want %+v", split, got, want)
+		}
+	}
+
+	target := delayProxyTestServer(t, func(conn net.Conn) {
+		lines := bufio.NewReader(conn)
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(line, "PUB ") {
+				_, _ = lines.ReadString('\n')
+				_, _ = fmt.Fprintf(conn, "MSG _INBOX.fan.1 9 %d\r\n%s\r\n", len(full), full)
+			}
+		}
+	})
+	proxy, err := StartDelayProxy("127.0.0.1:0", target, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	client, err := net.Dial("tcp", proxy.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	proxy.Record()
+	if _, err := io.WriteString(client, "CONNECT {\"verbose\":false}\r\nPUB "+native.SessionMailboxPrefix+"ses_full.ctx _INBOX.fan.1 2\r\nab\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	replies := bufio.NewReader(client)
+	for range 2 {
+		if _, err := replies.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := proxy.Take(true)
+	if len(requests) != 1 || requests[0].ReplyAt == nil || requests[0].RefusedForRoom != native.MailboxStream {
+		t.Errorf("the proxy recorded %+v, want the copy with its answer, refused for room by %s", requests, native.MailboxStream)
 	}
 }

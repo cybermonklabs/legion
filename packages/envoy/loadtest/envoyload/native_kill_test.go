@@ -242,6 +242,62 @@ func TestTheRunsTraceKeepsEveryRequestAndAKillsWindowTheSurvivors(t *testing.T) 
 	}
 }
 
+// A write of fan-out's that ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or ENVOY_CONTROL refused for room
+// outside the full-store phase fails the run, and the record counts each; a refusal inside the
+// phase, from its step's preparation to its settle's end, or by a stream fan-out writes besides
+// them, such as a key-value bucket's, fails nothing and counts none, and neither does a write each
+// stream stored.
+func TestAStreamsRefusalForRoomOutsideTheFullStorePhaseFailsTheRun(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 22, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) time.Time { return start.Add(d) }
+	excused := []ProxyRequest{
+		{Subject: native.SessionMailboxPrefix + "ses_hold.ctx", ReadAt: at(15 * time.Minute), RefusedForRoom: native.MailboxStream},
+		{Subject: "$KV.envoy_fanout.owner.0", ReadAt: at(2 * time.Minute), RefusedForRoom: "KV_envoy_fanout"},
+		{Subject: native.SessionMailboxPrefix + "ses_stored.ctx", ReadAt: at(3 * time.Minute)},
+	}
+	for _, c := range []struct {
+		name     string
+		requests []ProxyRequest
+		refused  int
+		failures []string
+	}{
+		{"outside the phase", append(slices.Clone(excused),
+			ProxyRequest{Subject: native.SessionMailboxPrefix + "ses_before.ctx", ReadAt: at(time.Minute), RefusedForRoom: native.MailboxStream},
+			ProxyRequest{Subject: "notifications.envoy.control.fanout.pass", ReadAt: at(21 * time.Minute), RefusedForRoom: topology.ControlStream},
+			ProxyRequest{Subject: native.CopyFencePrefix + "0", ReadAt: at(30 * time.Minute), RefusedForRoom: bus.Stream},
+		), 3, []string{"fan-out's streams refused 3 of its writes for room outside the full-store phase: ENVOY_CONTROL 1, ENVOY_MAILBOXES 1, ENVOY_NOTIFICATIONS 1 (" + fanoutTraceFile + ")"}},
+		{"inside the phase or by another stream", excused, 0, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{Setup: NativeSetup{Layout: NativeLayoutRouter, Partitions: 2},
+				RouteRTT: nativeTestRouteRTT}}}
+			w.startNativeCluster()
+			if err := w.startRequestTrace(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			w.native.trace.excuseRoomRefusals(at(10*time.Minute), at(20*time.Minute))
+			if err := w.native.trace.add("fanoutproto-0", c.requests); err != nil {
+				t.Fatal(err)
+			}
+			failures := w.finishRequestTrace(t.Context())
+			var details []string
+			for _, f := range failures {
+				details = append(details, f.Detail)
+			}
+			if !slices.Equal(details, c.failures) {
+				t.Errorf("the trace's failures are %q, want %q", details, c.failures)
+			}
+			record := w.cluster["fanout_requests"]
+			if want := (FanoutRequestTrace{Layout: NativeLayoutRouter, Artifact: fanoutTraceFile, Requests: len(c.requests), RoomRefusals: c.refused}); record != want {
+				t.Errorf("the record's trace is %+v, want %+v", record, want)
+			}
+			validatesAs(t, "#/$defs/cluster/properties/fanout_requests", record)
+		})
+	}
+}
+
 // A native kill's takeover is measured per affected partition from the latest last renewal among
 // the liveness keys its first copy waits for, as the liveness stream's leader stored each, to the
 // partition's first copy after the kill: its own key where the kill took its owner, and the

@@ -67,5 +67,5 @@ versions:
       stream_limits:
         ENVOY_MAILBOXES: {value: "1000000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
         ENVOY_NOTIFICATIONS: {value: "2000000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
-        # Not synthetic: the derived limit a measured profiles file declares.
+        # A derived limit kept as a test value; a measured profiles file sizes each stream as a rig setting.
         ENVOY_CONTROL: {value: "397410304", source: "fan-out's pass copies over ENVOY_CONTROL's 48-hour age, 5,760 passes, one each 30 s, × 53,620 B, the largest pass-copy record, = 308,851,200 B (topology.FanoutTermsAt), plus catch-up's records at n = 0 restores of ENVOY_CONTROL, 512 × ((1,160 + 2,400) × 48 + 40 × n + 40) B = 87,511,040 B (INFRA-8632's architect): 396,362,240 B, rounded up to the MiB, 379 MiB", capture: "packages/envoy/topology/rows_infra-8633.go at c843a5b1022b82382a791e154bebd8ae374ad24d (legion/INFRA-8633.storage-rows); dispatch://INFRA-7180/comment/d9b46de1-a83d-4cd6-8cd5-6a6ee94d3359"}

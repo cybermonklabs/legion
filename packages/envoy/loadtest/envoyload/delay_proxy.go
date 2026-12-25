@@ -66,6 +66,9 @@ type DelayProxy struct {
 // message delete ($JS.API.STREAM.MSG.DELETE.<stream>) names, 0 for any other publish;
 // SubjectsFilter is the subjects filter a stream info names, and MultiLast the first multi_last
 // subject a direct get of a stream names, which name the partition a takeover's state read reads.
+// RefusedForRoom is the stream whose answer refused the publish for room, "" for any other answer:
+// a JetStream store failure "maximum bytes exceeded", which a stream at its byte limit answers, or
+// "insufficient resources", which a server whose store is full answers.
 // Server is the NATS server whose proxy read it, which a replica's supervisor names
 // (NodeSupervisor.takeRequests).
 type ProxyRequest struct {
@@ -77,6 +80,7 @@ type ProxyRequest struct {
 	ReadAt         time.Time  `json:"read_at"`
 	ReplyAt        *time.Time `json:"reply_at"`
 	ReplyStatus    string     `json:"reply_status,omitempty"`
+	RefusedForRoom string     `json:"refused_for_room,omitempty"`
 }
 
 // StartDelayProxy listens on listen and relays each connection to target with roundTrip added,
@@ -320,7 +324,7 @@ func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status stri
 	}
 	if fromServer {
 		if i, ok := p.pending[string(subject)]; ok {
-			p.requests[i].ReplyAt, p.requests[i].ReplyStatus = &at, status
+			p.requests[i].ReplyAt, p.requests[i].ReplyStatus, p.requests[i].RefusedForRoom = &at, status, body.RefusedForRoom
 			delete(p.pending, string(subject))
 		}
 		return
@@ -349,11 +353,40 @@ const (
 
 // proxyBody is what a kept publish's body names: the sequence a message delete deletes, the
 // subjects filter of a stream info and the first multi_last subject of a direct get, each zero
-// where the body names none.
+// where the body names none; and what a server's answer names: the stream that refused the publish
+// for room (roomRefusal).
 type proxyBody struct {
 	Seq            uint64
 	SubjectsFilter string
 	MultiLast      string
+	RefusedForRoom string
+}
+
+const (
+	natsAnswerBody            = 256
+	natsStoreFailed           = 10077
+	natsInsufficientResources = 10023
+	natsMaxBytesExceeded      = "maximum bytes exceeded"
+)
+
+func roomRefusal(body []byte) string {
+	if !bytes.HasPrefix(body, []byte(`{"error"`)) {
+		return ""
+	}
+	var answer struct {
+		Error *struct {
+			ErrCode     int    `json:"err_code"`
+			Description string `json:"description"`
+		} `json:"error"`
+		Stream string `json:"stream"`
+	}
+	if json.Unmarshal(body, &answer) != nil || answer.Error == nil {
+		return ""
+	}
+	if answer.Error.ErrCode == natsInsufficientResources || (answer.Error.ErrCode == natsStoreFailed && answer.Error.Description == natsMaxBytesExceeded) {
+		return answer.Stream
+	}
+	return ""
 }
 
 // readsBody reports whether a client's publish on subject is one whose body the proxy reads.
@@ -406,7 +439,8 @@ func parseRequestBody(body []byte) proxyBody {
 }
 
 // natsMessage takes one message line natsLines read: its subject, a client's reply subject, a
-// server's HMSG header status, what a client's kept publish's body names, and when it was read.
+// server's HMSG header status, what a client's kept publish's body or a server's kept answer names,
+// and when it was read.
 type natsMessage func(subject, reply []byte, status string, body proxyBody, at time.Time)
 
 // natsLines reads one direction of a NATS connection as its peer's parser does, in reads split
@@ -414,9 +448,10 @@ type natsMessage func(subject, reply []byte, status string, body proxyBody, at t
 // followed by as many bytes as its last field says and a CRLF, which hold no control line. Each
 // message line it reads whole it hands to its callback, with its subject, for a client's its reply
 // subject, and the time of the read that held the line; a server's HMSG it hands over once it has
-// read its header's first line too, with that line's status code, and a client's publish whose body
-// it reads (readsBody) once it has read that body, with what it names. A stream it cannot read as the
-// protocol it reads no further.
+// read its header's first line too, with that line's status code, a server's MSG of at most
+// natsAnswerBody bytes once it has read its body, with the stream that body names refusing a
+// publish for room, and a client's publish whose body it reads (readsBody) once it has read that
+// body, with what it names. A stream it cannot read as the protocol it reads no further.
 type natsLines struct {
 	server  bool
 	line    []byte
@@ -425,8 +460,9 @@ type natsLines struct {
 	broken  bool
 	// header is how many bytes of a pending HMSG's header are still to read, status the start of
 	// its first line, and pending and pendingAt its subject and the time of its control line's read;
-	// for a pending message delete, pendingReply is its reply, bodySkip the header bytes still
-	// before its body, and body the body read so far, bodyLeft more of it still to keep.
+	// for a pending message delete or server MSG (answer), pendingReply is a delete's reply, bodySkip
+	// the header bytes still before its body, and body the body read so far, bodyLeft more of it
+	// still to keep.
 	header       int
 	status       []byte
 	pending      []byte
@@ -435,13 +471,14 @@ type natsLines struct {
 	bodySkip     int
 	bodyLeft     int
 	body         []byte
+	answer       bool
 }
 
 func (s *natsLines) read(data []byte, at time.Time, message natsMessage) {
 	for len(data) > 0 && !s.broken {
 		if s.payload > 0 {
 			taken := min(s.payload, len(data))
-			if s.pending != nil && s.server {
+			if s.pending != nil && s.server && !s.answer {
 				head := data[:min(taken, s.header)]
 				s.header -= len(head)
 				end := bytes.IndexByte(head, '\n')
@@ -453,7 +490,7 @@ func (s *natsLines) read(data []byte, at time.Time, message natsMessage) {
 					s.emitPending(message)
 				}
 			}
-			if s.pending != nil && !s.server {
+			if s.pending != nil && (!s.server || s.answer) {
 				chunk := data[:taken]
 				skipped := min(s.bodySkip, len(chunk))
 				s.bodySkip, chunk = s.bodySkip-skipped, chunk[skipped:]
@@ -462,7 +499,11 @@ func (s *natsLines) read(data []byte, at time.Time, message natsMessage) {
 			}
 			s.payload -= taken
 			data = data[taken:]
-			if s.payload == 0 && s.pending != nil && !s.server {
+			switch {
+			case s.payload == 0 && s.pending != nil && s.answer:
+				message(s.pending, nil, "", proxyBody{RefusedForRoom: roomRefusal(s.body)}, s.pendingAt)
+				s.pending, s.answer, s.body = nil, false, s.body[:0]
+			case s.payload == 0 && s.pending != nil && !s.server:
 				message(s.pending, s.pendingReply, "", parseRequestBody(s.body), s.pendingAt)
 				s.pending, s.pendingReply, s.body = nil, nil, s.body[:0]
 			}
@@ -556,6 +597,11 @@ func (s *natsLines) message(at time.Time, message natsMessage) {
 			s.bodySkip = values[0]
 		}
 		s.bodyLeft, s.body = min(max(values[len(sizes)-1]-s.bodySkip, 0), natsRequestBody), s.body[:0]
+		return
+	}
+	if s.server && op == "MSG" && values[0] > 0 && values[0] <= natsAnswerBody {
+		s.pending, s.pendingAt, s.answer = bytes.Clone(subject), at, true
+		s.bodySkip, s.bodyLeft, s.body = 0, values[0], s.body[:0]
 		return
 	}
 	message(subject, reply, "", proxyBody{}, at)

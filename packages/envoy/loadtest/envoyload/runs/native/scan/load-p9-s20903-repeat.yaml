@@ -1,0 +1,30 @@
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20903
+native:
+  layout: scan
+  partitions: 9
+  stopped_replicas: 1
+  deciding: true
+builds:
+  - program: fanoutproto
+    commit: benchmark
+    settings:
+      ENVOY_FANOUT_BATCH: "256"
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: one-times
+    scale: "1"
+    ramp: 2m
+    duration: 15m
+    decision_trace: off
+  - name: ten-times
+    scale: "10"
+    ramp: 2m
+    duration: 15m
+    decision_trace: off
+settle:
+  bound: 2m
