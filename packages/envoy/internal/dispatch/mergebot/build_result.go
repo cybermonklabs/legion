@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -106,7 +107,10 @@ func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildP
 			return BuildPod{}, fmt.Sprintf("Dispatch recorded %d pods of the Arm part that succeeded", len(succeeded)), nil
 		}
 	}
-	claim, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildClaimObject), 0)
+	claim, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildClaimObject), 0, maxBuildClaimBytes)
+	if errors.Is(err, ErrBuildObjectTooLarge) {
+		return BuildPod{}, "the Job's one-shot claim is larger than a claim", nil
+	}
 	if err != nil {
 		return BuildPod{}, "", err
 	}
@@ -133,7 +137,7 @@ func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildP
 	return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which Dispatch did not see on the worker", fields[0]), nil
 }
 
-func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState, need, optional []string) (buildTrusted, string, error) {
+func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState, need []string, budget *int64) (buildTrusted, string, error) {
 	pod, why, err := t.buildRunPod(ctx, j)
 	if err != nil || why != "" {
 		return buildTrusted{}, why, err
@@ -150,7 +154,10 @@ func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState,
 		return buildTrusted{}, fmt.Sprintf("container %s of pod %s exited %d with the exit line %s", buildTestContainer, pod.Name, end.ExitCode, lines[0]), nil
 	}
 	digest := buildManifestLine.FindStringSubmatch(lines[1])[1]
-	raw, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildManifestObject), 0)
+	raw, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildManifestObject), 0, maxBuildManifestBytes)
+	if errors.Is(err, ErrBuildObjectTooLarge) {
+		return buildTrusted{}, fmt.Sprintf("the manifest is larger than %d bytes", maxBuildManifestBytes), nil
+	}
 	if err != nil {
 		return buildTrusted{}, "", err
 	}
@@ -173,23 +180,36 @@ func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState,
 		return buildTrusted{}, fmt.Sprintf("the manifest names commit %s, not the staging commit %s", m.Commit, s.SHA), nil
 	}
 	trusted := buildTrusted{manifest: m, digest: digest, objects: map[string][]byte{}}
-	for _, name := range append(slices.Clone(need), optional...) {
-		i := slices.IndexFunc(m.Objects, func(o buildManifestObject) bool { return o.Name == name })
-		if i < 0 {
-			if slices.Contains(need, name) {
-				return buildTrusted{}, fmt.Sprintf("object %s is not in the manifest", name), nil
-			}
-			continue
+	for _, name := range need {
+		if !slices.ContainsFunc(m.Objects, func(o buildManifestObject) bool { return o.Name == name }) {
+			return buildTrusted{}, fmt.Sprintf("object %s is not in the manifest", name), nil
 		}
-		o := m.Objects[i]
-		obj, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, name), o.Generation)
+	}
+	for _, o := range m.Objects {
+		if _, seen := trusted.objects[o.Name]; seen {
+			return buildTrusted{}, fmt.Sprintf("the manifest names object %s more than once", o.Name), nil
+		}
+		if !slices.Contains(need, o.Name) && o.Name != BuildFailedObject {
+			return buildTrusted{}, fmt.Sprintf("the manifest names object %s, which no Job of a run stores", o.Name), nil
+		}
+		if o.Size < 0 || o.Size > t.Settings.MaxObjectBytes {
+			return buildTrusted{}, fmt.Sprintf("object %s has size %d, and the limit is %d bytes", o.Name, o.Size, t.Settings.MaxObjectBytes), nil
+		}
+		if o.Size > *budget {
+			return buildTrusted{}, fmt.Sprintf("the run's objects pass the limit of %d bytes that Dispatch holds for a run", t.Settings.MaxRunBytes), nil
+		}
+		*budget -= o.Size
+		obj, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, o.Name), o.Generation, o.Size)
+		if errors.Is(err, ErrBuildObjectTooLarge) {
+			return buildTrusted{}, fmt.Sprintf("object %s is larger than the %d bytes its manifest gives", o.Name, o.Size), nil
+		}
 		if err != nil {
 			return buildTrusted{}, "", err
 		}
-		if !found || obj.Generation != o.Generation || sha256Hex(obj.Data) != o.SHA256 {
-			return buildTrusted{}, fmt.Sprintf("object %s at generation %d is not the one its manifest gives", name, o.Generation), nil
+		if !found || obj.Generation != o.Generation || int64(len(obj.Data)) != o.Size || sha256Hex(obj.Data) != o.SHA256 {
+			return buildTrusted{}, fmt.Sprintf("object %s at generation %d is not the one its manifest gives", o.Name, o.Generation), nil
 		}
-		trusted.objects[name] = obj.Data
+		trusted.objects[o.Name] = obj.Data
 	}
 	return trusted, "", nil
 }
@@ -281,13 +301,32 @@ type bepTargetEvent struct {
 	} `json:"aborted"`
 }
 
-func bepTargetResults(data []byte) (map[string]buildTargetResult, error) {
-	results := map[string]buildTargetResult{}
-	set := func(label string, r buildTargetResult) {
+type bepTarget struct {
+	built, buildFailed, aborted  bool
+	passedSummary, failedSummary bool
+}
+
+func (b bepTarget) result(test bool) buildTargetResult {
+	switch {
+	case b.failedSummary || b.buildFailed:
+		return buildTargetFailed
+	case b.aborted:
+		return buildTargetBlocked
+	case b.passedSummary:
+		return buildTargetPassed
+	case b.built && !test:
+		return buildTargetPassed
+	}
+	return 0
+}
+
+func bepTargetResults(data []byte) (map[string]bepTarget, error) {
+	results := map[string]bepTarget{}
+	edit := func(label string, f func(*bepTarget)) {
 		label = strings.TrimPrefix(label, "@@")
-		if old, ok := results[label]; !ok || r > old && old != buildTargetFailed || r == buildTargetFailed {
-			results[label] = r
-		}
+		t := results[label]
+		f(&t)
+		results[label] = t
 	}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
@@ -302,23 +341,27 @@ func bepTargetResults(data []byte) (map[string]buildTargetResult, error) {
 		}
 		switch {
 		case e.Aborted != nil && e.ID.TargetCompleted != nil:
-			set(e.ID.TargetCompleted.Label, buildTargetBlocked)
+			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) { t.aborted = true })
 		case e.Aborted != nil && e.ID.TargetConfigured != nil:
-			set(e.ID.TargetConfigured.Label, buildTargetBlocked)
+			edit(e.ID.TargetConfigured.Label, func(t *bepTarget) { t.aborted = true })
 		case e.Aborted != nil && e.ID.TestSummary != nil:
-			set(e.ID.TestSummary.Label, buildTargetBlocked)
+			edit(e.ID.TestSummary.Label, func(t *bepTarget) { t.aborted = true })
 		case e.TestSummary != nil && e.ID.TestSummary != nil:
-			if e.TestSummary.OverallStatus == "PASSED" {
-				set(e.ID.TestSummary.Label, buildTargetPassed)
-			} else {
-				set(e.ID.TestSummary.Label, buildTargetFailed)
-			}
+			edit(e.ID.TestSummary.Label, func(t *bepTarget) {
+				if e.TestSummary.OverallStatus == "PASSED" {
+					t.passedSummary = true
+				} else {
+					t.failedSummary = true
+				}
+			})
 		case e.Completed != nil && e.ID.TargetCompleted != nil:
-			if !e.Completed.Success {
-				set(e.ID.TargetCompleted.Label, buildTargetFailed)
-			} else if _, ok := results[strings.TrimPrefix(e.ID.TargetCompleted.Label, "@@")]; !ok {
-				set(e.ID.TargetCompleted.Label, buildTargetPassed)
-			}
+			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) {
+				if e.Completed.Success {
+					t.built = true
+				} else {
+					t.buildFailed = true
+				}
+			})
 		}
 	}
 	return results, sc.Err()
@@ -379,7 +422,7 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	hasTest := false
 	for _, label := range want {
 		hasTest = hasTest || tests[label]
-		switch results[label] {
+		switch results[label].result(tests[label]) {
 		case 0:
 			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
 		case buildTargetFailed, buildTargetBlocked:
@@ -412,7 +455,7 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: "the part stored no failed-target file"}
 			for _, label := range out.failed {
 				status := "FAILED"
-				if results[label] == buildTargetBlocked {
+				if results[label].result(tests[label]) == buildTargetBlocked {
 					status = "ABORTED"
 				}
 				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status})

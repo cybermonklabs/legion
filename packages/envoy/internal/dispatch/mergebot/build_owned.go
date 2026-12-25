@@ -44,7 +44,12 @@ func (t *BuildTester) deleteJob(ctx context.Context, repo, name string, at Build
 	}
 	events, err := t.Journal.BuildJobEvents(ctx, repo, name)
 	if err != nil {
-		return refuse("the journal could not be read: "+err.Error(), nil, "")
+		var labels map[string]string
+		var uid string
+		if job, found, readErr := t.Manager.GetJob(ctx, name); readErr == nil && found {
+			labels, uid = job.Labels, job.UID
+		}
+		return refuse("the journal could not be read: "+err.Error(), labels, uid)
 	}
 	var token, uid string
 	unknown := false
@@ -75,7 +80,9 @@ func (t *BuildTester) deleteJob(ctx context.Context, repo, name string, at Build
 	case job.UID != uid:
 		return refuse(fmt.Sprintf("the Job's UID %s is not the UID %s of Dispatch's create", job.UID, uid), job.Labels, job.UID)
 	}
-	if err := t.Manager.DeleteJob(ctx, name, uid); err != nil {
+	if err := t.Manager.DeleteJob(ctx, name, uid); errors.Is(err, ErrBuildPreconditionFailed) {
+		return refuse(fmt.Sprintf("the manager refused the delete's precondition on UID %s: the Job of this name changed after the read", uid), job.Labels, job.UID)
+	} else if err != nil {
 		return "", err
 	}
 	e := at

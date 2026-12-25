@@ -21,6 +21,12 @@ const (
 	DefaultBuildEndGrace   = 15 * time.Minute
 	DefaultBuildDeadline   = 10800 * time.Second
 	DefaultBuildInterval   = 30 * time.Second
+	// DefaultBuildMaxObject bounds each object of a run that Dispatch reads into memory.
+	DefaultBuildMaxObject = 256 << 20
+	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
+	DefaultBuildMaxRun    = 1 << 30
+	maxBuildManifestBytes = 4 << 20
+	maxBuildClaimBytes    = 4 << 10
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
 	BuildServiceWork   = "build-service"
@@ -45,6 +51,8 @@ type BuildSettings struct {
 	EndGrace          time.Duration
 	Deadline          time.Duration
 	Interval          time.Duration
+	MaxObjectBytes    int64
+	MaxRunBytes       int64
 	BazelOptions      []string
 	CacheKeyRef       string
 	WriterPin         map[string]WriterPin
@@ -66,6 +74,12 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	}
 	if s.Interval == 0 {
 		s.Interval = DefaultBuildInterval
+	}
+	if s.MaxObjectBytes == 0 {
+		s.MaxObjectBytes = DefaultBuildMaxObject
+	}
+	if s.MaxRunBytes == 0 {
+		s.MaxRunBytes = DefaultBuildMaxRun
 	}
 	return s
 }

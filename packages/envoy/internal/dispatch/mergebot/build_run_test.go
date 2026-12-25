@@ -2,6 +2,8 @@ package mergebot
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,16 +14,25 @@ import (
 
 type buildStagings struct {
 	StagingStore
-	ended   []StagingVerdict
-	unknown []string
-	pushes  []StagingPush
-	cancels map[string]int
-	left    [][]StagingLeft
+	ended                []StagingVerdict
+	unknown              []string
+	pushes               []StagingPush
+	cancels              map[string]int
+	left                 [][]StagingLeft
+	followers, discarded []string
+	failEnds             int
 }
 
 func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, verdict StagingVerdict, left []StagingLeft, _ [][]int, _ string) (bool, error) {
+	if s.failEnds > 0 {
+		s.failEnds--
+		return false, errors.New("the database connection ended before the commit")
+	}
 	s.ended = append(s.ended, verdict)
 	s.left = append(s.left, left)
+	if verdict != StagingPassed && verdict != StagingLands {
+		s.discarded, s.followers = append(s.discarded, s.followers...), nil
+	}
 	return true, nil
 }
 
@@ -250,10 +261,112 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
 		wantNoResult(t, r.read(), "no terminal condition")
 	})
+	t.Run("admitted_after_61", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		created := r.now
+		r.now = r.now.Add(70 * time.Minute)
+		r.mgr.edit(plan, func(j *fakeBuildJob) {
+			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute), Cluster: rigWorker}
+		})
+		wantNoResult(t, r.read(), "past the limit")
+	})
+	t.Run("no_worker_copy_after_deadline", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.mgr.edit(plan, func(j *fakeBuildJob) {
+			j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
+		})
+		r.read()
+		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
+		wantNoResult(t, r.read(), "no terminal condition")
+	})
+	t.Run("result_replayed_after_restart", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		if read := r.partsRun(nil); read.State != BuildPassed {
+			t.Fatalf("state %v (%s), want passed", read.State, read.Reason)
+		}
+		b, stagings := r.bot()
+		stagings.failEnds = 1
+		r.now = r.now.Add(time.Second)
+		if _, err := r.tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err == nil {
+			t.Fatal("the cut-off end reported no error")
+		}
+		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Worker: r.wk, Bucket: r.bkt, Journal: r.jr}
+		b.BuildTester = r.tester
+		r.stepBot(b)
+		if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) || len(stagings.pushes) != 0 {
+			t.Fatalf("after the restart the staging ended %v with pushes %v, want the recorded pass", stagings.ended, stagings.pushes)
+		}
+	})
+	t.Run("failed_readable_incomplete_alone", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.s.Members = r.s.Members[:1]
+		objects := r.partObjects(1, 3, map[string]string{failedLabel: "failed"})
+		objects[BuildFailedObject] = []byte(`{"version":2,"complete":false,"targets_only":true,"oom_kills":{"machine":0,"cgroup":0},` +
+			`"global_names":[],"global_suffixes":[],"global_dirs":[],"packages":[],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":[]}]}`)
+		if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
+			t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+		}
+		b, stagings := r.bot()
+		r.stepBot(b)
+		if !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) || len(stagings.left[0]) != 1 || stagings.left[0][0].Reason != LeftFailedAlone {
+			t.Fatalf("ends %v, left %+v, unknown %v: want the member to depart as failed alone", stagings.ended, stagings.left, stagings.unknown)
+		}
+	})
+	t.Run("bep_failed_configuration_then_passed_exit3", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		objects := r.partObjects(1, 3, nil)
+		label := r.plan().Parts[0].Targets[0]
+		objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"a"}}},"testSummary":{"overallStatus":"FAILED"}}`+"\n"+
+			`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label))
+		if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
+			t.Fatalf("state %v (%s), want the failure to reach R5", read.State, read.Reason)
+		}
+	})
+	t.Run("complete_between_reads", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		workerUID := r.admit(plan)
+		pod := BuildPod{Name: plan + "-pod", UID: "uid-" + plan + "-pod", OwnerUID: workerUID, Phase: "Running"}
+		r.setPod(workerUID, pod, false)
+		r.read()
+		objects := r.planObjects()
+		m := buildManifest{Pod: pod.Name, PodUID: pod.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
+		gen := r.bkt.write(r.tester.Settings.object(plan, BuildPlanObject), objects[BuildPlanObject])
+		m.Objects = []buildManifestObject{{Name: BuildPlanObject, Generation: gen, Size: int64(len(objects[BuildPlanObject])), SHA256: sha256Hex(objects[BuildPlanObject])}}
+		data := mustJSON(m)
+		r.bkt.write(r.tester.Settings.object(plan, BuildManifestObject), data)
+		r.bkt.write(r.tester.Settings.object(plan, BuildClaimObject), []byte(pod.Name+" 2026-12-25T12:00:00Z"))
+		r.wk.afterPods = func() {
+			ended := pod
+			ended.Phase = "Succeeded"
+			ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(data) + "\n"}}
+			r.wk.pods[workerUID] = []BuildPod{ended}
+			r.mgr.jobs[plan].job.Complete = true
+			r.wk.afterPods = nil
+		}
+		if read := r.read(); read.State != BuildPending {
+			t.Fatalf("the pass that saw the Job running: state %v (%s), want it to wait", read.State, read.Reason)
+		}
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
+			t.Fatalf("the next pass: state %v (%s), %d part Jobs; want the plan taken", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
+		}
+	})
 	t.Run("third_no_result_discards_followers", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
 		b, stagings := r.bot()
+		stagings.followers = []string{"the staging chained behind"}
 		for n := 1; n <= 3; n++ {
 			r.push = StagingPush{N: n}
 			r.read()
@@ -263,8 +376,8 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if len(stagings.pushes) != 2 {
 			t.Fatalf("pushes %v: want two runs again and no fourth run", stagings.pushes)
 		}
-		if !slices.Equal(stagings.ended, []StagingVerdict{StagingCancelledThrice}) {
-			t.Fatalf("the staging ended %v, want the third end with no result to end it (its followers are discarded with it)", stagings.ended)
+		if !slices.Equal(stagings.ended, []StagingVerdict{StagingCancelledThrice}) || len(stagings.followers) != 0 || len(stagings.discarded) != 1 {
+			t.Fatalf("the staging ended %v, followers %v: want the third end with no result to end it and discard its follower", stagings.ended, stagings.followers)
 		}
 	})
 }

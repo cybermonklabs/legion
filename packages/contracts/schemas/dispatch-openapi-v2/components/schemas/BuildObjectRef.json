@@ -10,11 +10,16 @@
     },
     "sha256": {
       "type": "string"
+    },
+    "size": {
+      "format": "int64",
+      "type": "integer"
     }
   },
   "required": [
     "name",
     "generation",
+    "size",
     "sha256"
   ],
   "type": "object"
