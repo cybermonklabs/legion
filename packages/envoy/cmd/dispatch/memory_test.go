@@ -823,6 +823,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	for _, build := range selected {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
+			if part == fullMarginDelimiters {
+				requireLiveUploadSettles(t)
+			}
 			markdown, units, err := heaviestAdmitted(build)
 			if err != nil {
 				t.Fatal(err)
@@ -869,10 +872,13 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 							continue
 						}
 						var refusal struct {
-							Code string `json:"code"`
+							Code  string `json:"code"`
+							Error string `json:"error"`
 						}
-						if answer.Code != http.StatusRequestEntityTooLarge || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil || refusal.Code != "CAP_EXCEEDED" {
-							return fmt.Errorf("suggestion %d answered %d %.300s, want 413 CAP_EXCEEDED", taken+1, answer.Code, answer.Body.Bytes())
+						const documentMarginLimit = "a document's margin holds at most 1 MiB (1048576 bytes)"
+						if answer.Code != http.StatusRequestEntityTooLarge || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil ||
+							refusal.Code != "CAP_EXCEEDED" || !strings.Contains(refusal.Error, documentMarginLimit) {
+							return fmt.Errorf("suggestion %d answered %d %.300s, want 413 CAP_EXCEEDED naming %q", taken+1, answer.Code, answer.Body.Bytes(), documentMarginLimit)
 						}
 						return nil
 					}

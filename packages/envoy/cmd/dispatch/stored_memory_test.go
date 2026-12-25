@@ -87,6 +87,40 @@ func fullMarginStoredCopy(t *testing.T, shape admittedShape) memoryTemplate[stri
 	})
 }
 
+func requireLiveUploadSettles(t *testing.T) {
+	t.Helper()
+	h := newMemoryHarness(t)
+	writer := h.startWriter(t)
+	t.Logf("live upload fixture: pid=%d test=%s db=%s", writer.pid, writer.testName, writer.dbName)
+	const name = "memory-upload-settlement.md"
+	created, err := writer.tryUploadNamed("json", h.issue, name, "First paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.status != http.StatusCreated || created.artifactID == "" {
+		t.Fatalf("live upload answered %d %.300s, want 201 and an artifact ID", created.status, created.body)
+	}
+	t.Log("live upload returned HTTP 201")
+	base, err := writer.uploadBase(h.issue, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base["document"] == "" {
+		t.Fatalf("existing upload by name returned no document token for %q", name)
+	}
+	replaced, err := writer.tryUploadNamed("json", h.issue, name, "Second paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.status != http.StatusCreated || replaced.artifactID != created.artifactID {
+		t.Fatalf("live replacement upload answered %d %.300s, want 201 for the original artifact %s", replaced.status, replaced.body, created.artifactID)
+	}
+	t.Log("live replacement upload returned HTTP 201")
+	h.waitForSettlement(t, replaced)
+	t.Log("live replacement upload settled before its server stopped")
+	writer.stop(t)
+}
+
 func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string) {
 	t.Helper()
 	if len(markdown) != len(shape.markdown) {
