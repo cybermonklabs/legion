@@ -577,7 +577,9 @@ class LoadedLedgerTest(unittest.TestCase):
             for case, sessions, message in (
                     ('all unread', [store], 'no session was read from its journal'),
                     ('one read, outside the window', [dict(journal, events=[dict(e, ts='2025-12-31T01:00:00Z')
-                                                                            for e in journal['events']]), store],
+                                                                            for e in journal['events']],
+                                                           source_stats={'raw_error': 'raw journal of a read session'}),
+                                                      store],
                      '1 of 2 sessions were not read from their journal')):
                 with self.subTest(case=case), self.assertRaises(ledger.SourceError) as refused:
                     ledger.build_ledger(sessions, root / case.replace(' ', '-'), start='2026-01-01', end='2026-01-02')

@@ -468,6 +468,7 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
     sources = Counter()
     hosts = Counter()
     gaps = {scope: Counter() for scope in ('store_gaps', 'raw_gaps', 'store_error', 'raw_error')}
+    unread_reasons = Counter()
     keys = set()
     seen_exposures = set()
     used_passages = set()
@@ -495,6 +496,8 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
             output_turns = 0
             numbered = session['source'] in JOURNAL_SOURCES
             stats['sessions_without_journal'] += not numbered
+            if not numbered:
+                unread_reasons[evidence.get('raw_error') or 'no reason recorded'] += 1
 
             def select_turn(line, at):
                 return (at is not None and start <= at < end
@@ -536,7 +539,7 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
         raise SourceError('No session inventory rows: ledger coverage is unknown')
     if not stats['turns']:
         unread = stats['sessions_without_journal']
-        reasons = '; '.join(f'{reason} ({count})' for reason, count in sorted(gaps['raw_error'].items()))
+        reasons = '; '.join(f'{reason} ({count})' for reason, count in sorted(unread_reasons.items()))
         if not unread:
             raise SourceError('No eligible assistant turns: ledger coverage is unknown')
         which = ('no session was read from its journal' if unread == stats['sessions'] else
