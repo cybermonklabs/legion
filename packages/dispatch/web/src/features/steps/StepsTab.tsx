@@ -195,9 +195,13 @@ export function TaskSection({
   standalone?: boolean;
   task: StepTaskRows;
 }): ReactNode {
-  const needsLine = standalone ? taskNeedsLine({ needs, planned }) : null;
+  const needsLine = taskNeedsLine({ needs, planned });
   return (
-    <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
+    <section
+      aria-label={`Task ${task}`}
+      className="min-w-0 scroll-mt-20 space-y-2"
+      data-step-task={task}
+    >
       {standalone ? (
         <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
       ) : null}

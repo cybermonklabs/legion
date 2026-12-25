@@ -24,7 +24,13 @@ import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
-import { StepHistory, StepReadNotice, TaskSection, useStepRecords } from "../steps/StepsTab";
+import {
+  StepHistory,
+  StepReadNotice,
+  TaskSection,
+  taskNeedsLine,
+  useStepRecords,
+} from "../steps/StepsTab";
 import { type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
@@ -89,12 +95,14 @@ function Pointers({
 
 function RunDisclosure({
   addressed,
+  addressedTask,
   children,
   label,
   loading,
   onOpen,
 }: {
   addressed: boolean;
+  addressedTask?: string | undefined;
   children: ReactNode;
   label: string;
   loading: boolean;
@@ -105,11 +113,19 @@ function RunDisclosure({
   useEffect(() => {
     if (!addressed) return;
     setOpen(true);
-    disclosure.current?.scrollIntoView?.({ block: "start" });
-  }, [addressed]);
+    if (addressedTask === undefined) disclosure.current?.scrollIntoView?.({ block: "start" });
+  }, [addressed, addressedTask]);
   useLayoutEffect(() => {
-    if (open && !loading) disclosure.current?.scrollIntoView?.({ block: "start" });
-  }, [loading, open]);
+    const container = disclosure.current;
+    if (!open || loading || container === null) return;
+    const landing =
+      addressedTask === undefined
+        ? container
+        : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
+            (section) => section.dataset.stepTask === addressedTask
+          );
+    landing?.scrollIntoView?.({ block: "start" });
+  }, [addressedTask, loading, open]);
   return (
     <details
       className="min-w-0 scroll-mt-20 space-y-2"
@@ -147,16 +163,22 @@ function newestRunTask(steps: IssueSteps | undefined): string | undefined {
 }
 
 function Task({
+  recordedNeeds,
   task,
   runs,
   targets,
 }: {
+  recordedNeeds: boolean;
   task: PlanTask;
   runs: ReactNode;
   targets: ReadonlyMap<string, ReferenceTarget>;
 }): ReactNode {
   return (
-    <li className={`space-y-2 rounded-lg p-3 ${card}`} data-testid="plan-task">
+    <li
+      className={`space-y-2 rounded-lg p-3 ${card}`}
+      data-plan-task={task.id}
+      data-testid="plan-task"
+    >
       <BlockLink reference={task.reference} target={targets.get(task.reference)} />
       <Pointers
         label="Serves"
@@ -164,7 +186,14 @@ function Task({
         targets={targets}
         testId="plan-task-serves"
       />
-      <Pointers label="Needs" references={task.needs} targets={targets} testId="plan-task-needs" />
+      {task.needs.length > 0 || !recordedNeeds ? (
+        <Pointers
+          label="Needs"
+          references={task.needs}
+          targets={targets}
+          testId="plan-task-needs"
+        />
+      ) : null}
       <BlockReferences reference={task.reference} />
       {runs}
     </li>
@@ -209,7 +238,7 @@ function Tasks({
     ...artifactBlocksQuery(artifact?.id ?? ""),
     enabled: artifact !== undefined,
   });
-  const data = blocks.data;
+  const data = blocks.isError ? undefined : blocks.data;
   const tasks = useMemo<readonly PlanTask[]>(() => {
     if (data === undefined || artifact === undefined) {
       return [];
@@ -257,16 +286,27 @@ function Tasks({
     const planned = new Set(tasks.map((task) => task.id));
     return [...runTasks.values()].filter((task) => !planned.has(task.task));
   }, [runTasks, tasks]);
-  const otherAddressed =
+  const loadingCards = artifact !== undefined && blocks.isPending;
+  const otherTarget =
     active &&
-    ((target !== undefined && otherTasks.some((task) => task.task === target)) ||
-      (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0))));
+    !loadingCards &&
+    target !== undefined &&
+    otherTasks.some((task) => task.task === target)
+      ? target
+      : undefined;
+  const otherAddressed =
+    otherTarget !== undefined ||
+    (active &&
+      !loadingCards &&
+      legacy &&
+      (artifact === undefined || (query.data !== undefined && tasks.length === 0)));
   const notice = <StepReadNotice issueKey={issueKey} query={query} />;
   const loadingRuns = query.data === undefined && !query.isError;
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
       addressed={otherAddressed}
+      addressedTask={otherTarget}
       label="Other task runs"
       loading={loadingRuns}
       onOpen={receiveRuns}
@@ -275,31 +315,21 @@ function Tasks({
       {query.data === undefined ? null : <StepHistory tasks={otherTasks} />}
     </RunDisclosure>
   );
-  if (artifact === undefined) {
-    return (
-      <>
-        {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
-        {other}
-      </>
-    );
-  }
-
-  if (blocks.isPending) {
-    return (
+  let cards: ReactNode = null;
+  if (loadingCards) {
+    cards = (
       <p className={textMutedOnCanvas} data-testid="plan-loading">
         Loading tasks…
       </p>
     );
-  }
-  if (blocks.isError) {
-    return (
+  } else if (artifact !== undefined && blocks.isError) {
+    cards = (
       <p className={dangerText} data-testid="plan-error">
         Could not load the plan's tasks.
       </p>
     );
-  }
-  if (tasks.length === 0) {
-    return (
+  } else if (artifact !== undefined && tasks.length === 0) {
+    cards = (
       <div data-testid="plan-no-tasks">
         <EmptyState
           elementTiming={markEmpty ? "issue-panel-empty" : undefined}
@@ -307,40 +337,45 @@ function Tasks({
           label="Plan tasks empty state"
           message="This plan marks no tasks."
         />
-        {other}
       </div>
+    );
+  } else if (tasks.length > 0) {
+    cards = (
+      <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
+        {tasks.map((task) => {
+          const runs = runTasks.get(task.id);
+          return (
+            <Task
+              key={task.id}
+              recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
+              runs={
+                <RunDisclosure
+                  addressed={active && target === task.id}
+                  label="Steps and runs"
+                  loading={loadingRuns}
+                  onOpen={receiveRuns}
+                >
+                  {notice}
+                  {query.data === undefined ? null : (
+                    <TaskSection
+                      task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
+                    />
+                  )}
+                </RunDisclosure>
+              }
+              task={task}
+              targets={targets}
+            />
+          );
+        })}
+      </ul>
     );
   }
 
   return (
     <>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
-      <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
-        {tasks.map((task) => (
-          <Task
-            key={task.id}
-            runs={
-              <RunDisclosure
-                addressed={active && target === task.id}
-                label="Steps and runs"
-                loading={loadingRuns}
-                onOpen={receiveRuns}
-              >
-                {notice}
-                {query.data === undefined ? null : (
-                  <TaskSection
-                    task={
-                      runTasks.get(task.id) ?? { needs: null, planned: [], rows: [], task: task.id }
-                    }
-                  />
-                )}
-              </RunDisclosure>
-            }
-            task={task}
-            targets={targets}
-          />
-        ))}
-      </ul>
+      {cards}
       {other}
     </>
   );

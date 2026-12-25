@@ -1,10 +1,19 @@
 /** @stack real the attempt is the server's count of the daemon's writes, and a start written twice
  *  keeps the server's first */
+import { readFileSync } from "node:fs";
+
 import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
 import { putPlan } from "./issue-page-m";
 import { expect, test } from "./test";
 
 const at = (time: string) => `2026-11-16T${time}:00Z`;
+const planCorpus = readFileSync(
+  new URL(
+    "../../envoy/internal/dispatch/pmdoc/testdata/corpus/requirements-tasks-and-checks.md",
+    import.meta.url
+  ),
+  "utf8"
+);
 
 // SLOW(>=2s): four writes of three runs through the daemon's route, two issues' tabs read, and one
 test("Plan opens only the addressed task and lists each run of its steps @phone", async ({
@@ -15,20 +24,11 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   const never = await createIssue({ project: "LEG", title: "Never ran in Legion" });
   await createIssueArtifact(issue.key, {
     name: "plan.md",
-    content: [
-      ":::plan_task{#docs}",
-      "Write the guide.",
-      ":::",
-      "",
-      ":::plan_task{#default}",
-      "Build the feature.",
-      ":::",
-      "",
-    ].join("\n"),
+    content: planCorpus.replaceAll("CORE-1", issue.key),
   });
   await putPlan(issue.key, [
-    { id: "docs", needs: [], steps: ["implementer"] },
-    { id: "default", needs: ["docs"], steps: ["planner", "implementer", "tester", "reviewer"] },
+    { id: "t1", needs: [], steps: ["implementer"] },
+    { id: "t2", needs: ["t1"], steps: ["planner", "implementer", "tester", "reviewer"] },
   ]);
   const identity = (role: string, step: number, type: string) => ({
     agent: `legion-leg-${issue.key.toLowerCase()}-${role}`,
@@ -36,7 +36,7 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     kind: "step" as const,
     role,
     step,
-    task: "default",
+    task: "t2",
     type,
   });
   const implementer = identity("implementer", 2, "implementation");
@@ -68,18 +68,19 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
 
   await page.goto(`/issues/${issue.key}/plan`);
   const plan = page.getByRole("tabpanel", { name: "Plan" });
-  const task = plan.getByTestId("plan-task").filter({ hasText: "Build the feature." });
-  const docs = plan.getByTestId("plan-task").filter({ hasText: "Write the guide." });
-  await expect(task).toBeVisible();
+  const task = plan.locator('[data-plan-task="t2"]');
+  const docs = plan.locator('[data-plan-task="t1"]');
+  await expect(task).toContainText("Sort the drawn asks by urgency");
+  await expect(docs).toContainText("Read the issue's open asks");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
   await expect(task.getByRole("table")).toBeHidden();
   const disclosure = task.getByText("Steps and runs", { exact: true });
   await disclosure.evaluate((element) => element.scrollIntoView({ block: "end" }));
   await disclosure.click();
-  await expect(task.getByRole("list", { name: "Planned steps of task default" })).toContainText(
+  await expect(task.getByRole("list", { name: "Planned steps of task t2" })).toContainText(
     "4 reviewer failed"
   );
-  const table = task.getByRole("table", { name: "Steps of task default" });
+  const table = task.getByRole("table", { name: "Steps of task t2" });
   const rows = table.locator("tbody tr");
   await expect(rows).toHaveCount(3);
   await expect(rows.first().getByRole("cell").first()).toBeInViewport({ ratio: 1 });
@@ -104,12 +105,12 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     path: testInfo.outputPath("plan-task-runs.png"),
   });
 
-  await page.goto(`/issues/${issue.key}/steps?task=default`);
+  await page.goto(`/issues/${issue.key}/steps?task=t2`);
   await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
-  await expect(task.getByRole("table", { name: "Steps of task default" })).toBeVisible();
+  await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
-  await expect(page).toHaveURL(/\/plan\?task=default$/);
+  await expect(page).toHaveURL(/\/plan\?task=t2$/);
 
   await page.goto(`/issues/${never.key}/steps`);
   await expect(page.getByRole("region", { name: "Steps empty state" })).toHaveText(
