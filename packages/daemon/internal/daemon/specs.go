@@ -406,6 +406,11 @@ func (w *workflowRuntime) firstMessageHeld(ctx context.Context, c supervise.Clai
 				held = true
 			}
 		}
+		for _, queued := range run.Queued {
+			if queued.ID > c.LastStartRow && queued.Request.Op == "start" && (queued.Request.Phase != "" || queued.Request.Task != "") {
+				held = false
+			}
+		}
 		return nil
 	})
 	if err != nil {
