@@ -68,6 +68,9 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				tick := firstTick
 				var stopped sync.WaitGroup
 				stopped.Go(func() {
+					if !s.boot.CIReconcileAtStart {
+						return
+					}
 					duty.RunLeased(runCtx, s.leases.ciReconcile, cireconcile.Lease, s.periods.ciReconcile, tick, r.Pass)
 				})
 				stopped.Go(func() { duty.RunWoken(runCtx, duty.WokenLoop{MinGap: r.VerifyEvery, Pass: r.Verify}) })
