@@ -3,11 +3,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -36,10 +38,13 @@ import (
 // statement with Postgres's 57014 "canceling statement due to user request" rather than
 // context.Canceled: on the issue list, which reads no 57014 of its own, and on each route that
 // reads a 57014 as its own statement bound, which are the references read's closure
-// (issueClosure), search (searchFailed), a create's near-copy check (nearCopyBoundHit), write
-// advice (readOnSavepoint) and a document's removal under the bound of one server transaction
-// (stoppedBeforeCommit). On each route that reads its own bound, a live request whose statement is
-// held the same way past that bound still answers the bound.
+// (issueClosure), the references list's read of its excerpts' whole texts
+// (graphExcerptBlockTexts), search (searchFailed), search coverage (coverageFailed), a create's
+// near-copy check (nearCopyBoundHit), write advice (readOnSavepoint) and a document's removal under
+// the bound of one server transaction (stoppedBeforeCommit). On each route that reads its own
+// bound, a live request whose statement is held the same way past that bound still answers the
+// bound; the references list answers its excerpt with the task form's empty comment drawn, as it
+// draws it when no whole text was read.
 //
 // Each request's statement is held behind a lock that a transaction of the test's holds. The
 // client closes once a backend that the request ran a statement on queues behind that lock, which
@@ -47,11 +52,19 @@ import (
 // can queue behind the lock too. The write advice the client closes runs with the read's fixed
 // 500 ms bound lifted, which a busy runner could pass before the close. The live create lets the
 // lock go once its near-copy check's statement has ended at its bound, as the related-item check
-// after its commit reads the same table.
+// after its commit reads the same table. The references list reads its edges' blocks from
+// document_blocks and document_block_texts in the transaction its texts read runs in, so a lock on
+// either table holds that earlier read, and once the transaction has read them it holds them past
+// any lock taken later; the texts read alone opens the TOAST table of a block text too long to keep
+// in its row, so the test holds that table's index with a REINDEX. The live coverage read waits out
+// its 10 s bound: the hook that shortens it (embedqueue.ShortenCoverageBoundForTest) changes it for
+// the whole process.
 //
 // Controls: ClosedByClient without its reading of the 57014, and the issue list's line reads 500;
 // the references closure's own reading of the client's close reverted, and its line reads 503;
-// search's (searchFailed) reverted, and its line reads 503; the near-copy check's (ClientLeft)
+// graphExcerptBlockTexts reading every 57014 as its bound, and the references list's line reads
+// 200; search's (searchFailed) reverted, and its line reads 503; coverageFailed wrapping every
+// 57014 as ErrCoverageTimedOut, and its line reads 503; the near-copy check's (ClientLeft)
 // reverted, and a create its client closed writes an error line; stoppedBeforeCommit's reverted,
 // and the removal its client closed is answered 503 TRANSACTION_TIMEOUT, though its line reads 499,
 // since writeHandlerError marks the close before it reads the transaction's bound. Write advice
@@ -89,6 +102,69 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		}
 	})
 
+	t.Run("the references list's whole texts of its excerpts", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{testHooks: true})
+		createReferenceAPIProject(t, rig.handler, "CUTS")
+		issue := createReferenceAPIIssue(t, rig.handler, "CUTS")
+		document := createProjectDocument(t, rig.handler, "CUTS", "Cuts", "A block the references list draws.\n")
+		blocks := decodeBody[[]blockWithReferences](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+		if len(blocks) != 1 {
+			t.Fatalf("the document's blocks are %+v, want one", blocks)
+		}
+		var whole strings.Builder
+		whole.WriteString(taskFormHead)
+		for word := range 256 {
+			fmt.Fprintf(&whole, "%x ", sha256.Sum256([]byte{byte(word)}))
+		}
+		const cut = "- [x] <!-- -->"
+		if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/block-cut",
+			map[string]any{"block_id": blocks[0].ID, "excerpt": cut, "text": whole.String()}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("the block cut: status=%d body=%s", response.Code, response.Body.String())
+		}
+		comment := createReferenceAPIComment(t, rig.handler, issue.Key, "See dispatch://CUTS/artifact/"+document.Slug+"#b-"+blocks[0].ID)
+		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
+		node := document.RefKey + "#" + blocks[0].ID
+		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) graphExcerptRead {
+			t.Helper()
+			var listed struct {
+				Edges []struct {
+					Node    model.GraphNode   `json:"node"`
+					Excerpt *graphExcerptRead `json:"excerpt"`
+				} `json:"edges"`
+			}
+			if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
+				t.Fatalf("decode the references list %s: %v", answer.Body.String(), err)
+			}
+			for _, edge := range listed.Edges {
+				if edge.Node.ID == node && edge.Excerpt != nil {
+					return *edge.Excerpt
+				}
+			}
+			t.Fatalf("the references list %s lists no excerpt of %s", answer.Body.String(), node)
+			return graphExcerptRead{}
+		}
+		requireExcerptDrawing(t, "the list before the hold", excerptOf(t, treesRequest(t, rig.handler, target, true)), cut, true, []int{len("- [x] ")}, 0)
+
+		var toastIndex string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select indexrelid::regclass::text from pg_index
+			where indrelid = (select reltoastrelid from pg_class where oid = 'document_block_texts'::regclass)`).Scan(&toastIndex); err != nil {
+			t.Fatalf("name the index of document_block_texts' TOAST table: %v", err)
+		}
+		const route = "/api/v1/references"
+		lock := "reindex index " + toastIndex
+		list := func(ctx context.Context) *http.Request {
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(ctx)
+			request.Header.Set(displayTreesHeader, "1")
+			return request
+		}
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, list))
+
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, list, http.StatusOK)
+		requireExcerptDrawing(t, "a live list past its texts' bound", excerptOf(t, answer), cut, true, nil, 0)
+	})
+
 	t.Run("search", func(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testServerOptions{})
@@ -104,6 +180,23 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		const bound = time.Millisecond
 		endSearchStatementsAt(t, rig.served, bound)
 		requireSearchTimedOut(t, rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable), bound, issue.Key)
+	})
+
+	t.Run("search coverage", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{})
+		fillCoverageCounts(t, rig.database)
+		searchCoverageResponse(t, rig.handler)
+		const lock, route = "lock table search_coverage_counts in access exclusive mode", "/api/v1/search/coverage"
+		coverage := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
+		}
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
+
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
+		if code, _ := refusalOf(t, answer); code != "SEARCH_COVERAGE_TIMEOUT" {
+			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
+		}
 	})
 
 	t.Run("a create's near-copy check", func(t *testing.T) {
