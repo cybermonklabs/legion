@@ -694,6 +694,8 @@ func (r *relayRun) waitRetry(ctx context.Context, c clock.Clock, d time.Duration
 	}
 }
 
+// ended reports whether the run's goroutine has returned: it was stopped, or it may start again
+// only at the session's next registration, or at the edge a role claim it makes through this listener.
 func (r *relayRun) ended() bool {
 	select {
 	case <-r.done:
@@ -1429,6 +1431,65 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 	run.lost = nil
 }
 
+// restart restarts the session's consumer at its ack floor with its current filter and starts
+// pulling it. A pull of nil comes with the outcome to return: relayEnded when the relay was stopped
+// or pauses (the session has no consumer, which its next registration creates, or the grant does
+// not carry session consumers), relayReconnected when a request of it lost its connection
+// (relayRun.connLost), and relayRetry otherwise. Every one of them returns with the session's
+// lock and the restart's turn released, so a restart whose request a disconnect cut off holds
+// neither while the relay waits for the connection to come back (relay), and a registration of
+// the session takes the lock at once.
+//
+// The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
+// only when nothing awaits an ack and the server reports no waiting pull request for it
+// (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
+// floor: a pull lost with its connection can leave the server a request that the old connection's
+// subscription reaches until the server reads that connection's close, which nothing on the
+// client can take away, and a consumer kept with that request waiting would hand it the next
+// message stored, which the session would then be sent only once the consumer's ack wait had
+// passed. Every other restart keeps a consumer with nothing awaiting an ack
+// (bus.SessionConsumers.RestartAtFloor).
+//
+// A restart that read the floor and then failed, its delete or its create, leaves the consumer's
+// start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
+// missing at that start rather than pausing, and so does a registration's create meanwhile, so no
+// restart loses the session's position. Only a consumer missing with no start pending (never
+// created, or removed after its inactive threshold) pauses the relay until the next registration.
+//
+// The restart reads the session's stored topics from the bucket under the session's lock, as an
+// unsubscribe reads them before it writes the filter, and a registration holds that lock from the
+// filter it sets, on the plan it is about to store, through that plan's write (registerPass): so
+// the restart never reads the row between a registration's filter and that registration's write,
+// and the filter it writes is the row as the bucket held it when it read it under that lock. The
+// lock orders only this listener's calls, so the write is fenced on the row it was built from
+// against a registration made on another listener (storedFilter, settleFilter). The restart takes
+// its mark (sessionDelivery.mark) first, under the lock, and once it succeeds records it
+// (relayRun.restartedAt) before it releases that lock. A registration takes its own mark under the
+// same lock (sessionDelivery.consumerFor), so one that takes the lock after the restart has a
+// later mark, and the loop that hears it already reads this restart's mark: a new epoch it
+// registered restarts the run (relayRun.restartedBefore). Recorded after the release instead, the
+// mark could still be missing when the loop hears a registration that took the lock in between; on
+// the run's first restart that registration's new epoch would then only wake the run, and the
+// restart's pull would drop the wake (relayRun.dropWake).
+// Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
+// the session's lock. The pull it starts is not one of those calls: it lasts as long as the run, so
+// it is started under the run's context, ctx, which only the run's end ends. A pull of a run that
+// has ended sends nothing (bus.SessionConsumers.Pull), and the restart returns relayEnded
+// (restartFailed); a pull started after the budget ran out, which a settle whose read of the
+// interest row outlived the budget lets the restart reach (fenceFilterWrite leaves that filter
+// unjudged), still pulls, rather than waiting out a retry backoff on a hub that is only slow.
+//
+// The first restart of a run the burst of gaining the durable binding started has the session's
+// consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
+// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
+// and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
+// as well.
+//
+// The observation build holds the restart at relay-before-restart, before the start call and
+// before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
+// start and its filter's settling are done and the lock is released, before the pull; each waits
+// on the run's context, and a run cancelled while one held it returns relayEnded. Every other
+// build passes both at once.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
@@ -1441,10 +1502,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		locked := bus.WithLockHeld(callCtx)
-		filter, _, err := m.storedFilter(locked, sessionID)
-		if err != nil {
+		filter, _, read, err := m.storedFilter(locked, sessionID)
+		if err != nil || read != rebuildStored {
 			unlock()
-			return m.storedFilterFailed(run, err)
+			return m.storedFilterFailed(run, read, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
 		if err == nil && kept {
@@ -1498,10 +1559,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)
-	filter, revision, err := m.storedFilter(locked, sessionID)
-	if err != nil {
+	filter, revision, read, err := m.storedFilter(locked, sessionID)
+	if err != nil || read != rebuildStored {
 		unlock()
-		return m.storedFilterFailed(run, err)
+		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
 	if run.lost != nil {
@@ -1512,16 +1573,20 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
 	}
+	var holds bool
 	var settleLost error
 	if err == nil || !consumerCallAnswered(err) {
-		settleLost = m.settleFilter(locked, sessionID, revision)
+		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
-	if err == nil && settleLost == nil {
+	if err == nil && settleLost == nil && !holds {
 		run.restartedAt.Store(at)
 	}
 	unlock()
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
+	}
+	if err == nil && holds {
+		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
 		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
@@ -1565,13 +1630,16 @@ func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
 }
 
-func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, error) {
-	topics, revision, err := storedTopics(ctx, m.registry, sessionID)
+func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
+	topics, revision, read, err := m.delivery.readRebuildRow(ctx, m.registry, m.sessions, sessionID, filterAfterRestart, true)
 	if err != nil {
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 			m.logger.Warn("session relay could not read the session's interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		return nil, 0, err
+		return nil, 0, rebuildUnread, err
+	}
+	if read != rebuildStored {
+		return nil, 0, read, nil
 	}
 	if m.delivery.afterStoredRowRead != nil {
 		m.delivery.afterStoredRowRead()
@@ -1581,16 +1649,30 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 			m.logger.Warn("session relay could not filter the session's stored interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		return nil, 0, err
+		return nil, 0, rebuildUnread, err
 	}
-	return filtered, revision, nil
+	return filtered, revision, rebuildStored, nil
 }
 
-func (m *sessionRelays) storedFilterFailed(run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
-	if errors.Is(err, bus.ErrRequestLostWithConnection) {
+func (m *sessionRelays) storedFilterFailed(run *relayRun, read rebuildRead, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
+	switch {
+	case errors.Is(err, bus.ErrRequestLostWithConnection):
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "read the session's interests", err, true)
+	case read == rebuildSessionGone:
+		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	return bus.SessionConsumerStart{}, nil, relayRetry
+}
+
+func (m *sessionRelays) probedFilter(ctx context.Context, sessionID string) ([]string, error) {
+	topics, _, err := storedTopics(ctx, m.registry, sessionID)
+	if err == nil {
+		topics, err = m.delivery.storedRowFilter(ctx, m.registry, sessionID, topics)
+	}
+	if err != nil && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		m.logger.Warn("session relay stays paused: its probe could not read the session's interests", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+	return topics, err
 }
 
 func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, onMain bool) relayOutcome {
@@ -1600,19 +1682,40 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 	return relayReconnected
 }
 
-func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) error {
+// settleFilter holds a restart's filter write to the interest row it was built from: wrote is the
+// KV revision of that row, and while the bucket answers a higher one the consumer's filter is set
+// again from the newest row (fenceFilterWrite), since the restart's write may be an older row's
+// filter over the one a registration on another listener set. The correction is a filter update
+// and no second restart: the consumer the restart left keeps the position it has, which is where
+// the restart put it. The fence's judgement of a missing row and each corrective pass read the row
+// with one reader (leaderRow).
+//
+// The caller holds the session's lock, as it does for the restart's own call, so the corrections
+// are ordered with every other consumer call this listener makes for the session, and each one
+// is the step every writer of the stored row's filter takes (storedFilterStep): a consumer gone
+// by the time a correction is sent is left to the session's next registration, as the restart
+// itself leaves it. A restart whose answer did not come back is settled here too, since it may
+// have created the consumer on the filter it carried (restart, consumerCallAnswered).
+//
+// holds says the restart must start no pull: the settle found the row missing, and held over it
+// (errFilterHeld) or could not judge it (errFilterMissingUnjudged). lost is the
+// first error of a request of the fence whose connection was lost (bus.ErrRequestLostWithConnection),
+// a correction's or the fence's own read of the bucket after a write, and nil for every other end:
+// on it the restart returns relayReconnected, and the relay restarts once the connection is back,
+// holding no turn and no lock while it waits, which settles the filter again.
+func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) (holds bool, lost error) {
+	leaders := m.delivery.leaderRow(m.registry, m.sessions, sessionID, filterAfterRestart)
 	restart := true
-	var lost error
-	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, func() (uint64, filterWriteOutcome) {
+	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, leaders, func() (uint64, filterWriteOutcome) {
 		if restart {
 			restart = false
 			return wrote, filterWriteLanded
 		}
-		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, sessionID, filterAfterRestart)
+		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, sessionID, filterAfterRestart, leaders)
 		lost = cmp.Or(lost, lostConnection(err))
 		return revision, outcome
 	})
-	return cmp.Or(lost, lostConnection(end))
+	return errors.Is(end, errFilterHeld) || errors.Is(end, errFilterMissingUnjudged), cmp.Or(lost, lostConnection(end))
 }
 
 func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
@@ -1653,6 +1756,14 @@ const (
 	consumerRestartsMetric        = "envoy_session_consumer_restarts_total"
 )
 
+// sessionConsumerCounts counts the session consumers this listener's relays found missing, and
+// each recreation of a session's consumer, which is no relay start. A session is without its
+// consumer from its relay's restart that found none (restartFailed's
+// bus.ErrSessionConsumerNotFound) until something gives it one again or its relay leaves this
+// listener: its next registration's consumer call (registered), a repair (repaired), a later
+// restart of its relay that finds or makes one (started), or the relay's end here (left). A
+// start that keeps its consumer (the keep of RestartAtFloor, KeepListed) counts no restart. A nil
+// sessionConsumerCounts counts nothing: a test's delivery that reads no count.
 type sessionConsumerCounts struct {
 	without  *metrics.FixedGauge
 	missing  *metrics.FixedCounter
@@ -1933,6 +2044,23 @@ func (m *sessionRelays) reserveProbeTakeover(run *relayRun, frame *relayFrame) b
 	return true
 }
 
+// probeNATS resends the exact stored message, never the old acker's memory copy. A valid silent
+// probe changes no consumer delivery state. Role handling keeps its copy/ACK/NAK rules, and a
+// refusal's NAK deadline survives the full rewind that restores unseen discarded messages.
+//
+// woken is whether a registration, or at the edge a role claim, heard after the paused frame went
+// out sent this probe at once (waitPause); a wake above pausedOn still queued counts the same.
+// Neither restarts the consumer: the frame's new mark moves pausedOn above that registration, so
+// this probe is the one it earns. The probe takes the full restart, and writes the line naming
+// why (logRewind), only when the session answered, a read answers that the delivery no longer
+// stands (probeMismatch), the consumer's or the stored filter is no longer the one the run last
+// restarted on (relayRun.filter), the edge withholds the message, a role takeover handles it, or
+// its frame cannot be published. A read that fails without answering (probeUnknown), and a stored
+// filter that cannot be read, a missing interest row among them (probedFilter), send nothing and
+// pause again: the backoff, or the next registration, probes again.
+// Where its own check finds the session no longer this listener's (wanted), it ends the run with
+// relayEnded and answers the cause that decided the run's end beside it (relayRun.decideEnd),
+// relayCancelUnknown otherwise.
 func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool) (relayOutcome, relayCancelReason) {
 	rewind := func(cause relayRewindCause) (relayOutcome, relayCancelReason) {
 		m.logRewind(run.sessionID, cause)
@@ -1982,7 +2110,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
 		return rewind(filterChanged)
 	}
-	filter, _, err := m.storedFilter(locked, run.sessionID)
+	filter, err := m.probedFilter(locked, run.sessionID)
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
@@ -2604,6 +2732,23 @@ func framesInSendOrder(frames map[string]*relayFrame) []string {
 	})
 }
 
+// release forgets run and returns the message of every frame it dropped to the server, so the
+// session's next owner is delivered them at once rather than after their ack wait
+// (bus.SessionConsumerAckWait). A session whose record is gone has no owner at all, since no
+// listener relays a session with no record: the naks of such a hand-over reach the consumer a
+// lapsed record leaves standing, which holds those messages for the session's next
+// registration, and are publishes the server drops where a stop or a reap took the consumer
+// with the record; the run's line says both (relayCancelSessionGone, relayHandOverLines). A nak
+// is safe to repeat as far as the server goes, since the session consumer sets MaxDeliver = -1
+// (internal/bus/session_consumers.go, applySettings): a message returned here spends no server
+// redelivery budget. Each delivery still raises the message's delivery count, which the nak
+// ladder climbs by (relayNakDelayFor), so a message handed over to a next owner whose pull waits
+// on the same consumer is naked a rung higher the next time the session refuses it. A next owner
+// that starts through restart recreates the consumer, so where every hand-over nak reaches the
+// consumer before the restarted next owner's pull request does, the count and the ladder start
+// again at 1; handOver says when a later nak brings the message back as delivery 2. It returns
+// how many messages it returned, and the naks that failed as one error, so that the run's one
+// hand-over line can say whether the hand-over was whole rather than claiming it was.
 func (m *sessionRelays) release(run *relayRun) (int, error) {
 	dropped := slices.Collect(maps.Values(m.forget(run, relayForgetHandOver)))
 	slices.SortFunc(dropped, func(a, b *relayFrame) int {
@@ -2852,7 +2997,7 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 		defer cancel()
 		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
 			!errors.Is(err, bus.ErrCursorMoved) {
-			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID))
+			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID), slog.String("error", err.Error()))
 		}
 	}()
 }

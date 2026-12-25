@@ -58,11 +58,11 @@ var orderReceiptResults = []string{"stored", "refused", "not_stored"}
 var orderReasons = append(slices.Clone(deliveryRefusalReasons), metrics.Other)
 
 var orderWaitDone = sync.OnceValue(func() <-chan struct{} {
-	done := make(chan struct{})
 	end, bounded := testwait.MainGiveUpAt()
 	if !bounded {
-		end = time.Now().Add(time.Minute)
+		return nil
 	}
+	done := make(chan struct{})
 	time.AfterFunc(time.Until(end), func() { close(done) })
 	return done
 })
@@ -235,15 +235,12 @@ func (f *inflight) pending() int {
 }
 
 func (r *orderRelay) quiet() {
-	for {
+	for r.relays.lines.pending() > int(r.held.Load()) {
 		select {
 		case <-r.wait:
 			panic(fmt.Sprintf("timed out waiting for the relay's in-flight work to become quiet: %d pending, %d role receipts held",
 				r.relays.lines.pending(), r.held.Load()))
 		default:
-		}
-		if r.relays.lines.pending() <= int(r.held.Load()) {
-			return
 		}
 		runtime.Gosched()
 	}
