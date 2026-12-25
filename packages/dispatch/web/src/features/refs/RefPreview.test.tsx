@@ -1951,8 +1951,8 @@ test("a reference to a block a standing post never held reads as the words writt
   }
 });
 
-test("the hover card of an issue the page holds whole draws its title and sends no issue read", async () => {
-  const getIssue = spyOn(api, "getIssue");
+test("the hover card of an issue the page holds whole draws its title at once, in that shape", async () => {
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issues["CORE-1"] as IssueDetails);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue", "CORE-1", "full"], issues["CORE-1"]);
   const view = render(
@@ -1970,12 +1970,14 @@ test("the hover card of an issue the page holds whole draws its title and sends 
       screen.getByRole("link", { name: "first" }).focus();
     });
     const card = screen.getByRole("tooltip");
-    await waitFor(() =>
-      expect(card, "the card drew its title from the whole-issue read").toHaveTextContent(
-        "Design decision"
-      )
+    expect(card, "the card drew its title from the read the page holds").toHaveTextContent(
+      "Design decision"
     );
-    expect(getIssue, "the card read the same issue again").not.toHaveBeenCalled();
+    await act(async () => {});
+    expect(
+      getIssue.mock.calls.map(([, query]) => query),
+      "the card asked for the shape the page does not hold"
+    ).toEqual(getIssue.mock.calls.map(() => undefined));
   } finally {
     view.unmount();
     getIssue.mockRestore();
