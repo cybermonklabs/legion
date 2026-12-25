@@ -55,6 +55,7 @@ go_test(
         "go_tree_test.go",
         "interrupt_report_test.go",
         "lean_test.go",
+        "legs_test.go",
         "limit_test.go",
         "owned_endpoint_test.go",
         "quint_test.go",
@@ -120,6 +121,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api:status_change.go",
         "//packages/envoy/internal/dispatch/githubapp:client.go",
         "//packages/envoy/internal/webhook:github.go",
+        "//tools/models/leanfixture:manifest_paths",
     ],
     visibility = ["//tests/models:__pkg__"],
 )

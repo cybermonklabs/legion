@@ -419,6 +419,22 @@ An entry is a scratch tree, a main file and a module, so the temporal module and
 A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check.
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 
+### Lean models in Bazel
+
+A Lean model whose Go comparison links the model through cgo runs its `ci` depth as small Bazel tests, one for each leg, that compile nothing and run no `lake` at test time.
+The [lean-fixture](../../tools/models/leanfixture/lean/) model shows the shape.
+
+- `lake_library` (`//bazel/lean:defs.bzl`) builds the Lake package in one cached action and writes its verdict: the build of the proofs module and, for each theorem the axioms script prints, whether the proofs file declares it and its axioms. A Go package with `import "C"` that names the target in its `cdeps` links its static archives.
+- `lake_fault` builds each Lean planted fault in one cached action and writes its verdict. The fault is caught when the patched build fails in the named theorem, or when it passes and the theorem fails the library's own axioms script, run from the unpatched sources on the patched build. A fault the build does not catch fails the action and names the fault, so every test that reads its verdict fails to build.
+- `go_fault_binaries` (`//bazel/go:defs.bzl`) builds the test binary of each Go planted fault: the baseline binary and each library it embeds, rebuilt from their own attributes with the patched sources and embedded files.
+- `lean_model_tests` makes `<name>_<leg>` for each leg, which runs `tests/models/matrix-leg.sh run <models> <model>/<leg> ci` with `MODELS_DECLARED`, the runfiles paths of the verdicts and binaries. With it the runner reads the build, axioms and Lean fault rows from the verdicts, binding each to the model, the manifest's patch and its sha256, the property, its theorem and the sha256 of the Lean sources, and refusing any missing, extra or stale verdict; it runs each Go test, fuzz target and Go fault from its declared binary.
+- `lean_model_tests` also writes `<name>_faults.json`, the fault names of its Bazel fault targets. `//tests/models:formal_models_validate` names each such file in `MODELS_BAZEL_FAULTS`, and `validate` refuses a model whose fault targets are not exactly its manifest faults.
+- A `controls` entry of `lean_model_tests` runs a leg with the verdict of a `lake_fault_control` added, a fault the build does not catch, and passes only when the leg fails and names the fault: `//tools/models/leanfixture:formal_model_lean_fixture_proofs_uncaught_control`.
+
+The CI fuzz row runs the declared test binary with `-test.fuzz`, which Bazel builds without coverage instrumentation, so its fuzzing is a blind random search and the row's bounds say `uninstrumented`.
+The `deep` run, outside Bazel, builds with `go test -fuzz` and keeps instrumented fuzzing.
+The axioms script runs under the host's `bash`, the registered shell toolchain's, whose bytes are not an action input: the repository pins no shell.
+
 ## Add a model
 
 1. Use [role-epoch](role-epoch/) as an example and put the new model in the directory that matches its scope.
