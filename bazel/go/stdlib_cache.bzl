@@ -40,10 +40,11 @@ files=$4
 cc=$PWD/$5
 zig=$PWD/$6
 tmp=/tmp/legion-go-cgo-stdlib-cache
-exec 9>"$tmp.lock"
+exec 9>>"$tmp.lock"
 flock 9
 rm -rf -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
+mkdir -m 700 -- "$tmp"
 """, """mkdir -p "$tmp/zig" "$tmp/bin" "$tmp/bin2" "$zig_out" cgo
 cp -L "$zig" "$tmp/zig/zig"
 cp -RL --reflink=auto "${zig%/*}/lib" "$tmp/zig/"
