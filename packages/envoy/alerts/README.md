@@ -321,9 +321,12 @@ Check the alerts on `envoy_unreadable_subject_total`, on `envoy_catchup_read_mis
 If a re-read fails, one that finds the key listed but unreadable included, repair nothing yet and run these steps again 25 seconds later.
 If the re-read shows no mismatch, or the logged transfer id is no longer the newest move, repair nothing.
 While one of those alerts fires, repair nothing yet and run these steps again once it resolves.
-Then act by what the key holds.
+Then act by what the key holds, and first by the session it names.
 
-For an `activated` key, naming the newest move's transfer, at another place than the chain's, under a latch at or above the chain's place, record the session and what its key holds, find the operator's write or the fault that caused it, and move nothing back: the registrations stay ordinary, and the wrong place acts only at a later write-back, which the place check refuses and which then falls into a refused case, whose gauge holds the page.
+For a key whose `key_session` is another session than the line's `session`, whatever its state, its transfer id, its place and the latch, treat the key as missing: it is a refused case, since every registration of the line's session is answered `transfer_pending`, so neither case of an `activated` or `open` key below applies.
+Record what the key holds, find the operator's write or the fault that caused it, and run the move tool's recovery for the line's session, found through the transfer id in the line, never for the session that the key names.
+
+For an `activated` key of the line's session, naming the newest move's transfer, at another place than the chain's, under a latch at or above the chain's place, record the session and what its key holds, find the operator's write or the fault that caused it, and move nothing back: the registrations stay ordinary, and the wrong place acts only at a later write-back, which the place check refuses and which then falls into a refused case, whose gauge holds the page.
 Under a holding latch the alert pages once at each replica's count: a replica that restarted, or one that the session's registrations newly reach, counts it again, and the alert fires again unless it is already firing; each page resolves within the rule's 5-minute range.
 
 For an `activated` key whose latch is absent or below the chain's place, at another place than the chain's, an `open` key at another place, a missing key or a key with another transfer id, run the move tool's recovery, which moves the session back, found through the transfer id that its transition's reason names; for an `open` key the activation deadline moves the session back in any case.
