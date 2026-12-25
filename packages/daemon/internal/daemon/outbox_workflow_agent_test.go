@@ -68,7 +68,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, key, claim.RoleImplementer)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: &outboxDispatch{}, records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
