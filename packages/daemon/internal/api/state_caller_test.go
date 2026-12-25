@@ -965,6 +965,25 @@ func servedShape(want map[string]any, contract int) {
 		if check, carries := issue["check"].(map[string]any); carries && contract < checkRoleContract {
 			delete(check, "role")
 		}
+		if contract < entryNumber(envoyTaskDeliveryContract) {
+			counted := decodedClaimViews(issue)
+			claims, _ := issue["claims"].(map[string]any)
+			for _, held := range claims {
+				if held, ok := held.(map[string]any); ok {
+					if view, ok := held["claim"].(map[string]any); ok {
+						counted = append(counted, view)
+					}
+				}
+			}
+			for _, view := range counted {
+				if failure, failed := view["failure"].(map[string]any); failed {
+					if attempts, ok := failure["attempts"].(map[string]any); ok {
+						attempts["promptFailures"] = float64(promptCountsStandIn)
+						attempts["promptRetires"] = float64(promptCountsStandIn)
+					}
+				}
+			}
+		}
 		views := decodedClaimViews(issue)
 		for _, view := range views {
 			if contract < causeTimesContract {

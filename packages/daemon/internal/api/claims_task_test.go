@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -12,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -48,36 +47,11 @@ func taskHarness(t *testing.T) (*harness, *turnClock, liveClaim) {
 	h.supervisor.deps.Clock = clock
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	if err := machineOf(t, tester).Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the tester's first turn: %v", err)
-	}
+	finishesTurn(t, machineOf(t, tester), tester.token)
 	if c := tester.claimNow(t); c.Pending != nil || c.State != supervise.StateIdle {
 		t.Fatalf("the tester after its first turn holds %+v in %s, want nothing, idle", c.Pending, c.State)
 	}
 	return h, clock, tester
-}
-
-func promptRanNoTurn(t *testing.T, h *harness, clock *turnClock, c liveClaim, id string) (*fake.Conn, fake.Prompt) {
-	t.Helper()
-	machine := machineOf(t, c)
-	conn := fake.NewConn()
-	h.conns.Register(c.token, conn)
-	if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: c.token, ID: id, Task: "Test the head of " + c.issue + ".",
-		Phase: phase.Testing, Generation: issueGeneration(t, h, c.issue)}); err != nil {
-		t.Fatalf("deliver the testing task to %s: %v", c.token, err)
-	}
-	machine.Wait()
-	prompts := conn.Prompts()
-	if len(prompts) != 1 || prompts[0].DeliveryID != id {
-		t.Fatalf("the daemon sent %+v, want the one prompt of %s", prompts, id)
-	}
-	if fired := clock.fire(h.supervisor.deps.Timeouts.RPC); fired != 1 {
-		t.Fatalf("fired %d waits for the prompt's turn, want the one its acknowledgement armed", fired)
-	}
-	if p := c.claimNow(t).Pending; p == nil || p.ID != id || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the tester holds %+v once the wait for the turn ran out, want %s pending, unconfirmed", p, id)
-	}
-	return conn, prompts[0]
 }
 
 // The route never answers another live claim's task: another claim's token, a wrong secret, a
@@ -215,124 +189,6 @@ func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
 	})
 }
 
-// The task a prompt delivered and no turn took is answered to the claim's own session between its
-// turns: the text the daemon's prompt carried, as its next send would carry it, with that
-// delivery's id. The answer is the same attempt as that prompt: the turn the plugin says carries
-// the text (the request's `carried`), which names no prompt, is taken as the task's, its end
-// retires the task, and no prompt of it goes again meanwhile, not even at a hello, which sends a
-// task left waiting.
-func TestClaimTaskIsThePendingTaskAPromptOfItRanNoTurnFor(t *testing.T) {
-	h, clock, tester := taskHarness(t)
-	conn, sent := promptRanNoTurn(t, h, clock, tester, "outbox:42")
-
-	if got := tester.task(t); got.Task != sent.Message || got.DeliveryID != "outbox:42" {
-		t.Fatalf("the tester was answered %+v, want the text its prompt carried, %q, and the delivery outbox:42", got, sent.Message)
-	}
-
-	machine := machineOf(t, tester)
-	ctx := context.Background()
-	if err := machine.Handle(ctx, supervise.StreamHello{Claim: tester.token, Generation: tester.claimNow(t).Generation}); err != nil {
-		t.Fatalf("the shim's hello: %v", err)
-	}
-	machine.Wait()
-	if prompts := conn.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the daemon sent %+v by the hello after the answer, want the first prompt alone", prompts)
-	}
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/task", map[string]string{"claimToken": string(tester.token),
-		"sessionId": tester.session, "secret": tester.secret, "carried": "outbox:42"}, nil)
-	var carried taskAnswer
-	decodeInto(t, recorder, &carried)
-	if recorder.Code != http.StatusOK || carried != (taskAnswer{}) {
-		t.Fatalf("the carried word was answered %d %+v, want 200 and no task", recorder.Code, carried)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
-		t.Fatalf("start the turn the plugin starts: %v", err)
-	}
-	if p := tester.claimNow(t).Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the turn the plugin started left %+v, want outbox:42 confirmed by it", p)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end that turn: %v", err)
-	}
-	if p := tester.claimNow(t).Pending; p != nil {
-		t.Fatalf("the tester holds %+v once that turn ended, want the task retired at its end", p)
-	}
-	machine.Wait()
-	if prompts := conn.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the daemon sent %+v by the end of the turn, want the first prompt alone", prompts)
-	}
-}
-
-type askerGone struct{ context.Context }
-
-func (askerGone) Err() error { return context.Canceled }
-
-// The D3 mark holds the daemon's own sends of the task only while an answer can still reach a
-// turn. A plugin that could not put the answer in front of its agent names the delivery as forget
-// (supervise.Machine.ForgetAsk): the mark ends at once, and the shim's next hello sends the task
-// again, where an answer that reached the plugin holds it (its control,
-// TestClaimTaskIsThePendingTaskAPromptOfItRanNoTurnFor). A request its asker had already ended
-// when the route read it is written nothing and logs no failure (claimTask's ended), and a turn
-// that names no delivery and starts next is the outstanding prompt's, whose end does not retire
-// the task. An ask that ends while the daemon decides is AskTask's to fence (askerGone), which
-// supervise's TestAnAskWhoseRequestIsDoneIsAnsweredNothingAndLeavesNoMark covers. Its plants
-// (prs1-plant-asked-bind.patch for the forget, prs1-plant-ended-quiet.patch for the ended
-// request, run off-box): the forgotten mark left standing, under which the hello sends nothing;
-// the ended request read and answered, under which it is written to.
-func TestClaimTaskMarkIsLeftByNoAnswerTheAgentDidNotGet(t *testing.T) {
-	for _, lost := range []string{"forgotten by the plugin", "cancelled by the asker"} {
-		t.Run(lost, func(t *testing.T) {
-			h, clock, tester := taskHarness(t)
-			conn, _ := promptRanNoTurn(t, h, clock, tester, "outbox:42")
-			if lost == "forgotten by the plugin" {
-				if got := tester.task(t); got.DeliveryID != "outbox:42" {
-					t.Fatalf("the tester was answered %+v, want its pending task outbox:42", got)
-				}
-				recorder := h.request(http.MethodPost, "/legion/v1/claims/task", map[string]string{"claimToken": string(tester.token),
-					"sessionId": tester.session, "secret": tester.secret, "forget": "outbox:42"}, nil)
-				var answer taskAnswer
-				decodeInto(t, recorder, &answer)
-				if recorder.Code != http.StatusOK || answer != (taskAnswer{}) {
-					t.Fatalf("the forget was answered %d %+v, want 200 and no task", recorder.Code, answer)
-				}
-				machine := machineOf(t, tester)
-				if err := machine.Handle(context.Background(), supervise.StreamHello{Claim: tester.token, Generation: tester.claimNow(t).Generation}); err != nil {
-					t.Fatalf("the shim's hello: %v", err)
-				}
-				machine.Wait()
-				if prompts := conn.Prompts(); len(prompts) != 2 {
-					t.Fatalf("the daemon sent %d prompts by the hello after the forget, want the task again (2 in all): the forgotten mark holds no send", len(prompts))
-				}
-				return
-			}
-			encoded, err := json.Marshal(map[string]string{"claimToken": string(tester.token), "sessionId": tester.session, "secret": tester.secret})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := httptest.NewRequestWithContext(askerGone{context.Background()}, http.MethodPost, "/legion/v1/claims/task", bytes.NewReader(encoded))
-			recorder := httptest.NewRecorder()
-			h.handler.ServeHTTP(recorder, req)
-			if recorder.Body.Len() != 0 {
-				t.Fatalf("the ended ask was written %d %s, want nothing", recorder.Code, recorder.Body)
-			}
-			if failed := h.serverLog.lines("could not"); len(failed) != 0 {
-				t.Fatalf("the ended ask logged %q, want no failure", failed)
-			}
-			machine := machineOf(t, tester)
-			ctx := context.Background()
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
-				t.Fatalf("start a turn of another origin: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-				t.Fatalf("end that turn: %v", err)
-			}
-			if p := tester.claimNow(t).Pending; p == nil || p.ID != "outbox:42" {
-				t.Fatalf("the end of the turn of another origin left %+v, want outbox:42 still pending, not retired as an asked task's turn would", p)
-			}
-		})
-	}
-}
-
 func standingRunWait(t *testing.T, h *harness, c liveClaim, id string, wakeAt time.Time) record.Run {
 	t.Helper()
 	var run record.Run
@@ -351,13 +207,31 @@ func standingRunWait(t *testing.T, h *harness, c liveClaim, id string, wakeAt ti
 	return run
 }
 
-// While a wait the claim declared stands, before the time it named, the claim is answered no
-// task, whatever it holds: the agent that declared a wait is told nothing again before that time.
-// Its controls: the same claim is answered its task once the wait ends, and a wait whose time has
-// come holds nothing back.
+func refusedTestingTask(t *testing.T, h *harness, c liveClaim, id string) taskPublish {
+	t.Helper()
+	machine := machineOf(t, c)
+	hasConnection(h, c.token)
+	before := len(h.tasks.to(c.token))
+	h.tasks.answerWith(func(taskPublish) (string, error) { return "", notify.ErrNoHolder })
+	if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: c.token, ID: id, Task: "Test the head of " + c.issue + ".",
+		Phase: phase.Testing, Generation: issueGeneration(t, h, c.issue)}); err != nil {
+		t.Fatalf("deliver the testing task to %s: %v", c.token, err)
+	}
+	machine.Wait()
+	h.tasks.answerWith(nil)
+	sent := h.tasks.to(c.token)[before:]
+	if len(sent) != 1 || sent[0].DeliveryID != id || sent[0].EventID != "" || sent[0].DedupeKey != id {
+		t.Fatalf("the daemon published %+v, want one publish of %s for %s that the listener refused", sent, id, c.token)
+	}
+	if p := c.claimNow(t).Pending; p == nil || p.ID != id || p.EventID != "" || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the tester holds %+v once its publish was refused, want %s pending and unconfirmed", p, id)
+	}
+	return sent[0]
+}
+
 func TestClaimTaskIsNoTaskWhileTheClaimsDeclaredWaitStands(t *testing.T) {
-	h, clock, tester := taskHarness(t)
-	_, sent := promptRanNoTurn(t, h, clock, tester, "outbox:42")
+	h, _, tester := taskHarness(t)
+	sent := refusedTestingTask(t, h, tester, "outbox:42")
 	run := standingRunWait(t, h, tester, "wait-a", time.Now().UTC().Add(time.Hour))
 
 	if got := tester.task(t); got != (taskAnswer{}) {

@@ -1,11 +1,9 @@
 ["packages/pi-legion/extensions/capability-host-omp.test.ts","the host's own classifier, read as the turn-outcome reporter reads it, classes a cyber-policy refusal as one and another refusal of the same status as none"]	300
 ["packages/pi-legion/extensions/capability-host-omp.test.ts","the production host hands the repository-extensions row each extension's path, and the row finds the repository's own extension and skill"]	300
 ["packages/pi-legion/extensions/claim-boot-order-omp.test.ts","a lost first claim retries while its predecessor still holds the role"]	300
-["packages/pi-legion/extensions/claim-boot-order-omp.test.ts","a role brought back with no task takes its name at the bound, and the message kept for it starts its turn"]	300
 ["packages/pi-legion/extensions/claim-boot-order-omp.test.ts","a worker keeps its conditional claim when a 503 reaches the outer retry"]	300
 ["packages/pi-legion/extensions/claim-boot-order-omp.test.ts","a worker survives a lost role answer, but exits if another session takes the role"]	300
 ["packages/pi-legion/extensions/claim-boot-order-omp.test.ts","a worker's first hard claim takes the role from its predecessor"]	300
-["packages/pi-legion/extensions/claim-boot-order-omp.test.ts","the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn"]	300
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","a peer card and a legacy daemon notice that arrive while the start turn runs each reach the operator after the start prompt"]	300
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen"]	300
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","a relay frame is answered by the session that takes it, and refused by its own cause when none does"]	72
@@ -29,12 +27,6 @@
 ["packages/pi-legion/extensions/legion-model-fallback-omp.test.ts","a refusal after streamed text, which the host leaves where it is, is recorded with Oh My Pi, and the next turn goes to the chain's next model"]	300
 ["packages/pi-legion/extensions/legion-model-fallback-omp.test.ts","a refusal before any output is Oh My Pi's own: it serves the turn again on the chain's next model, and the plugin records nothing"]	300
 ["packages/pi-legion/extensions/legion-model-fallback-omp.test.ts","a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the next assignment goes to the one route that is not cooling"]	300
-["packages/pi-legion/extensions/legion-phase-stall-omp.test.ts","a daemon that answers between reminders that the claim owes nothing stops them: the reminder its timer carried is never sent"]	300
-["packages/pi-legion/extensions/legion-phase-stall-omp.test.ts","a real tool call between reminders puts the count back to zero, so the architect of a working worker is not told"]	300
-["packages/pi-legion/extensions/legion-phase-stall-omp.test.ts","a run of unanswered reminders tells the issue's architect over Envoy, retried under its own key until the listener takes it, and never again"]	300
-["packages/pi-legion/extensions/legion-phase-stall-omp.test.ts","a turn that ends on a legion tool call written as text is reminded that it did not run, and the next turn's real legion tool call posts the completion"]	300
-["packages/pi-legion/extensions/legion-phase-stall-omp.test.ts","a worker the daemon says owes nothing is reminded of nothing: its run settles where it is"]	300
-["packages/pi-legion/extensions/legion-phase-stall-omp.test.ts","a worker the daemon says owes work and that keeps settling is reminded at the end of every turn, past the architect threshold, and of nothing once the daemon answers that the claim owes nothing"]	300
 ["packages/pi-legion/extensions/legion-role-claim.test.ts","keeps a Legion role claimant fresh regardless of extension initialization order"]	300
 ["packages/pi-legion/extensions/legion-role-skills-omp.test.ts","a role lists every skill of its row alone and reads a listed skill's reference through skill://, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents"]	300
 ["packages/pi-legion/extensions/legion-role-tools-omp.test.ts","a merger writes, reads and edits a file; jj undo --help runs"]	300
@@ -57,30 +49,15 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a claim whose registration replaces a session names it as the role claim's previous_session_id"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a WAITING reply buys no quiet wait: the run's first reminder goes as its continuation"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a daemon that answers the claim owes nothing silences the reminder"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a dropped phase reminder continuation reports one wake and one turn outcome"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a handoff_complete the daemon refuses is an error result naming its code, and the daemon still answers the work is owed"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a person's /skill: starts the count of reminders again, as their Send does"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a person's direct message starts the count of reminders again, as its card did"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a person's direct message to a role that owes nothing reminds of nothing; the daemon's answer, not the message, decides"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a phase reminder continuation that starts its turn reports no extra wake"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a phase reminder continuation the host refuses arms one timer and reports its wake"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a phase worker is refused the architect operations"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a phase worker's failed activity reports write one warn line per claim per hour"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a phase worker's turn closed with no session_stop pass that added no reply of its own is settled on no reply, not on an earlier run's"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a phase worker's turn the host closes with no session_stop pass settles at its agent_end, and its report carries the wake that settle armed"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a phase worker's turn-end report of a retired claim writes no warning"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a process made afresh reports nothing while the daemon answers that the claim owes nothing"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a ready_for_update answer earns no continuation: the answering turn ends, and no timer is armed in the wait"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a reminder for a message holding a tool call written as text leads with that sentence"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a request_backward_move closes nothing of its own: the daemon's answer after it decides the next settle"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resume on the quiet state an earlier build wrote stands active with nothing counted"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resume on the text-call state an earlier build wrote stands active with nothing counted"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resume whose turn started before its timer fired is reminded by nothing"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resumed worker restores its reminder's rhythm from the transcript entries it wrote, and the daemon says what it owes"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resumed worker the daemon says owes work is reminded by a timer, carrying the count it restored"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resumed worker whose standing wait only the daemon names is steered nothing by its resume timer"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resumed worker's record carries what it last said before the relaunch"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a retired claim's owed answer writes no warning, unlike a live claim's 403"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a root architect is never reminded"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a run a waiting message starts after a prompt's settled end is reported unprompted"]	300
@@ -98,31 +75,18 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a turn that ends on a tool call written as text is told the call did not run"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a turn that ends with no ready_for_update leaves no update mark, and pi-legion's stop answer is one the runner joins with another extension's continuation"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a turn the host closes with no session_stop pass is reported once, at its agent_end"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a turn the provider refused earns no continuation and no record, and is woken by one timer"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a turn whose session_stop pass was aborted is reported at its agent_end"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an agent-named worker reports activity under its registered claim"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an architect whose own issue stands in accepting reports no time of a next reminder"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an architect whose own issue stands in retro reports no time of a next reminder"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an end at which the host holds a message to go on with sends no activity report"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an end the host goes on from, and a subagent's run, send no activity report"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an end whose held message the host takes once the entry's first agent_end handler yields sends no activity report"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an idle context-only legion-workspace-recreated message preserves the owed resume reminder"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an idle context-only other-context-note message preserves the owed resume reminder"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","every settle reports what this session is doing, and a tick reports only a change"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","every turn's end reports its outcome to the daemon, in sequence"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the Envoy extension's own notice (its session-id-changed notice) counts for nothing"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the controller is never reminded"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the count starts again at zero after a settling assistant message that ran a real tool call"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the count starts again at zero after an Envoy delivery"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the count starts again at zero after the daemon's assignment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the first settle after the assignment is answered by the run's own continuation: name the work the daemon gave, run the legion tool's handoff_complete, or declare the wait"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the legion tool has no handoff_message: a call reaches no daemon route, and a message for another role goes through envoy_publish"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the mark of a pass whose run gets no agent_end is that run's, so a turn closed with no pass after it is reported"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminder a phase worker's turn closed with no session_stop pass did not send is not counted, and the next run's first settle is answered by its continuation"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminder that would continue a phase worker's turn closed with no session_stop pass is not sent, and its report names no wake"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminder's owed check asks the owed route and never for the project"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminding never stops: with nothing arriving from outside, every settle earns the next reminder"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the settle after the continuation arms a timer, and firing it steers one reminder that starts a turn"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a registration that never reached the daemon propagates and the process stays"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a session the host's roster calls main boots as the top-level session even where its transcript sits like a subagent's"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a subagent the host's roster names is recognised without publishing its transcript"]	300
@@ -152,10 +116,10 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","requires the controller capability in the interactive session environment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","subscribes no claim to an issue's notice topic"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","/legion-claim-controller without the Envoy plugin answers the sentence, claims nothing, and never exits"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a person's own session is untouched: no Legion environment, no check, no exit"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker beside an Envoy plugin at another interface version logs one line naming both versions and exits"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker refuses the future Envoy interface before claiming a role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","an ordinary session handles an Envoy card from the released interface without starting Legion"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the Envoy plugin the Legion entry claims through","the launched controller is checked too"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a first report the daemon takes with every row present is the only one the session sends"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a measurement that fails outright at every attempt is spent three times in all, and no later tick measures again"]	300

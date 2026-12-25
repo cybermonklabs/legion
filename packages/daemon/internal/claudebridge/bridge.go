@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -29,7 +30,6 @@ const (
 	Grace        = 3 * time.Second
 	drainTimeout = 500 * time.Millisecond
 	flushTimeout = 500 * time.Millisecond
-	busyWords    = "Agent is already processing a turn; the Claude Code bridge takes a prompt only between turns"
 )
 
 var (
@@ -67,15 +67,18 @@ type delivery struct {
 
 type nativeStep struct {
 	uuid                               string
+	carried                            string
+	initModel                          string
 	started, initialized, ended, taken bool
 	deferred                           resultLine
 	hasDeferred                        bool
 }
 
 type ownResult struct {
-	res              resultLine
-	failure, refusal string
-	sequence         uint64
+	res      resultLine
+	refusal  string
+	carried  string
+	sequence uint64
 }
 
 type bridge struct {
@@ -86,7 +89,6 @@ type bridge struct {
 	encoded          lineCopy
 
 	seeding bool
-	held    [][]byte
 
 	turn                       string
 	native                     nativeStep
@@ -97,14 +99,13 @@ type bridge struct {
 	interrupts                 uint64
 	watches                    map[*turnWatch]struct{}
 	reports                    *turnReports
-	promptRun                  string
-	turnCarried                string
 	turnOwn                    ownResult
 	hasTurnOwn                 bool
 	command                    string
 	commandInit, commandResult bool
 	queue, taking              []delivery
 	lastResponse               string
+	answeredModel              string
 	setModelNamed              bool
 	heldBack                   bool
 }
@@ -392,14 +393,9 @@ func (b *bridge) fromDaemon(line []byte) {
 	case shimwire.NegotiateProtocol:
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 	case shimwire.GetState:
-		data, _ := json.Marshal(map[string]bool{"isStreaming": b.turn != ""})
+		streaming := b.turn != ""
+		data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-	case shimwire.Prompt:
-		if b.holdingStartup() {
-			b.held = append(b.held, line)
-			return
-		}
-		b.prompt(f)
 	default:
 		var request struct {
 			ID string `json:"id"`
@@ -412,16 +408,6 @@ func (b *bridge) fromDaemon(line []byte) {
 		b.respond(shimwire.Response{ID: request.ID, Command: frame.FrameType(), Success: false,
 			Error: "the Claude Code bridge does not support " + frame.FrameType()})
 	}
-}
-
-func (b *bridge) prompt(p shimwire.Prompt) {
-	b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: true})
-	if b.turn != "" {
-		b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
-			Code: shimwire.CodeSessionBusy})
-		return
-	}
-	b.startRun(p.Message, nil, p.ID, uuid.NewString())
 }
 
 func (b *bridge) deliver(d delivery) {
@@ -440,32 +426,19 @@ func (b *bridge) sendQueued() {
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
-	if b.turn != "" {
-		b.step(d.content, d.blocks, d.uuid)
-	} else {
-		b.startRun(d.content, d.blocks, "", d.uuid)
+	if b.turn == "" {
+		b.beginRun()
 	}
-	if d.carried != "" {
-		b.turnCarried = d.carried
-	}
+	b.native = nativeStep{uuid: d.uuid, carried: d.carried}
+	b.writeUser(d.content, d.blocks, d.uuid)
 }
 
-func (b *bridge) beginRun(prompt string) {
+func (b *bridge) beginRun() {
 	var id [16]byte
 	_, _ = rand.Read(id[:])
-	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn, b.turnCarried = hex.EncodeToString(id[:]), prompt, ownResult{}, false, ""
+	b.turn, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), ownResult{}, false
 	b.emit(shimwire.AgentStart{})
 	b.publishTurn()
-}
-
-func (b *bridge) startRun(message string, blocks []json.RawMessage, prompt, input string) {
-	b.beginRun(prompt)
-	b.step(message, blocks, input)
-}
-
-func (b *bridge) step(message string, blocks []json.RawMessage, input string) {
-	b.native = nativeStep{uuid: input}
-	b.writeUser(message, blocks, input)
 }
 
 func (b *bridge) stepping() bool { return b.native.uuid != "" }
@@ -573,10 +546,10 @@ func (b *bridge) commandLifecycle(command, state string) {
 			b.native.ended = true
 			if b.native.hasDeferred && !b.native.taken {
 				running := b.foreignTurn
-				b.finishStep(b.native.deferred, true)
+				b.finishStep(b.native.deferred, true, "")
 				if running && b.turn == "" {
 					b.log.Printf("Claude Code's turn of its own runs on after the step it ended")
-					b.beginRun("")
+					b.beginRun()
 				}
 			}
 		}
@@ -591,7 +564,8 @@ func (b *bridge) commandLifecycle(command, state string) {
 }
 
 func (b *bridge) systemInit(model string, users []string) {
-	if !b.setModelNamed && model != "" && model != shimwire.SyntheticModel {
+	namesModel := model != "" && model != shimwire.SyntheticModel
+	if !b.setModelNamed && namesModel {
 		b.setModelNamed = true
 		b.emit(shimwire.LegionSetModel{Provider: "anthropic", ID: model})
 	}
@@ -604,6 +578,9 @@ func (b *bridge) systemInit(model string, users []string) {
 		if slices.Contains(users, b.native.uuid) || b.native.started && len(users) == 0 {
 			b.native.initialized = true
 			b.native.started = true
+			if namesModel {
+				b.native.initModel = model
+			}
 			if p := b.pendingStop; p != nil && p.retry {
 				p.retry = false
 				b.interrupt()
@@ -616,7 +593,7 @@ func (b *bridge) systemInit(model string, users []string) {
 		return
 	}
 	b.log.Printf("Claude Code started a turn of its own")
-	b.beginRun("")
+	b.beginRun()
 }
 
 type contentBlock struct {
@@ -648,10 +625,21 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	}
 	again := m.ID != "" && m.ID == b.lastResponse
 	b.lastResponse = m.ID
+	if m.Model != "" && m.Model != shimwire.SyntheticModel {
+		b.answeredModel = m.Model
+	}
 	if !again && m.Model != "" && m.Model != shimwire.SyntheticModel {
 		b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
 			"role": "assistant", "provider": "anthropic", "model": m.Model}})
 	}
+}
+
+func (b *bridge) ownEnd(stopReason, initModel string) map[string]any {
+	message := map[string]any{"role": "assistant", "stopReason": stopReason}
+	if model := cmp.Or(b.answeredModel, initModel); model != "" {
+		message["provider"], message["model"] = "anthropic", model
+	}
+	return message
 }
 
 func (b *bridge) echoed(uuid string) {
@@ -662,9 +650,15 @@ func (b *bridge) echoed(uuid string) {
 		if uuid != "" && d.uuid == uuid {
 			d.respond(nil)
 			b.taking = slices.Delete(b.taking, i, i+1)
+			b.emitRaw(takenCard(d.id))
 			return
 		}
 	}
+}
+
+func takenCard(eventID string) map[string]any {
+	return map[string]any{"type": "message_end", "message": map[string]any{
+		"role": "custom", "customType": "envoy-message", "details": map[string]string{"event_id": eventID}}}
 }
 
 func answerAll(deliveries []delivery, err error) {
@@ -701,7 +695,11 @@ func (b *bridge) result(res resultLine) {
 	if res.takes(b.native.uuid) {
 		b.echoed(b.native.uuid)
 	}
-	b.finishStep(res, false)
+	carried := ""
+	if matches || b.native.taken && res.user == "" && len(res.users) == 0 {
+		carried = b.native.carried
+	}
+	b.finishStep(res, false, carried)
 }
 
 func (b *bridge) anotherTurnsResult(res resultLine) {
@@ -711,19 +709,19 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 		b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
 			"role": "assistant", "stopReason": "aborted"}})
 	} else if res.isError {
-		_, refusal = b.showFailure(res)
+		_, refusal = b.showFailure(res, map[string]any{"role": "assistant", "stopReason": "error"})
 	}
 	if b.hasTurnOwn && b.turnOwn.sequence == 0 {
 		b.turnOwn.sequence = b.reports.reserve()
 	}
-	b.reports.turnEnded(0, refusal, res.httpStatus, false, "")
+	b.reports.turnEnded(0, refusal, res.httpStatus, "")
 	b.foreignTurn = false
 	if !b.native.hasDeferred {
 		b.native.deferred, b.native.hasDeferred = res, true
 	}
 }
 
-func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
+func (b *bridge) showFailure(res resultLine, message map[string]any) (failure, refusal string) {
 	failure = "Claude Code: " + res.subtype + " " + strings.Join(res.errors, "; ")
 	if providerFailed(res) {
 		refusal = failure
@@ -731,13 +729,13 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 	} else {
 		b.log.Printf("the turn failed, for a reason that is not the provider failing it, so it counts toward no run of refusals: %s", failure)
 	}
-	b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
-		"role": "assistant", "stopReason": "error", "errorMessage": failure}})
+	message["errorMessage"] = failure
+	b.emitRaw(map[string]any{"type": "message_end", "message": message})
 	return failure, refusal
 }
 
-func (b *bridge) finishStep(res resultLine, reported bool) {
-	stepped := b.stepping()
+func (b *bridge) finishStep(res resultLine, reported bool, carried string) {
+	stepped, initModel := b.stepping(), b.native.initModel
 	b.native = nativeStep{}
 	b.foreignTurn = false
 	pending := b.pendingStop != nil
@@ -750,20 +748,15 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	}
 	answerAll(b.taking, errNotTaken)
 	b.taking = nil
+	if aborted && (!reported || b.hasTurnOwn && b.answeredModel != "") {
+		b.emitRaw(map[string]any{"type": "message_end", "message": b.ownEnd("aborted", initModel)})
+	}
 	if !reported {
-		own := ownResult{res: res}
-		if aborted {
-			b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
-				"role": "assistant", "stopReason": "aborted"}})
-		} else if res.isError {
-			own.failure, own.refusal = b.showFailure(res)
+		own := ownResult{res: res, carried: carried}
+		if !aborted && res.isError {
+			_, own.refusal = b.showFailure(res, b.ownEnd("error", initModel))
 		}
 		b.turnOwn, b.hasTurnOwn = own, true
-	}
-	if b.promptRun != "" && !b.hasTurnOwn {
-		b.respond(shimwire.Response{ID: b.promptRun, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
-			Code: shimwire.CodeSessionBusy})
-		b.promptRun = ""
 	}
 	if !pending && stepped && len(b.queue) > 0 {
 		b.sendQueued()
@@ -772,27 +765,8 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	own, ran := b.turnOwn, b.hasTurnOwn
 	b.turnOwn, b.hasTurnOwn = ownResult{}, false
 	b.emit(shimwire.AgentEnd{})
-	var sequence uint64
 	if ran {
-		carried := ""
-		if b.promptRun == "" {
-			carried = b.turnCarried
-		}
-		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "", carried)
-	}
-	if prompt := b.promptRun; prompt != "" {
-		b.promptRun = ""
-		status := shimwire.PromptStatusCompleted
-		if aborted || own.res.interrupted() {
-			status = "aborted"
-		} else if own.res.isError {
-			status = "error"
-		}
-		result := shimwire.PromptResult{ID: prompt, AgentInvoked: true, Status: status, TurnSequence: sequence}
-		if !aborted && providerFailed(own.res) {
-			result.Error = &shimwire.PromptError{Message: own.failure, HTTPStatus: own.res.httpStatus}
-		}
-		b.emit(result)
+		b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, own.carried)
 	}
 	b.answerStop(stopOutcome, withdrawn, nil)
 	b.turn = ""

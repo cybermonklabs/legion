@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +40,6 @@ type projectMove struct {
 	rig                                                                          *idleWakeRig
 	legion                                                                       string
 	boundClock                                                                   *clocktest.Fake
-	deliveryReady                                                                *atomic.Pointer[claim.Token]
 	push, answer, silent, clean, turn, stopped, held, old, unstarted, restarting idleRigIssue
 	recovered                                                                    *moveRelease
 	resumes                                                                      map[string]chan idleRigCommand
@@ -74,24 +72,13 @@ func newProjectMove(t *testing.T) *projectMove {
 	setupBegan := time.Now()
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
-	var deliveryReady atomic.Pointer[claim.Token]
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
 		projectSecretsOnWrite: true, seededLaunchersOnly: true,
 		unpacedKubeRequests: true,
-		releaseTiming: projectReleaseTiming{
-			boundClock: boundClock,
-			poll:       movePoll,
-			deliveryNow: func(token claim.Token) time.Time {
-				at := time.Now()
-				if ready := deliveryReady.Load(); ready != nil && *ready == token {
-					return at.Add(config.ClaimFirstTurnBound + roleTakenMargin)
-				}
-				return at
-			},
-		},
-		orphanSweep: 250 * time.Millisecond, entrySweep: 250 * time.Millisecond,
+		releaseTiming:       projectReleaseTiming{boundClock: boundClock, poll: movePoll},
+		orphanSweep:         250 * time.Millisecond, entrySweep: 250 * time.Millisecond,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
 			cfg.PodUpdateGrace = 30 * time.Minute
@@ -109,7 +96,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
 	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
-	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady,
+	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock,
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), held: rig.issue("held"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), resumes: map[string]chan idleRigCommand{}}

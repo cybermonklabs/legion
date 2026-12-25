@@ -83,7 +83,7 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
@@ -92,14 +92,14 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	got := r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 
 	r.test = r.claimant(claim.RoleTester, "ses_tester")
-	prompt := r.test.takeTask("Phase: testing")
+	task := r.test.takeTask("Phase: testing")
 	working := r.d.claim(r.test.token)
 	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
 		t.Fatalf("the tester is %s holding %+v, want working on a confirmed delivery of its testing task", working.State, working.Pending)
 	}
 	r.served, r.entry, r.delivery = got.PhaseEntry, got.PhaseEntry, working.Pending.ID
 	r.note("read back: %s is in %s on entry %d at head %s, and the tester is %s on the delivery %s of that entry's task (%s)",
-		r.key, got.Phase, r.entry, got.PullRequest.Head, working.State, r.delivery, firstLine(prompt.Message))
+		r.key, got.Phase, r.entry, got.PullRequest.Head, working.State, r.delivery, firstLine(task.Message))
 }
 
 func (r *behindEntryFenceLive) testingIsEnteredAgain() {
@@ -112,9 +112,10 @@ func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	r.test.endTurn()
 	r.note("the tester's turn on entry %d's task ended", r.served)
 	fix := r.imp.takeTask("Phase: implementing")
-	r.note("read back: the implementer was prompted its implementing task (%s)", firstLine(fix.Message))
-	r.test.startTurn("")
+	r.note("read back: the implementer took its implementing task (%s)", firstLine(fix.Message))
+	r.test.startTurn()
 	r.note("the tester began a turn of its own while the implementer works")
+	r.notices.blockTaskStores(true, r.test.token)
 	r.push(behindFenceFirstHead, behindFenceSecondHead, "fix the fault the tests showed")
 	r.note("drove the implementer's push of %s onto %s and GitHub's synchronize of #%d to it", behindFenceSecondHead, behindFenceFirstHead, r.number)
 	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
@@ -182,9 +183,9 @@ func (r *behindEntryFenceLive) reviewerMovesTheWorkBack() {
 	r.test.endTurn()
 	r.note("the tester's own turn ended")
 	r.review = r.claimant(claim.RoleReviewer, "ses_reviewer")
-	prompt := r.review.takeTask("Phase: reviewing")
-	r.note("the reviewer is registered, ready and working the review task the tester's pass started it with (%s)", firstLine(prompt.Message))
-	r.test.startTurn("")
+	task := r.review.takeTask("Phase: reviewing")
+	r.note("the reviewer is registered, ready and working the review task the tester's pass started it with (%s)", firstLine(task.Message))
+	r.test.startTurn()
 	r.note("the tester began another turn of its own while the reviewer reviews")
 	const reason = "the fix needs a test of its own; back to testing"
 	if status, failure := r.review.moveBack(phase.Testing, reason); status != http.StatusOK {

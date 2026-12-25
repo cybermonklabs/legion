@@ -1,5 +1,5 @@
 import { shorterInterval } from "./shorter-interval";
-import type { StallLimitsLog } from "./stall-limits";
+import type { StallLimitsLog } from "./stall-watchdog-limits";
 
 export const ROLE_CLAIM_RETRY_FIRST_DELAY_MS = 1_000;
 

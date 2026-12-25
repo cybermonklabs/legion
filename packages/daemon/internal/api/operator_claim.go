@@ -51,18 +51,27 @@ type OperatorClaim struct {
 }
 
 type BudgetsView struct {
-	LaunchFailures int `json:"launchFailures"`
-	Deaths         int `json:"deaths"`
-	PromptFailures int `json:"promptFailures"`
-	PromptRetires  int `json:"promptRetires"`
+	LaunchFailures    int `json:"launchFailures"`
+	Deaths            int `json:"deaths"`
+	promptCountsShown bool
+}
+
+func (b BudgetsView) MarshalJSON() ([]byte, error) {
+	type wire BudgetsView
+	if !b.promptCountsShown {
+		return json.Marshal(wire(b))
+	}
+	return json.Marshal(struct {
+		wire
+		PromptFailures int `json:"promptFailures"`
+		PromptRetires  int `json:"promptRetires"`
+	}{wire: wire(b), PromptFailures: promptCountsStandIn, PromptRetires: promptCountsStandIn})
 }
 
 func BudgetsViewOf(b supervise.Budgets) BudgetsView {
 	return BudgetsView{
 		LaunchFailures: b.LaunchFailures,
 		Deaths:         b.Deaths,
-		PromptFailures: b.PromptFailures,
-		PromptRetires:  b.PromptRetires,
 	}
 }
 

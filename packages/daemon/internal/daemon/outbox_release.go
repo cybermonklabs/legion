@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -19,12 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const roleTakenMargin = 15 * time.Second
-
 type releaseStoppedClaims struct {
-	mu          sync.Mutex
-	tokens      map[claim.Token]struct{}
-	deliveryNow func(claim.Token) time.Time
+	mu     sync.Mutex
+	tokens map[claim.Token]struct{}
 }
 
 func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project string, claims []supervise.Claim, log *slog.Logger) (*releaseStoppedClaims, error) {
@@ -40,50 +35,43 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 				"release", release.ID, "error", err)
 		}
 		for _, line := range view.Result.Claims {
-			stopSet[line.Token] = true
+			if line.Ended == "" || line.Ended == api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) {
+				stopSet[line.Token] = true
+			}
 		}
 	}
-	return newReleaseStoppedClaims(claims, stopSet, release.EndedAt), nil
+	return newReleaseStoppedClaims(claims, stopSet), nil
 }
 
-func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool, endedAt time.Time) *releaseStoppedClaims {
+func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool) *releaseStoppedClaims {
 	stopped := &releaseStoppedClaims{tokens: map[claim.Token]struct{}{}}
 	for _, c := range claims {
-		if c.ProjectReleased() || stopSet[c.Token] && supervise.StartedWithoutTurn(c.State) && !c.LastTurnStart.After(endedAt) {
+		if c.ProjectReleased() || stopSet[c.Token] && (supervise.IsStarting(c.State) || supervise.SaidReady(c.State)) {
 			stopped.tokens[c.Token] = struct{}{}
 		}
 	}
 	return stopped
 }
 
-func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() time.Time) (until time.Time, waits bool) {
+func (s *releaseStoppedClaims) contains(token claim.Token) bool {
 	if s == nil {
-		return time.Time{}, false
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, stopped := s.tokens[held.Token]; !stopped || held.ProjectReleased() {
-		return time.Time{}, false
+	_, stopped := s.tokens[token]
+	return stopped
+}
+
+func (r *outbox) releaseComingBack(held supervise.ClaimView) bool {
+	if held.ProjectReleased() || !r.releaseStopped.contains(held.Token) {
+		return false
 	}
-	switch held.State {
-	case supervise.StateReady, supervise.StateIdle:
-		until := held.LastReady.Add(config.ClaimFirstTurnBound + roleTakenMargin)
-		var at time.Time
-		if s.deliveryNow != nil {
-			at = s.deliveryNow(held.Token)
-		} else {
-			at = now()
-		}
-		if at.Before(until) {
-			return until, true
-		}
-	default:
-		if supervise.StartedWithoutTurn(held.State) {
-			return time.Time{}, true
-		}
+	if supervise.IsStarting(held.State) {
+		return true
 	}
-	delete(s.tokens, held.Token)
-	return time.Time{}, false
+	r.releaseStopped.settled(held.Token)
+	return false
 }
 
 func (s *releaseStoppedClaims) settled(token claim.Token) {
@@ -96,37 +84,36 @@ func (s *releaseStoppedClaims) settled(token claim.Token) {
 }
 
 func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, detail string) error {
-	until, waits, err := r.bootStartComing(ctx, held)
+	waits, err := r.bootStartComing(ctx, held)
 	if err != nil || !waits {
 		return err
 	}
 	if err := r.launchParked(held, detail); err != nil {
 		return err
 	}
-	return bootStartWait(detail, held, until)
+	return bootStartWait(detail, held)
 }
 
-func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (until time.Time, waits bool, err error) {
-	if until, waits := r.releaseStopped.comingBack(held, r.now); waits {
-		return until, true, nil
+func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (bool, error) {
+	if r.releaseComingBack(held) {
+		return true, nil
 	}
 	if !held.ProjectReleased() {
-		return time.Time{}, false, nil
+		return false, nil
 	}
 	issue, err := r.issue(ctx, held.Issue)
 	if err != nil {
-		return time.Time{}, false, err
+		return false, err
 	}
 	if !record.InWorkflow(issue) {
-		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
-		return time.Time{}, waits, err
+		return r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
 	}
 	runs, err := r.inRunningTree(ctx, issue)
 	if err != nil || !runs {
-		return time.Time{}, false, err
+		return false, err
 	}
 	left, err := r.leftToTaskRestart(ctx, issue, held.Role)
-	return time.Time{}, err == nil && !left, err
+	return err == nil && !left, err
 }
 
 func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, error) {
@@ -174,11 +161,7 @@ func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue
 	return starts, nil
 }
 
-func bootStartWait(detail string, held supervise.ClaimView, until time.Time) error {
-	text := fmt.Sprintf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
+func bootStartWait(detail string, held supervise.ClaimView) error {
+	return wait.Errorf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
 		detail, held.Issue, held.Role)
-	if until.IsZero() {
-		return wait.New(text)
-	}
-	return wait.Until(until, text+", which its session takes by "+until.UTC().Format(time.RFC3339))
 }

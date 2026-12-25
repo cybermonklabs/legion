@@ -7,22 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-const busyWords = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
-
-type mintedRefusal struct {
-	outcome runtime.Outcome
-	reason  string
-}
-
-func (r mintedRefusal) Error() string                   { return r.reason + ": " + runtime.ErrPromptRefused.Error() }
-func (r mintedRefusal) Is(target error) bool            { return target == runtime.ErrPromptRefused }
-func (r mintedRefusal) RefusalReason() string           { return r.reason }
-func (r mintedRefusal) RefusalOutcome() runtime.Outcome { return r.outcome }
-func busyRefusal() mintedRefusal {
-	return mintedRefusal{outcome: runtime.OutcomeAgentBusy, reason: busyWords}
-}
-func outcomeRefusal(o runtime.Outcome) mintedRefusal {
-	return mintedRefusal{outcome: o, reason: "refused as " + string(o)}
+func failPublishes(h *harness, err error) {
+	h.tasks.answerWith(func(taskPublish) (string, error) { return "", err })
 }
 
 const unknownOutcome runtime.Outcome = "a word no release of the daemon has minted"
@@ -31,12 +17,8 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 	t.Parallel()
 	want := map[runtime.Outcome]bool{
 		runtime.OutcomeUnrecognised:               true,
-		runtime.OutcomeAgentBusy:                  false,
-		runtime.OutcomePromptRefused:              true,
 		runtime.OutcomeWorkerEventUnavailable:     false,
 		runtime.OutcomeTransportLost:              false,
-		runtime.OutcomeNoTurnStarted:              true,
-		runtime.OutcomeNoTurnRun:                  true,
 		runtime.OutcomeProviderError:              false,
 		runtime.OutcomeProcessDied:                true,
 		runtime.OutcomeLaunchFailed:               true,
@@ -70,39 +52,13 @@ func TestAnOutcomeThePolicyDoesNotKnowIsCharged(t *testing.T) {
 			t.Errorf("Charges(%q) = false, want an unknown outcome charged", o)
 		}
 	}
-
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.conn.FailPrompt(outcomeRefusal(unknownOutcome))
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	h.wantBudgets(Budgets{PromptFailures: 1})
-}
-
-func TestThePromptBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
-	t.Parallel()
-	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
-		t.Run(string(o), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.conn.FailPrompt(outcomeRefusal(o))
-			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-			want := Budgets{}
-			if Charges(o) {
-				want.PromptFailures = 1
-			}
-			h.wantBudgets(want)
-			if p := h.pending(); !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("after a refused send the task is %+v, want it waiting unread", p)
-			}
-		})
-	}
 }
 
 func TestTheDeathBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.conn.FailPrompt(errBoom)
+	failPublishes(h, errBoom)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
 		h.m.mu.Lock()
@@ -140,58 +96,5 @@ func TestTheLaunchBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 		if charged != want || spent {
 			t.Errorf("chargeLaunch(%q) counted %d launch failures (spent %t), want %d and not spent", o, charged, spent, want)
 		}
-	}
-}
-
-func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testing.T) {
-	t.Parallel()
-	for _, path := range []struct {
-		name   string
-		answer func(h *harness)
-	}{
-		{name: "refused", answer: func(h *harness) {
-			h.conn.FailPrompt(busyRefusal())
-			h.observe(runtime.Alive)
-			h.conn.FailPrompt(nil)
-		}},
-		{name: "lateRefused", answer: func(h *harness) {
-			h.observe(runtime.Alive)
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
-				Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
-		}},
-		{name: "promptResulted", answer: func(h *harness) {
-			h.observe(runtime.Alive)
-			h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.pending().ID, AgentInvoked: false,
-				Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-		}},
-		{name: "noTurn", answer: func(h *harness) {
-			h.observe(runtime.Alive)
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
-				Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: h.conn.Sequence()})
-			h.advance(2 * testRPC)
-		}},
-	} {
-		t.Run(path.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			process := h.locator()
-			h.conn.FailPrompt(errBoom)
-			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-			h.conn.FailPrompt(nil)
-			for answered := 1; answered <= testLimits().PromptFailures+1; answered++ {
-				path.answer(h)
-				h.wantBudgets(Budgets{})
-				h.wantCalls("Suspend", 0)
-				if p := h.pending(); !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-					t.Fatalf("after busy answer %d the task is %+v, want it waiting unread and unconfirmed", answered, p)
-				}
-				if loc := h.locator(); loc != process {
-					t.Fatalf("after busy answer %d the claim runs %+v, want the process it had", answered, loc)
-				}
-				if run := h.claim().ServingRun(); run != 0 {
-					t.Fatalf("after busy answer %d the claim serves run %d, want none: the agent never read the task", answered, run)
-				}
-			}
-		})
 	}
 }

@@ -49,7 +49,7 @@ func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 	clock := reportClock{release: make(chan struct{})}
 	r := startRig(t, []string{"LEGION_DAEMON_URL=" + daemon.URL, "LEGION_BOOT_TOKEN_FILE=" + tokenFile, "LEGION_GENERATION=4"},
 		clock, "-p", "--resume", sessionID)
-	r.prompt("p1", "say hello")
+	r.task("t1", "say hello")
 	r.untilTurnEnds()
 	testwait.Receive(t, "the daemon to take the turn's report", taken)
 	close(clock.release)
@@ -124,26 +124,25 @@ func (r *rig) untilTurnEnds() {
 	r.t.Helper()
 	for r.next()["type"] != "agent_end" {
 	}
-	r.expect("prompt_result", nil)
 }
 
 func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
-	r.prompt("p1", "say hello")
+	r.task("t1", "say hello")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 
 	clean := r.reported()
 	want := claim.TurnOutcomeRequest{
-		BootToken: testBootToken, Generation: 4, Sequence: 1, Outcome: claim.TurnClean,
+		BootToken: testBootToken, Generation: 4, Sequence: 1, Outcome: claim.TurnClean, Unprompted: true,
 	}
 	if clean != want {
 		t.Fatalf("the clean turn was reported %+v, want %+v", clean, want)
 	}
 
-	r.prompt("p2", "api-error-529 the provider refused")
+	r.task("t2", "api-error-529 the provider refused")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 
@@ -154,8 +153,8 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	if refused.Message == "" || refused.BootToken != testBootToken {
 		t.Fatalf("the refused turn was reported %+v, want the provider's message and the launch's boot token", refused)
 	}
-	if refused.HTTPStatus != 529 || refused.Unprompted {
-		t.Fatalf("the refused turn was reported %+v, want the 529 Claude Code named and no unprompted mark: the daemon's prompt ran it", refused)
+	if refused.HTTPStatus != 529 || !refused.Unprompted {
+		t.Fatalf("the refused turn was reported %+v, want the 529 Claude Code named and the unprompted mark", refused)
 	}
 }
 
@@ -163,7 +162,7 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
-	r.prompt("p1", "maxturns worked to the cap")
+	r.task("t1", "maxturns worked to the cap")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 
@@ -172,7 +171,7 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	}
 
 	inbox := r.dialInbox()
-	r.prompt("p2", "fail-when go")
+	r.task("t2", "fail-when go")
 	r.expect("agent_start", nil)
 	inbox.deliver("ev1", "say the CI is green")
 	r.logged("Envoy delivery ev1 waits for the next step")
@@ -189,7 +188,7 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 
-	r.prompt("p1", "fail-when now")
+	r.task("t1", "fail-when now")
 	r.expect("agent_start", nil)
 	r.release("now")
 	r.untilTurnEnds()
@@ -208,8 +207,8 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 	if clean.Outcome != claim.TurnClean || clean.Sequence != 2 || clean.Message != "" {
 		t.Fatalf("the delivery's turn was reported %+v, want the run's second turn clean: it is a turn of its own, and it clears the refusal", clean)
 	}
-	if !clean.Unprompted || refused.Unprompted {
-		t.Fatalf("the prompt's turn was reported %+v and the delivery's %+v, want only the delivery's marked unprompted", refused, clean)
+	if !clean.Unprompted || !refused.Unprompted {
+		t.Fatalf("the refused turn was reported %+v and the delivery's %+v, want both marked unprompted", refused, clean)
 	}
 	if answer := inbox.answer(); !answer.OK || answer.ID != "ev1" {
 		t.Fatalf("the inbox answered %+v, want ev1 taken", answer)
@@ -220,7 +219,7 @@ func TestABridgeWithNoDaemonReportsNothingAndStillBridges(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 
-	r.prompt("p1", "say hello")
+	r.task("t1", "say hello")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 	r.quiet()

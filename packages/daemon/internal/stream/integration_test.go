@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -117,7 +116,8 @@ func fakeOMP() int {
 	go func() {
 		for range signals {
 			for n := range gapTurns {
-				emit(fmt.Sprintf(`{"type":"agent_start","deliveryId":"gap-%d"}`, n))
+				emit(`{"type":"agent_start"}`)
+				emit(fmt.Sprintf(`{"type":"tool_execution_start","toolCallId":"gap-%d","toolName":"bash"}`, n))
 				emit(`{"type":"agent_end"}`)
 			}
 		}
@@ -131,12 +131,10 @@ func fakeOMP() int {
 		var frame struct{ Type, ID string }
 		_ = json.Unmarshal(line, &frame)
 		switch frame.Type {
-		case shimwire.TypeNegotiateProtocol, shimwire.TypePrompt:
+		case shimwire.TypeNegotiateProtocol:
 			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":%q,"success":true}`, frame.ID, frame.Type))
-			if frame.Type == shimwire.TypePrompt {
-				emit(`{"type":"agent_start"}`)
-				emit(`{"type":"agent_end"}`)
-			}
+		case shimwire.TypeGetState:
+			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":%q,"success":true,"data":{"isStreaming":false}}`, frame.ID, frame.Type))
 		}
 	}
 	return 0
@@ -322,11 +320,7 @@ func childFrames(t *testing.T, path string) []string {
 		if err != nil {
 			t.Fatalf("decode a line the fake OMP read: %v", err)
 		}
-		entry := frame.FrameType()
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			entry += " " + prompt.DeliveryID
-		}
-		frames = append(frames, entry)
+		frames = append(frames, frame.FrameType())
 	}
 	return frames
 }
@@ -483,17 +477,12 @@ func bridge(t *testing.T, legion, addr string) {
 		t.Fatalf("Await: %v", err)
 	}
 
-	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
-		t.Fatalf("Prompt(delivery-1): %v", err)
+	state, err := conn.GetState(ctx)
+	if err != nil || state.IsStreaming {
+		t.Fatalf("GetState = %+v, %v; want OMP's answer that no turn runs", state, err)
 	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
-
-	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
-		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
-	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
-	if got, want := childFrames(t, shim.stdinRecord), []string{"negotiate_protocol", "prompt delivery-1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the fake OMP read %q, want %q: a repeated delivery reached it", got, want)
+	if got, want := childFrames(t, shim.stdinRecord), []string{"negotiate_protocol", "get_state"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the fake OMP read %q, want %q", got, want)
 	}
 
 	if rest := first.close(t); !reflect.DeepEqual(rest, []stream.Event{stream.Closed{Claim: integrationClaim}}) {
@@ -524,21 +513,21 @@ func bridge(t *testing.T, legion, addr string) {
 	if _, hellos := g.state(); hellos <= hellosBefore {
 		t.Fatalf("the restarted listener resolved no new hello (%d before, %d after)", hellosBefore, hellos)
 	}
-	for n := range gapTurns {
-		second.expect(t,
-			stream.TurnStart{Claim: integrationClaim, DeliveryID: fmt.Sprintf("gap-%d", n)},
-			stream.TurnEnd{Claim: integrationClaim})
-	}
-
 	conn, err = second.listener.Await(await, integrationClaim)
 	if err != nil {
 		t.Fatalf("Await after the restart: %v", err)
 	}
-	if err := conn.Prompt(ctx, runtime.NewSend("delivery-2"), "the second task"); err != nil {
-		t.Fatalf("Prompt(delivery-2): %v", err)
+	for n := range gapTurns {
+		second.expect(t,
+			stream.TurnStart{Claim: integrationClaim},
+			stream.ToolStep{Claim: integrationClaim, Tool: "bash", CallID: fmt.Sprintf("gap-%d", n), ConnSequence: conn.Sequence()},
+			stream.TurnEnd{Claim: integrationClaim, Terminal: true})
 	}
-	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
-	want := []string{"negotiate_protocol", "prompt delivery-1", "negotiate_protocol", "prompt delivery-2"}
+
+	if _, err := conn.GetState(ctx); err != nil {
+		t.Fatalf("GetState after the restart: %v", err)
+	}
+	want := []string{"negotiate_protocol", "get_state", "negotiate_protocol", "get_state"}
 	if got := childFrames(t, shim.stdinRecord); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fake OMP read %q, want %q", got, want)
 	}

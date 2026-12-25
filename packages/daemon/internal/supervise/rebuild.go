@@ -11,10 +11,6 @@ import (
 
 const RereadLine = "supervise: the claim was read again from the store after a refused write"
 
-const AwaitsResultLine = "supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes"
-
-const ResentInDoubtLine = "supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again"
-
 const rereadFailedLine = "supervise: the claim could not be read again from the store after a refused write"
 
 var rereadFailed = storeFailureLines{
@@ -107,7 +103,12 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
-	row, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
+	recovery := m.turnOutcomeRecovery
+	read := m.deps.Store.ReadClaim
+	if recovery != nil && recovery.uncertain != nil && m.deps.ReadTurnOutcomeAfterWrite != nil {
+		read = m.deps.ReadTurnOutcomeAfterWrite
+	}
+	row, found, err := read(reading, m.claim.Token)
 	cancel()
 	probe := m.deps.Timeouts.Probe
 	if err != nil || !found {
@@ -118,9 +119,24 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	}
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
 	m.rereadOwed, m.rereadDropped = "", nil
+	m.turnOutcomeRecovery = nil
+	if recovery != nil {
+		if recovery.committed(row) {
+			for _, action := range recovery.uncertain.after {
+				action(ctx)
+			}
+			m.publish()
+			return
+		}
+		m.giveBackHeld()
+		m.owedWrite = recovery.owed
+	}
 	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
 	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	if recovery != nil {
+		recovery.restoreTaskEvidence(m)
+	}
 	m.workAdvance = advance
 	if len(advance.IDs) > 0 {
 		m.oweWrite("WorkRevision", errWorkRevisionPending)
@@ -144,6 +160,9 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		}
 		m.reread(ctx, m.rereadOwed)
 		return nil
+	}
+	if _, reporting := ev.(RequestTurnOutcome); reporting && m.turnOutcomeRecovery != nil {
+		return ErrTurnOutcomeUncommitted
 	}
 	_, request := requestName(ev)
 	if _, ending := ev.(CompactEnded); request || ending {
@@ -174,7 +193,6 @@ func (m *Machine) giveBackHeld() {
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
 	m.forgetSend()
-	m.forgetOutstanding()
 	m.awaitingRecord = afterRecord{}
 }
 
@@ -187,7 +205,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	m.build(row, doubtEventRefusedWrite)
+	m.build(row)
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

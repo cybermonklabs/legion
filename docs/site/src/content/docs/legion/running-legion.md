@@ -1504,8 +1504,8 @@ What each part is for:
   under `admission.blocked` and in the tick notice's `blocked` list.
   No value turns the notice off,
   so a deployment that wants fewer notices raises the number, to 596 at most),
-  `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
-  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
+  `controller_wake_interval_seconds` (3600), and the supervision budget `launch_failure_limit`
+  (3). `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
   workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
@@ -1702,27 +1702,19 @@ What each part is for:
   The ladder's three numbers are no key of this file: the daemon reads them from its own
   environment and passes each one it holds to every session it starts, the controller's included,
   as one value for every role. `LEGION_STALL_CALL_BOUND_MS` is the bound for a call no deadline
-  judges, whose default is the role's — 14400000 (4 hours) for an implementer and a reviewer,
-  which wait inside one call on a subagent of their own, and 3600000 (1 hour) for every other role
-  and for the controller — and `0` there switches that worker's call watch off altogether: no
-  call of it is judged overdue and none of its recovery steps runs, and the daemon's own backstop
+  judges, whose default is 14400000 (4 hours) for an implementer and a reviewer, which wait inside
+  one call on a subagent of their own, and 3600000 (1 hour) for every other role, for the controller,
+  and when no role is supplied.
+  A value of `0` switches that worker's call watch off altogether.
+  The watchdog judges no call overdue and runs none of its recovery steps, and the daemon's backstop
   then reckons its default and its floor from the role's default bound above, since a worker that
   runs no ladder leaves the daemon nothing to wait for.
   `LEGION_STALL_CALL_GRACE_MS` is the grace over a deadline a call declared for itself, 300000
   (5 minutes). `LEGION_STALL_STEP_MS` is the gap between the ladder's steps, 120000 (2 minutes).
   The worker checks its open calls every quarter of that gap, but never more often than once a
   second and never less often than every 5 seconds, so the default gap gives a check every 5 seconds.
-  Three more variables of the same family set the worker's phase reminder rather than its call
-  watch: `LEGION_STALL_REMINDER_MS` (300000, how long after a settle that earned a reminder the
-  reminder is delivered), `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon
-  answers that the claim owes work) and
-  `LEGION_STALL_ARCHITECT_AFTER` (3: how many delivered reminders in a row change nothing before
-  the architect is told, and never fewer than 2). A reminder goes out only while the daemon's
-  record holds work open for the worker's role and no wait the worker declared stands, and none
-  goes out when the daemon's answer cannot be read: no variable changes that. Each of the five
-  millisecond values is a whole number of 0 or
-  more; a value that is not is ignored, the default stands, and the worker's log carries one
-  `warn` line naming the variable.
+  Each of the three settings takes a whole number of milliseconds, zero or more.
+  For an invalid value the worker uses the default and logs one warning naming the variable.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.

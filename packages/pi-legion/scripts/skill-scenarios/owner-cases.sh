@@ -288,8 +288,6 @@ owner_cases_launch() {
       fail "the sub-owner's launch answer $R/texts/launch-answer.json names no agent (its fields: $(jq -r 'keys | join(", ")' "$R/texts/launch-answer.json"))"
   fi
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
-    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
 owner_cases_publish_notice() {

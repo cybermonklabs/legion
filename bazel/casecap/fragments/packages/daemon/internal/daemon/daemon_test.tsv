@@ -69,9 +69,6 @@
 ["TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt"]	120
 ["TestABreakingDriftOpensARoundAtOnce"]	120
 ["TestABurstOfLaunchWordsIsQueuedInFull"]	120
-["TestABusyRecordedClaimIsNotBackstopped"]	120
-["TestABusyRecordedClaimIsNotReleasedAsIdle"]	120
-["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay"]	120
 ["TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole"]	120
 ["TestACancelAfterASettlementWakeTellsTheRoleTheSettlement"]	120
 ["TestACancelResumesOnlyTheRolesItsOwnReleaseSuspended"]	120
@@ -172,12 +169,10 @@
 ["TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]	120
 ["TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed"]	120
 ["TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole"]	120
-["TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart"]	120
 ["TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt"]	120
 ["TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart"]	120
 ["TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart"]	120
 ["TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart"]	120
-["TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady"]	120
 ["TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart"]	120
 ["TestADeliveryRankDecisionOrdersTheLine"]	120
 ["TestADeliveryRankReadThatFailsOtherwiseStartsNothing"]	120
@@ -277,7 +272,6 @@
 ["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]	120
 ["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]	120
 ["TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded"]	120
-["TestAKeptDecisionToldInALateTurnIsToldOnce"]	120
 ["TestAKeptFactAndARecorderSerializeOnThePullRequest"]	120
 ["TestAKeptFactReadsItsConditionInItsTransaction"]	120
 ["TestAKeptPodIsReadAgainAfterARoleOfItRanAgain"]	120
@@ -480,7 +474,6 @@
 ["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]	120
 ["TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot"]	120
-["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]	120
 ["TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns"]	120
 ["TestAPlanRecordIsWrittenUnderItsIssueAndItsID"]	120
 ["TestAPlanRecordThatDispatchRefusesEndsWithAWarning"]	120
@@ -489,8 +482,6 @@
 ["TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead"]	120
 ["TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup"]	120
 ["TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch"]	120
-["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn"]	120
-["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
 ["TestAPodBelowTheMergedHeadsEntryIsReplacedWhereItsRecordNamesAMergedHead"]	120
 ["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
 ["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]	120
@@ -627,7 +618,6 @@
 ["TestARepositoryUnreadAtBootIsRecoveredOnceServed"]	120
 ["TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit"]	120
 ["TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue"]	120
-["TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead"]	120
 ["TestAReservedCleanupFinishesBeforeReopenLaunches"]	120
 ["TestAReservedTreeCloseFinishesItsCleanupAfterReadmission"]	120
 ["TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles"]	120
@@ -811,7 +801,6 @@
 ["TestASweptReadFailingBeforeTheSweepCommitsRetriesSoon"]	120
 ["TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability"]	120
 ["TestATaskConfirmationOwesItsPass"]	120
-["TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce"]	120
 ["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120
 ["TestATeardownRowThatBindsNoPodFencesThePodTheRuntimeHolds"]	120
 ["TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease"]	120
@@ -1430,7 +1419,6 @@
 ["TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer"]	120
 ["TestTheBootsRenamePassCountsUnderItsOwnKind"]	120
 ["TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage"]	120
-["TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain"]	120
 ["TestTheBoundRowOfTheFirstOfTwoChecksStartsItsLastLook"]	120
 ["TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers"]	120
 ["TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn"]	120

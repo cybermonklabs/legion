@@ -88,13 +88,20 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 			}
 			place := parked(t, h)
 			starts, due := h.starts(h.token), place.Estimate()
+			sent := len(h.prompts())
 			running(t, h, place, 0)
 			sentAgain(t, h)
+			if got := h.wantPrompts(sent + 1)[sent].Message; got != sentAgainTask+task {
+				t.Fatalf("the report published to the running process\n%q\nwant\n%q", got, sentAgainTask+task)
+			}
 			h.advance(due.Sub(h.clock.Now()) + wakeInterval)
 			h.wantStarts(h.token, starts)
 			h.wantState(StateWorking)
-			sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
-			sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
+			h.must(StreamTurnEnd{Claim: h.token})
+			h.wantPrompts(sent + 1)
+			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
+			sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 		})
 	}
 	t.Run("the death's take-back landed; the pause's gate holds the relaunch, and the pause ends", func(t *testing.T) {
@@ -108,20 +115,27 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		if !gated || !h.armed(TimerPause) {
 			t.Fatal("the death's relaunch is not held by the pause's gate with the gate's stop posted, want both")
 		}
-		starts := h.starts(h.token)
+		starts, sent := h.starts(h.token), len(h.prompts())
 		report(t, h, 0)
 		if h.armed(TimerPause) {
 			t.Fatal("the gate's stop of the claim is still posted, want it given up with the dropped relaunch")
 		}
 		sentAgain(t, h)
+		h.wantPrompts(sent)
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
 		h.advance(testProbe)
 		h.wantStarts(h.token, starts)
 		h.wantState(StateWorking)
 		stops.wantStops(t)
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
-		sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
+		if got := h.wantPrompts(sent + 1)[sent].Message; got != sentAgainTask+task {
+			t.Fatalf("the pause's end published to the running process\n%q\nwant\n%q", got, sentAgainTask+task)
+		}
+		h.must(StreamTurnEnd{Claim: h.token})
+		h.wantPrompts(sent + 1)
+		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
+		sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 	})
 	t.Run("a process still coming up, which keeps its count until its own ready", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
@@ -278,7 +292,7 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 	})
 }
 
-func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T) {
+func TestATaskSentAgainKeepsItsSentenceUntilItRetires(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
 	diesAgain := func(t *testing.T, h *harness, ended runtime.Locator) {
@@ -305,14 +319,8 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 	}
 	itsOwn := func(p Delivery) string { return p.ID }
 	none := func(Delivery) string { return "" }
-	ran := func(t *testing.T, h *harness, restart bool) {
+	ran := func(t *testing.T, h *harness) {
 		t.Helper()
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true})
-		named(t, h, "the result of the turn that ran it", none)
-		if restart {
-			h.restart()
-			named(t, h, "a restart after that result", none)
-		}
 		sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 		named(t, h, "the next task", none)
 	}
@@ -322,26 +330,19 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		readRunning(t, h)
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.take()
+		h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 		named(t, h, "the provider error's take-back", itsOwn)
 		return h
 	}
-	for _, restart := range []bool{false, true} {
-		name := "a provider error ends the turn of the task sent again"
-		if restart {
-			name += "; a restart between the next turn's result and its end"
+	t.Run("a provider error ends the turn of the task sent again", func(t *testing.T) {
+		h := errored(t)
+		provider := providerErrorTask(classifyProviderError(0, "").cause) + "\n\n"
+		if got, want := h.climbs(len(h.prompts()), promptRetryFirst), sentAgainTask+provider+task; got != want {
+			t.Fatalf("the ladder sent the running process\n%q\nwant\n%q", got, want)
 		}
-		t.Run(name, func(t *testing.T) {
-			h := errored(t)
-			const provider = "Your previous turn on this task stopped because of a provider error (HTTP 529). Your work did not cause it. " +
-				"The daemon sends you the task again. Read what that turn already did in your workspace and on the issue's branch. " +
-				"Then continue the task.\n\n"
-			if got, want := h.climbs(len(h.prompts()), promptRetryFirst), sentAgainTask+provider+task; got != want {
-				t.Fatalf("the ladder sent the running process\n%q\nwant\n%q", got, want)
-			}
-			ran(t, h, restart)
-		})
-	}
+		ran(t, h)
+	})
 	t.Run("a newer task takes the place of the task sent again on the provider error's ladder", func(t *testing.T) {
 		h := errored(t)
 		sendsWhole(t, h, next, RequestDeliver{Claim: h.token, Task: next})
@@ -356,6 +357,7 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		h.reach(StateReady)
 		h.must(newsStart("outbox:41", 41))
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		store := &unansweredCheckLaunchStore{memStore: h.store}
 		h.m.deps.Store = store
 		h.observe(runtime.Gone)
@@ -373,7 +375,8 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		}
 		named(t, h, "the rewrite", itsOwn)
 		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
+		h.take()
+		ran(t, h)
 	})
 	t.Run("a second false death in the turn the process was in", func(t *testing.T) {
 		h, ended := workingOverTheProcessItsRefusedRelaunchKept(t)
@@ -382,19 +385,25 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		readRunning(t, h)
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
+		h.take()
+		ran(t, h)
 	})
 	t.Run("a second false death in no turn, which cuts off nothing", func(t *testing.T) {
 		h, ended := idleAfterARunningRead(t)
+		if standing := h.prompts()[len(h.prompts())-1]; standing.Message != sentAgainTask+task {
+			t.Fatalf("after the first read the running process was sent\n%q\nwant\n%q", standing.Message, sentAgainTask+task)
+		}
 		diesAgain(t, h, ended)
 		if e := h.claim().EndedWork; !e.Died || e.Tells() || e.ToldBy != "" || e.Turn || e.TaskTurn {
 			t.Fatalf("the second death left the record %+v, want the first death's record typed as this death's, cutting off nothing and told by no delivery", e)
 		}
+		sent := len(h.prompts())
 		readRunning(t, h)
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
+		named(t, h, "the second read", itsOwn)
+		h.wantPrompts(sent)
 		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
+		h.take()
+		ran(t, h)
 	})
 }
 

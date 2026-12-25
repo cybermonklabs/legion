@@ -32,13 +32,22 @@ func provesTerminalClaim(c supervise.Claim, secret string) bool {
 }
 
 func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token, secret string) string {
+	return s.answerTerminalReport(w, r, token, secret, nil)
+}
+
+func (s *server) answerTerminalReport(w http.ResponseWriter, r *http.Request, token claim.Token, secret string, replay func(supervise.Claim) bool) string {
 	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
 	if !read {
 		return "could not read the claim of the report"
 	}
-	if found && c.State == supervise.StateRetired && provesTerminalClaim(c, secret) {
-		s.refuseRetiredReport(w, r)
-		return retiredReportRefusal
+	if found && provesTerminalClaim(c, secret) {
+		if replay != nil && replay(c) {
+			return ""
+		}
+		if c.State == supervise.StateRetired {
+			s.refuseRetiredReport(w, r)
+			return retiredReportRefusal
+		}
 	}
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 	return claim.InvalidSecret.Message

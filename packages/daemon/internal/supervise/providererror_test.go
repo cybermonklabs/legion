@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const providerErrorTaskText = "implement the plan"
@@ -41,14 +40,46 @@ func workingClaimOf(t *testing.T, c Claim, set ...func(*Deps)) *harness {
 	}
 	h.must(task)
 	h.must(StreamTurnStart{Claim: c.Token})
+	h.take()
 	return h
 }
 
-func (h *harness) errorTurn(r StreamPromptResult) {
+func (h *harness) nextTurnSequence() uint64 {
 	h.t.Helper()
-	r.Claim, r.AgentInvoked, r.DeliveryID = h.token, true, h.pending().ID
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	c := h.claim()
+	var newest uint64
+	for _, o := range c.TurnOutcomes {
+		if o.Generation == c.Generation && o.Sequence > newest {
+			newest = o.Sequence
+		}
+	}
+	return newest + 1
+}
+
+func (h *harness) reportTurn(r RequestTurnOutcome) {
+	h.t.Helper()
+	r.Claim, r.Generation, r.Unprompted = h.token, h.generation(), true
+	if r.Sequence == 0 {
+		r.Sequence = h.nextTurnSequence()
+	}
 	h.must(r)
+}
+
+func (h *harness) taskTurnEnds(errored bool) {
+	h.t.Helper()
+	stop := "stop"
+	if errored {
+		stop = stopReasonError
+	}
+	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stop, Generation: h.generation()})
+	h.must(StreamTurnEnd{Claim: h.token})
+}
+
+func (h *harness) errorTurn(r RequestTurnOutcome) {
+	h.t.Helper()
+	h.taskTurnEnds(true)
+	r.Refused = true
+	h.reportTurn(r)
 }
 
 func (h *harness) climbs(sentSoFar int, wait time.Duration) string {
@@ -58,6 +89,7 @@ func (h *harness) climbs(sentSoFar int, wait time.Duration) string {
 	h.advance(time.Second)
 	sent := h.wantPrompts(sentSoFar + 1)
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	return sent[sentSoFar].Message
 }
 
@@ -69,13 +101,17 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 		30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
 		8 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute,
 	} {
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		taken := h.tasks.eventOf(h.pending().ID)
+		h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 		p := h.pending()
 		if !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != attempt+1 {
-			t.Fatalf("attempt %d: the task is %+v, want it unconfirmed and counted %d sends", attempt+1, p, attempt+1)
+			t.Fatalf("attempt %d: the task is %+v, want it untaken and counted %d sends", attempt+1, p, attempt+1)
 		}
 		if message := h.climbs(sent, wait); !strings.HasSuffix(message, providerErrorTaskText) {
 			t.Fatalf("attempt %d sent %q, want the task again", attempt+1, message)
+		}
+		if published, key := h.tasks.all()[sent], p.ID+"."+taken; published.DedupeKey != key || published.Payload["delivery_id"] != p.ID {
+			t.Fatalf("attempt %d was published as %+v, want %s under the key %s of the message the failed turn took", attempt+1, published, p.ID, key)
 		}
 		sent++
 	}
@@ -84,74 +120,67 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	}
 }
 
-func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
+func TestATurnsEndDecidesItsTaskAndItsReportsDecideTheRun(t *testing.T) {
 	t.Parallel()
-	const completed = shimwire.PromptStatusCompleted
 	for _, tc := range []struct {
-		name          string
-		status        string
-		reportRefused bool
-		turnSequence  uint64
-		resultFirst   bool
-		wantRun       int
+		name         string
+		errored      bool
+		sequence     uint64
+		otherRefused bool
+		otherFirst   bool
+		wantRun      int
 	}{
-		{"clean before a later refusal, the refusal first", completed, true, 1, false, 1},
-		{"clean before a later refusal, the result first", completed, true, 1, true, 1},
-		{"aborted before a later refusal, the refusal first", "aborted", true, 1, false, 1},
-		{"clean after the refusal", completed, true, 3, false, 0},
-		{"clean naming no report", completed, true, 0, false, 0},
-		{"error after the clean report", "error", false, 3, false, 1},
-		{"error naming no report", "error", false, 0, false, 1},
+		{"clean before a later refusal, the refusal first", false, 1, true, true, 1},
+		{"clean before a later refusal, the task's turn first", false, 1, true, false, 1},
+		{"clean after the refusal", false, 3, true, true, 0},
+		{"refused after the clean report", true, 3, false, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := workingClaim(t)
-			result := StreamPromptResult{Claim: h.token, AgentInvoked: true, DeliveryID: h.pending().ID, Status: tc.status,
-				TurnSequence: tc.turnSequence}
-			if tc.status == "error" {
-				result.Error, result.HTTPStatus = "overloaded_error", 529
+			own := RequestTurnOutcome{Sequence: tc.sequence, Refused: tc.errored}
+			if tc.errored {
+				own.Message, own.HTTPStatus = "529 overloaded_error", 529
 			}
-			answer := func() {
-				h.mustQuiet(StreamTurnEnd{Claim: h.token})
-				h.must(result)
+			other := RequestTurnOutcome{Sequence: 2, Refused: tc.otherRefused}
+			if tc.otherRefused {
+				other.Message, other.HTTPStatus = "529 overloaded_error", 529
 			}
-			status := 0
-			if tc.reportRefused {
-				status = 529
+			if tc.otherFirst {
+				h.reportTurn(other)
 			}
-			if tc.resultFirst {
-				answer()
-				h.pluginTurn(2, tc.reportRefused, status)
-			} else {
-				h.pluginTurn(2, tc.reportRefused, status)
-				answer()
+			h.taskTurnEnds(tc.errored)
+			h.reportTurn(own)
+			if !tc.otherFirst {
+				h.reportTurn(other)
 			}
 			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != tc.wantRun || stored != tc.wantRun {
 				t.Fatalf("provider-error run live=%d stored=%d, want %d", live, stored, tc.wantRun)
 			}
-			if tc.status == "error" {
-				if p := h.claim().Pending; p == nil || p.ProviderErrorRetries != 1 {
-					t.Fatalf("the failed prompt's task is %+v, want it kept with one send counted", p)
+			if tc.errored {
+				if p := h.claim().Pending; p == nil || p.ProviderErrorRetries != 1 || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("the failed turn's task is %+v, want it kept untaken with one send counted", p)
 				}
 			} else if p := h.claim().Pending; p != nil {
-				t.Fatalf("the prompt's task is %+v, want it retired", p)
+				t.Fatalf("the clean turn's task is %+v, want it retired", p)
 			}
 		})
 	}
 }
 
-func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
+func TestARefusedTurnBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 	t.Parallel()
-	const keptLine = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
-	for _, resultFirst := range []bool{false, true} {
-		name := map[bool]string{false: "clean report first", true: "error result first"}[resultFirst]
+	const recordedLine = "supervise: a turn that ran no prompt of the daemon's ended in a provider error"
+	for _, refusedFirst := range []bool{false, true} {
+		name := map[bool]string{false: "clean report first", true: "refused turn first"}[refusedFirst]
 		t.Run(name, func(t *testing.T) {
 			h := workingClaim(t)
-			numbered := StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529, Status: "error", TurnSequence: 1}
-			if resultFirst {
+			numbered := RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529, Sequence: 1}
+			clean := RequestTurnOutcome{Sequence: 2}
+			if refusedFirst {
 				h.errorTurn(numbered)
-				h.pluginTurn(2, false, 0)
+				h.reportTurn(clean)
 			} else {
-				h.pluginTurn(2, false, 0)
+				h.reportTurn(clean)
 				h.errorTurn(numbered)
 			}
 			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
@@ -160,14 +189,14 @@ func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 			if p := h.pending(); p.ProviderErrorRetries != 1 {
 				t.Fatalf("the task is %+v, want it kept with one send counted", p)
 			}
-			lines := h.records.of(keptLine)
+			lines := h.records.of(recordedLine)
 			if len(lines) != 1 {
-				t.Fatalf("%d records of %q, want 1", len(lines), keptLine)
+				t.Fatalf("%d records of %q, want 1", len(lines), recordedLine)
 			}
 			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
 				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
 			}
-			wantRun := map[bool]int64{false: 0, true: 1}[resultFirst]
+			wantRun := map[bool]int64{false: 0, true: 1}[refusedFirst]
 			if run, ok := lines[0].attr("providerErrorRun"); !ok || run.Int64() != wantRun {
 				t.Fatalf("the error was recorded at provider-error run %v (%v), want %d", run, ok, wantRun)
 			}
@@ -181,8 +210,8 @@ func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 	}
 	t.Run("cannot clear", func(t *testing.T) {
 		h := workingClaim(t)
-		h.pluginTurn(2, false, 0)
-		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400, Status: "error", TurnSequence: 1})
+		h.reportTurn(RequestTurnOutcome{Sequence: 2})
+		h.errorTurn(RequestTurnOutcome{Message: "400 invalid_request_error", HTTPStatus: 400, Sequence: 1})
 		h.wantState(StateFailed)
 		if live := h.claim().ProviderErrorRun; live != 0 {
 			t.Fatalf("provider-error run %d, want 0: the error is numbered before the clean report", live)
@@ -208,14 +237,14 @@ func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 	}
 }
 
-func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.T) {
+func TestAStatusThatClearsChargesNoBudgetHoweverOftenItHappens(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{401, 403, 408, 429} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
 			sent := 1
-			for turn := range h.deps.Limits.PromptFailures + 2 {
-				h.errorTurn(StreamPromptResult{Error: "the provider answered an error", HTTPStatus: status})
+			for turn := range h.deps.Limits.LaunchFailures + 2 {
+				h.errorTurn(RequestTurnOutcome{Message: "the provider answered an error", HTTPStatus: status})
 				h.climbs(sent, promptRetryDelay(turn+1))
 				sent++
 			}
@@ -234,11 +263,15 @@ func TestAStatuslessRefusalIsSentAgainOnTheLadder(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
 
-	h.errorTurn(StreamPromptResult{Error: "Refusal (reasoning_extraction): I will not help with that."})
-
+	h.taskTurnEnds(true)
 	p := h.claim().Pending
-	if p == nil || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
-		t.Fatalf("pending %+v, want the task kept, counted one send, and carrying the sentence it goes behind", p)
+	if p == nil || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" || !h.m.waitsForProviderError(p.ID) {
+		t.Fatalf("pending %+v, want the task kept, counted one send, carrying the sentence it goes behind, and the ladder's wait armed at the turn's end", p)
+	}
+	h.reportTurn(RequestTurnOutcome{Refused: true, Message: "Refusal (reasoning_extraction): I will not help with that."})
+
+	if p := h.claim().Pending; p == nil || p.ProviderErrorRetries != 1 {
+		t.Fatalf("pending %+v after the turn's report, want the task still kept with one send counted", p)
 	}
 	h.climbs(1, 30*time.Second)
 	if state := h.state(); state != StateWorking {
@@ -250,7 +283,7 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
 
-	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+	h.errorTurn(RequestTurnOutcome{Message: "400 invalid_request_error", HTTPStatus: 400})
 
 	h.wantState(StateFailed)
 	if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
@@ -276,7 +309,7 @@ func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(
 		t.Run(fmt.Sprintf("HTTP %d", tc.status), func(t *testing.T) {
 			h := workingClaim(t)
 
-			h.errorTurn(StreamPromptResult{Error: "the provider answered an error", HTTPStatus: tc.status})
+			h.errorTurn(RequestTurnOutcome{Message: "the provider answered an error", HTTPStatus: tc.status})
 
 			if held := h.state() == StateFailed; held != tc.holds {
 				t.Fatalf("HTTP %d left the claim %s, want holds=%v", tc.status, h.state(), tc.holds)
@@ -302,12 +335,9 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 
 	sent := 1
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: refusal, Code: fault.CostCap})
-		message := h.climbs(sent, promptRetryDelay(turn+1))
+		h.errorTurn(RequestTurnOutcome{Message: refusal, Code: fault.CostCap})
+		h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
-		if !strings.Contains(message, "the session's cost cap") {
-			t.Fatalf("send %d is %q, want it to name the session's cost cap", sent, message)
-		}
 	}
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after %d cost-cap turns, want it working the task it was sent again", state, providerErrorRunTold)
@@ -318,10 +348,7 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 }
 
 const (
-	noRouteCode = "no_route"
-	noRouteStop = "No model this turn can use may serve it: anthropic/claude-opus-5-5 and the models of its chain " +
-		"are passed over by the turn (spent usage, a usage reserve the policy keeps, a model the turn holds back), " +
-		"and none is cooling, so the turn ends without a request."
+	noRouteCode   = "no_route"
 	noRouteReport = "Oh My Pi ended this run with no reply and sent no provider request for it"
 )
 
@@ -333,16 +360,15 @@ func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
 	}
 
 	h := workingClaim(t)
-	h.errorTurn(StreamPromptResult{Error: noRouteStop, Code: noRouteCode})
+	h.errorTurn(RequestTurnOutcome{Message: noRouteReport, Code: noRouteCode})
 
 	h.wantNoFailure()
 	if p := h.pending(); p.ProviderErrorRetries != 1 {
 		t.Fatalf("pending %+v, want the task kept and counted one send", p)
 	}
 	message := h.climbs(1, 30*time.Second)
-	if !strings.Contains(message, want) || !strings.HasSuffix(message, providerErrorTaskText) ||
-		strings.Contains(message, "passed over by the turn") {
-		t.Fatalf("the task went again as %q, want it behind a sentence naming %q and none of the stop's own words", message, want)
+	if again := providerErrorTask(classifyProviderError(0, "").cause) + "\n\n" + providerErrorTaskText; !strings.HasSuffix(message, again) {
+		t.Fatalf("the task went again as %q, want it to end with %q", message, again)
 	}
 }
 
@@ -354,13 +380,13 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 	})
 
 	for turn := 1; turn <= providerErrorRunTold; turn++ {
-		result := StreamPromptResult{Error: noRouteStop, Code: noRouteCode}
+		report := RequestTurnOutcome{Message: noRouteReport, Code: noRouteCode, Sequence: uint64(turn)}
 		if turn%2 == 1 {
-			h.report(uint64(turn), true, noRouteReport)
-			h.errorTurn(result)
+			report.Refused = true
+			h.reportTurn(report)
+			h.taskTurnEnds(true)
 		} else {
-			h.errorTurn(result)
-			h.report(uint64(turn), true, noRouteReport)
+			h.errorTurn(report)
 		}
 		if got := h.claim().ProviderErrorRun; got != turn {
 			t.Fatalf("after turn %d the run of provider errors is %d, want %d: one turn counts once", turn, got, turn)
@@ -383,7 +409,7 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 	if owed.ProviderErrorRetries != 1 || owed.ProviderErrorNote == "" {
 		t.Fatalf("the owed task is %+v, want one send counted against it and the sentence it would go behind", owed)
@@ -457,50 +483,10 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 	}
 }
 
-func TestAQuestionWhoseTurnEndedInAProviderErrorIsDroppedWhenTheLaddersWaitPasses(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.openUpdate(testRound, testReasons)
-	ask := h.leftAsk(testRound)
-	sent := len(h.prompts())
-	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.pending(); p.ID != ask.ID || p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending = %+v, want the older daemon's ask confirmed by the turn its prompt started", p)
-	}
-
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: ask.ID, AgentInvoked: true,
-		Error: "overloaded_error", HTTPStatus: 529})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-
-	owed := h.pending()
-	if !asksRound(owed.ID, testRound) || !owed.ConfirmedAt.IsZero() || !h.m.waitsForProviderError(owed.ID) {
-		t.Fatalf("pending %+v, want the ask of %s taken back unconfirmed with the ladder's wait armed for it", owed, testRound)
-	}
-	h.advance(30*time.Second - time.Second)
-	h.wantPrompts(sent)
-
-	h.advance(time.Second)
-
-	h.wantPrompts(sent)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the claim holds %+v after the ladder's wait, want the older daemon's ask dropped", *p)
-	}
-	if d, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v, want the dropped ask's row gone", d)
-	}
-	h.wantRound(testRound)
-}
-
 func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
 	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
@@ -526,7 +512,7 @@ func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
 
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 
 	owed := h.pending().ID
 	if !h.m.waitsForProviderError(owed) {
@@ -537,41 +523,26 @@ func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
 	}
 }
 
-func TestTheResentPromptNamesTheStatusAndNoProviderText(t *testing.T) {
+func TestTheResentTaskCarriesNoProviderText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		result   StreamPromptResult
-		contains string
-		written  string
+		name   string
+		report RequestTurnOutcome
 	}{
-		{
-			name:     "an error with a status names it",
-			result:   StreamPromptResult{Error: "Overloaded: upstream capacity is gone", HTTPStatus: 529},
-			contains: "a provider error (HTTP 529)",
-			written:  "upstream capacity is gone",
-		},
-		{
-			name:     "an error with none names only that the provider failed",
-			result:   StreamPromptResult{Error: "Refusal (reasoning_extraction): I will not help you extract that."},
-			contains: "a provider error.",
-			written:  "I will not help you extract that.",
-		},
+		{"an error with a status", RequestTurnOutcome{Message: "Overloaded: upstream capacity is gone", HTTPStatus: 529}},
+		{"an error with none", RequestTurnOutcome{Message: "Refusal (reasoning_extraction): I will not help you extract that."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := workingClaim(t)
 
-			h.errorTurn(tc.result)
+			h.errorTurn(tc.report)
 			message := h.climbs(1, 30*time.Second)
 
-			if !strings.Contains(message, tc.contains) {
-				t.Errorf("the prompt is %q, want it to name %q", message, tc.contains)
+			if want := providerErrorTask(classifyProviderError(0, "").cause) + "\n\n" + providerErrorTaskText; !strings.HasSuffix(message, want) {
+				t.Errorf("the task went again as %q, want it to end with %q", message, want)
 			}
-			if !strings.HasSuffix(message, "\n\n"+providerErrorTaskText) {
-				t.Errorf("the prompt is %q, want the task itself behind the sentence", message)
-			}
-			if strings.Contains(message, tc.written) {
-				t.Errorf("the prompt carries the provider's own text %q: %q", tc.written, message)
+			if strings.Contains(message, tc.report.Message) {
+				t.Errorf("the task carries the provider's own text %q: %q", tc.report.Message, message)
 			}
 		})
 	}
@@ -580,16 +551,22 @@ func TestTheResentPromptNamesTheStatusAndNoProviderText(t *testing.T) {
 func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	h.climbs(1, 30*time.Second)
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	h.climbs(2, time.Minute)
 	if got := h.claim().ProviderErrorRun; got != 2 {
 		t.Fatalf("the run of provider errors is %d, want 2", got)
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.pending().ID, AgentInvoked: true})
+	h.taskTurnEnds(false)
+	if p := h.claim().Pending; p != nil {
+		t.Errorf("pending %+v, want the task the clean turn worked retired", *p)
+	}
+	if got := h.claim().ProviderErrorRun; got != 2 {
+		t.Errorf("the run of provider errors is %d at the clean turn's end, want 2 until its report", got)
+	}
+	h.reportTurn(RequestTurnOutcome{})
 
 	if got := h.claim().ProviderErrorRun; got != 0 {
 		t.Errorf("the run of provider errors is %d after a clean turn, want 0", got)
@@ -597,22 +574,19 @@ func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 	if got := h.store.load(testToken).ProviderErrorRun; got != 0 {
 		t.Errorf("the stored run of provider errors is %d after a clean turn, want 0", got)
 	}
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending %+v, want the task the clean turn worked retired", *p)
-	}
 }
 
 func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 		h.climbs(turn+1, promptRetryDelay(turn+1))
 	}
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
 		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, providerErrorRunTold)
 	}
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.must(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for", By: SuspendedByOperator})
 
 	h.must(RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByOperator})
@@ -638,7 +612,7 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 
 	sent := 1
 	for turn := range 7 {
-		h.errorTurn(StreamPromptResult{Error: "Refusal (reasoning_extraction): no.", Model: "claude-opus-4-8"})
+		h.errorTurn(RequestTurnOutcome{Message: "Refusal (reasoning_extraction): no."})
 		if turn == 5 && len(notices) != 1 {
 			t.Fatalf("the run was handed on %d times at the sixth turn, want once", len(notices))
 		}
@@ -653,7 +627,7 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	if notice.claim.Issue != "LEGION-209" || notice.claim.Role != claim.RoleImplementer {
 		t.Errorf("the notice names %s of %s, want the implementer of LEGION-209", notice.claim.Role, notice.claim.Issue)
 	}
-	for _, want := range []string{"6 turns in a row", "claude-opus-4-8", "ended in a provider error"} {
+	for _, want := range []string{"6 turns in a row", "ended in a provider error"} {
 		if !strings.Contains(notice.reason, want) {
 			t.Errorf("the reason is %q, want it to name %q", notice.reason, want)
 		}
@@ -669,7 +643,7 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.T) {
 	t.Parallel()
 	h := workingClaimOf(t, subArchitectClaim())
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
 	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
@@ -692,7 +666,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 
 	again := h.wantPrompts(2)[1]
 	if again.DeliveryID != owed.ID || !strings.HasSuffix(again.Message, providerErrorTaskText) {
-		t.Errorf("the prompt after the retry = %+v, want the owed task %s", again, owed.ID)
+		t.Errorf("the publish after the retry = %+v, want the owed task %s", again, owed.ID)
 	}
 }
 
@@ -737,11 +711,11 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 	h.climbs(1, 30*time.Second)
 
-	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+	h.errorTurn(RequestTurnOutcome{Message: "400 invalid_request_error", HTTPStatus: 400})
 
 	h.wantState(StateFailed)
 	if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
@@ -756,18 +730,18 @@ func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
 	}
 }
 
-func TestANewerTaskDoesNotReplaceTheLaddersTaskWhosePromptIsInFlight(t *testing.T) {
+func TestANewerTaskDoesNotReplaceTheLaddersTaskOnceItIsPublished(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 	h.advance(30 * time.Second)
 	sent := h.wantPrompts(2)[1]
 	if sent.DeliveryID != owed.ID {
-		t.Fatalf("the prompt the ladder sent = %+v, want the owed task %s", sent, owed.ID)
+		t.Fatalf("the publish the ladder made = %+v, want the owed task %s", sent, owed.ID)
 	}
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the owed task is %+v, want it acknowledged and not yet confirmed", p)
+	if p := h.pending(); !p.ConfirmedAt.IsZero() || p.DeliveredAt.IsZero() {
+		t.Fatalf("the owed task is %+v, want it published and not yet taken", p)
 	}
 
 	err := h.handle(RequestDeliver{Claim: testToken, Task: "test the change", Phase: phase.Testing, Generation: 8, Entry: 2})
@@ -776,13 +750,14 @@ func TestANewerTaskDoesNotReplaceTheLaddersTaskWhosePromptIsInFlight(t *testing.
 		t.Fatalf("the newer task was answered %v, want it refused: the task it would replace is in the agent's hands", err)
 	}
 	if p := h.pending(); p.ID != owed.ID {
-		t.Fatalf("pending %+v, want the owed task %s, whose prompt the agent has", p, owed.ID)
+		t.Fatalf("pending %+v, want the owed task %s, whose card the agent has", p, owed.ID)
 	}
 	h.wantPrompts(2)
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 
 	if p := h.pending(); p.ID != owed.ID || p.ConfirmedAt.IsZero() {
-		t.Errorf("the turn confirmed %+v, want the owed task %s it was started for", p, owed.ID)
+		t.Errorf("the card's take confirmed %+v, want the owed task %s it was published for", p, owed.ID)
 	}
 }

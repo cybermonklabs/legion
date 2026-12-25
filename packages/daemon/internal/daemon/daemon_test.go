@@ -141,6 +141,11 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
+	return testConfigOnDSN(t, testDSN(t))
+}
+
+func testConfigOnDSN(t *testing.T, dsn string) config.Config {
+	t.Helper()
 	stateDir := shortTempDir(t)
 	tokenFile := filepath.Join(t.TempDir(), "operator-token")
 	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
@@ -151,7 +156,7 @@ func testConfig(t *testing.T) config.Config {
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
-		PostgresDSN:                             testDSN(t),
+		PostgresDSN:                             dsn,
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
@@ -165,8 +170,6 @@ func testConfig(t *testing.T) config.Config {
 		SlowCommandTimeout:                      300 * time.Second,
 		ProbeInterval:                           30 * time.Second,
 		LaunchFailureLimit:                      3,
-		PromptFailureLimit:                      3,
-		PromptRetireLimit:                       2,
 		OperatorTokenFile:                       tokenFile,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		ControllerLaunch:                        config.ControllerLaunchOperator,
@@ -1662,6 +1665,7 @@ type shim struct {
 	lines    *bufio.Reader
 	writer   *shimwire.Writer
 	inTurn   atomic.Bool
+	partial  []byte
 	stopping chan struct{}
 	serving  sync.WaitGroup
 }
@@ -1775,11 +1779,34 @@ func (s *shim) next() shimwire.Frame {
 	if err != nil {
 		s.t.Fatalf("read a frame from the daemon: %v", err)
 	}
+	line, s.partial = append(s.partial, line...), nil
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		s.t.Fatalf("decode %q: %v", line, err)
 	}
 	return frame
+}
+
+func (s *shim) poll(wait time.Duration) (shimwire.Frame, bool) {
+	s.t.Helper()
+	if err := s.conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		s.t.Fatalf("set the read deadline: %v", err)
+	}
+	line, err := s.lines.ReadBytes('\n')
+	s.partial = append(s.partial, line...)
+	if err != nil {
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, false
+		}
+		s.t.Fatalf("read a frame from the daemon: %v", err)
+	}
+	line, s.partial = s.partial, nil
+	frame, err := shimwire.Decode(line)
+	if err != nil {
+		s.t.Fatalf("decode %q: %v", line, err)
+	}
+	return frame, true
 }
 
 func (s *shim) closed() {
@@ -1801,20 +1828,43 @@ func (s *shim) answerState(id string, streaming bool) {
 	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
-func (s *shim) prompt() shimwire.Prompt {
+func (s *shim) task(queue <-chan rigTask) rigTask {
 	s.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
 	for {
-		switch f := s.next().(type) {
+		select {
+		case task, held := <-queue:
+			if !held {
+				s.t.Fatal("another session took the role while the shim waited for its task")
+			}
+			return task
+		default:
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatal("the daemon published the session no task within 5s")
+		}
+		frame, ok := s.poll(20 * time.Millisecond)
+		if !ok {
+			continue
+		}
+		switch f := frame.(type) {
 		case shimwire.NegotiateProtocol:
 			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			s.answerState(f.ID, s.inTurn.Load())
-		case shimwire.Prompt:
-			return f
 		default:
-			s.t.Fatalf("the daemon sent %#v, want a prompt", f)
+			s.t.Fatalf("the daemon sent %#v, want a task over Envoy", f)
 		}
 	}
+}
+
+func taskListenerFor(t *testing.T, cfg *config.Config) *noticeListener {
+	t.Helper()
+	listener := newTaskListener()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	cfg.EnvoyURL = server.URL
+	return listener
 }
 
 func liveTreeBoard(t *testing.T, project string) string {

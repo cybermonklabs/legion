@@ -77,24 +77,6 @@ func wantEntry(t *testing.T, entry map[string]string, c liveClaim, rule, deliver
 // for D2 to D5 and at Debug for D6 (wantEntry). Its controls (red-run.sh): the entry with one field
 // taken out fails each case; the D6 entry at Info fails the D6 case.
 func TestClaimTaskWritesOneEntryNamingEveryFieldForEachAnswer(t *testing.T) {
-	t.Run("D2", func(t *testing.T) {
-		h, clock, tester := taskHarness(t)
-		promptRanNoTurn(t, h, clock, tester, "outbox:42")
-		standingRunWait(t, h, tester, "wait-a", time.Now().UTC().Add(time.Hour))
-		wantEntry(t, answeredOnce(t, tester), tester, "D2", "")
-		if attemptPrefix(t, tester) == "" {
-			t.Fatal("the tester whose wait stands runs no run, want the run its wait is on")
-		}
-	})
-	t.Run("D3", func(t *testing.T) {
-		h, clock, tester := taskHarness(t)
-		promptRanNoTurn(t, h, clock, tester, "outbox:42")
-		entry := answeredOnce(t, tester)
-		wantEntry(t, entry, tester, "D3", "outbox:42")
-		if entry["head"] != "" {
-			t.Fatalf("the entry names head %q for a task whose delivery starts nothing, want none", entry["head"])
-		}
-	})
 	t.Run("D4", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		seedIssueAt(t, h, "LEGION-208", phase.Testing)

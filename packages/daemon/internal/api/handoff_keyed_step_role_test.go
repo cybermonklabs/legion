@@ -102,9 +102,7 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 		Phase: phase.Testing, Generation: 1, Entry: 4, Role: claim.RoleTester, PlanTask: "a"})
 	machine := keyed.worksTask(t, supervise.RequestDeliver{ID: "outbox:reviewer-entry-2", Task: "Review task b.",
 		Phase: phase.Reviewing, Generation: 1, Entry: 2, Role: claim.RoleReviewer, PlanTask: "b"})
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: keyed.token}); err != nil {
-		t.Fatalf("retire the reviewer's entry 2: %v", err)
-	}
+	finishesTurn(t, machine, keyed.token)
 	for _, c := range []supervise.Claim{machine.Claim(), h.stored(keyed.token)} {
 		if c.Pending != nil || c.ServedEntry != 4 || c.RoleEntries[claim.RoleReviewer] != (supervise.RoleEntry{Given: 2, Served: 2}) {
 			t.Fatalf("after the reviewer task retired the claim holds %+v, own served entry %d, reviewer %+v; want no task, own 4, reviewer given 2 served 2",

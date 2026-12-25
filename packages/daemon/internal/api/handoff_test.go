@@ -28,14 +28,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -1380,11 +1378,12 @@ func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T)
 	if !ok {
 		t.Fatal("no machine for the tester")
 	}
-	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the waiting turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	if pending := machine.Claim().Pending; pending != nil {
 		t.Fatalf("pending after the turn = %+v, want it retired", pending)
+	}
+	if err := machine.Handle(t.Context(), supervise.StreamTurnStart{Claim: tester.token}); err != nil {
+		t.Fatalf("start the notice's turn: %v", err)
 	}
 
 	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
@@ -1432,19 +1431,16 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	if stored != 0 {
 		t.Fatalf("the stale completions left %d processed_events rows, want 0", stored)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the stale run's turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	id := "outbox:99"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the task", ID: id, Generation: 2}); err != nil {
 		t.Fatalf("deliver generation 2's task: %v", err)
 	}
+	publishedTask(t, machine, id)
 	if message := refused(t, complete(), http.StatusConflict, "HANDOFF_STALE_GENERATION"); !strings.Contains(message, id) || !strings.Contains(message, "the same handoff_complete in its turn") {
 		t.Fatalf("the refusal with generation 2's task queued = %q, want it to name %s and the same completion in that task's turn", message, id)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token, DeliveryID: id}); err != nil {
-		t.Fatalf("start generation 2's turn: %v", err)
-	}
+	startsTaskTurn(t, machine, tester.token, id)
 	if recorder := complete(); recorder.Code != http.StatusOK {
 		t.Fatalf("the new run's completion = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
@@ -1522,9 +1518,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: implementer.token, Task: "put the migration back", ID: "outbox:move-back", Generation: 1}); err != nil {
 		t.Fatalf("deliver the move back's task: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: "outbox:move-back"}); err != nil {
-		t.Fatalf("start the move back's turn: %v", err)
-	}
+	startsTaskTurn(t, machine, implementer.token, "outbox:move-back")
 
 	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
 	if recorder := complete("fixed", implementer.report("implement", 2)); recorder.Code != http.StatusOK || phaseNow() != phase.Testing {
@@ -1542,9 +1536,7 @@ func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
 	if !ok {
 		t.Fatal("no machine for the tester")
 	}
-	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the task's turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 
 	if restarted := h.supervisor.restart(t, tester.token); restarted.Claim().ServingGeneration != 1 {
 		t.Fatalf("the rebuilt claim serves generation %d, want 1", restarted.Claim().ServingGeneration)
@@ -1557,7 +1549,7 @@ func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
 	}
 }
 
-func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testing.T) {
+func TestACompletionBeforeItsTasksTakeIsReadNamesTheTaskTheWorkerHolds(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
@@ -1574,16 +1566,12 @@ func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testin
 	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: session}); err != nil {
 		t.Fatalf("ready: %v", err)
 	}
+	hasConnection(h, token)
 	id := "outbox:42"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "the task", ID: id, Generation: 1}); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-		t.Fatalf("acknowledge the prompt: %v", err)
-	}
-	if p := machine.Claim().Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the acknowledgement = %+v, want it delivered and unconfirmed", p)
-	}
+	publishedTask(t, machine, id)
 
 	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
 		t.Fatalf("completion from the late turn = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -1640,96 +1628,22 @@ func (c *turnClock) fire(after time.Duration) int {
 	return len(due)
 }
 
-func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
-	t.Parallel()
-	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
-	for _, tc := range []struct {
-		name   string
-		resend func(t *testing.T, machine *supervise.Machine, token claim.Token, id string)
-	}{
-		{name: "the re-send refused at its send, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
-			t.Helper()
-			refusal := &stream.RefusedError{Claim: token, Command: shimwire.TypePrompt, Reason: busy, Outcome: runtime.OutcomeAgentBusy}
-			if err := machine.Handle(context.Background(), supervise.PromptRefused{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id, Err: refusal}); err != nil {
-				t.Fatalf("refuse the re-send: %v", err)
-			}
-		}},
-		{name: "the re-send answered from the shim's record, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
-			t.Helper()
-			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-				t.Fatalf("acknowledge the re-send: %v", err)
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			clock := &turnClock{}
-			h.supervisor.deps.Clock = clock
-			seedIssueAt(t, h, "LEGION-208", phase.Testing)
-			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-			machine, ok := h.supervisor.Machine(tester.token)
-			if !ok {
-				t.Fatal("no machine for the tester")
-			}
-			ctx := context.Background()
-			takeTask(t, h, tester.token, "outbox:41", "test the first head", 1, 1)
-			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-				t.Fatalf("end the earlier entry's turn: %v", err)
-			}
-			seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
-			first := "outbox:42"
-			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "test the new head", ID: first, Generation: 1, Entry: 2}); err != nil {
-				t.Fatalf("deliver the new entry's task: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.PromptAcked{Claim: tester.token, Generation: machine.Claim().Generation, DeliveryID: first}); err != nil {
-				t.Fatalf("acknowledge the task's prompt: %v", err)
-			}
-			if fired := clock.fire(h.supervisor.deps.Timeouts.RPC); fired != 1 {
-				t.Fatalf("fired %d waits for the prompt's turn, want the one its acknowledgement armed", fired)
-			}
-			resend := machine.Claim().Pending.ID
-			if resend != first {
-				t.Fatalf("pending after the wait ran out is %s, want the task waiting under its id %s", resend, first)
-			}
-
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
-				t.Fatalf("start the task's late turn: %v", err)
-			}
-			tc.resend(t, machine, tester.token, resend)
-			if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 2 {
-				t.Fatalf("pending in the late turn after the busy re-send = %+v, want the new entry's task confirmed", p)
-			}
-
-			recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-				Report: tester.report("test", 1)})
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("the completion from the late turn = %d, want 200; body %s", recorder.Code, recorder.Body)
-			}
-		})
-	}
-}
-
 func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 	t.Parallel()
+	otherHolder := func(taskPublish) (string, error) { return "ses_tester_elsewhere", nil }
+	noHolder := func(taskPublish) (string, error) { return "", notify.ErrNoHolder }
 	for _, tc := range []struct {
 		name      string
-		refusal   string
+		refuse    func(taskPublish) (string, error)
 		turnFirst bool
 		taskPhase phase.Phase
 		accepted  bool
 	}{
+		{name: "stored for another session, in a turn of the agent's own", refuse: otherHolder, turnFirst: true},
+		{name: "held by no live session, with no turn running", refuse: noHolder},
 		{
-			name:      "refused in a turn of the agent's own",
-			refusal:   "Agent is already processing. Use steer() or followUp() to queue messages",
-			turnFirst: true,
-		},
-		{name: "refused with no turn running", refusal: "No API key found for provider anthropic"},
-		{
-			name:      "refused in a turn of the agent's own, holding the issue's own phase's task",
-			refusal:   "Agent is already processing. Use steer() or followUp() to queue messages",
-			turnFirst: true,
-			taskPhase: phase.Testing,
-			accepted:  true,
+			name:   "stored for another session in a turn of the agent's own, holding the issue's own phase's task",
+			refuse: otherHolder, turnFirst: true, taskPhase: phase.Testing, accepted: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1748,13 +1662,8 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: session}); err != nil {
 				t.Fatalf("ready: %v", err)
 			}
-			second := "outbox:42"
-			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "run 2's task", ID: second, Generation: 2, Phase: tc.taskPhase}); err != nil {
-				t.Fatalf("deliver run 2's task: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: second}); err != nil {
-				t.Fatalf("acknowledge run 2's prompt: %v", err)
-			}
+			h.tasks.answerWith(tc.refuse)
+			hasConnection(h, token)
 			notice := func() {
 				t.Helper()
 				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
@@ -1764,8 +1673,13 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 			if tc.turnFirst {
 				notice()
 			}
-			if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: token, DeliveryID: second, Error: tc.refusal}); err != nil {
-				t.Fatalf("refuse run 2's prompt: %v", err)
+			second := "outbox:42"
+			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "run 2's task", ID: second, Generation: 2, Phase: tc.taskPhase}); err != nil {
+				t.Fatalf("deliver run 2's task: %v", err)
+			}
+			machine.Wait()
+			if p := machine.Claim().Pending; p == nil || p.ID != second || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.SendFailures != 1 {
+				t.Fatalf("pending after the refused publish = %+v, want run 2's task unread and untaken with its one refused send counted", p)
 			}
 			if !tc.turnFirst {
 				notice()
@@ -1804,9 +1718,7 @@ func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "say it again", ID: operator}); err != nil {
 		t.Fatalf("deliver the operator's task: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token, DeliveryID: operator}); err != nil {
-		t.Fatalf("start the operator's turn: %v", err)
-	}
+	startsTaskTurn(t, machine, tester.token, operator)
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 		t.Fatalf("end the operator's turn: %v", err)
 	}
@@ -1819,7 +1731,7 @@ func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 	}
 }
 
-func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
+func TestAForeignTurnDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
@@ -1831,24 +1743,19 @@ func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) 
 		t.Fatal("no machine for the tester")
 	}
 	ctx := context.Background()
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the first run's turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Phase: phase.Testing, Generation: 2, Status: "in_progress"})
 	id := "outbox:99"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the next run's task", ID: id, Generation: 2}); err != nil {
 		t.Fatalf("deliver the next run's task: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token, DeliveryID: id}); err != nil {
+	publishedTask(t, machine, id)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
 		t.Fatalf("start the foreign turn: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: tester.token, DeliveryID: id,
-		Error: "Agent is already processing. Use steer() or followUp() to queue messages"}); err != nil {
-		t.Fatalf("refuse the task: %v", err)
-	}
-	if p := machine.Claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the refusal = %+v, want it waiting unconfirmed", p)
+	if p := machine.Claim().Pending; p == nil || p.ID != id || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending in the foreign turn = %+v, want %s waiting untaken", p, id)
 	}
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_GENERATION")
@@ -1909,11 +1816,33 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 	}
 	held := machine.Claim()
 	if held.Pending == nil || !held.Pending.DeliveredAt.IsZero() || !held.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the pending task = %+v, want it held unacknowledged and unconfirmed", held.Pending)
+		t.Fatalf("the pending task = %+v, want it held unread and untaken", held.Pending)
 	}
 	if run, entry := held.ServingRun(), held.ServingEntry(held.Role); run != task.Generation || entry != task.Entry {
 		t.Fatalf("the claim serves run %d and entry %d, want the held task's %d and %d", run, entry, task.Generation, task.Entry)
 	}
+}
+
+func takenTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDeliver) {
+	t.Helper()
+	machine, ok := h.supervisor.Machine(c.token)
+	if !ok {
+		t.Fatalf("no machine for %s", c.token)
+	}
+	if (supervise.Delivery{ID: task.ID}).Relaunch() {
+		stored := machine.Claim()
+		stored.EndedWork = supervise.EndedWork{At: stillClock{}.Now(), Cause: "the pod was replaced"}
+		if err := h.store.PutClaim(context.Background(), stored); err != nil {
+			t.Fatalf("record what %s's relaunch ended: %v", c.token, err)
+		}
+		machine = h.supervisor.restart(t, c.token)
+	}
+	hasConnection(h, c.token)
+	task.Claim = c.token
+	if err := machine.Handle(context.Background(), task); err != nil {
+		t.Fatalf("deliver %s to %s: %v", task.ID, c.token, err)
+	}
+	startsTaskTurn(t, machine, c.token, task.ID)
 }
 
 func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
@@ -1955,13 +1884,13 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 			says:    []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
 		},
 		{
-			name: "the daemon's own delivery of a relaunch's record, confirmed by its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
+			name: "the daemon's own delivery of a relaunch's record, taken in its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			pending:   &supervise.RequestDeliver{Task: "Your previous process ended because its pod was replaced.", ID: "relaunch:WORD"},
 			confirmed: true,
 			says:      []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
 		},
 		{
-			name: "an operator's own task, confirmed by its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
+			name: "an operator's own task, taken in its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			pending:   &supervise.RequestDeliver{Task: "look at the flaky test", ID: "operator:77"},
 			confirmed: true,
 			says:      []string{"the task this claim holds (operator:77) is no run's (an operator's own task carries no generation), and LEGION-208 is on generation 1"},
@@ -1984,17 +1913,11 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 				setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Generation = tc.generation })
 			}
 			worker := untaskedClaim(t, h, "LEGION-208", tc.role)
-			if tc.pending != nil {
+			switch {
+			case tc.confirmed:
+				takenTask(t, h, worker, *tc.pending)
+			case tc.pending != nil:
 				holdingTask(t, h, worker, *tc.pending)
-			}
-			if tc.confirmed {
-				machine, _ := h.supervisor.Machine(worker.token)
-				if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: worker.token, DeliveryID: tc.pending.ID}); err != nil {
-					t.Fatalf("start the turn of %s: %v", tc.pending.ID, err)
-				}
-				if held := machine.Claim().Pending; held == nil || held.ConfirmedAt.IsZero() {
-					t.Fatalf("the pending delivery = %+v, want it confirmed by its turn", held)
-				}
 			}
 			request := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "the work is done", Commit: headSHA}
 			if tc.role == claim.RoleTester {
@@ -2080,9 +2003,7 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 			if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: tester.token, Task: "the task", ID: id, Generation: delivered}); err != nil {
 				t.Fatalf("deliver: %v", err)
 			}
-			if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: tester.token, DeliveryID: id}); err != nil {
-				t.Fatalf("start the turn: %v", err)
-			}
+			startsTaskTurn(t, machine, tester.token, id)
 			if tc.relaunch {
 				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 					t.Fatalf("end the turn: %v", err)

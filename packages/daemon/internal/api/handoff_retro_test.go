@@ -265,9 +265,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 			t.Fatalf("step 2: facts after the report sent again = %#v, want the first report alone", got)
 		}
 
-		if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: queued}); err != nil {
-			t.Fatalf("start generation 2's turn: %v", err)
-		}
+		startsTaskTurn(t, machine, implementer.token, queued)
 		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)))
 		var runs []uint64
 		for _, fact := range facts.recorded() {
@@ -342,7 +340,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 		t.Fatalf("with the returned phase's task queued the claim serves retro run %d, want run %d", got, run)
 	}
 	if serving, entry := c.ServingAt(run, phase.Implementing, claim.RoleImplementer); serving != run || entry != 1 {
-		t.Fatalf("the claim serves run %d entry %d, want run %d entry 1: the unread task must not supply its entry", serving, entry, run)
+		t.Fatalf("the claim serves run %d entry %d, want run %d entry 1: the untaken task must not supply its entry", serving, entry, run)
 	}
 	unrated := completionOf(t, implementer, "implement", headSHA, 1)
 	recorder := h.complete(unrated)
@@ -366,9 +364,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 		t.Fatalf("facts after the rated retro report sent again = %#v, want no fact beyond the %d already recorded", got, reported)
 	}
 
-	if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: queued}); err != nil {
-		t.Fatalf("start the returned phase task's turn: %v", err)
-	}
+	startsTaskTurn(t, machine, implementer.token, queued)
 	completion(t, h.complete(unrated))
 	got := facts.recorded()
 	if len(got) != reported+1 {

@@ -352,6 +352,15 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		HTTPStatus: status, Unprompted: req.Unprompted, Code: code, Carried: req.Carried,
 	})
 	if err != nil {
+		if s.stopping.Err() != nil {
+			s.writeUnparsedAnswer(w, r, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
+			return
+		}
+		if errors.Is(err, supervise.ErrTurnOutcomeUncommitted) {
+			s.logRequestFailure(r, err, "api: the turn outcome could not be confirmed committed", "claim", token)
+			s.writeUnparsedAnswer(w, r, http.StatusServiceUnavailable, map[string]string{"status": "turn report uncommitted"})
+			return
+		}
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
 			s.refuseRetiredReport(w, r)
@@ -360,6 +369,10 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.writeTurnOutcome(w, r, answer)
+}
+
+func (s *server) writeTurnOutcome(w http.ResponseWriter, r *http.Request, answer supervise.TurnOutcomeAnswer) {
 	s.writeAnswer(w, r, AnswerTurnOutcome, http.StatusOK, claim.TurnOutcomeResponse{RefusedRun: answer.RefusedRun, Failed: answer.Failed})
 }
 
@@ -367,16 +380,16 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	if caller, named := req.Caller(); named {
 		switch caller := caller.(type) {
 		case claim.BootCaller:
-			return s.claimByBootToken(w, r, caller, req.Generation, bootTurnOutcome)
+			return s.claimByBootToken(w, r, caller, req.Generation, req.Sequence, bootTurnOutcome)
 		case claim.AgentCaller:
-			return s.turnOutcomeBySecret(w, r, caller)
+			return s.turnOutcomeBySecret(w, r, caller, req.Generation, req.Sequence)
 		}
 	}
 	s.refuse(w, r, http.StatusBadRequest, "a turn outcome names its caller with claimToken, sessionId and secret, or with bootToken; give one")
 	return "", nil, false
 }
 
-func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
+func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation, sequence uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
 	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
@@ -394,9 +407,15 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		if !read {
 			return "", nil, false
 		}
+		if found && sequence != 0 && generation == launch.Generation {
+			if answer, ok := c.CommittedTurnAnswer(generation, sequence); ok {
+				s.writeTurnOutcome(w, r, answer)
+				return "", nil, false
+			}
+		}
 		if found && c.State == supervise.StateRetired {
 			if generation != launch.Generation {
-				s.refuseStaleGeneration(w, r, name, launch, generation)
+				s.refuseStaleGeneration(w, r, name, launch.Claim, launch.Generation, generation)
 				return "", nil, false
 			}
 			if c.Generation == launch.Generation {
@@ -408,11 +427,17 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		return "", nil, false
 	}
 	if generation != launch.Generation {
-		s.refuseStaleGeneration(w, r, name, launch, generation)
+		s.refuseStaleGeneration(w, r, name, launch.Claim, launch.Generation, generation)
 		return "", nil, false
 	}
 	if held := m.View(); held.State == supervise.StateRetired {
 		if held.Generation == launch.Generation {
+			if sequence != 0 {
+				if answer, ok := held.Claim.CommittedTurnAnswer(generation, sequence); ok {
+					s.writeTurnOutcome(w, r, answer)
+					return "", nil, false
+				}
+			}
 			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
 		} else {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
@@ -422,21 +447,34 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 	return launch.Claim, m, true
 }
 
-func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, name string, launch BootToken, generation uint64) {
-	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
-		"launch", launch.Generation, "reported", generation)
+func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, name string, token claim.Token, launchGeneration, generation uint64) {
+	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", token,
+		"launch", launchGeneration, "reported", generation)
 	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 }
 
-func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, bool) {
+func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller, generation, sequence uint64) (claim.Token, *supervise.Machine, bool) {
 	if !s.requireFields(w, r,
 		field{"claimToken", string(caller.ClaimToken)}, field{"sessionId", caller.SessionID}, field{"secret", caller.Secret},
 	) {
 		return "", nil, false
 	}
-	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
+	m, held, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, caller.ClaimToken, caller.Secret)
+		s.answerTerminalReport(w, r, caller.ClaimToken, caller.Secret, func(c supervise.Claim) bool {
+			if !c.HoldsSession(caller.SessionID) && !(c.Session == "" && c.Abandoned.Session == caller.SessionID) {
+				return false
+			}
+			answer, found := c.CommittedTurnAnswer(generation, sequence)
+			if found {
+				s.writeTurnOutcome(w, r, answer)
+			}
+			return found
+		})
+		return "", nil, false
+	}
+	if generation != held.Generation {
+		s.refuseStaleGeneration(w, r, string(bootTurnOutcome), held.Token, held.Generation, generation)
 		return "", nil, false
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {

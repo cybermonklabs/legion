@@ -234,9 +234,9 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	}{{ClaimsPageLimit, 1}, {ClaimsPageLimit + 1, 2}} {
 		exact := newPlanFixture(t, pgplan.ProjectFixture, `delete from claims where project = 'legion'`,
 			`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-				launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				launch_failures, uncertain_streak)
 			select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-				'idle', 0, 0, 0, 0 from generate_series(1, `+strconv.Itoa(c.claims)+`) as n`, "analyze claims")
+				'idle', 0, 0 from generate_series(1, `+strconv.Itoa(c.claims)+`) as n`, "analyze claims")
 		got, after := 0, claim.Token("")
 		for {
 			page, more, err := exact.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, ClaimsPageLimit)
@@ -255,9 +255,9 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	}
 
 	order := newPlanFixture(t, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
-		('legion-legion-legion-9-a-c', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0),
-		('legion-legion-legion-9-ab', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, "analyze claims")
+		launch_failures, uncertain_streak) values
+		('legion-legion-legion-9-a-c', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0),
+		('legion-legion-legion-9-ab', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0)`, "analyze claims")
 	every, err := order.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -283,13 +283,13 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 }
 
 const legacySeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+	launch_failures, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-	'idle', 0, 0, 0, 0 from generate_series(1, 2500) as n;
+	'idle', 0, 0 from generate_series(1, 2500) as n;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+	launch_failures, uncertain_streak)
 select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0, '', '',
-	'idle', 0, 0, 0, 0 from generate_series(1, 3000) as n;
+	'idle', 0, 0 from generate_series(1, 3000) as n;
 update claims set locator = '{"runtime": "sandbox", "claim": "legion-legion-legion-7-implementer", "sandbox": {"name": "legion-legion-legion-7"}}'
 	where token = 'legion-legion-legion-7-implementer';
 analyze claims`
@@ -353,9 +353,9 @@ func TestRetiredIsTheStateRetired(t *testing.T) {
 	ctx := context.Background()
 	_, st := beforeClaimsReadIndexes(t)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		launch_failures, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-			(array['idle', 'working', 'suspended', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
+			(array['idle', 'working', 'suspended', 'failed', 'retired'])[n % 5 + 1], 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
 	migrateClaimsAtHead(t, st)
@@ -468,8 +468,8 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 		t.Fatalf("the widest token: %v", err)
 	}
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, string(token), project, issue); err != nil {
+		launch_failures, uncertain_streak)
+		values ($1, $2, $3, $3, 'implementer', 0, '', '', 'idle', 0, 0)`, string(token), project, issue); err != nil {
 		t.Fatal(err)
 	}
 	migrateClaimsAtHead(t, st)
@@ -489,9 +489,9 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	ctx := context.Background()
 	dsn := migratedStoreTemplate.Clone(t, "legion_store_live_setting")
 	seedDatabase(t, dsn, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
-	('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'ses-1', '', 'working', 0, 0, 0, 0),
-	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0);
+	launch_failures, uncertain_streak) values
+	('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'ses-1', '', 'working', 0, 0),
+	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0);
 	insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('LEGION-1', 'LEGION-1', 'legion', 'root', 'implementing', 1, 'in_progress', '1', 0),
 	('LEGION-2', 'LEGION-1', 'legion', 'child', 'done', 1, 'done', '2', 0)`)

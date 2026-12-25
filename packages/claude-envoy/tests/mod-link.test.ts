@@ -17,6 +17,7 @@ import {
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_STEP_WORK,
   MOD_STATUS_TAKEN,
   type ModConfigRow,
   type ModEvent,
@@ -250,6 +251,41 @@ test("binds the path the mod computes, answers the liveness marker, and keeps th
   })
   expect((await stat(link.socketPath)).mode & 0o777).toBe(0o600)
   expect((await stat(dirname(link.socketPath))).mode & 0o777).toBe(0o700)
+})
+
+test("the session's native mod can read the current work separately for each model step", async () => {
+  const dir = await directory()
+  let workId: string | undefined = "first-work"
+  const link = await startModLink({
+    sessionId: "worker",
+    env: { XDG_RUNTIME_DIR: dir },
+    workAtStepStart: async () => workId,
+    warn: () => {},
+  })
+  links.push(link)
+
+  expect(await call(link.socketPath, "GET", MOD_ROUTE_HEALTH)).toMatchObject({
+    status: 200,
+    body: { stepWork: true },
+  })
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "worker-mod")).toEqual({
+    status: 200,
+    body: { workId: "first-work" },
+  })
+  workId = "second-work"
+  const otherMod = await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "other-mod")
+  expect(otherMod.status).toBeGreaterThanOrEqual(400)
+  expect(otherMod.status).toBeLessThan(500)
+  expect(otherMod.body).not.toHaveProperty("workId")
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "worker-mod")).toEqual({
+    status: 200,
+    body: { workId: "second-work" },
+  })
+  workId = undefined
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "worker-mod")).toEqual({
+    status: 200,
+    body: {},
+  })
 })
 
 test("a configuration directory too deep for its socket links under the home's .claude, says where, and carries the mod's rows", async () => {

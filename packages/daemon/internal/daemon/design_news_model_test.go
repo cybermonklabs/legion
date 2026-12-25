@@ -65,29 +65,6 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Logf("%d runs of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
 }
 
-func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(t *testing.T) {
-	t.Parallel()
-	m := newNewsModel(t, 0)
-	m.direct("approve-changed", "reconcile", "starts", "turn-start", "fail-writes", "provider-error", "restart")
-	rev := m.reviewer
-	pending := rev.machine.Claim().Pending
-	if pending == nil {
-		m.fail("after the restart the reviewer's claim holds no task, want the one its turn confirmed")
-	}
-	if pending.ConfirmedAt.IsZero() || pending.Ran {
-		m.fail("after the restart the reviewer's claim holds task %s confirmed at %v, ran %t; want it confirmed with no result of it",
-			pending.ID, pending.ConfirmedAt, pending.Ran)
-	}
-	if ladder := m.clock.armedLadder(); rev.turn != "" || rev.next != "" || ladder {
-		m.fail("after the restart the reviewer's agent holds %q in a turn and %q not started, and a ladder wait is armed: %t; want nothing but the bound to send the task",
-			rev.turn, rev.next, ladder)
-	}
-	if live := m.clock.liveOfKind(supervise.TimerRestoredResult); live != 1 {
-		m.fail("after the restart %d timers of kind %s are live, want the one the hello armed", live, supervise.TimerRestoredResult)
-	}
-	m.quiesce()
-}
-
 const newsModelCISeed = 35
 
 const newsModelReplacementSeed = 5
@@ -550,7 +527,7 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	r.client.before = func(_ string, version int) (int, error) { return version - 1, nil }
 	r.runner.githubAPI = newBranchGitHub(t, r.rt, branchExists).url
 	m.reviewer.machine, m.reviewer.conn, _ = r.reviewerBetweenTurns(pathChild)
-	m.reviewer.seen = len(m.reviewer.conn.Prompts())
+	m.reviewer.seen = len(m.published(m.reviewer))
 	m.claims.drain()
 	child.record("").base, root.record("").base = 4, 4
 	reviewer := child.record(claim.Agent(claim.RoleReviewer))
@@ -705,13 +682,23 @@ func (m *newsModel) observe() {
 	}
 }
 
+func (m *newsModel) published(a *newsModelAgent) []rigTask {
+	var stored []rigTask
+	for _, task := range tasksOf(m.r.sup).to(a.token) {
+		if task.EventID != "" {
+			stored = append(stored, task)
+		}
+	}
+	return stored
+}
+
 func (m *newsModel) observeAgent(a *newsModelAgent) {
 	m.t.Helper()
 	if a.conn == nil {
 		return
 	}
 	row, rec := a.row, a.reads()
-	prompts := a.conn.Prompts()
+	prompts := m.published(a)
 	gen, treeGen := m.gens(row)
 	for _, prompt := range prompts[a.seen:] {
 		told := &newsModelPrompt{text: prompt.Message, run: row.run, gen: gen, treeGen: treeGen, record: rec.agent, opening: newsModelNoOpening}
@@ -728,7 +715,7 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 		if p := a.machine.Claim().Pending; p != nil && p.ID == prompt.DeliveryID {
 			told.entry = p.Entry
 			if why := m.namesExactly(row, told, p.News); why != "" {
-				m.fail("invariant 1: the news the %s's delivery %s records is not the news the prompt it was sent carried: %s", a.name, p.ID, why)
+				m.fail("invariant 1: the news the %s's delivery %s records is not the news the task it published carried: %s", a.name, p.ID, why)
 			}
 		}
 	}
@@ -818,9 +805,6 @@ func (m *newsModel) quiesce() {
 		} else {
 			if m.clock.armedLadder() {
 				m.do("ladder")
-			}
-			if m.clock.fireKind(supervise.TimerRestoredResult) > 0 {
-				m.wait()
 			}
 			m.do("hello")
 			m.do("sweep")

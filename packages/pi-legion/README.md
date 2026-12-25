@@ -4,15 +4,18 @@
 (`packages/pi-envoy`). It carries one extension entry, `extensions/legion.ts`: the Legion
 lifecycle, which boots a root architect or a phase worker from the daemon's pane environment
 (`LEGION_TREE`/`LEGION_ROLE`), registers the controller (`LEGION_CONTROLLER`), registers the
-`legion` tool, whose operations mint their own daemon grants in-process, and holds the phase a
-worker is in open until its `handoff_complete`. A session without that environment gets only
-Legion's own skills from it. The Envoy messaging and Dispatch tools every session uses are
-`@sjawhar/pi-envoy`'s, and this plugin reaches them through the in-process interface that package
-publishes
+`legion` tool, whose operations mint their own daemon grants in-process. A session without that
+environment gets only Legion's own skills from it. The Envoy messaging and Dispatch tools every
+session uses are `@sjawhar/pi-envoy`'s, and this plugin reaches them through the in-process
+interface that package publishes
 (`packages/pi-shared/src/interface.ts`): in a Legion session the entry refuses to run, naming the
 remedy, when no `@sjawhar/pi-envoy` is loaded, when the loaded one speaks another interface
 version, or when the pre-split package is still installed beside it (`envoyPluginRefusal` in
 `extensions/legion.ts`), and exits the process, which the daemon sees as a failed launch.
+
+When an Oh My Pi worker's turn ends, the plugin checks the daemon's record of its current work.
+If the worker still owes a report and has no standing declared wait, the plugin prompts it once.
+If its next turn ends with that work still unreported and no standing wait, the plugin sends one Envoy message directly to the issue's architect.
 
 ## Installing both into the daemon's profile
 
@@ -97,10 +100,9 @@ ln -sfn "$PWD/packages/pi-envoy/extensions/envoy.ts" ~/.omp/agent/extensions/env
 ln -sfn "$PWD/packages/pi-legion/extensions/legion.ts" ~/.omp/agent/extensions/legion.ts
 ```
 
-The two cross-entry tests (`extensions/legion-role-claim.test.ts`,
-`extensions/legion-phase-stall-omp.test.ts`) load both entries in one process; the second needs
-the pinned Oh My Pi (`LEGION_TEST_OMP`). Each release's changelog entries are in its GitHub release
-notes; `CHANGELOG.md` is the history before that, and the history before the split is in
+The role-claim test (`extensions/legion-role-claim.test.ts`) loads both entries in one process.
+Each release's changelog entries are in its GitHub release notes; `CHANGELOG.md` is the history
+before that, and the history before the split is in
 `packages/pi-envoy/CHANGELOG.md`.
 
 ## Local checks

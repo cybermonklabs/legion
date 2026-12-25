@@ -103,7 +103,6 @@
 ["TestADeliveryIsPutConfirmedAndRetired"]	300
 ["TestADeliveryKeepsItsBranch"]	300
 ["TestADeliveryKeepsItsStartAtBranchThroughARestart"]	300
-["TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID"]	300
 ["TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds"]	300
 ["TestADeliveryRoundTripsThePlanTaskItsStartNamed"]	300
 ["TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller"]	300

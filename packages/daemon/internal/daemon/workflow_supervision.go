@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const readyReleaseTimeout = 30 * time.Second
@@ -20,6 +21,12 @@ const readyReleaseTimeout = 30 * time.Second
 func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	if r := w.outboxWake.Load(); r != nil {
 		r.supervisor.post(token, supervise.MessageMarked{Claim: token, At: mark})
+	}
+}
+
+func (w *workflowRuntime) roleGranted(token claim.Token, session string, epoch uint64) {
+	if r := w.outboxWake.Load(); r != nil {
+		r.supervisor.post(token, supervise.RoleGranted{Claim: token, Session: session, Epoch: epoch})
 	}
 }
 
@@ -38,7 +45,7 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
-	if state == supervise.StateWorking || state == supervise.StateFailed {
+	if state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)
 	}
 	w.podResume(c, state)
@@ -82,6 +89,22 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 		return
 	}
 	w.readied.add(c.Token)
+}
+
+func (w *workflowRuntime) reofferCompletedTask(ctx context.Context, c supervise.Claim, key string) error {
+	fact := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation,
+		Reoffer: &intake.CompletedTaskRefusal{Key: key, Session: c.Session, Operation: c.WorkRevisionOp}}
+	id := fmt.Sprintf("reoffer:%s:%d:%d", c.Token, c.Generation, c.WorkRevision)
+	_, err := intake.ApplyFact(ctx, w.pool, terminalSource, id, fact, w.handlers...)
+	return err
+}
+
+func commitTurnOutcome(ctx context.Context, pool store.TxPool, reoffer bool, write func(context.Context) error) error {
+	apply := func(ctx context.Context, _ pgx.Tx) error { return write(ctx) }
+	if reoffer {
+		return store.TransactScoped(ctx, pool, "record a turn outcome and re-offer the task", treelock.Exclusive(), apply)
+	}
+	return store.Transact(ctx, pool, apply)
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {

@@ -3018,9 +3018,8 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the failed implementer: %v", err)
 	}
-	conn := fake.NewConn()
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
 	runner := &outbox{
@@ -3062,12 +3061,14 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "the relaunched implementer's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "the relaunched implementer's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && p.ID == "outbox:60" && p.Entry == entry && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: "outbox:60"}); err != nil {
-		t.Fatalf("start the turn: %v", err)
+	for _, ev := range tookAndWorked(token, generation, tasksOf(sup).eventOf(machine.Claim().Pending.ID))[:3] {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take the task and start its turn: handle %T: %v", ev, err)
+		}
 	}
 	result, err = complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: issue.Generation, Entry: entry, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1},
 		engine)
@@ -3092,7 +3093,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		return n
 	}
 	launches, suspends := implementerLaunches(), len(rt.CallsOf("Suspend"))
-	prompts := len(conn.Prompts())
+	published := len(tasksOf(sup).to(token))
 
 	clock = time.Now().Add(10 * time.Second)
 	if err := runner.RunOnce(ctx); err != nil {
@@ -3112,8 +3113,8 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		t.Fatalf("after its phase ended the implementer was launched %d more times, suspended %d times, and is %s, want no launch, no stop, and idle",
 			relaunched, stopped, got.State)
 	}
-	if got.Pending != nil || len(conn.Prompts()) != prompts {
-		t.Fatalf("after its phase ended the implementer holds %+v and was prompted %d more times, want no task", got.Pending, len(conn.Prompts())-prompts)
+	if got.Pending != nil || len(tasksOf(sup).to(token)) != published {
+		t.Fatalf("after its phase ended the implementer holds %+v and was published %d more tasks, want no task", got.Pending, len(tasksOf(sup).to(token))-published)
 	}
 	var remaining int
 	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind <> 'core_point' and "+notStateRows).Scan(&remaining); err != nil {
@@ -3205,8 +3206,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			if err != nil {
 				t.Fatalf("tester claim token: %v", err)
 			}
-			conn := fake.NewConn()
-			sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
+			sup.deps.Conns.(*fake.Conns).Register(implementer, fake.NewConn())
 
 			apply("review:round-2", intake.PullRequestReview{Repo: "acme/widgets", Number: 118, State: "CHANGES_REQUESTED", CommitID: head, HeadSHA: head, Author: reviewApp,
 				Body: "scripted changes requested, round 2", Submitted: submittedFor(reviewerClaim, head, 0)})
@@ -3231,7 +3231,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				}
 			}
 			ready()
-			testwait.Eventually(t, "the round-2 task to be acknowledged", func() bool {
+			testwait.Eventually(t, "the round-2 task to be published", func() bool {
 				p := machine.Claim().Pending
 				return p != nil && !p.DeliveredAt.IsZero()
 			})
@@ -3239,17 +3239,21 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
 				t.Fatalf("start the steer's turn: %v", err)
 			}
-			if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: implementer, DeliveryID: machine.Claim().Pending.ID,
-				Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."}); err != nil {
-				t.Fatalf("refuse the acknowledged prompt: %v", err)
+			if p := machine.Claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the implementer holds %+v in the steer's turn, want the round-2 task not taken: a turn's start takes no task", p)
 			}
 
 			completes("handoff:implementer:implementing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: implementer, Commit: "impl-round-2", HandoffRecord: "implement-round-2", HandoffVersion: 2})
 			due("the move to testing")
+			beforeEnd := len(tasksOf(sup).to(implementer))
 			endTurn(ctx, t, machine, implementer)
+			machine.Wait()
 			if got := machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil || len(rt.CallsOf("Suspend")) != 0 {
 				t.Fatalf("after round 2's turn the implementer is %s holding %+v with %d suspensions, want idle, holding nothing, never stopped",
 					got.State, got.Pending, len(rt.CallsOf("Suspend")))
+			}
+			if again := tasksOf(sup).to(implementer)[beforeEnd:]; len(again) != 0 {
+				t.Fatalf("round 2's turn end published %+v, want the finished phase's task dropped, not published again", again)
 			}
 
 			completes("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
@@ -3284,21 +3288,21 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				return n
 			}
 			launches := implementerLaunches()
-			prompted := len(conn.Prompts())
+			published := len(tasksOf(sup).to(implementer))
 			due("the implementer's next start")
 			if got := implementerLaunches() - launches; got != 0 {
 				t.Fatalf("the implementer's next start launched it %d times, want none: the implementer is still live", got)
 			}
 			due("the rows still waiting")
-			testwait.Eventually(t, "the resident implementer to be handed a task", func() bool { return len(conn.Prompts()) > prompted })
+			testwait.Eventually(t, "the resident implementer to be handed a task", func() bool { return len(tasksOf(sup).to(implementer)) > published })
 
-			handed := conn.Prompts()[prompted:]
+			handed := tasksOf(sup).to(implementer)[published:]
 			if !strings.Contains(handed[0].Message, tc.want) {
 				t.Fatalf("for its next start, the implementer was first handed %q, want the task naming %q", handed[0].Message, tc.want)
 			}
-			for _, p := range handed {
-				if strings.Contains(p.Message, "round 2") {
-					t.Fatalf("for its next start, the implementer was handed the finished round's task %q", p.Message)
+			for _, task := range handed {
+				if strings.Contains(task.Message, "round 2") {
+					t.Fatalf("for its next start, the implementer was handed the finished round's task %q", task.Message)
 				}
 			}
 		})
@@ -4202,7 +4206,8 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 	sup := newSupervisor(context.Background(), nil, project, strings.ToUpper(project), stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Tasks:          supervisorTasks(sup),
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
 		RefreshGate:    supervise.NewRefreshGate(0),

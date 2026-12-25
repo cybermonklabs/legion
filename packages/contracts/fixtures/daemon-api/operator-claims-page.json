@@ -11,9 +11,7 @@
       "sessionFile": "",
       "budgets": {
         "launchFailures": 0,
-        "deaths": 0,
-        "promptFailures": 0,
-        "promptRetires": 0
+        "deaths": 0
       },
       "uncertainStreak": 0,
       "pluginContract": 0
@@ -38,9 +36,7 @@
       },
       "budgets": {
         "launchFailures": 1,
-        "deaths": 1,
-        "promptFailures": 0,
-        "promptRetires": 0
+        "deaths": 1
       },
       "uncertainStreak": 0,
       "pending": {

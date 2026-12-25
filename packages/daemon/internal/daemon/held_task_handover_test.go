@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,6 +32,162 @@ const (
 	heldTaskProject = "LEGION"
 )
 
+func TestADecisionHeldThroughFailedCardConfirmationReachesALaterDirectStart(t *testing.T) {
+	t.Parallel()
+	clock := &heldClock{at: time.Now()}
+	r := newHeldTaskRig(t, func(r *heldTaskRig) { r.sup.deps.Clock = clock })
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		t.Fatal("no architect claim")
+	}
+	ref := "dispatch://" + heldTaskRoot + "/ask/failed-card-confirmation"
+	keepDecision(t, r.pool, r.records, heldTaskRoot, ref, r.at)
+	var first supervise.RequestDeliver
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		task, named, err := r.engine.ParkedDecisionTask(ctx, tx, r.root)
+		if err != nil {
+			return err
+		}
+		kept, err := keptJSON(named)
+		first = supervise.RequestDeliver{Claim: r.token, ID: "failed-confirmation", Task: task,
+			Phase: r.root.Phase, Generation: r.root.Generation, Kept: kept}
+		return err
+	}); err != nil {
+		t.Fatalf("compose the architect's first task: %v", err)
+	}
+	r.handleTaskEvent(machine, first)
+	cards := tasksOf(r.sup).to(r.token)
+	if len(cards) != 1 || cards[0].EventID == "" || !strings.Contains(cards[0].Message, ref) {
+		t.Fatalf("the first publication must carry the kept decision %s, got %+v", ref, cards)
+	}
+	if _, err := r.pool.Exec(r.ctx, `create function refuse_kept_confirmation() returns trigger language plpgsql as $$
+		begin raise exception 'planted kept confirmation failure'; end $$;
+		create trigger refuse_kept_confirmation before delete on parked_decisions for each row execute function refuse_kept_confirmation()`); err != nil {
+		t.Fatalf("plant the confirmation write failure: %v", err)
+	}
+	r.handleTaskEvent(machine, supervise.StreamTurnStart{Claim: r.token})
+	err := machine.Handle(r.ctx, supervise.StreamCardTaken{Claim: r.token, EventID: cards[0].EventID})
+	testwait.Returns(t, "the refused card confirmation to finish", machine.Wait)
+	if err == nil || !strings.Contains(err.Error(), "planted kept confirmation failure") {
+		t.Fatalf("the first card's confirmation must reach the PostgreSQL refusal, got %v", err)
+	}
+	pending := r.storedDelivery()
+	held := keptDecisions(t, r.pool, r.records, heldTaskRoot)
+	if pending == nil || pending.ID != first.ID || !pending.ConfirmedAt.IsZero() ||
+		len(held) != 1 || held[0].Ref != ref || held[0].HeldBy.Claim != string(r.token) || held[0].HeldBy.Delivery != first.ID {
+		t.Fatalf("failed confirmation must keep %s held by unconfirmed delivery %s, got delivery %+v and decisions %+v",
+			ref, first.ID, pending, held)
+	}
+
+	inside := "dispatch://" + heldTaskRoot + "/ask/kept-during-refusal"
+	keepDecision(t, r.pool, r.records, heldTaskRoot, inside, r.at.Add(time.Minute))
+	r.readmit()
+	r.enqueueStart()
+	starts := startRequestsOf(t, r.pool, heldTaskRoot)
+	if len(starts) != 1 || !strings.Contains(starts[0].Task, inside) || strings.Contains(starts[0].Task, ref) {
+		t.Fatalf("the start composed during the failed confirmation must carry %s alone, got %+v", inside, starts)
+	}
+
+	if _, err := r.pool.Exec(r.ctx, "drop trigger refuse_kept_confirmation on parked_decisions"); err != nil {
+		t.Fatalf("allow the store to confirm tasks again: %v", err)
+	}
+	clock.advance(r.sup.deps.Timeouts.Probe)
+	retired, err := machine.RetireStoppedTask(r.ctx, first.Phase, first.Generation, first.Entry)
+	if err != nil || !retired || r.storedDelivery() != nil {
+		t.Fatalf("retire the unconfirmed task: retired=%t, delivery=%+v, error=%v", retired, r.storedDelivery(), err)
+	}
+	after := "dispatch://" + heldTaskRoot + "/ask/kept-after-retirement"
+	keepDecision(t, r.pool, r.records, heldTaskRoot, after, r.at.Add(2*time.Minute))
+	r.runRow(r.enqueueStart())
+	cards = tasksOf(r.sup).to(r.token)
+	if len(cards) != 2 || cards[1].EventID == "" || cards[1].EventID == cards[0].EventID ||
+		!strings.Contains(cards[1].Message, after) || !strings.Contains(cards[1].Message, ref) {
+		t.Fatalf("the later direct publication must carry the released decision %s with %s, got %+v", ref, after, cards)
+	}
+}
+
+func TestAKeptDecisionToldByALateCardTakeIsToldOnce(t *testing.T) {
+	t.Parallel()
+	r := newHeldTaskRig(t)
+	firstRef := "dispatch://" + heldTaskRoot + "/ask/late-card-take"
+	keepDecision(t, r.pool, r.records, heldTaskRoot, firstRef, r.at)
+	r.runRow(r.enqueueStart())
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		t.Fatal("no architect claim")
+	}
+	cards := tasksOf(r.sup).to(r.token)
+	if len(cards) != 1 || cards[0].EventID == "" || !strings.Contains(cards[0].Message, firstRef) {
+		t.Fatalf("the first publication must carry %s, got %+v", firstRef, cards)
+	}
+	first := cards[0]
+	r.handleTaskEvent(machine, supervise.StreamTurnStart{Claim: r.token})
+	if held := keptDecisions(t, r.pool, r.records, heldTaskRoot); len(held) != 1 || held[0].Ref != firstRef || held[0].HeldBy.Delivery != first.DeliveryID {
+		t.Fatalf("before the card take the decision must remain held by that delivery, got %+v", held)
+	}
+	r.handleTaskEvent(machine, supervise.StreamCardTaken{Claim: r.token, EventID: first.EventID})
+	if p := r.storedDelivery(); p == nil || p.ID != first.DeliveryID || p.ConfirmedAt.IsZero() {
+		t.Fatalf("the store must confirm the first card after its late take, got %+v", p)
+	}
+	if kept := keptDecisions(t, r.pool, r.records, heldTaskRoot); len(kept) != 0 {
+		t.Errorf("the late take must consume its kept decision, got %s", keptRefs(kept))
+	}
+	r.handleTaskEvent(machine, supervise.StreamTurnEnd{Claim: r.token})
+	if p := r.storedDelivery(); p != nil {
+		t.Fatalf("the first turn ended with its task still pending: %+v", p)
+	}
+
+	laterRef := "dispatch://" + heldTaskRoot + "/ask/after-late-card-take"
+	keepDecision(t, r.pool, r.records, heldTaskRoot, laterRef, r.at.Add(time.Minute))
+	r.readmit()
+	r.runRow(r.enqueueStart())
+	cards = tasksOf(r.sup).to(r.token)
+	if len(cards) != 2 || cards[1].EventID == "" || cards[1].EventID == first.EventID || !strings.Contains(cards[1].Message, laterRef) {
+		t.Fatalf("the next direct publication must be a new card carrying %s, got %+v", laterRef, cards)
+	}
+	if strings.Contains(cards[1].Message, firstRef) {
+		t.Errorf("the next direct start repeated the decision %s", firstRef)
+	}
+	r.handleTaskEvent(machine, supervise.StreamTurnStart{Claim: r.token})
+	r.handleTaskEvent(machine, supervise.StreamCardTaken{Claim: r.token, EventID: cards[1].EventID})
+	r.handleTaskEvent(machine, supervise.StreamTurnEnd{Claim: r.token})
+
+	before := machine.Claim()
+	if before.Locator == nil {
+		t.Fatal("no running architect locator before relaunch")
+	}
+	r.handleTaskEvent(machine, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *before.Locator, Kind: runtime.Gone, At: time.Now(),
+	}})
+	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
+	r.bootArchitect(machine, "the relaunched architect")
+	after := machine.Claim()
+	if after.Generation <= before.Generation || !supervise.SaidReady(after.State) {
+		t.Fatalf("the architect did not reach ready at a later launch: before=%d after=%d state=%s",
+			before.Generation, after.Generation, after.State)
+	}
+	ready := &workflowRuntime{pool: r.pool, records: r.records, log: quietLogger(), handlers: []intake.Handler{r.engine, r.admission}}
+	if err := ready.applyTerminal(r.ctx, after, supervise.StateReady); err != nil {
+		t.Fatalf("apply ready for launch %d: %v", after.Generation, err)
+	}
+	var current bool
+	for _, row := range catchUpRows(t, r.pool, heldTaskRoot) {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if notice, ok := payload.(record.Notice); ok && notice.CatchUp != nil && notice.CatchUp.Launch == after.Generation {
+			current = true
+		}
+	}
+	if !current {
+		t.Fatalf("no catch-up was queued for the relaunched architect at launch %d", after.Generation)
+	}
+	if count := namingRef(catchUpsNaming(t, r.pool, heldTaskRoot, 0, firstRef)); count != 0 {
+		t.Fatalf("%d catch-ups repeated the decision %s after its direct take", count, firstRef)
+	}
+}
+
 func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T) {
 	t.Parallel()
 	rig := newHeldTaskRig(t)
@@ -42,8 +199,8 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	if pending == nil || !strings.Contains(pending.Task, onTheRoot) || !strings.Contains(pending.Task, onTheChild) {
 		t.Fatalf("the architect's held task = %#v, want the start's task naming %s and %s", pending, onTheRoot, onTheChild)
 	}
-	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the lingering root's architect was prompted %#v, want the task held while nobody hears it", prompts)
+	if tasks := tasksOf(rig.sup).to(rig.token); len(tasks) != 0 {
+		t.Fatalf("the lingering root's architect was published %#v, want the task held while nobody hears it", tasks)
 	}
 	held := keptDecisions(t, rig.pool, rig.records, heldTaskRoot)
 	if len(held) != 2 {
@@ -64,25 +221,25 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 
 	rig.readmit()
 	rig.runRow(rig.enqueueStart())
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the architect was prompted %d times, want the held task sent once once its root ran again: %#v", len(prompts), prompts)
+	tasks := tasksOf(rig.sup).to(rig.token)
+	if len(tasks) != 1 {
+		t.Fatalf("the architect was published %d tasks, want the held task sent once once its root ran again: %#v", len(tasks), tasks)
 	}
-	if !strings.Contains(prompts[0].Message, onTheRoot) {
-		t.Fatalf("the prompt %q does not name %s, the decision still owed to this root", prompts[0].Message, onTheRoot)
+	if !strings.Contains(tasks[0].Message, onTheRoot) {
+		t.Fatalf("the task %q does not name %s, the decision still owed to this root", tasks[0].Message, onTheRoot)
 	}
-	if strings.Contains(prompts[0].Message, onTheChild) {
-		t.Fatalf("the prompt %q names %s, which the hand-over gave to %s's own architect", prompts[0].Message, onTheChild, heldTaskChild)
+	if strings.Contains(tasks[0].Message, onTheChild) {
+		t.Fatalf("the task %q names %s, which the hand-over gave to %s's own architect", tasks[0].Message, onTheChild, heldTaskChild)
 	}
 	sent := rig.storedDelivery()
-	if sent == nil || sent.Task != prompts[0].Message {
-		t.Fatalf("the stored task = %#v, want the text the prompt carried", sent)
+	if sent == nil || sent.Task != tasks[0].Message {
+		t.Fatalf("the stored task = %#v, want the text the publish carried", sent)
 	}
 	if named := rig.named(*sent); len(named.Decisions) != 1 || named.Decisions[0].Ref != onTheRoot {
 		t.Fatalf("the stored task names %#v, want %s alone", named.Decisions, onTheRoot)
 	}
 	restored := rig.restoredPending()
-	if restored == nil || restored.Task != prompts[0].Message {
+	if restored == nil || restored.Task != tasks[0].Message {
 		t.Fatalf("the task a restart restores = %#v, want the one this send carried", restored)
 	}
 }
@@ -105,8 +262,8 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 
 	rig.readmit()
 	rig.runRow(rig.enqueueStart())
-	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the architect was prompted %#v, want a task that names nothing of its own tree retired rather than sent", prompts)
+	if tasks := tasksOf(rig.sup).to(rig.token); len(tasks) != 0 {
+		t.Fatalf("the architect was published %#v, want a task that names nothing of its own tree retired rather than sent", tasks)
 	}
 	if pending := rig.pending(); pending != nil {
 		t.Fatalf("the claim still holds %#v, want the held task retired", pending)
@@ -322,7 +479,7 @@ func (r *heldTaskRig) launchArchitect() {
 	}
 	r.bootArchitect(machine, "the architect")
 	if got := machine.Claim().State; !supervise.SaidReady(got) {
-		r.t.Fatalf("the architect after its ready = %s, want a claim that can be prompted", got)
+		r.t.Fatalf("the architect after its ready = %s, want a claim that can be published a task", got)
 	}
 }
 
@@ -339,6 +496,14 @@ func (r *heldTaskRig) bootArchitect(machine *supervise.Machine, who string) {
 		}
 	}
 	testwait.Returns(r.t, who+"'s machine's decisions in flight to end", machine.Wait)
+}
+
+func (r *heldTaskRig) handleTaskEvent(machine *supervise.Machine, ev supervise.Event) {
+	r.t.Helper()
+	if err := machine.Handle(r.ctx, ev); err != nil {
+		r.t.Fatalf("handle %T for the architect: %v", ev, err)
+	}
+	testwait.Returns(r.t, "the architect's machine decisions to finish", machine.Wait)
 }
 
 func (r *heldTaskRig) decide(issue string) string {
@@ -476,6 +641,7 @@ func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	}
 	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
 	sup.deps = r.sup.deps
+	tasksOf(sup).heldThrough(sup)
 	if _, err := sup.restore(r.ctx, stored); err != nil {
 		r.t.Fatalf("restore the stored claims: %v", err)
 	}

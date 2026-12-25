@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+    A task card moved to the new holder of a role keeps the event ID its Legion outcome reports.
+time: 2026-12-25T05:41:30Z
+custom:
+    Issue: INFRA-3570

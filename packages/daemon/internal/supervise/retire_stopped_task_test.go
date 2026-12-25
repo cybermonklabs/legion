@@ -21,6 +21,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
+	restored.PluginContract = h.deps.PluginContract
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
@@ -58,7 +59,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "carry the implementation on after the wait", ID: "outbox:9",
 		Phase: phase.Implementing, Generation: restored.Generation, Entry: 4})
 	if sent := h.wantPrompts(1)[0]; !strings.Contains(sent.Message, "carry the implementation on after the wait") {
-		t.Fatalf("prompt after the return = %+v, want the return's own task", sent)
+		t.Fatalf("published after the return = %+v, want the return's own task", sent)
 	}
 }
 
@@ -67,6 +68,7 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
+	restored.PluginContract = h.deps.PluginContract
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
@@ -101,7 +103,84 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	}
 }
 
-func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing.T) {
+func TestTheDeliveryHoldEndsOnlyWhenTheOwedRetirementCommits(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: phase.Testing,
+		Generation: 1, Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	type observed struct {
+		source     string
+		pending    bool
+		completion PhaseCompletion
+	}
+	var wakes []observed
+	h.m.mu.Lock()
+	h.m.deps.DeliveryHoldEnds = func(_ Claim, source string) {
+		_, pending := h.store.delivery(h.token)
+		wakes = append(wakes, observed{source: source, pending: pending, completion: h.store.load(h.token).CompletedPhase})
+	}
+	h.m.mu.Unlock()
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want the forced write failure", err)
+	}
+	if _, pending := h.store.delivery(h.token); !pending || len(wakes) != 0 {
+		t.Fatalf("after the refused retirement, pending=%t, wakes=%+v; want the stored task and no wake", pending, wakes)
+	}
+	h.store.fail("RetireDelivery", nil)
+	h.observe(runtime.Alive)
+	if len(wakes) != 1 || wakes[0].source != PendingTaskHold || wakes[0].pending ||
+		wakes[0].completion.Phase != phase.Testing || wakes[0].completion.Entry != 4 {
+		t.Fatalf("after the owed retirement, wakes=%+v; want one wake seeing the completed phase and no pending task", wakes)
+	}
+}
+
+type retirementWithLostReply struct{ Store }
+
+func (s retirementWithLostReply) RetireDelivery(ctx context.Context, c Claim, delivery string) error {
+	if err := s.Store.RetireDelivery(ctx, c, delivery); err != nil {
+		return err
+	}
+	return errBoom
+}
+
+func TestTheDeliveryHoldEndsOnceWhenARetirementReplyIsLost(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: phase.Testing,
+		Generation: 1, Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	var wakes []string
+	h.m.mu.Lock()
+	h.m.deps.Store = retirementWithLostReply{h.m.deps.Store}
+	h.m.deps.DeliveryHoldEnds = func(_ Claim, source string) {
+		wakes = append(wakes, source)
+		_, pending := h.store.delivery(h.token)
+		completion := h.store.load(h.token).CompletedPhase
+		if pending || completion.Phase != phase.Testing || completion.Entry != 4 {
+			t.Errorf("hold ended before retirement committed: pending=%t, completion=%+v", pending, completion)
+		}
+	}
+	h.m.mu.Unlock()
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
+		t.Fatalf("retirement reply = %v, want the forced reply error after commit", err)
+	}
+	if _, pending := h.store.delivery(h.token); pending || len(wakes) != 0 {
+		t.Fatalf("after the lost reply, pending=%t, wakes=%q; want a committed retirement and no wake until it is known", pending, wakes)
+	}
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+	if !slices.Equal(wakes, []string{PendingTaskHold}) {
+		t.Fatalf("after the repair found the committed row, hold wakes = %q, want one from the pending task", wakes)
+	}
+}
+
+func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *testing.T) {
 	t.Parallel()
 	const run, stoppedEntry = 5, 3
 	stopped := RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:3",
@@ -115,88 +194,65 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			h.t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
 		}
 	}
-	turnBound := func(h *harness) bool {
-		h.m.mu.Lock()
-		defer h.m.mu.Unlock()
-		_, armed := h.m.timers[TimerTurn]
-		return armed
-	}
 
 	t.Run("a task on its way waits for its send", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
+		gate := h.tasks.holdPublishes()
 		if err := h.m.Handle(h.ctx, stopped); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, "the send", gated.entered)
+		waitFor(t, "the publish", gate.entered)
 		if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, stoppedEntry); retired || !errors.Is(err, ErrTaskSending) {
-			t.Fatalf("a retirement while the prompt is leaving = %t, %v; want ErrTaskSending", retired, err)
+			t.Fatalf("a retirement while the publish is leaving = %t, %v; want ErrTaskSending", retired, err)
 		}
 		if p := h.pending(); p.ID != stopped.ID {
-			t.Fatalf("pending while the prompt is leaving = %+v, want the stopped phase's task kept", p)
+			t.Fatalf("pending while the publish is leaving = %+v, want the stopped phase's task kept", p)
 		}
-		gated.release <- struct{}{}
+		gate.release <- struct{}{}
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 		retire(h)
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
-		if turnBound(h) {
-			t.Fatal("the wait for the retired prompt's turn is still armed")
-		}
 	})
 
-	t.Run("an acknowledged prompt whose turn has not started", func(t *testing.T) {
+	t.Run("a published task no card has taken", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		h.must(stopped)
-		late := h.wantPrompts(1)[0].DeliveryID
-		if !turnBound(h) {
-			t.Fatal("the acknowledged prompt waits for its turn on nothing, want the bound armed")
-		}
-
-		retire(h)
-		if p := h.claim().Pending; p != nil {
-			t.Fatalf("the stopped phase's task is still pending as %+v", p)
-		}
-		if turnBound(h) {
-			t.Fatal("the wait for the retired prompt's turn is still armed, which holds every later send")
-		}
-		if outstanding := h.outstanding(); len(outstanding) != 0 {
-			t.Fatalf("prompts still waiting on a result after the retirement = %v, want none", outstanding)
-		}
-
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
-		h.must(returned)
-		h.wantPrompts(2)
-		h.wantState(StateWorking)
-		h.must(StreamTurnStart{Claim: testToken})
-		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending in the retired prompt's turn = %+v, want the return's task waiting unconfirmed", p)
-		}
-		h.conn.FailPrompt(nil)
-		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: late, AgentInvoked: true})
-		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task || sent.DeliveryID != h.pending().ID {
-			t.Fatalf("sent after the retired prompt's turn = %+v, want the return's task under its pending id", sent)
-		}
-		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending after the retired prompt's result = %+v, want the return's task waiting for its own turn", p)
-		}
-	})
-
-	t.Run("a task a busy answer holds", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
 		h.must(stopped)
 		h.wantPrompts(1)
+		retiredEvent := h.tasks.eventOf(stopped.ID)
+
+		retire(h)
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("the stopped phase's task is still pending as %+v", p)
+		}
+
+		h.must(returned)
+		if sent := h.wantPrompts(2)[1]; sent.Message != returned.Task || sent.DeliveryID != h.pending().ID {
+			t.Fatalf("published after the retirement = %+v, want the return's task under its pending id", sent)
+		}
+		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamCardTaken{Claim: testToken, EventID: retiredEvent})
+		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("pending after the retired task's card = %+v, want the return's task waiting untaken", p)
+		}
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.wantPrompts(2)
+		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("pending after the retired card's turn = %+v, want the return's task waiting for its own card", p)
+		}
+	})
+
+	t.Run("a task a turn has taken", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(stopped)
+		h.wantPrompts(1)
+		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.wantState(StateWorking)
 
 		retire(h)
@@ -204,10 +260,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
 		h.wantState(StateWorking)
-		h.must(StreamTurnStart{Claim: testToken})
-		h.conn.FailPrompt(nil)
-		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		h.wantPrompts(1)
 	})
@@ -217,6 +270,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		h.reach(StateReady)
 		h.must(stopped)
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.reportActivity("subagent")
 		h.observe(runtime.Gone)
 		if p := h.pending(); !p.Interrupted || p.Phase != phase.Implementing {
@@ -244,15 +298,16 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 
 		h.connect()
 		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
-			t.Fatalf("the relaunched claim was sent %+v, want the record's sentence alone under %s", sent, p.ID)
+			t.Fatalf("the relaunched claim was published %+v, want the record's sentence alone under %s", sent, p.ID)
 		}
 		h.must(StreamTurnStart{Claim: testToken})
-		h.wantEndedTold(true, p.ID, "once the sentence's turn began")
+		h.take()
+		h.wantEndedTold(true, p.ID, "once the agent took the sentence's card")
 		h.must(StreamTurnEnd{Claim: testToken})
 
 		h.must(returned)
 		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task {
-			t.Fatalf("prompt after the return = %+v, want the return's task alone", sent)
+			t.Fatalf("published after the return = %+v, want the return's task alone", sent)
 		}
 	})
 }

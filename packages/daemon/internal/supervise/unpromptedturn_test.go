@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -61,7 +62,7 @@ func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 	if c.FailureCause != CauseProviderError {
 		t.Errorf("the failure's cause is %q, want %q", c.FailureCause, CauseProviderError)
 	}
-	for _, want := range []string{"cannot clear", "no prompt of the daemon's", "HTTP 400"} {
+	for _, want := range []string{"cannot clear", "a turn this claim's agent ran", "HTTP 400"} {
 		if !strings.Contains(c.Failure, want) {
 			t.Errorf("the failure is %q, want it to say %q", c.Failure, want)
 		}
@@ -123,7 +124,7 @@ func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing
 	}
 }
 
-func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T) {
+func TestARunOfRefusedTaskTurnsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T) {
 	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
@@ -158,7 +159,7 @@ func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T
 	}
 }
 
-func TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn(t *testing.T) {
+func TestACleanReportEndsTheRunWhetherItIsMarkedPromptedOrNot(t *testing.T) {
 	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
@@ -292,60 +293,61 @@ func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *te
 		if turn > 1 {
 			h.climbs(turn-1, promptRetryDelay(turn-1))
 		}
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.errorTurn(RequestTurnOutcome{Sequence: uint64(turn), Message: "529 overloaded_error", HTTPStatus: 529})
 	}
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold-1 {
-		t.Fatalf("the run of provider errors is %d after %d refused prompts, want %d", got, providerErrorRunTold-1, providerErrorRunTold-1)
+		t.Fatalf("the run of provider errors is %d after %d refused turns of the task, want %d", got, providerErrorRunTold-1, providerErrorRunTold-1)
 	}
 	wantNotices(t, providerErrorRunTold-1, told, 0)
-	h.pluginTurn(3, true, 529)
+	h.pluginTurn(8, true, 529)
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 3's refusal, want %d", got, providerErrorRunTold)
+		t.Fatalf("the run of provider errors is %d after turn 8's refusal, want %d", got, providerErrorRunTold)
 	}
 	wantNotices(t, providerErrorRunTold, told, 1)
-	h.pluginTurn(2, false, 0)
+	h.pluginTurn(7, false, 0)
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 2's clean report arrived behind turn 3's refusal, want the %d it was", got, providerErrorRunTold)
+		t.Fatalf("the run of provider errors is %d after turn 7's clean report arrived behind turn 8's refusal, want the %d it was", got, providerErrorRunTold)
 	}
 
-	h.pluginTurn(1, true, 529)
+	h.pluginTurn(6, true, 529)
 
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 1's refusal arrived behind turn 2's clean report, want the %d it was", got, providerErrorRunTold)
+		t.Fatalf("the run of provider errors is %d after turn 6's refusal arrived behind turn 7's clean report, want the %d it was", got, providerErrorRunTold)
 	}
 	if got := h.store.load(testToken).ProviderErrorRun; got != providerErrorRunTold {
 		t.Errorf("the stored run of provider errors is %d, want %d", got, providerErrorRunTold)
 	}
 	if told != 1 {
-		t.Fatalf("the run was handed on %d times, want once: turn 1's late refusal tells nothing", told)
+		t.Fatalf("the run was handed on %d times, want once: turn 6's late refusal tells nothing", told)
 	}
 }
 
-func TestAPromptedTurnsReportCountsOnceWhicheverSideOfItsResultItArrives(t *testing.T) {
+func TestATaskTurnsReportCountsOnceWhicheverSideOfItsEndItArrives(t *testing.T) {
 	t.Parallel()
 	for name, reportFirst := range map[string]bool{
-		"its report before its result": true,
-		"its report after its result":  false,
+		"its report before its end": true,
+		"its report after its end":  false,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := workingClaim(t)
-			report := RequestTurnOutcome{
-				Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
-				Message: "529 overloaded_error: Overloaded", HTTPStatus: 529,
-			}
+			report := RequestTurnOutcome{Sequence: 1, Message: "529 overloaded_error: Overloaded", HTTPStatus: 529}
 
 			if reportFirst {
+				report.Claim, report.Generation, report.Refused, report.Unprompted = h.token, h.generation(), true, true
 				h.must(report)
-				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+				h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+				h.must(StreamTurnEnd{Claim: h.token})
 			} else {
-				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-				h.must(report)
+				h.errorTurn(report)
 			}
 
 			if got := h.claim().ProviderErrorRun; got != 1 {
 				t.Fatalf("the run of provider errors is %d after one refused turn, want 1", got)
 			}
 			h.wantRefusedRun(1)
+			if p := h.pending(); !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 {
+				t.Fatalf("the refused turn's task is %+v, want it taken back unconfirmed and counted 1 attempt", p)
+			}
 		})
 	}
 }
@@ -371,39 +373,51 @@ func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 		t.Fatalf("generation %d, want the relaunch's 2", h.generation())
 	}
 
-	h.must(RequestTurnOutcome{
-		Claim: h.token, Generation: 1, Sequence: 9, Refused: true, Message: "400 from the process that is gone",
-		HTTPStatus: 400, Unprompted: true,
-	})
+	h.report(1, true, "a refusal of the live generation")
+	for _, generation := range []uint64{1, 3} {
+		answer, err := h.m.HandleTurnOutcome(h.ctx, RequestTurnOutcome{
+			Claim: h.token, Generation: generation, Sequence: 9, Refused: true,
+			Message: "400 from a process of another generation", HTTPStatus: 400, Unprompted: true,
+		})
+		if !errors.Is(err, claim.StaleGeneration) {
+			t.Fatalf("the generation %d report returned %+v, %v, want a stale-generation refusal", generation, answer, err)
+		}
+	}
 
 	if c := h.claim(); c.State == StateFailed || c.ProviderErrorRun != 0 {
 		t.Fatalf("the claim is %s with a run of %d after a report of the generation it left, want it live with none", c.State, c.ProviderErrorRun)
 	}
 	h.wantRefusedRun(1)
+	stored := h.store.load(h.token)
+	if len(stored.TurnOutcomes) != 1 || len(stored.TurnReceipts) != 1 || stored.TurnOutcomes[0].Generation != h.generation() {
+		t.Fatalf("reports from other generations changed the stored history: outcomes %+v, receipts %+v",
+			stored.TurnOutcomes, stored.TurnReceipts)
+	}
 }
 
-func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
+func TestTheNoticeOfARunSaysOnlyATaskTheLastTurnTookGoesAgain(t *testing.T) {
 	t.Parallel()
 	var reasons []string
 	tell := func(d *Deps) {
 		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	}
+	wantNotice := func(t *testing.T, of string) {
+		t.Helper()
+		if len(reasons) != 1 {
+			t.Fatalf("the run %s was handed on %d times, want once", of, len(reasons))
+		}
+		for _, want := range []string{"6 turns in a row", "HTTP 529", "goes to the agent again after the ladder's wait", "nothing else is sent again"} {
+			if !strings.Contains(reasons[0], want) {
+				t.Errorf("the notice of the run %s is %q, want it to say %q", of, reasons[0], want)
+			}
+		}
 	}
 
 	h := idleClaim(t, tell)
 	for turn := 1; turn <= providerErrorRunTold; turn++ {
 		h.pluginTurn(uint64(turn), true, 529)
 	}
-	if len(reasons) != 1 {
-		t.Fatalf("the run was handed on %d times, want once", len(reasons))
-	}
-	for _, want := range []string{"6 turns in a row", "HTTP 529", "no prompt of the daemon's", "sends no task again"} {
-		if !strings.Contains(reasons[0], want) {
-			t.Errorf("the notice is %q, want it to say %q", reasons[0], want)
-		}
-	}
-	if strings.Contains(reasons[0], "keeps the task") {
-		t.Errorf("the notice is %q, want no word of a task kept and sent again: the claim owes none", reasons[0])
-	}
+	wantNotice(t, "of refused reminders")
 
 	reasons = nil
 	p := workingClaim(t, tell)
@@ -411,8 +425,9 @@ func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 		p.pluginTurn(uint64(turn), true, 529)
 	}
 	p.refusedTurn(providerErrorRunTold, 529, "529 overloaded_error: Overloaded")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "keeps the task and sends it again") {
-		t.Fatalf("the notices are %q, want one that says the prompt's task is kept and sent again", reasons)
+	wantNotice(t, "that a refused turn of the task ended")
+	if q := p.pending(); !q.ConfirmedAt.IsZero() || q.ProviderErrorRetries != 1 {
+		t.Fatalf("the refused turn's task is %+v, want it kept unconfirmed for the ladder's wait, as the notice says", q)
 	}
 }
 
@@ -449,7 +464,7 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 	p := workingClaim(t)
 	p.m.turnOutcomeDecided = func() {
 		p.m.turnOutcomeDecided = nil
-		p.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+		p.errorTurn(RequestTurnOutcome{Message: "400 invalid_request_error", HTTPStatus: 400})
 	}
 
 	answer, err = p.m.HandleTurnOutcome(p.ctx, RequestTurnOutcome{
@@ -458,7 +473,7 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 
 	p.wantState(StateFailed)
 	if err != nil || answer != (TurnOutcomeAnswer{}) {
-		t.Fatalf("the clean report answered %+v, %v; want no run and not failed: the prompt result's 400 failed the claim after this report's decision",
+		t.Fatalf("the clean report answered %+v, %v; want no run and not failed: the next turn's 400 failed the claim after this report's decision",
 			answer, err)
 	}
 }

@@ -131,14 +131,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 		}
 		return fmt.Errorf("the claim's session is not held to it, so nothing is asked of that session: %w", err)
 	}
-	if m.claim.Pending != nil && (m.send != nil || m.resultPending()) {
-		m.log.Info("supervise: the compaction leaves the task's prompt to its turn; a handoff aborts no turn",
-			"delivery", m.claim.Pending.ID)
-	}
-	was, ended, held := m.claim.State, m.claim.LastTurnEnd, m.heldSend
-	if m.send != nil {
-		m.heldSend = m.send.id
-	}
+	was, ended := m.claim.State, m.claim.LastTurnEnd
 	m.compacting = &compacting{conn: conn, generation: m.claim.Generation, back: was}
 	m.claim.State = StateWorking
 	if _, open := m.claim.OpenTurn(); open {
@@ -148,7 +141,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Info("supervise: the claim's session is being compacted; it is busy until the compaction ends",
 		"generation", m.claim.Generation, "session", m.claim.Session)
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		m.compacting, m.heldSend = nil, held
+		m.compacting = nil
 		m.claim.State, m.claim.LastTurnEnd = was, ended
 		return err
 	}
@@ -186,10 +179,6 @@ func (m *Machine) compactionOver(ctx context.Context, run compacting, ended Comp
 			return errors.Join(err, m.persist(ctx))
 		}
 		return ErrCompactSuspended
-	}
-	if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID) && !m.processGone {
-		m.disarm(TimerTurn)
-		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
 	m.claim.State = run.back
 	if err := m.persist(ctx); err != nil {

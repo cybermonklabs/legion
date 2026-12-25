@@ -12,11 +12,7 @@
 ["TestADeliveryWithPicturesIsSentAsItsBlocks"]	300
 ["TestAFailedStepIsOhMyPisFailedMessage"]	300
 ["TestAFailedTurnReportLogsNoPartOfThePassword"]	300
-["TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt"]	300
 ["TestALineWithNoKindIsADeliveryWhateverElseItCarries"]	300
-["TestAPromptDuringAClaudeStartedTurnIsRefusedBusy"]	300
-["TestAPromptDuringATurnIsRefusedBusy"]	300
-["TestAPromptsEchoAnswersNoDelivery"]	300
 ["TestARefusalTurnEndsOnlyTheResponseAModelWrote"]	300
 ["TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne"]	300
 ["TestAResponseThatAToolResultSplitsEndsOnce"]	300
@@ -51,7 +47,6 @@
 ["TestE6AResultOfAnotherTurnBeforeTheTake"]	300
 ["TestE6ScratchClaudeCode"]	300
 ["TestEnvoyDeliveriesBecomeUserTurns"]	300
-["TestInterruptedResultNeverReportsCompleted"]	300
 ["TestNativeBackgroundResultBeforeQueuedLifecycle"]	300
 ["TestNativeBackgroundResultReleasesQueuedInput"]	300
 ["TestNativeCapturedInterruptedDisplayThroughRun"]	300
@@ -67,11 +62,6 @@
 ["TestNativeNamingResultsDistinguishPromptCheck"]	300
 ["TestNativeOwnFinalRowEndsStepThroughRun"]	300
 ["TestNativeOwnFinalRowEndsStepWithHeldResult"]	300
-["TestNativePromptAfterBackgroundFailureThroughRun"]	300
-["TestNativePromptCapturedInterruptedThroughRun"]	300
-["TestNativePromptEndedAtItsFinalRowIsRefusedBusy"]	300
-["TestNativePromptResultBelongsToItsInput"]	300
-["TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun"]	300
 ["TestNativeResultTakesOnlyItsSoleNamedInput"]	300
 ["TestNativeStartedInputWithNoEndStaysPending"]	300
 ["TestNativeStopAtHeldInterruptedResultThroughRun"]	300
@@ -81,7 +71,6 @@
 ["TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun"]	300
 ["TestNativeTurnRunningAtOwnFinalRowGoesOn"]	300
 ["TestNativeUnnamedResultEndsStartedInputNotTaken"]	300
-["TestOnlyAProviderFailureFillsThePromptResultsError"]	300
 ["TestOnlyTheStepsTheProviderRefusedAreReportedRefused"]	300
 ["TestTheBridgeEndsEachResponseOfBackgroundTurnOnce"]	300
 ["TestTheBridgeEndsWithAnInboxClientConnected"]	300
@@ -89,7 +78,6 @@
 ["TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike"]	300
 ["TestTheBridgeStillRefusesClaudeCodesControlRequests"]	300
 ["TestTheBridgeTellsClaudeCodeItReadsAStopLine"]	300
-["TestTheBridgesBusyRefusalCarriesTheBusyCodeAndTheEarlierWords"]	300
 ["TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout"]	300
 ["TestTheInboxAnswersOnceClaudeCodeTakesTheDelivery"]	300
 ["TestTheShimClosingInputEndsClaudeCode"]	300

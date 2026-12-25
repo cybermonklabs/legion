@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -288,52 +286,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-}
-
-func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
-	t.Parallel()
-	view := idleChild()
-	view.Planned = true
-	view.Running = []pods.RunningRow{
-		{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
-		{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
-	}
-	implementer := view.Claims[0]
-	liveOf := func(role claim.Role, due bool) pods.IdleClaim {
-		c := implementer
-		c.Role, c.Token = role, wakeTokenOf(t, view.Issue, role)
-		c.WorkTask, c.WorkRole, c.WorkPhase = "", "", ""
-		if role == claim.RoleImplementer {
-			c.WorkTask, c.WorkRole, c.WorkPhase = "a", role, phase.Implementing
-		} else if role == claim.RoleReviewer {
-			c.WorkTask, c.WorkRole, c.WorkPhase = "b", role, phase.Reviewing
-		}
-		if due {
-			c.ActivityNextReminderAt = idleNow.Add(-time.Minute)
-		}
-		return c
-	}
-	for _, tc := range []struct {
-		name string
-		due  claim.Role
-		want IdleHold
-	}{
-		{"the implementer's reminder is due", claim.RoleImplementer, IdleHoldReminder},
-		{"the reviewer's reminder is due", claim.RoleReviewer, IdleHoldReminder},
-		{"the tester's reminder is due", claim.RoleTester, IdleHoldNone},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			v := view
-			v.Claims = nil
-			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester} {
-				v.Claims = append(v.Claims, liveOf(role, role == tc.due))
-			}
-			got := IdleRelease(v, idleNow, idlePeriod, runtime.PodImageConfigured, false)
-			if got.Hold != tc.want || got.Release != (tc.want == IdleHoldNone) {
-				t.Fatalf("the idle release = %+v, want the hold %s (a release where none)", got, tc.want)
-			}
-		})
-	}
 }
 
 func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {

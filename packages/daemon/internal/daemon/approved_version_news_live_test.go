@@ -72,6 +72,7 @@ type versionNewsLive struct {
 	built     *built
 	running   string
 	named     bool
+	checks    int
 	trees     map[string]*versionNewsTree
 	claimants map[claim.Token]*versionNewsClaimant
 }
@@ -110,23 +111,48 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 	r := newVersionNewsLive(t)
-	r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.rootIssuesFixture)
-	r.run(versionNewsA2, r.a2)
-	r.run(versionNewsA1, r.a1)
-	r.run(versionNewsA3, r.a3)
-	r.run(versionNewsA5, r.a5)
-	r.run(versionNewsA6, r.a6)
-	r.run(versionNewsA7, r.a7)
-	r.run(versionNewsR6, r.r6)
-	r.d.stop()
-	r.boot("off", config.DesignGateOff.Steps(), "acme/gadgets", r.offFixture)
-	r.run(versionNewsOff, r.off)
+	if !t.Run("active_work", func(t *testing.T) {
+		r.t = t
+		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.activeWorkFixture)
+		r.run(versionNewsA2, 11, r.a2)
+		r.run(versionNewsA1, 5, r.a1)
+	}) {
+		return
+	}
+	if !t.Run("verification", func(t *testing.T) {
+		r.t = t
+		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.verificationFixture)
+		r.run(versionNewsA3, 7, r.a3)
+		r.run(versionNewsA5, 9, r.a5)
+	}) {
+		return
+	}
+	if !t.Run("merge", func(t *testing.T) {
+		r.t = t
+		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.mergeFixture)
+		r.run(versionNewsA6, 5, r.a6)
+		r.run(versionNewsA7, 7, r.a7)
+		r.run(versionNewsR6, 4, r.r6)
+	}) {
+		return
+	}
+	t.Run("disabled", func(t *testing.T) {
+		r.t = t
+		r.boot("off", config.DesignGateOff.Steps(), "acme/gadgets", r.offFixture)
+		r.run(versionNewsOff, 5, r.off)
+	})
 }
 
 func newVersionNewsLive(t *testing.T) *versionNewsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
-	if natsURL == "" {
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		testdb.RequireUnderBazel(t)
+		natsURL = testnats.URL(t)
+	} else if natsURL == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("the approval proof needs the daemon's managed Bazel services")
+		}
 		t.Skipf("%s is unset, so there is no broker to carry Dispatch's events; scripts/e2e/approved-version-news.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	checkout := os.Getenv(testbuild.RootEnv)
@@ -143,7 +169,7 @@ func newVersionNewsLive(t *testing.T) *versionNewsLive {
 	js := workflowJetStream(t, natsURL)
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	r.js = js
-	options := scratchDispatchOptions{natsURL: natsURL, root: checkout}
+	options := scratchDispatchOptions{natsURL: natsURL, root: checkout, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch")}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		file, err := os.OpenFile(filepath.Join(filepath.Dir(daemonLog), "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -161,13 +187,14 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	t := r.t
 	t.Helper()
 	r.running = "setup"
-	cfg := workflowConfig(t, r.natsURL)
+	cfg := testConfigOnDSN(t, testdb.Database(t, "legion_version_news"))
 	cfg.Project = "AV" + randomSuffix(t)[:6]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = 32
 	cfg.Gates.Design = steps
-	cfg.DispatchURL = r.dispatch.base
-	cfg.PostgresDSN = testdb.Database(t, "legion_version_news")
+	cfg.NatsURLs = []string{r.natsURL}
+	cfg.DispatchURL, cfg.DispatchTokenBroker = r.dispatch.base, true
+	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -260,17 +287,26 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	}})
 }
 
-func (r *versionNewsLive) rootIssuesFixture() {
-	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
-	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
+func (r *versionNewsLive) activeWorkFixture() {
+	architect := claim.RoleArchitect
+	reviewer := claim.RoleReviewer
 	r.tree("a2", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
 	r.tree("a2-unmoved", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
 	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}})
+}
+
+func (r *versionNewsLive) verificationFixture() {
+	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
 	r.tree("a3-accepting", true, false, versionNewsMember{phase.Accepting, []claim.Role{architect}})
 	r.tree("a3-implementing", true, true, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}})
 	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}})
 	r.tree("a5-child", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}},
 		versionNewsMember{phase.Testing, []claim.Role{tester}})
+}
+
+func (r *versionNewsLive) mergeFixture() {
+	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
+	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
 	r.tree("a6", false, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}},
 		versionNewsMember{phase.Reviewing, []claim.Role{reviewer}})
 	r.tree("a7", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
@@ -353,18 +389,22 @@ func versionNewsVerification(check, words string) string {
 	return "# Verification\n\n:::check{#" + check + ` surface="cli" run="go test ./internal/news/"}` + "\n" + words + "\n:::\n"
 }
 
-func (r *versionNewsLive) run(name string, body func()) {
+func (r *versionNewsLive) run(name string, wantChecks int, body func()) {
 	r.t.Helper()
-	r.running, r.named = name, false
+	r.running, r.named, r.checks = name, false, 0
 	defer func() {
 		if r.t.Failed() && !r.named {
 			fmt.Printf("FAIL %s: the step stopped on the failure the test log above names\n", name)
 		}
 	}()
 	r.step(name, body)
+	if r.checks != wantChecks {
+		r.fail("ran %d assertions, want %d", r.checks, wantChecks)
+	}
 }
 
 func (r *versionNewsLive) held(format string, args ...any) {
+	r.checks++
 	fmt.Printf("   assert %s: %s\n", r.running, fmt.Sprintf(format, args...))
 }
 
@@ -451,7 +491,12 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 	}
 	c.secret = registered.Secret
 	d, st := r.d, r.st
-	c.sh.serve(func() { c.serve(d, st) })
+	shimLife, cancel := context.WithCancel(context.Background())
+	c.sh.serve(func() {
+		defer cancel()
+		c.serve()
+	})
+	c.listen(shimLife, cancel, d, st)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -462,32 +507,30 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 }
 
 type versionNewsClaimant struct {
-	r          *versionNewsLive
-	token      claim.Token
-	tree       string
-	issue      string
-	role       claim.Role
-	session    string
-	secret     string
-	sh         *shim
-	wmu        sync.Mutex
-	mu         sync.Mutex
-	turn       bool
-	promptTurn bool
-	promptDone chan struct{}
-	prompts    []versionNewsPrompt
-	arrived    chan struct{}
+	r             *versionNewsLive
+	token         claim.Token
+	tree          string
+	issue         string
+	role          claim.Role
+	session       string
+	secret        string
+	sh            *shim
+	wmu           sync.Mutex
+	mu            sync.Mutex
+	turn          bool
+	deferNextCard bool
+	taskTurns     int
+	taskDone      chan struct{}
+	tasks         []versionNewsTask
+	arrived       chan struct{}
 }
 
-type versionNewsPrompt struct {
-	at       time.Time
-	delivery string
-	message  string
+type versionNewsTask struct {
+	at                         time.Time
+	delivery, eventID, message string
 }
 
-func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func (c *versionNewsClaimant) serve() {
 	reader := c.sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -503,46 +546,78 @@ func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := c.turn || c.promptTurn
+			streaming := c.turn || c.taskTurns > 0
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			c.mu.Lock()
-			var before, done chan struct{}
-			if !c.turn && !c.promptTurn {
-				before, done = c.promptDone, make(chan struct{})
-				c.promptDone = done
-				c.promptTurn = true
-			}
-			c.prompts = append(c.prompts, versionNewsPrompt{at: time.Now(), delivery: f.DeliveryID, message: f.Message})
-			c.mu.Unlock()
-			select {
-			case c.arrived <- struct{}{}:
-			default:
-			}
-			if done != nil {
-				c.sh.serving.Add(1)
-				go c.workPrompt(ctx, d, st, f, before, done)
-			}
 		}
 	}
 }
 
-func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *store.Store, prompt shimwire.Prompt, before <-chan struct{}, done chan struct{}) {
-	defer c.sh.serving.Done()
-	defer func() {
-		c.mu.Lock()
-		c.promptTurn = false
+func (c *versionNewsClaimant) listen(ctx context.Context, cancel context.CancelFunc, d *daemon, st *store.Store) {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	c.sh.serving.Add(1)
+	go func() {
+		defer c.sh.serving.Done()
+		defer cancel()
+		for {
+			select {
+			case task, held := <-queue:
+				if !held || ctx.Err() != nil {
+					return
+				}
+				c.arrive(ctx, d, st, task)
+			case <-ctx.Done():
+				return
+			case <-c.sh.stopping:
+				return
+			}
+		}
+	}()
+}
+
+func (c *versionNewsClaimant) arrive(ctx context.Context, d *daemon, st *store.Store, task rigTask) {
+	c.mu.Lock()
+	c.tasks = append(c.tasks, versionNewsTask{at: time.Now(), delivery: task.DeliveryID, eventID: task.EventID, message: task.Message})
+	select {
+	case c.arrived <- struct{}{}:
+	default:
+	}
+	if c.turn {
+		if c.deferNextCard {
+			c.deferNextCard = false
+			c.mu.Unlock()
+			return
+		}
+		c.send(envoyCard(task.EventID))
+		c.send(workedAnswer())
 		c.mu.Unlock()
-		if ctx.Err() == nil {
-			c.send(shimwire.AgentEnd{})
-			c.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+		return
+	}
+	before, done := c.taskDone, make(chan struct{})
+	c.taskDone = done
+	c.taskTurns++
+	c.mu.Unlock()
+	c.sh.serving.Add(1)
+	go c.workTask(ctx, d, st, task, before, done)
+}
+
+func (c *versionNewsClaimant) workTask(ctx context.Context, d *daemon, st *store.Store, task rigTask, before <-chan struct{}, done chan struct{}) {
+	defer c.sh.serving.Done()
+	begun := false
+	defer func() {
+		if begun && ctx.Err() == nil {
+			c.send(workedAnswer())
 		}
 		c.mu.Lock()
-		if c.promptDone == done {
-			c.promptDone = nil
+		c.taskTurns--
+		c.mu.Unlock()
+		if begun && ctx.Err() == nil {
+			c.send(shimwire.AgentEnd{})
+		}
+		c.mu.Lock()
+		if c.taskDone == done {
+			c.taskDone = nil
 		}
 		close(done)
 		c.mu.Unlock()
@@ -558,7 +633,9 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 		return
 	}
 	sentAt := time.Now().UTC()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	c.send(envoyCard(task.EventID))
+	c.send(shimwire.AgentStart{})
+	begun = true
 	wait, cancel := context.WithTimeout(ctx, versionNewsWait)
 	started := testwait.Holds(versionNewsWait, 20*time.Millisecond, func() bool {
 		var working bool
@@ -572,7 +649,7 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 		return
 	}
 	if !started {
-		fmt.Printf("   %s was not recorded working on %s within %s of AgentStart\n", c.name(), prompt.DeliveryID, versionNewsWait)
+		fmt.Printf("   %s was not recorded working on %s within %s of its card\n", c.name(), task.DeliveryID, versionNewsWait)
 	}
 	replies, cancelReplies := replyContext(d.t)
 	defer cancelReplies()
@@ -620,23 +697,23 @@ func (c *versionNewsClaimant) name() string { return fmt.Sprintf("the %s of %s",
 func (c *versionNewsClaimant) startTurn() {
 	c.r.t.Helper()
 	c.mu.Lock()
-	if c.promptDone != nil {
+	if c.taskDone != nil {
 		timeout := time.NewTimer(versionNewsWait)
 		defer timeout.Stop()
-		for c.promptDone != nil {
-			done := c.promptDone
+		for c.taskDone != nil {
+			done := c.taskDone
 			c.mu.Unlock()
 			select {
 			case <-done:
 			case <-timeout.C:
-				c.r.fail("waited %s for %s to finish its prompt turns; last seen: a prompt turn still open", versionNewsWait, c.name())
+				c.r.fail("waited %s for %s to finish its turns on tasks; last seen: a turn on a task still open", versionNewsWait, c.name())
 			}
 			c.mu.Lock()
 		}
 	}
 	c.turn = true
-	c.mu.Unlock()
 	c.send(shimwire.AgentStart{})
+	c.mu.Unlock()
 	c.r.await(c.name()+" in a turn", versionNewsWait, func() (bool, string) {
 		state := c.r.d.claim(c.token).State
 		return state == string(supervise.StateWorking), "state " + state
@@ -653,38 +730,38 @@ func (c *versionNewsClaimant) endTurn() {
 	}
 	c.mu.Lock()
 	c.turn = false
-	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
+	c.mu.Unlock()
 	c.r.await(c.name()+" out of its turn", versionNewsWait, func() (bool, string) {
 		state := c.r.d.claim(c.token).State
 		return state != string(supervise.StateWorking), "state " + state
 	})
 }
 
-func (c *versionNewsClaimant) since(mark time.Time) []versionNewsPrompt {
+func (c *versionNewsClaimant) since(mark time.Time) []versionNewsTask {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var kept []versionNewsPrompt
-	for _, prompt := range c.prompts {
-		if prompt.at.After(mark) {
-			kept = append(kept, prompt)
+	var kept []versionNewsTask
+	for _, task := range c.tasks {
+		if task.at.After(mark) {
+			kept = append(kept, task)
 		}
 	}
 	return kept
 }
 
-func (c *versionNewsClaimant) awaitPrompt(what string, mark time.Time) versionNewsPrompt {
+func (c *versionNewsClaimant) awaitTask(what string, mark time.Time) versionNewsTask {
 	c.r.t.Helper()
 	deadline := time.Now().Add(versionNewsWait)
 	for {
-		if prompts := c.since(mark); len(prompts) > 0 {
-			return prompts[0]
+		if tasks := c.since(mark); len(tasks) > 0 {
+			return tasks[0]
 		}
 		if time.Now().After(deadline) {
 			c.mu.Lock()
-			count := len(c.prompts)
+			count := len(c.tasks)
 			c.mu.Unlock()
-			c.r.fail("waited %s for %s on %s's connection: it was sent %d prompts in all, none after %s",
+			c.r.fail("waited %s for %s on %s's session: it was handed %d tasks in all, none after %s",
 				versionNewsWait, what, c.name(), count, mark.UTC().Format(time.RFC3339Nano))
 		}
 		select {

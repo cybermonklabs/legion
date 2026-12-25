@@ -1139,6 +1139,16 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerOwed, owed, entryNumber(stepRunWaitsContract), entryNumber(stepRunWaitsContract)); !reflect.DeepEqual(shaped, any(owed)) {
 					t.Errorf("the owed answer was shaped to %+v at the step-run waits entry's number, want the body it was given", shaped)
 				}
+				identified := owedWorkIDContractBody()
+				beforeID := entryNumber(owedWorkIdContract) - 1
+				withoutID := identified
+				withoutID.WorkID = ""
+				if shaped, _ := shapeAnswer(AnswerOwed, identified, beforeID, beforeID); !reflect.DeepEqual(shaped, any(withoutID)) {
+					t.Errorf("the owed answer was shaped to %+v below the owed-work-id entry, want it without `workId`, which owedWorkIdContract added, and with `wait`", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerOwed, identified, entryNumber(owedWorkIdContract), entryNumber(owedWorkIdContract)); !reflect.DeepEqual(shaped, any(identified)) {
+					t.Errorf("the owed answer was shaped to %+v at the owed-work-id entry's number, want the body it was given", shaped)
+				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
 				if shaped, _ := shapeAnswer(answer.ID, body, ServingFloor, ServingFloor); !reflectEqualBody(shaped, body) {

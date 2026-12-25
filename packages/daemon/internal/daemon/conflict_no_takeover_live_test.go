@@ -55,7 +55,7 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	if status, failure := r.imp.complete("implemented it", conflictTestedHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
@@ -65,8 +65,8 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
 
 	r.test = r.claimant(claim.RoleTester, "ses_tester")
-	prompt := r.test.takeTask("Phase: testing")
-	r.note("read back: the tester was launched, registered and prompted its testing task (%s)", firstLine(prompt.Message))
+	task := r.test.takeTask("Phase: testing")
+	r.note("read back: the tester was launched, registered and took its testing task (%s)", firstLine(task.Message))
 	working := r.d.claim(r.test.token)
 	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
 		t.Fatalf("the tester is %s holding %+v, want working on a confirmed delivery of its testing task", working.State, working.Pending)
@@ -95,7 +95,7 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 
 	r.test.silent(liveSettle)
 	r.imp.silent(liveSettle)
-	r.note("read back over %s each: the daemon sent the tester's connection and the implementer's nothing at all", liveSettle)
+	r.note("read back over %s each: the daemon sent the tester's connection and the implementer's nothing at all, and published neither role a task", liveSettle)
 	if heard := r.heardOn(r.key); !maps.Equal(heard, r.heard) {
 		t.Fatalf("the role topics of %s took %v messages after the first read, want %v as before it: a first read sends nothing", r.key, heard, r.heard)
 	}
@@ -125,7 +125,7 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	r.note("read back: one message on the tester's role topic — %s", notice)
 
 	r.test.silent(liveSettle)
-	r.note("read back over %s: the daemon sent the tester's connection nothing at all — no abort (the frame is gone), no shutdown, no prompt", liveSettle)
+	r.note("read back over %s: the daemon sent the tester's connection nothing at all — no abort (the frame is gone), no shutdown — and published its role no task", liveSettle)
 	r.published(r.key)
 	want := maps.Clone(r.heard)
 	want[claim.RoleTester]++

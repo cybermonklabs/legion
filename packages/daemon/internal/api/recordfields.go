@@ -187,6 +187,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "when the agent last said it could be prompted, against which `lastDeathAt` says whether the running agent survived the death above"},
 	{Field: "TurnOutcomes", Column: ColumnWithheld,
 		Reason: "the window the run of refused turns is derived from, which the turn-outcome answer alone carries and which reaches no surface"},
+	{Field: "TurnReceipts", Column: ColumnWithheld,
+		Reason: "the committed answers to turn reports, read by the turn-outcome endpoint"},
 	{Field: "Abandoned", Column: ColumnWithheld,
 		Reason: "the session this claim left behind, which reaches its replacement in that agent's first task and in its registration answer (`replaces`), and no surface"},
 	{Field: "SessionRun", Column: ColumnWithheld,

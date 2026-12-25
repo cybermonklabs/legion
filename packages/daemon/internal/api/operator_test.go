@@ -1588,7 +1588,7 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	}
 
 	confirmed := failing
-	confirmed.DeliveredAt, confirmed.MarkedBy, confirmed.ConfirmedAt = failedAt.Add(time.Second), failing.ID, failedAt.Add(2*time.Second)
+	confirmed.DeliveredAt, confirmed.EventID, confirmed.ConfirmedAt = failedAt.Add(time.Second), "0123456789abcdef0123456789abcdef", failedAt.Add(2*time.Second)
 	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""
 	if err := h.store.PutDelivery(h.ctx, token, confirmed); err != nil {
 		t.Fatalf("put the confirmed delivery: %v", err)

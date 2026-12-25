@@ -520,11 +520,8 @@ func (s specs) issueTrailer(repository ghrepo.Repository, issue string) string {
 }
 
 var stallLimitVariables = []string{
-	"LEGION_STALL_ARCHITECT_AFTER",
 	"LEGION_STALL_CALL_BOUND_MS",
 	"LEGION_STALL_CALL_GRACE_MS",
-	"LEGION_STALL_REMINDER_MS",
-	"LEGION_STALL_RESUME_MS",
 	"LEGION_STALL_STEP_MS",
 }
 

@@ -106,17 +106,13 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 			machine, _ := h.supervisor.Machine(tester.token)
 			ctx := context.Background()
-			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-				t.Fatalf("end the tester's turn: %v", err)
-			}
+			finishesTurn(t, machine, tester.token)
 			id := "outbox:look:2"
 			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, ID: id, Task: "Production check of LEGION-208.", Generation: 1,
 				CheckLook: supervise.CheckLook{Look: 2, OpenedAt: checkOpenedAt}, LookID: checkLookID}); err != nil {
 				t.Fatalf("deliver look 2 to the tester: %v", err)
 			}
-			if err := machine.Handle(ctx, supervise.PromptAcked{Claim: tester.token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-				t.Fatalf("acknowledge look 2's prompt: %v", err)
-			}
+			publishedTask(t, machine, id)
 			if c := claimOf(t, tester); c.Pending == nil || c.Pending.DeliveredAt.IsZero() || !c.Pending.ConfirmedAt.IsZero() || c.ServingCheck() != (supervise.CheckLook{}) {
 				t.Fatalf("the tester holds %+v and serves look %+v, want look 2's task read, unconfirmed, and no look served", c.Pending, c.ServingCheck())
 			}
@@ -127,9 +123,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			machine, _ := h.supervisor.Machine(tester.token)
-			if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-				t.Fatalf("end look 2's turn: %v", err)
-			}
+			finishesTurn(t, machine, tester.token)
 			if p := claimOf(t, tester).Pending; p != nil {
 				t.Fatalf("the tester holds %+v, want no task", p)
 			}
@@ -274,9 +268,7 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		t.Fatalf("no machine for %s", tester.token)
 	}
 	takeTask(t, h, tester.token, "outbox:testing-1", "Continue Workflow. Issue: LEGION-208. Phase: testing.", 1, 1)
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the testing task's turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	if c := claimOf(t, tester); c.Pending != nil || c.ServingRun() != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
 		t.Fatalf("the tester holds %+v and serves run %d and look %+v, want nothing held, its testing run served and no look", c.Pending, c.ServingRun(), c.ServingCheck())
 	}
@@ -295,6 +287,7 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		CheckLook: supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, LookID: start.LookID}); err != nil {
 		t.Fatalf("hand look 2's task to the tester: %v", err)
 	}
+	publishedTask(t, machine, id)
 	held := claimOf(t, tester)
 	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.ID != id || !held.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the tester is %s holding %+v, want it in its own turn holding look 2's task unconfirmed", held.State, held.Pending)
@@ -342,9 +335,6 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		}
 		if c.ServingCheckLook.Look != 2 || !c.ServingCheckLook.OpenedAt.Equal(checkOpenedAt) {
 			t.Fatalf("the tester serves look %+v, want look 2 of the check opened %s: the task was retired as served", c.ServingCheckLook, checkOpenedAt)
-		}
-		if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 {
-			t.Fatalf("the tester's budgets = %+v, want no prompt failures and no retirements", c.Budgets)
 		}
 	}
 }

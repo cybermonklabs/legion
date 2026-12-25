@@ -31,7 +31,9 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	if got := rowsAsText(t, store, `select concat(token, '=', session_agent) from claims`); !reflect.DeepEqual(got, []string{"legion-legion-legion-208-implementer="}) {
 		t.Fatalf("the claims after the migration = %v, want the release before's claim recording no agent", got)
 	}
-	exec(releaseBeforesClaim, "legion-legion-legion-209-implementer")
+	exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, uncertain_streak)
+		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', 'idle', 0, 0)`, "legion-legion-legion-209-implementer")
 	exec(`update claims set session_agent = 'key:a' where token = 'legion-legion-legion-208-implementer'`)
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:a"}`

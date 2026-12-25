@@ -1112,13 +1112,14 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 	sent := h.pending().ID
 
 	h.observe(runtime.StaleAddress)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 
 	if got := h.claim(); got.State != StateWorking {
 		t.Fatalf("the claim whose process took the task is %s, want %s while its launch waits", got.State, StateWorking)
 	}
 	if p := h.pending(); p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task is %+v, want it confirmed by the turn the replaced process started", p)
+		t.Fatalf("the task is %+v, want it confirmed by the replaced process's take of its card", p)
 	}
 
 	h.advance(wakeInterval + wakePart)
@@ -1147,12 +1148,12 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 
-	h.wantState(StateIdle)
+	h.wantState(StateWorking)
 	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task after the turn ended is %+v, want %s still confirmed: the prompt's result decides whose turn that was", p, sent)
+		t.Fatalf("the task in the turn is %+v, want %s confirmed by its take", p, sent)
 	}
 
 	h.store.fail("PutDelivery", errBoom)
@@ -1168,54 +1169,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	}
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("the claim serves run %d, want the task's 7", run)
-	}
-}
-
-func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:7", Row: 7, Generation: 7})
-	sent := h.pending().ID
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-
-	if got := h.claim(); got.State != StateIdle || got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose stale-plugin relaunch waits is %s marked for %d, want %s marked for 0: its launch has not run",
-			got.State, got.PluginRelaunchFor, StateIdle)
-	}
-
-	h.store.fail("PutDelivery", errBoom)
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.store.fail("PutDelivery", nil)
-
-	h.wantStarts(h.token, 1)
-	if got := h.claim(); got.PluginRelaunchFor != 0 {
-		t.Errorf("the claim is marked for %d after the take-back its store refused, want 0: the launch that mark names never ran",
-			got.PluginRelaunchFor)
-	}
-
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
-		t.Fatalf("the re-registration after the refused take-back = %v, want the stale-plugin refusal naming 24 and 25", err)
-	}
-	h.wantBudgets(Budgets{})
-
-	again := h.wantWaitingWake(WakeLaunch)
-	h.advance(again.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{})
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Errorf("the claim after the relaunch that registration raised is marked for %d, want 25", got.PluginRelaunchFor)
 	}
 }
 
@@ -1734,44 +1687,6 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	h.wantStarts(h.token, 2)
 }
 
-func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	store := &unansweredCheckLaunchStore{memStore: h.store}
-	h.m.deps.Store = store
-
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-	acked := h.wantPrompts(1)[0].DeliveryID
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the acknowledged prompt waits for its turn on nothing, want the bound armed")
-	}
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
-		t.Fatal("the park left the turn bound of the process the launch replaces armed, want it disarmed")
-	}
-
-	store.failing = true
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateReady)
-	h.wantStarts(h.token, 1)
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the acknowledged prompt the refusal kept waits for its turn on nothing, want the bound armed again")
-	}
-
-	h.advance(testRPC)
-
-	h.wantBudgets(Budgets{PromptFailures: 1})
-	if p := h.pending(); p.ID != acked || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %s back under its id with its read mark, past the bound of its prompt", p, acked)
-	}
-}
-
 func workingOverTheProcessItsRefusedRelaunchKept(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h := pacedHarness(t, wakeRate)
@@ -2160,7 +2075,7 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	h.reach(StateWorking)
 	replaced := h.locator()
 
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	h.reportActivity()
 	owed := h.pending()
 	if !h.m.replaceable(&owed) {
@@ -2394,7 +2309,7 @@ func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 		t.Fatalf("the suspend of a claim in a turn = %v, want the hold", err)
 	}
 	h.rt.FailSuspend(errBoom)
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err == nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err == nil {
 		t.Fatal("the turn's end ran the held suspension; this test needs a stop the runtime refuses")
 	}
 	if h.m.held == nil {

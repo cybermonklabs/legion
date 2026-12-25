@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The claim's owed-work answer can carry an opaque `workId` for the assignment it still owes.
+  Plugins use it to match a reply to the same assignment at model-step start and at completion.
+  Answers for earlier plugin contracts omit the field.
+time: 2026-12-25T15:55:47Z
+custom:
+    Issue: INFRA-3570

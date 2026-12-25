@@ -62,14 +62,10 @@ The checks:
   no other word of the command line counts, the pane's system prompt (past 64 KB, with newlines) included, and no pipe can end early on it.
   A failure prints the claude's ancestry.
 
-- `stop-hook-reminds-the-open-phase`: told to answer in one line of prose and call nothing, the implementer ends a turn with `implementing` still open, so the pane's `legion` MCP server answers Claude Code's `Stop` hook with `{"decision":"block","reason":…}` (`legion_phase_hook`, the hook entries of each role's generated `packages/claude-envoy/legion/roles/<role>/legion/hooks/hooks.json`, the endpoint `packages/claude-envoy/src/legion-phase-hook.ts`).
-  The transcript holds that reason as one `Stop
-  hook feedback` user turn carrying the reminder's own wording
-  — "This reminder repeats at the end of every turn", a sentence of `owedReminder` in `packages/pi-shared/src/phase-stall.ts`, the only reminder text, so a later rewording of the rest of it does not break the proof silently
-  — and an assistant turn follows that feedback, so the block carried the turn on in the same session rather than ending it.
-  The run moves no `LEGION_STALL_*` number:
-  this first reminder of a run is the hook's own answer as the turn settles, not a timer's, and the instruction before it resets the run of reminders, so no wait here rides on those four delays.
-  The step sends its instruction only once the implementer's claim is `idle` after its start turn: that turn may itself end with the phase open and earn the reminder, which offers `declare_wait`, and an instruction queued before such a wait is declared leaves it standing, which quiets the reminder; one sent after it is news that ends the wait (`news` in `packages/pi-shared/src/phase-reminder.ts`).
+- `stop-hook-reminds-the-open-phase`: the implementer's start task tells it to answer with one line and call no tools until the proof sends its instruction.
+  With `implementing` still open, the worker's Legion server answers Claude Code's `Stop` hook with a continuation through `legion_phase_hook` (`packages/claude-envoy/src/legion-turn-hook.ts`).
+  The transcript holds one `Stop hook feedback` entry and a following assistant reply in the same session.
+  The proof waits for that turn to end before sending the handoff instruction.
 
 - `claude-implementer-handoff`: told through Dispatch to make the spec's one-file change, push it, open a pull request from the issue branch and call the `legion` tool's `handoff_complete` with its implementation handoff as the report, it does:
   the daemon writes the completion's report as the Dispatch handoff record, which Dispatch holds as the issue's `implement` handoff written by the daemon's session `legion-daemon:<project>` with the implementer's claim session (its Claude Code session) as its `step_session` (`assert_handoff_record`), and records its commit, which the implement App authored and committed, which is on `sjawhar/legion-smoke` and which changes nothing under `.legion/`, and the transcript holds the `mcp__legion__legion` call with a result that is not an error.

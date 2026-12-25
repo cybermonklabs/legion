@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -13,6 +14,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,7 +41,9 @@ import (
 
 const liveOmpPathEnv = "LEGION_OMP_PATH"
 
-const providerErroredMessage = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
+const providerErroredMessage = "supervise: the turn that took the task ended in a provider error; the task is kept and published again after the ladder's wait"
+
+const providerErrorReportMessage = "supervise: a turn that ran no prompt of the daemon's ended in a provider error"
 
 const paneReady = 3 * time.Minute
 
@@ -50,6 +55,7 @@ type liveAgentProof struct {
 	daemon *recordingLog
 	legion string
 	omp    string
+	envoy  *paneEnvoy
 }
 
 func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
@@ -343,43 +349,160 @@ func untarStripped(tarball, dest string) error {
 	}
 }
 
-func newPaneListener(t *testing.T) string {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var sent struct {
-			SessionID string `json:"session_id"`
-			Dir       string `json:"dir"`
-		}
-		if body, err := io.ReadAll(req.Body); err == nil {
-			_ = json.Unmarshal(body, &sent)
-		}
-		dir := sent.Dir
-		if dir == "" {
-			dir = "/"
-		}
-		answer := map[string]any{
-			"session_id": sent.SessionID,
-			"machine_id": "live-agent-proof",
-			"dir":        dir,
-			"topics":     []string{},
-		}
-		if req.URL.Path == "/v1/interests/subscribe" {
-			answer["delivery"] = paneListenerDelivery(sent.SessionID)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
+type paneEnvoy struct {
+	url      string
+	listener string
+	natsURL  string
+	notices  *noticeListener
+	client   *http.Client
+	panes    http.Handler
+
+	mu    sync.Mutex
+	tasks []paneTask
 }
 
-func paneListenerDelivery(sessionID string) map[string]any {
-	return map[string]any{
-		"mode":      idleRigDeliveryConsumer,
-		"subject":   idleRigDeliverSubjectPrefix + sessionID,
-		"stream_id": "standin-stream",
-		"gap":       false,
+type paneTask struct {
+	rigTask
+	Replaces   string
+	Generation uint64
+	Status     int
+	Duplicate  bool
+	At         time.Time
+}
+
+func startPaneEnvoy(t *testing.T, logs string, notices *noticeListener) *paneEnvoy {
+	t.Helper()
+	natsURL := startSessionsNATS(t, logs)
+	return paneEnvoyOn(t, startSessionsListener(t, logs, natsURL), natsURL, notices)
+}
+
+func sharedPaneEnvoy(t *testing.T, logs, natsURL string, notices *noticeListener) *paneEnvoy {
+	t.Helper()
+	e := paneEnvoyOn(t, startSessionsListener(t, logs, natsURL), natsURL, notices)
+	target, err := url.Parse(e.listener)
+	if err != nil {
+		t.Fatalf("read the listener's URL %q: %v", e.listener, err)
 	}
+	e.panes = httputil.NewSingleHostReverseProxy(target)
+	return e
+}
+
+func paneEnvoyOn(t *testing.T, listener, natsURL string, notices *noticeListener) *paneEnvoy {
+	t.Helper()
+	e := &paneEnvoy{listener: listener, natsURL: natsURL, notices: notices, client: &http.Client{Timeout: 30 * time.Second}}
+	front := httptest.NewServer(e)
+	t.Cleanup(front.Close)
+	e.url = front.URL
+	return e
+}
+
+func (r *liveAgentProof) usePaneEnvoy() {
+	r.t.Helper()
+	r.envoy = startPaneEnvoy(r.t, filepath.Dir(r.rt.paneLogs), r.notices)
+	r.cfg.EnvoyURL = r.envoy.url
+	r.rt.envoyURL, r.rt.natsURLs = r.envoy.listener, []string{r.envoy.natsURL}
+}
+
+func (e *paneEnvoy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
+		if e.panes != nil {
+			e.panes.ServeHTTP(w, req)
+			return
+		}
+		e.notices.ServeHTTP(w, req)
+		return
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var published listenerPublish
+	if json.Unmarshal(body, &published) == nil {
+		task, isTask := taskOf(published.Topic, published.Message, []byte(published.Payload), published.DedupeKey)
+		if isTask && !e.drivenByTheProof(task.Claim) {
+			e.publish(w, req, body, task, published.Payload)
+			return
+		}
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	e.notices.ServeHTTP(w, req)
+}
+
+func (e *paneEnvoy) drivenByTheProof(token claim.Token) bool {
+	e.notices.mu.Lock()
+	defer e.notices.mu.Unlock()
+	_, taken := e.notices.takers[token]
+	return taken
+}
+
+func (e *paneEnvoy) publish(w http.ResponseWriter, req *http.Request, body []byte, task rigTask, payload string) {
+	taken := paneTask{rigTask: task, At: time.Now()}
+	var named struct {
+		Replaces   string `json:"replaces"`
+		Generation uint64 `json:"generation"`
+	}
+	_ = json.Unmarshal([]byte(payload), &named)
+	taken.Replaces, taken.Generation = named.Replaces, named.Generation
+	forward, err := http.NewRequestWithContext(req.Context(), http.MethodPost, e.listener+"/v1/messages/publish", bytes.NewReader(body))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	forward.Header.Set("Content-Type", "application/json")
+	response, err := e.client.Do(forward)
+	if err != nil {
+		taken.Status = http.StatusBadGateway
+		e.record(taken)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		taken.Status = http.StatusBadGateway
+		e.record(taken)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	taken.Status = response.StatusCode
+	if response.StatusCode == http.StatusOK {
+		var stored struct {
+			Holder    string `json:"holder"`
+			EventID   string `json:"event_id"`
+			Duplicate bool   `json:"duplicate"`
+		}
+		if json.Unmarshal(answer, &stored) == nil {
+			taken.Holder, taken.Duplicate = stored.Holder, stored.Duplicate
+			if !stored.Duplicate {
+				taken.EventID = stored.EventID
+			}
+		}
+	}
+	e.record(taken)
+	if kind := response.Header.Get("Content-Type"); kind != "" {
+		w.Header().Set("Content-Type", kind)
+	}
+	w.WriteHeader(response.StatusCode)
+	_, _ = w.Write(answer)
+}
+
+func (e *paneEnvoy) record(task paneTask) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.tasks = append(e.tasks, task)
+}
+
+func (e *paneEnvoy) tasksTo(token claim.Token) []paneTask {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var sent []paneTask
+	for _, task := range e.tasks {
+		if task.Claim == token {
+			sent = append(sent, task)
+		}
+	}
+	return sent
 }
 
 const standinModelID = "-model"
@@ -417,11 +540,14 @@ func (s *modelStandin) take(w http.ResponseWriter, req *http.Request) (string, b
 		_, _ = io.WriteString(w, `{"data":[]}`)
 		return "", false
 	}
-	body, _ := io.ReadAll(req.Body)
-	s.mu.Lock()
-	s.requests = append(s.requests, string(body))
-	s.mu.Unlock()
-	return string(body), true
+	raw, _ := io.ReadAll(req.Body)
+	body := string(raw)
+	if strings.HasSuffix(req.URL.Path, "/v1/messages") || strings.HasSuffix(req.URL.Path, "/v1/chat/completions") {
+		s.mu.Lock()
+		s.requests = append(s.requests, body)
+		s.mu.Unlock()
+	}
+	return body, true
 }
 
 func (s *modelStandin) count() int {
@@ -435,7 +561,7 @@ func (s *modelStandin) requestsHolding(marker string) int {
 	defer s.mu.Unlock()
 	held := 0
 	for _, body := range s.requests {
-		if strings.Contains(body, marker) {
+		if requestCarriesPrompt(body, marker) {
 			held++
 		}
 	}

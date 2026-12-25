@@ -51,7 +51,7 @@ export async function executeLegionTool(
   const claim = runtime.claim()
   if (claim === undefined) {
     throw new Error(
-      "this session has no Legion claim yet: the pane registers with the daemon once its first turn starts",
+      "this session has no Legion claim yet. The pane registers when its transcript is available. Retry this Legion tool call after the pane registers.",
     )
   }
   return executePhaseOp(

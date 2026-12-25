@@ -1092,10 +1092,11 @@ type stepClaimant struct {
 	session        string
 	secret         string
 	bootToken      string
-	prompts        chan shimwire.Prompt
+	tasks          chan rigTask
 	mu             sync.Mutex
 	model          string
 	sh             *shim
+	d              *daemon
 	open           []string
 	inTurn         bool
 	startMark      int
@@ -1140,8 +1141,9 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 		model = stepRecordsModel
 	}
 	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
-		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), d: r.d, tasks: make(chan rigTask, 8)}
 	c.secret = c.register(launch.BootToken)
+	c.listen()
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
@@ -1158,7 +1160,7 @@ func (c *stepClaimant) reconnect() {
 		c.r.t.Fatal(c.refusedHello(err))
 	}
 	c.mu.Lock()
-	c.sh = sh
+	c.sh, c.d = sh, c.r.d
 	c.mu.Unlock()
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1167,7 +1169,8 @@ func (c *stepClaimant) reconnect() {
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
-	if launch.ResumeSessionFile != sessionFile(c.session) {
+	spawned := launch.ResumeSessionFile != sessionFile(c.session)
+	if spawned {
 		c.session = c.r.newSession(string(c.role))
 	}
 	c.r.built.mu.Lock()
@@ -1177,9 +1180,12 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	sh := dialCountingShim(t, address, launch.BootToken)
 	secret := c.register(launch.BootToken)
 	c.mu.Lock()
-	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
+	c.sh, c.d, c.bootToken, c.secret, c.open, c.inTurn = sh, c.r.d, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
+	if spawned {
+		c.listen()
+	}
 	c.exited.Store(false)
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1252,39 +1258,66 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			if !c.holdReads.Load() {
 				reply(c.readTotals(f.ID))
 			}
-		case shimwire.Prompt:
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			if c.workAlone(sh, d, reply, f) {
-				continue
-			}
-			c.mu.Lock()
-			c.open = append(c.open, f.ID)
-			begin := c.turnsAtArrival.Load() && !c.inTurn && f.DeliveryID != ""
-			if begin {
-				if c.begun == nil {
-					c.begun = map[string]int{}
-				}
-				c.begun[f.ID], _ = c.r.confirmations.read(c.token, f.DeliveryID)
-				c.inTurn = true
-			}
-			c.mu.Unlock()
-			if begin {
-				go c.beginAtArrival(f)
-			}
-			select {
-			case c.prompts <- f:
-			case <-sh.stopping:
-				return
-			}
 		}
 	}
 }
 
-func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
+func (c *stepClaimant) listen() {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	done := c.r.t.Context().Done()
+	go func() {
+		for {
+			select {
+			case task, held := <-queue:
+				if !held || !c.arrived(task) {
+					return
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+}
+
+func (c *stepClaimant) arrived(task rigTask) bool {
+	c.mu.Lock()
+	sh, d := c.sh, c.d
+	c.mu.Unlock()
+	reply := func(frame shimwire.Frame) {
+		if err := sh.writer.WriteFrame(frame); err != nil && !d.stopped.Load() && c.cut.Load() != sh {
+			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+		}
+	}
+	if c.workAlone(sh, d, reply, task) {
+		return true
+	}
+	c.mu.Lock()
+	c.open = append(c.open, task.EventID)
+	begin := c.turnsAtArrival.Load() && !c.inTurn
+	if begin {
+		if c.begun == nil {
+			c.begun = map[string]int{}
+		}
+		c.begun[task.EventID], _ = c.r.confirmations.read(c.token, task.DeliveryID)
+		c.inTurn = true
+	}
+	c.mu.Unlock()
+	if begin {
+		go c.beginAtArrival(task)
+	}
+	select {
+	case c.tasks <- task:
+		return true
+	case <-c.r.t.Context().Done():
+		return false
+	}
+}
+
+func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), task rigTask) bool {
 	if c.role != claim.RoleArchitect {
 		return false
 	}
-	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
+	if _, step := taskStepOf(task); step && c.walksSteps.Load() {
 		return false
 	}
 	c.mu.Lock()
@@ -1292,23 +1325,24 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 	if c.inTurn {
 		return false
 	}
-	c.alone = append(c.alone, prompt.DeliveryID)
+	c.alone = append(c.alone, task.DeliveryID)
 	c.aloneTurns.queue(sh, &c.mu, func(beforeEnd func()) {
-		c.turnAlone(sh, d, reply, prompt, beforeEnd)
+		c.turnAlone(sh, d, reply, task, beforeEnd)
 	})
 	return true
 }
 
-func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
+func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), task rigTask, beforeEnd func()) {
 	mark := c.r.logs.Len()
-	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	reply(envoyCard(task.EventID))
+	reply(shimwire.AgentStart{})
+	reply(c.closingAnswer())
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) || c.cutShort(sh, d) }) {
-		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
+		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its card", c.token, task.DeliveryID, stepRecordsWait)
 	}
 	c.reportActivity(d, sh, claim.BackgroundWork{})
 	beforeEnd()
 	reply(shimwire.AgentEnd{})
-	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
 func (c *stepClaimant) startLoggedSince(mark int) bool {
@@ -1369,9 +1403,18 @@ func (c *stepClaimant) awaitAlone(n int) {
 	}
 }
 
-func (c *stepClaimant) send(frame shimwire.Frame) {
-	_, starts := frame.(shimwire.AgentStart)
-	_, ends := frame.(shimwire.AgentEnd)
+func (c *stepClaimant) send(frame shimwire.Frame) { c.sendAll(frame) }
+
+func (c *stepClaimant) sendAll(frames ...shimwire.Frame) {
+	var starts, ends bool
+	for _, frame := range frames {
+		switch frame.(type) {
+		case shimwire.AgentStart:
+			starts = true
+		case shimwire.AgentEnd:
+			ends = true
+		}
+	}
 	c.mu.Lock()
 	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
@@ -1391,8 +1434,10 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.inTurn = c.inTurn || starts
 	sh := c.sh
 	c.mu.Unlock()
-	if err := sh.writer.WriteFrame(frame); err != nil {
-		c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+	for _, frame := range frames {
+		if err := sh.writer.WriteFrame(frame); err != nil {
+			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+		}
 	}
 	if ends {
 		c.mu.Lock()
@@ -1401,74 +1446,83 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-func (c *stepClaimant) take() shimwire.Prompt {
+func (c *stepClaimant) take() rigTask {
 	c.r.t.Helper()
-	prompt := c.receive()
-	c.answer()
-	c.startTurn(prompt)
-	return prompt
+	task := c.receive()
+	c.startAnsweredTurn(task)
+	return task
 }
 
-func (c *stepClaimant) takeQuietly() shimwire.Prompt {
+func (c *stepClaimant) takeQuietly() rigTask {
 	c.r.t.Helper()
-	prompt := c.receive()
-	c.startTurn(prompt)
-	return prompt
+	task := c.receive()
+	c.startTurn(task)
+	return task
 }
 
-func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
+func (c *stepClaimant) startTurn(task rigTask) {
 	c.r.t.Helper()
-	before, _ := c.r.confirmations.read(c.token, prompt.DeliveryID)
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	c.awaitTurn(prompt, before)
+	before, _ := c.r.confirmations.read(c.token, task.DeliveryID)
+	c.sendAll(envoyCard(task.EventID), shimwire.AgentStart{})
+	c.awaitTurn(task, before)
 }
 
-func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
+func (c *stepClaimant) startAnsweredTurn(task rigTask) {
+	c.r.t.Helper()
+	before, _ := c.r.confirmations.read(c.token, task.DeliveryID)
+	provider, model, answer := c.answerFrame()
+	c.count(provider, model)
+	c.sendAll(envoyCard(task.EventID), shimwire.AgentStart{}, answer)
+	c.awaitTurn(task, before)
+}
+
+func (c *stepClaimant) awaitTurn(task rigTask, before int) {
 	c.r.t.Helper()
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
+		applied, err = c.r.confirmations.read(c.token, task.DeliveryID)
 		return applied > before
 	}) {
-		c.r.t.Fatalf("the daemon applied no fact that %s took delivery %s within %s of the turn's start", c.token, prompt.DeliveryID, stepRecordsWait)
+		c.r.t.Fatalf("the daemon applied no fact that %s took delivery %s within %s of its card", c.token, task.DeliveryID, stepRecordsWait)
 	}
 	if err != nil {
-		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
+		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, task.DeliveryID, err)
 	}
 }
 
-func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+func (c *stepClaimant) beginAtArrival(task rigTask) {
+	provider, model, answer := c.answerFrame()
+	c.count(provider, model)
+	c.sendAll(envoyCard(task.EventID), shimwire.AgentStart{}, answer)
 }
 
-func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
+func (c *stepClaimant) begunAt(task rigTask) (int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	before, begun := c.begun[prompt.ID]
+	before, begun := c.begun[task.EventID]
 	return before, begun
 }
 
-func (c *stepClaimant) receive() shimwire.Prompt {
+func (c *stepClaimant) receive() rigTask {
 	c.r.t.Helper()
 	select {
-	case prompt := <-c.prompts:
-		return prompt
+	case task := <-c.tasks:
+		return task
 	case <-time.After(stepRecordsWait):
-		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
-		return shimwire.Prompt{}
+		c.r.t.Fatalf("%s was published no task within %s", c.token, stepRecordsWait)
+		return rigTask{}
 	}
 }
 
-func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepClaimant)) (shimwire.Prompt, bool) {
+func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepClaimant)) (rigTask, bool) {
 	t := c.r.t
 	t.Helper()
-	var prompt shimwire.Prompt
+	var task rigTask
 	told := testwait.Holds(bound, 50*time.Millisecond, func() bool {
 		select {
-		case prompt = <-c.prompts:
+		case task = <-c.tasks:
 			return true
 		default:
 		}
@@ -1477,7 +1531,7 @@ func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepC
 		}
 		return false
 	})
-	return prompt, told
+	return task, told
 }
 
 func (c *stepClaimant) endTurnUnseen() {
@@ -1526,18 +1580,29 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 }
 
 func (c *stepClaimant) answer() {
-	t := c.r.t
-	t.Helper()
+	c.r.t.Helper()
+	provider, model, frame := c.answerFrame()
+	c.count(provider, model)
+	c.send(frame)
+}
+
+func (c *stepClaimant) answerFrame() (string, string, shimwire.Raw) {
 	provider, model, named := strings.Cut(c.model, "/")
 	if !named {
 		provider, model = "", c.model
 	}
-	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
+	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{
+		"role": "assistant", "provider": provider, "model": model, "stopReason": "stop"}})
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
-	c.count(provider, model)
-	c.send(shimwire.Raw{Type: "message_end", JSON: frame})
+	return provider, model, shimwire.Raw{Type: "message_end", JSON: frame}
+}
+
+func (c *stepClaimant) closingAnswer() shimwire.Raw {
+	c.r.t.Helper()
+	_, _, frame := c.answerFrame()
+	return frame
 }
 
 func (c *stepClaimant) endTurn() {
@@ -1549,13 +1614,9 @@ func (c *stepClaimant) endTurn() {
 	}
 	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
 	c.mu.Lock()
-	ended := c.open
 	c.open = nil
 	c.mu.Unlock()
-	c.send(shimwire.AgentEnd{})
-	for _, id := range ended {
-		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
-	}
+	c.sendAll(c.closingAnswer(), shimwire.AgentEnd{})
 }
 
 func (c *stepClaimant) grant() string {

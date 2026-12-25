@@ -55,7 +55,7 @@ func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 		t.Fatalf("TaskText was asked about %+v, want once, about the task as the start queued it, of plan task a", answer.asked)
 	}
 	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != textTwoTask {
-		t.Fatalf("prompt = %+v, want outbox:41 carrying the text TaskText answered, %q", sent, textTwoTask)
+		t.Fatalf("published %+v, want outbox:41 carrying the text TaskText answered, %q", sent, textTwoTask)
 	}
 	if stored, ok := h.store.delivery(testToken); !ok || stored.ID != "outbox:41" || stored.Task != textTwoTask || stored.PlanTask != "a" {
 		t.Fatalf("stored delivery = %+v (held %t), want outbox:41 of plan task a holding the text it was sent with", stored, ok)
@@ -76,15 +76,16 @@ func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T
 			h.reach(StateReady)
 			h.must(stepStart())
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 			h.wantState(StateWorking)
 			if p := h.pending(); p.ConfirmedAt.IsZero() {
-				t.Fatalf("the working claim holds %+v, want its task confirmed by the turn", p)
+				t.Fatalf("the working claim holds %+v, want its task confirmed by the agent's take", p)
 			}
 			asked := len(answer.asked)
 
 			answer.task = tc.answers
 			if len(answer.asked) != asked || len(h.prompts()) != 1 {
-				t.Fatalf("the change of the text asked TaskText %d times and sent %d prompts, want nothing in the turn", len(answer.asked)-asked, len(h.prompts())-1)
+				t.Fatalf("the change of the text asked TaskText %d times and published %d tasks, want nothing in the turn", len(answer.asked)-asked, len(h.prompts())-1)
 			}
 			h.observe(runtime.Gone)
 			h.relaunched()
@@ -128,6 +129,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 			h.reach(StateReady)
 			h.must(removedTaskResume())
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 			h.observe(runtime.Gone)
 			if p := h.pending(); p.PlanTask != "t-pr-b" || !p.Interrupted || !p.ConfirmedAt.IsZero() {
 				h.t.Fatalf("the relaunching claim holds %+v, want t-pr-b's task taken back from its turn", p)
@@ -174,7 +176,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 			prompts := h.prompts()[sent:]
 			if refused != nil || len(prompts) != 1 || prompts[0].DeliveryID != start.ID || !strings.HasSuffix(prompts[0].Message, replacingTask) ||
 				strings.Contains(prompts[0].Message, "Task: t-pr-b.") || strings.Contains(prompts[0].Message, "Open pull request B.") {
-				t.Fatalf("the replacing start's task was answered %v, and the relaunched agent was sent %+v;\nwant that task queued in place of t-pr-b's, and the agent sent t-mechanism's start %s alone, ending with its task and naming nothing of t-pr-b's",
+				t.Fatalf("the replacing start's task was answered %v, and the relaunched agent was published %+v;\nwant that task queued in place of t-pr-b's, and the agent sent t-mechanism's start %s alone, ending with its task and naming nothing of t-pr-b's",
 					refused, prompts, start.ID)
 			}
 			if p := h.pending(); p.ID != start.ID || p.PlanTask != "t-mechanism" {
@@ -206,7 +208,7 @@ func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
 	prompts := h.wantPrompts(1)
 	if prompts[0].DeliveryID != start.ID || !strings.HasSuffix(prompts[0].Message, replacingTask) ||
 		strings.Contains(prompts[0].Message, "Task: t-pr-b.") || strings.Contains(prompts[0].Message, "Open pull request B.") {
-		t.Fatalf("the fast ready sent %+v, want only t-mechanism's start %s and none of t-pr-b's work", prompts, start.ID)
+		t.Fatalf("the fast ready published %+v, want only t-mechanism's start %s and none of t-pr-b's work", prompts, start.ID)
 	}
 	if pending := h.pending(); pending.ID != start.ID || pending.PlanTask != start.PlanTask {
 		t.Fatalf("pending = %+v, want the replacing start kept after its later handover", pending)
@@ -244,28 +246,28 @@ func TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun(t *testing
 	}
 }
 
-func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
+func TestAReplacingPlanTaskStartWaitsForAStandingPublication(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	held := removedTaskResume()
 	h.must(held)
-	if len(h.outstanding()) != 1 {
-		t.Fatal("the held task has no outstanding prompt")
+	if p := h.pending(); p.EventID == "" || p.EventID != h.tasks.eventOf(held.ID) {
+		t.Fatalf("the held task %+v keeps no event id of its publication, want the one its publish stored", p)
 	}
 	start := replacingStart()
 	if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
 		t.Fatalf("record the replacing start: %v", err)
 	}
-	if p := h.pending(); p.ID != held.ID || len(h.outstanding()) != 1 {
-		t.Fatalf("after StartedBy pending = %+v with %v outstanding, want the original prompt's delivery kept", p, h.outstanding())
+	if p := h.pending(); p.ID != held.ID {
+		t.Fatalf("after StartedBy pending = %+v, want the published task's delivery kept", p)
 	}
 	err := h.handle(start)
 	if !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("the replacing start answered %v, want it to wait for the outstanding prompt", err)
+		t.Fatalf("the replacing start answered %v, want it to wait for the standing publication", err)
 	}
 	if p := h.pending(); p.ID != held.ID || p.PlanTask != held.PlanTask {
-		t.Fatalf("pending = %+v, want the outstanding prompt's task kept", p)
+		t.Fatalf("pending = %+v, want the published task kept", p)
 	}
 	h.wantPrompts(1)
 }
@@ -284,7 +286,7 @@ func TestADeliveryOfNoPhaseOrNoRunIsNeverPutToTaskText(t *testing.T) {
 			t.Fatalf("TaskText was asked about %+v, want never", answer.asked)
 		}
 		if sent := h.wantPrompts(1)[0]; sent.Message != textOneTask {
-			t.Fatalf("prompt = %+v, want the task as it was queued", sent)
+			t.Fatalf("published %+v, want the task as it was queued", sent)
 		}
 	}
 }
@@ -301,7 +303,7 @@ func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
 		t.Fatalf("the relaunched idle claim holds %+v, want the daemon's own delivery of the relaunch's record, with no phase and no run", p)
 	}
 	if prompts := h.prompts(); len(prompts) == 0 || prompts[len(prompts)-1].DeliveryID != p.ID || len(answer.asked) != 0 {
-		t.Fatalf("the claim was sent %+v and TaskText was asked about %+v, want the relaunch's delivery sent last and no ask", prompts, answer.asked)
+		t.Fatalf("the claim was published %+v and TaskText was asked about %+v, want the relaunch's delivery published last and no ask", prompts, answer.asked)
 	}
 }
 
@@ -344,7 +346,7 @@ func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
 				t.Fatalf("the send answered %v and stored %+v (held %t), want outbox:41 holding the render of the later news and that news", err, stored, ok)
 			}
 			if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != want {
-				t.Fatalf("prompt = %+v, want outbox:41 carrying %q", sent, want)
+				t.Fatalf("published %+v, want outbox:41 carrying %q", sent, want)
 			}
 		})
 	}

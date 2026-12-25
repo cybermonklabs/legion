@@ -39,7 +39,7 @@ func (c *versionNewsClaimant) awaitStartTaken() {
 			if pending != nil {
 				held = "task " + pending.ID
 			}
-			return false, fmt.Sprintf("%d prompts, its claim holding %s", prompts, held)
+			return false, fmt.Sprintf("%d tasks, its claim holding %s", prompts, held)
 		}
 		return true, ""
 	})

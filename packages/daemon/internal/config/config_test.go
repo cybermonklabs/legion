@@ -225,8 +225,6 @@ func defaultsFor(port int) Config {
 		ProbeInterval:                           30 * time.Second,
 		ControllerWakeInterval:                  time.Hour,
 		LaunchFailureLimit:                      3,
-		PromptFailureLimit:                      3,
-		PromptRetireLimit:                       2,
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
@@ -326,8 +324,6 @@ slow_command_timeout_seconds: 301
 probe_interval_seconds: 15
 controller_wake_interval_seconds: 900
 launch_failure_limit: 5
-prompt_failure_limit: 6
-prompt_retire_limit: 7
 worker_wakes_per_minute: 12
 worker_wake_burst: 3
 operator_token_file: tokens/OPERATOR_TOKEN
@@ -363,8 +359,6 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.ProbeInterval = 15 * time.Second
 	want.ControllerWakeInterval = 15 * time.Minute
 	want.LaunchFailureLimit = 5
-	want.PromptFailureLimit = 6
-	want.PromptRetireLimit = 7
 	want.WorkerWakesPerMinute = 12
 	want.WorkerWakeBurst = 3
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
@@ -1929,16 +1923,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: "launch_failure_limit must be a positive integer",
 		},
 		{
-			name: "prompt_failure_limit not an integer",
-			body: minimalFile + "prompt_failure_limit: three\n",
-			want: "prompt_failure_limit must be an integer",
-		},
-		{
-			name: "prompt_retire_limit negative",
-			body: minimalFile + "prompt_retire_limit: -2\n",
-			want: "prompt_retire_limit must be a positive integer",
-		},
-		{
 			name: "operator_token_file blank",
 			body: minimalFile + "operator_token_file: \" \"\n",
 			want: "operator_token_file must not be empty",
@@ -2572,6 +2556,14 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
 			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+		},
+		{
+			key: "prompt_failure_limit", line: "prompt_failure_limit: 3", class: warned,
+			want: "setting prompt_failure_limit changes nothing: the daemon no longer charges a worker for a task it left untaken, nor retires and relaunches a worker for such tasks; remove prompt_failure_limit from legion.yaml",
+		},
+		{
+			key: "prompt_retire_limit", line: "prompt_retire_limit: 2", class: warned,
+			want: "setting prompt_retire_limit changes nothing: the daemon no longer retires and relaunches a worker for tasks it left untaken, so no claim fails for such retirements; remove prompt_retire_limit from legion.yaml",
 		},
 		{
 			key: "controller_only_exchange", line: "controller_only_exchange: true", class: warned,

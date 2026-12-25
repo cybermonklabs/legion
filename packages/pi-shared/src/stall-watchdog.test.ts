@@ -1,6 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { sweepOnFakeClock } from "../test/sweep-on-fake-clock";
-import { DEFAULT_STALL_LIMITS, defaultCallBoundMs, type StallLimits } from "./stall-limits";
 import {
   callOverdue,
   createStallWatchdog,
@@ -15,6 +14,11 @@ import {
   type StallWatchdog,
   type StallWatchdogDeps,
 } from "./stall-watchdog";
+import {
+  DEFAULT_STALL_LIMITS,
+  defaultCallBoundMs,
+  type StallLimits,
+} from "./stall-watchdog-limits";
 
 afterEach(() => {
   jest.useRealTimers();

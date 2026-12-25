@@ -13,6 +13,7 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { forgetTaskInputs, takeTaskInput } from "@legion/pi-shared/task-input"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { startChannelSession } from "../src/envoy-channel-server"
@@ -71,6 +72,43 @@ function peerMessage(
   }
 }
 
+const TASK_CLAIM = "infra-3570-architect"
+const TASK_TOPIC = `notifications.role.${TASK_CLAIM}`
+const ORDINARY_ROLE_KEY = "envoy.role.forward.publish.0123456789abcdef0123456789abcdef"
+const TASK_KEY_PREFIX = "envoy.role.forward.legion-task:"
+
+function relayTaskCard(
+  nats: FakeNats,
+  seq: number,
+  eventId: string,
+  deliveryId: string,
+  source: "agent" | "legion-task",
+  dedupeKey = deliveryId,
+): Promise<string> {
+  const reply = `_INBOX.${eventId}`
+  nats.emitRelay(SESSION, {
+    subject: DIRECT,
+    seq,
+    raw: JSON.stringify({
+      event_id: eventId,
+      dedupe_key: source === "agent" ? ORDINARY_ROLE_KEY : `${TASK_KEY_PREFIX}${dedupeKey}`,
+      source,
+      source_session: source === "agent" ? "ses_peer" : "legion-daemon:infra",
+      topic: TASK_TOPIC,
+      issued_at: 1_760_000_000_000,
+      payload_summary: "Take the assigned task",
+      payload: JSON.stringify({
+        delivery_id: deliveryId,
+        claim: TASK_CLAIM,
+        generation: 1,
+        task: "Take the assigned task",
+      }),
+    }),
+    reply,
+  })
+  return nats.settled(reply)
+}
+
 function listener(answer: (input: SubscribeInput) => SubscribeResult) {
   const registrations: SubscribeInput[] = []
   const client = recordingClient([], {
@@ -81,6 +119,160 @@ function listener(answer: (input: SubscribeInput) => SubscribeResult) {
   })
   return { client, registrations }
 }
+
+test("a task-shaped role message does not reserve the task before its first delivery", async () => {
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const deliveryWrites: (string | undefined)[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      client,
+      deliveryWritten: (key) => deliveryWrites.push(key),
+    }),
+  )
+  try {
+    const deliveryId = "delivery-after-role-card"
+    expect(await relayTaskCard(nats, 1, "ordinary", deliveryId, "agent")).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual(["ordinary"])
+
+    expect(await relayTaskCard(nats, 2, "visible-task", deliveryId, "legion-task")).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([
+      "ordinary",
+      "visible-task",
+    ])
+    expect(await relayTaskCard(nats, 3, "late-task", deliveryId, "legion-task")).toBe("done")
+    expect(nats.repliesOn("_INBOX.late-task")).toEqual(["received", "done"])
+    expect(deliveryWrites).toEqual([undefined, undefined])
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([
+      "ordinary",
+      "visible-task",
+    ])
+    expect(session.delivery.inbox().map((entry) => entry.event_id)).toEqual([
+      "visible-task",
+      "ordinary",
+    ])
+  } finally {
+    await session.shutdown()
+    forgetTaskInputs(SESSION)
+  }
+})
+
+test("an accepted Envoy task allows only a resend linked to its previous card", async () => {
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      client,
+    }),
+  )
+  try {
+    const deliveryId = "delivery-from-envoy"
+    const firstEvent = "first-task"
+    expect(await relayTaskCard(nats, 1, firstEvent, deliveryId, "legion-task")).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent])
+
+    expect(await relayTaskCard(nats, 2, "duplicate-task", deliveryId, "legion-task")).toBe("done")
+    const unlinkedEvent = "unlinked-task"
+    expect(
+      await relayTaskCard(
+        nats,
+        3,
+        unlinkedEvent,
+        deliveryId,
+        "legion-task",
+        "deliberate-task-resend",
+      ),
+    ).toBe("done")
+    expect(nats.repliesOn(`_INBOX.${unlinkedEvent}`)).toEqual(["received", "done"])
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent])
+
+    const retryEvent = "resent-task"
+    expect(
+      await relayTaskCard(
+        nats,
+        4,
+        retryEvent,
+        deliveryId,
+        "legion-task",
+        `${deliveryId}.${firstEvent}`,
+      ),
+    ).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([
+      firstEvent,
+      retryEvent,
+    ])
+  } finally {
+    await session.shutdown()
+    forgetTaskInputs(SESSION)
+  }
+})
+
+test("only an update ask the listener stamps as the daemon's names its key to the wait", async () => {
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const deliveryWrites: (string | undefined)[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      client,
+      deliveryWritten: (key) => deliveryWrites.push(key),
+    }),
+  )
+  const claim = "legion-example-example-43-implementer"
+  const updateKey = (row: number) =>
+    `envoy.role.forward.legion-update-ask:${claim}:${row}:1797665400123456`
+  const relayRoleCard = (
+    seq: number,
+    eventId: string,
+    dedupeKey: string,
+    source: string,
+    sourceSession: string,
+  ) => {
+    const reply = `_INBOX.${eventId}`
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq,
+      raw: JSON.stringify({
+        event_id: eventId,
+        dedupe_key: dedupeKey,
+        source,
+        source_session: sourceSession,
+        topic: `notifications.role.${claim}`,
+        issued_at: 1_760_000_000_000,
+        payload_summary: "Answer the pod update",
+      }),
+      reply,
+    })
+    return nats.settled(reply)
+  }
+  try {
+    expect(await relayRoleCard(1, "update-shaped", updateKey(71), "agent", "ses_peer")).toBe("done")
+    expect(
+      await relayRoleCard(
+        2,
+        "daemon-update",
+        updateKey(72),
+        "legion-daemon",
+        "legion-daemon:example",
+      ),
+    ).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([
+      "update-shaped",
+      "daemon-update",
+    ])
+    expect(deliveryWrites).toEqual([undefined, updateKey(72)])
+  } finally {
+    await session.shutdown()
+  }
+})
 
 const delivery = (input: SubscribeInput | undefined): DeliveryRequest | undefined => input?.delivery
 
@@ -221,6 +413,7 @@ async function heldInbox() {
     readonly message?: string
     readonly content: string
     answer(outcome: boolean | "withdrawn"): void
+    disconnect(): void
     stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
@@ -253,6 +446,7 @@ async function heldInbox() {
                     : { ok: false, error: "Claude Code has exited" }),
               })}\n`,
             ),
+          disconnect: () => void socket.destroy(),
           stopped: (withdrawn) =>
             socket.write(
               `${JSON.stringify({ id: line.id, ok: true, outcome: "stopped", withdrawn })}\n`,
@@ -273,6 +467,80 @@ async function heldInbox() {
     },
   }
 }
+
+test("a Claude inbox refusal releases the reservation but a lost reply does not", async () => {
+  const inbox = await heldInbox()
+  const nats = new FakeNats()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier: inbox.notifier,
+      capabilities: () => INBOX_CAPABILITIES,
+      client,
+    }),
+  )
+  try {
+    const refusedId = "delivery-inbox-refused"
+    const refused = relayTaskCard(nats, 1, "refused-task", refusedId, "legion-task")
+    await waitFor(async () => inbox.lines.length === 1, "the first task written to the inbox")
+    expect(inbox.lines[0]?.id).toBe("refused-task")
+    expect(takeTaskInput(SESSION, refusedId, { event_id: "other-copy" })).toBeUndefined()
+    inbox.lines[0]?.answer(false)
+    expect(await refused).toBe("nak")
+    expect(takeTaskInput(SESSION, refusedId, { event_id: "retry-copy" })).toMatchObject({
+      first: true,
+    })
+
+    const lostId = "delivery-inbox-reply-lost"
+    const lost = relayTaskCard(nats, 2, "lost-inbox-reply", lostId, "legion-task")
+    await waitFor(async () => inbox.lines.length === 2, "the second task written to the inbox")
+    expect(inbox.lines[1]?.id).toBe("lost-inbox-reply")
+    inbox.lines[1]?.disconnect()
+    expect(await lost).toBe("nak")
+    expect(takeTaskInput(SESSION, lostId, { event_id: "other-copy" })).toBeUndefined()
+  } finally {
+    inbox.close()
+    await session.shutdown()
+    forgetTaskInputs(SESSION)
+  }
+})
+
+test("Claude Code takes a first task card, its linked resend, and a replacement", async () => {
+  const inbox = await heldInbox()
+  const nats = new FakeNats()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier: inbox.notifier,
+      capabilities: () => INBOX_CAPABILITIES,
+      client,
+    }),
+  )
+  try {
+    const cases = [
+      { event: "taken-first", delivery: "row:287", key: "row:287" },
+      {
+        event: "linked-resend",
+        delivery: "row:287",
+        key: "row:287.taken-first",
+      },
+      { event: "replacement", delivery: "row:913", key: "row:913" },
+    ]
+    for (const [i, { event, delivery, key }] of cases.entries()) {
+      const done = relayTaskCard(nats, i + 1, event, delivery, "legion-task", key)
+      await waitFor(async () => inbox.lines[i]?.id === event, `the inbox write for ${event}`)
+      expect(takeTaskInput(SESSION, delivery, { event_id: "unlinked-copy" })).toBeUndefined()
+      inbox.lines[i]?.answer(true)
+      expect(await done).toBe("done")
+    }
+  } finally {
+    inbox.close()
+    await session.shutdown()
+    forgetTaskInputs(SESSION)
+  }
+})
 
 test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async () => {
   const directory = scratchState()

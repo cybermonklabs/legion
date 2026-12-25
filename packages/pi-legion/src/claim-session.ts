@@ -1,5 +1,4 @@
 import { daemonContract } from "@legion/contracts/daemon-contract";
-import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound";
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import {
   exportJjSessionAttribution,
@@ -7,7 +6,7 @@ import {
   paneAttributionOptions,
   sessionIdFromTranscript,
 } from "@legion/pi-shared/jj-attribution";
-import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
+import { bootLegionClaim } from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -24,7 +23,6 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 export interface ClaimSession {
   readonly bootstrap: (context: SessionContext) => Promise<void>;
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
-  readonly firstTurnStarted: () => void;
   readonly stop: () => void;
 }
 
@@ -53,8 +51,6 @@ export function createClaimSession(
 ): ClaimSession {
   let capability: ClaimCapability | undefined;
   let booting: Promise<void> | undefined;
-  let reportFirstTurn: (() => void) | undefined;
-  let turnStarted = false;
   const stopped = new AbortController();
 
   const boot = async (
@@ -66,7 +62,7 @@ export function createClaimSession(
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
     const retryState = { conditioned: false, legacy: false };
-    await bootLegionClaim({
+    const booted = await bootLegionClaim({
       daemon,
       registration: {
         bootToken,
@@ -90,13 +86,7 @@ export function createClaimSession(
           throw error;
         }
       },
-      onFirstTurn: (started) => {
-        reportFirstTurn = started;
-        if (turnStarted) started();
-      },
-      firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
-      recordClaimStep: claimStepRecord(process.env),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
@@ -112,6 +102,9 @@ export function createClaimSession(
           1
         );
       },
+    });
+    void booted.claimed.catch((error: unknown) => {
+      console.error(`[legion] the role claim that follows the boot ended in an error: ${String(error)}`);
     });
   };
 
@@ -134,10 +127,6 @@ export function createClaimSession(
   return {
     bootstrap,
     capability: (sessionID) => (capability?.sessionID === sessionID ? capability : undefined),
-    firstTurnStarted: () => {
-      turnStarted = true;
-      reportFirstTurn?.();
-    },
     stop: () => stopped.abort(),
   };
 }

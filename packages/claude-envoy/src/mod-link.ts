@@ -16,6 +16,7 @@ import {
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_STEP_WORK,
   MOD_SOCKET_PATH_MAX_BYTES,
   MOD_STATUS_TAKEN,
   MOD_URL_BASE,
@@ -29,6 +30,7 @@ import {
   type ModRequestsBody,
   type ModResult,
   type ModResultValue,
+  type ModStepWorkBody,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
 import { shorterInterval } from "./shorter-interval"
@@ -51,13 +53,18 @@ export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
 }
 
+export interface ModRequestOptions {
+  readonly timeoutMs?: number
+  readonly waitForSentResult?: true
+}
+
 export interface ModLink {
   readonly socketPath: string
   readonly events: AsyncIterableIterator<ModEvent>
   readonly request: <N extends ModCallName>(
     call: N,
     args: ModCallArguments[N],
-    options?: { readonly timeoutMs?: number },
+    options?: ModRequestOptions,
   ) => Promise<ModCallResults[N]>
   readonly sessionId: () => string | undefined
   readonly onSessionId: (listener: (sessionId: string) => void) => void
@@ -70,6 +77,7 @@ export interface ModLinkOptions {
   readonly sessionId: string
   readonly env: Readonly<Record<string, string | undefined>>
   readonly warn?: (text: string) => void
+  readonly workAtStepStart?: () => Promise<string | undefined>
 }
 
 interface HeldPoll {
@@ -318,12 +326,18 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const serve = async (incoming: IncomingMessage, response: ServerResponse): Promise<void> => {
     const route = (incoming.url ?? "").split("?")[0]
     if (route === MOD_ROUTE_HEALTH && incoming.method === "GET") {
-      answerJson(response, 200, { link: MOD_HEALTH_MARKER } satisfies ModHealthBody)
+      answerJson(response, 200, {
+        link: MOD_HEALTH_MARKER,
+        ...(options.workAtStepStart === undefined ? {} : { stepWork: true }),
+      } satisfies ModHealthBody)
       return
     }
     if (
       incoming.method !== "POST" ||
-      (route !== MOD_ROUTE_EVENTS && route !== MOD_ROUTE_RESULTS && route !== MOD_ROUTE_REQUESTS)
+      (route !== MOD_ROUTE_EVENTS &&
+        route !== MOD_ROUTE_RESULTS &&
+        route !== MOD_ROUTE_REQUESTS &&
+        route !== MOD_ROUTE_STEP_WORK)
     ) {
       answerJson(response, 404, { error: `no route ${incoming.method ?? ""} ${route ?? ""}` })
       return
@@ -348,6 +362,13 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       body = text.length === 0 ? {} : JSON.parse(text)
     } catch {
       answerJson(response, 400, { error: "the body is not JSON" })
+      return
+    }
+    if (route === MOD_ROUTE_STEP_WORK) {
+      const workId = await options.workAtStepStart?.()
+      answerJson(response, 200, {
+        ...(workId === undefined ? {} : { workId }),
+      } satisfies ModStepWorkBody)
       return
     }
     if (route === MOD_ROUTE_EVENTS) {
@@ -455,7 +476,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     request<N extends ModCallName>(
       call: N,
       args: ModCallArguments[N],
-      requestOptions?: { readonly timeoutMs?: number },
+      requestOptions?: ModRequestOptions,
     ): Promise<ModCallResults[N]> {
       if (closed) return Promise.reject(new ModRequestNotSentError("the mod link is closed"))
       const timeoutMs = requestOptions?.timeoutMs ?? MOD_REQUEST_TIMEOUT_MS
@@ -463,8 +484,9 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       const settle = Promise.withResolvers<ModResultValue>()
       const request = { id, call, args } as ModRequest
       const timer = setTimeout(() => {
-        pending.delete(id)
         const waiting = queued.indexOf(request)
+        if (waiting === -1 && requestOptions?.waitForSentResult === true) return
+        pending.delete(id)
         if (waiting !== -1) queued.splice(waiting, 1)
         settle.reject(
           waiting !== -1

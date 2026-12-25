@@ -419,8 +419,6 @@
         "slack_channels": []
       }
     },
-    "prompt_failure_limit": 3,
-    "prompt_retire_limit": 2,
     "provider_keys": [],
     "repository_renames": [],
     "review_round_cap": 3,

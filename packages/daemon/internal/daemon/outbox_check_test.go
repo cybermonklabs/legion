@@ -1239,11 +1239,10 @@ func (r *lookRetirement) noSecretLogged() {
 
 func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 	t.Parallel()
-	spent := supervise.Budgets{PromptFailures: 2, PromptRetires: 1}
 	settled := func(t *testing.T, r *lookRetirement, c supervise.Claim) {
 		t.Helper()
-		if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 || c.ServingCheckLook != r.look() {
-			t.Fatalf("claim = budgets %+v, serving look %+v; want no prompt failures or retirements and look %+v served", c.Budgets, c.ServingCheckLook, r.look())
+		if c.ServingCheckLook != r.look() {
+			t.Fatalf("claim serves look %+v; want look %+v served", c.ServingCheckLook, r.look())
 		}
 	}
 
@@ -1280,7 +1279,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		running.Phase, running.Generation, running.Status, running.LingerUntil = phase.Testing, 2, "testing", nil
 		putOutboxIssue(t, r.pool, r.records, running)
 		testing := &supervise.Delivery{ID: "outbox:60", Task: "Test " + r.root.Key + ".", Phase: phase.Testing, Generation: 2, Entry: 1, QueuedAt: time.Now()}
-		machine := r.claimIn(supervise.StateIdle, "", testing, spent)
+		machine := r.claimIn(supervise.StateIdle, "", testing, supervise.Budgets{})
 		r.retire(true)
 		got := machine.Claim()
 		if got.Pending == nil || got.Pending.ID != testing.ID {
@@ -1309,8 +1308,8 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create the tester's claim: %v", err)
 		}
-		gated := newGatedPrompt()
-		r.sup.deps.Conns.(*fake.Conns).Register(r.token, gated)
+		gate := tasksOf(r.sup).holdPublishesTo(r.token)
+		r.sup.deps.Conns.(*fake.Conns).Register(r.token, fake.NewConn())
 		if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token}); err != nil {
 			t.Fatalf("spawn the tester: %v", err)
 		}
@@ -1320,7 +1319,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 			CheckLook: task.CheckLook, LookID: task.LookID}); err != nil {
 			t.Fatalf("deliver look 1's task: %v", err)
 		}
-		if sent := testwait.Receive(t, "the send of look 1's task", gated.entered); sent != task.ID {
+		if sent := testwait.Receive(t, "the publish of look 1's task", gate.entered); sent != task.ID {
 			t.Fatalf("the send in flight is of %s, want %s", sent, task.ID)
 		}
 		r.putCheck(func(c *record.ProductionCheck) { c.LookOpen = false })
@@ -1339,7 +1338,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 			t.Fatalf("the row run while the send is in flight = %v, want %v", err, supervise.ErrTaskSending)
 		}
 
-		gated.release <- struct{}{}
+		gate.release <- struct{}{}
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		r.retire(false)
 		if got := machine.Claim().Pending; got != nil {
@@ -1354,9 +1353,9 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		{name: "a reported row, then the close's", rows: []bool{true, false}},
 		{name: "the close's row, then a reported one", rows: []bool{false, true}},
 	} {
-		t.Run("a reported row leaves the budgets at 0 and serving_check_look at the look: "+order.name, func(t *testing.T) {
+		t.Run("a reported row leaves serving_check_look at the look: "+order.name, func(t *testing.T) {
 			r := newLookRetirement(t)
-			machine := r.claimIn(supervise.StateIdle, "", r.lookTask(), spent)
+			machine := r.claimIn(supervise.StateIdle, "", r.lookTask(), supervise.Budgets{})
 			closed := time.Now()
 			r.putCheck(func(c *record.ProductionCheck) {
 				c.LookOpen, c.ClosedAt, c.Outcome = false, &closed, record.CheckRecorded

@@ -42,8 +42,8 @@ func seedReleaseStoppedToken(t *testing.T, pool *pgxpool.Pool, issue, tree strin
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, given_entry)
-		values ($1, $2, $3, $4, $5, 1, $6, '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'project_release', $7)`,
+		state, launch_failures, uncertain_streak, suspended_by, given_entry)
+		values ($1, $2, $3, $4, $5, 1, $6, '/sessions/ses.jsonl', 'suspended', 0, 0, 'project_release', $7)`,
 		string(token), project, tree, issue, string(role), "ses-"+string(token), given); err != nil {
 		t.Fatalf("seed the %s %s the project release stopped: %v", issue, role, err)
 	}
@@ -610,8 +610,8 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 	seedStopped := func(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, given int64) {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, given_entry, role_entries)
-			values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'project_release', $5,
+			state, launch_failures, uncertain_streak, suspended_by, given_entry, role_entries)
+			values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/ses.jsonl', 'suspended', 0, 0, 'project_release', $5,
 			jsonb_build_object('tester', jsonb_build_object('given', $5::bigint, 'served', 0)))`,
 			string(token), key, string(role), "ses-"+string(token), given); err != nil {
 			t.Fatalf("seed stopped claim %s: %v", token, err)

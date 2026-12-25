@@ -2293,7 +2293,7 @@ test("a failed claim carries its cause", async () => {
     cause: "died" as const,
     detail: "launch failures ran out",
     at: "2126-09-22T08:47:03Z",
-    attempts: { launchFailures: 4, deaths: 1, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 4, deaths: 1 },
   };
 
   const answered = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-210" })) as {
@@ -2308,11 +2308,7 @@ test("a failed claim carries its cause", async () => {
   const state = await ops.daemon.state(ops.claim);
   expect(state.issues["LEGION-210"] as unknown).toEqual(golden.issues["LEGION-210"]);
   expect(state.issues["LEGION-210"]?.workers?.implementer?.claim?.failure).toEqual(failure);
-  expect(state.settings).toMatchObject({
-    launch_failure_limit: 4,
-    prompt_failure_limit: 5,
-    prompt_retire_limit: 3,
-  });
+  expect(state.settings).toMatchObject({ launch_failure_limit: 4 });
 });
 
 const RELEASE_RECORDS = {

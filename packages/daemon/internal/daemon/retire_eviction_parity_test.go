@@ -52,7 +52,7 @@ func requireRetiredMachines(t *testing.T, sup *supervisor, keep bool) {
 	}
 }
 
-func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Prompt) {
+func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []rigTask) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -134,7 +134,7 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 		}
 	}
 	testwait.Returns(t, "the retried implementer's machine's decisions in flight to end", retried.Wait)
-	return held.Pending, conn.Prompts()
+	return held.Pending, tasksOf(sup).to(token)
 }
 
 func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
@@ -158,7 +158,7 @@ func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	}
 	if err := st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
 		Role: claim.RoleTester, TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateRetired, Session: "ses_tester",
-		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}}); err != nil {
+		SessionFile: "/sessions/tester.jsonl"}); err != nil {
 		t.Fatal(err)
 	}
 	loadRetiredMachine(t, r.sup, r.token)
@@ -175,9 +175,9 @@ func TestARetireLookRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {
 		held := retiredLookOutcome(t, keep)
-		if held.ServingCheckLook.Look != 1 || held.Budgets.PromptFailures != 0 || held.Budgets.PromptRetires != 0 {
-			t.Errorf("keep=%t: after the reported row the store holds serving look %+v and budgets %+v; want look 1 served and no prompt failures or retirements",
-				keep, held.ServingCheckLook, held.Budgets)
+		if held.ServingCheckLook.Look != 1 {
+			t.Errorf("keep=%t: after the reported row the store holds serving look %+v; want look 1 served",
+				keep, held.ServingCheckLook)
 		}
 	}
 }

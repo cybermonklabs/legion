@@ -7,7 +7,7 @@
   a tester's `handoff_complete` with `return_to 1` returns task `a` to its step 1, and `return_to 2` is refused `409 RETURN_REFUSED`;
   `stop_task` holds the issue `task-stopped`, and the stopped task's report is refused `409 HANDOFF_NOT_CURRENT_PHASE`, as a report of the phase `held`;
   the pinned older plugin reads state during the turn its pane was in at upgrade, its report after the stop is refused, and its own registration is refused `409`;
-  each host's own `legion` tool, Oh My Pi's and Claude Code's, finishes an implementer's step with one `handoff_complete` carrying its report, which the daemon writes as the Dispatch handoff record under the implementer's session and the tester's task carries, and the tester's `declare_wait` on the pull request's checks gives the issue's admission slot back until the fake GitHub settles them and the host's own phase reminder reports that news.
+  each host's own `legion` tool, Oh My Pi's and Claude Code's, finishes an implementer's step with one `handoff_complete` carrying its report, which the daemon writes as the Dispatch handoff record under the implementer's session and the tester's task carries, and the tester's `declare_wait` on the pull request's checks gives the issue's admission slot back until the fake GitHub settles them and the host reports that news.
   No GitHub, no cluster
 
 ```sh
@@ -20,12 +20,12 @@ The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_li
 Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun:
 it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
 Its call `tool` runs a host's own `legion` tool with the call's arguments:
-for `omp`, `createLegionTool` (`packages/pi-legion/src/tools.ts`), whose `declare_wait` tells pi-shared's `createPhaseReminder` as `packages/pi-legion/extensions/legion.ts` wires it;
-for `claude`, `answerLegionTool` (`packages/claude-envoy/src/legion-tool.ts`), whose `declare_wait` tells the phase hook endpoint (`createPhaseHookEndpoint`, `packages/claude-envoy/src/legion-phase-hook.ts`).
-Its call `news` tells that host's reminder that news reached the session, with the delivery's key, and the reminder reports it on the wait it holds (`POST /legion/v1/claims/wait-news`);
-the script prints each answer of the daemon's as `told`.
-Both hosts run the same phase op and differ in their tool entry and in how their reminder keeps the wait, so one script runs either by its host argument.
-Each session's reminder record is kept in a directory of its own, Oh My Pi's transcript entry as a file and Claude Code's state file (`phaseStallFile`), and each run restores it as the host's relaunch does, so the wait one run declares is the wait the next reports news on.
+for `omp`, `createLegionTool` (`packages/pi-legion/src/tools.ts`) records the declaration with `createWaitNews` as `packages/pi-legion/extensions/legion.ts` wires it.
+For `claude`, `answerLegionTool` (`packages/claude-envoy/src/legion-tool.ts`) records it with `createPhaseHookEndpoint` (`packages/claude-envoy/src/legion-turn-hook.ts`).
+The `news` call gives the delivery's key to the host, which reports it on the wait it holds (`POST /legion/v1/claims/wait-news`).
+The script prints the daemon's answers in `told`.
+Both hosts run the same phase op, and the argument selects the host's tool and how it keeps the wait.
+Each run restores the declaration from that session's state directory, using the host's wait-news reader, so the next run can report news for the same wait.
 An Oh My Pi tool answers a refusal as its result's text, and the script reads the status and the code from its `failed with <status> <CODE>:`.
 
 Each issue has a real colocated jj clone at the path `workspace.Location` gives it under the run's temporary state directory.
@@ -58,12 +58,14 @@ The driver stamps the saved first-parent prefix, then appends entries not in the
 | `<host>-one-call-completion` | the same call carrying its `report`, one JSON object naming `@-` as its head | taken; Dispatch holds one `implement` record of the issue, its author the session the implementer's claim registered and its body that report byte for byte; `dispatch handoff-read --issue <KEY> --phase implement` as the person prints it; the tester's task carries the report with the implementer, the session, the record's version and `Handoff commit: <head>` | `control-<host>-report-required` |
 | `control-<host>-retry-changed` | the same call through the tool again, then with another report | `409 HANDOFF_ALREADY_RECORDED`, then `409 HANDOFF_RETRY_CHANGED`; the one record the first call wrote stands | the record check on the changed report |
 | `<host>-declared-wait-gives-slot` | the tester's `declare_wait` through the host's tool on the pull request's checks, with a wake time two hours out | the declaration; `admission.active` names the issue no more, and the state's record of it names that wait | `control-<host>-slot-held-without-wait`: before the wait `admission.active` names the issue |
-| `<host>-ci-settles-the-wait` | the fake GitHub's settlement of the pull request's checks on the run's broker; the host's reminder told of that delivery (`news` with its key) | the daemon tells the tester's role topic of that pull request; the host's report of the news on its wait is answered `{"ended":true}`; the issue takes its admission slot back, with no wait standing, before the wake time | `control-<host>-ci-unsettled-keeps-the-wait`: for three seconds before the settlement the tester is told nothing, its wait stands, the issue holds no slot, and its wake time is ahead |
+| `<host>-ci-settles-the-wait` | the fake GitHub's settlement of the pull request's checks on the run's broker, then the host's wait-news handler (`news` with the delivery key) | the daemon tells the tester's role topic of that pull request; the host's report of the news on its wait is answered `{"ended":true}`; the issue takes its admission slot back, with no wait standing, before the wake time | `control-<host>-ci-unsettled-keeps-the-wait`: for three seconds before the settlement the tester is told nothing, its wait stands, the issue holds no slot, and its wake time is ahead |
 
 Two things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
 
-- no historical daemon registers the older pane: the current daemon refuses stale registrations but lets an already registered pane finish its turn before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim;
+- no historical daemon registers the older pane: the current daemon refuses stale registrations but lets an already registered pane finish its turn before relaunching it, so the rig registers the pane before the restart and records the pinned client's contract on its claim.
+  The older client can read state for that claim, but the daemon sends no new task to a plugin below the Envoy task contract;
 
-- no Oh My Pi and no Claude Code process runs: each host's tool and reminder run in the script's own bun process, one call at a time, and the driver plays the session, reading the settlement off the tester's role topic and handing its key to the host's reminder as the host hands a delivery it injected.
+- the script runs each host's tool and wait-news handler in Bun, one call at a time.
+  The driver reads the settlement from the tester's role topic and passes its delivery key to the handler.
 
 `OWNER_STEPS_CLIENT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.

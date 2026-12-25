@@ -28,7 +28,8 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 			want: "the record"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, _ := tc.delivery.message(Claim{Role: tc.role}); got != tc.want {
+			prefix, body, _ := tc.delivery.message(Claim{Role: tc.role})
+			if got := prefix + body; got != tc.want {
 				t.Fatalf("the %s is sent %q, want %q", tc.role, got, tc.want)
 			}
 		})

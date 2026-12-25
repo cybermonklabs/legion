@@ -88,21 +88,18 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		Generation: 1, CheckLook: look2, LookID: look2ID,
 	}
 
-	setupAckedL1 := func(t *testing.T) (*harness, *lookFence) {
+	setupPublishedL1 := func(t *testing.T) (*harness, string) {
 		t.Helper()
 		h, fence := newLookHarness(t, queuedClaim())
 		fence.open(look1, look1ID)
 		h.reach(StateReady)
 		h.must(reqL1)
 		h.wantPrompts(1)
-		if !h.armed(TimerTurn) {
-			t.Fatal("setup: TimerTurn is not armed after L1 acknowledgement")
-		}
-		if len(h.outstanding()) != 1 || h.outstanding()[0] != reqL1.ID {
-			t.Fatalf("setup: outstanding = %v, want [%s]", h.outstanding(), reqL1.ID)
+		if !pendingPublicationStands(h) {
+			t.Fatalf("setup: L1's publication does not stand (pending %+v)", h.pending())
 		}
 		fence.open(look2, look2ID)
-		return h, fence
+		return h, h.tasks.eventOf(reqL1.ID)
 	}
 
 	rows := []struct {
@@ -139,12 +136,11 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
-				gated := newGatedConn()
-				h.conns.Register(testToken, gated)
+				gate := h.tasks.holdPublishes()
 				if err := h.m.Handle(h.ctx, reqL1); err != nil {
 					t.Fatalf("start L1 send: %v", err)
 				}
-				waitFor(t, "L1 send", gated.entered)
+				waitFor(t, "L1 publish", gate.entered)
 
 				fence.open(look2, look2ID)
 				if err := h.m.Handle(h.ctx, reqL2); !errors.Is(err, ErrDeliveryPending) {
@@ -154,166 +150,102 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending while L1 send is in flight = %+v, want L1 kept", p)
 				}
 
-				gated.release <- struct{}{}
+				gate.release <- struct{}{}
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-				h.conns.Register(testToken, h.conn)
+				gate.release <- struct{}{}
 				h.must(reqL2)
 				p := h.pending()
 				if p.ID != reqL2.ID || p.CheckLook != look2 {
 					t.Fatalf("pending after retry = %+v, want L2", p)
 				}
-				sent := h.wantPrompts(1)[0]
+				sent := h.wantPrompts(2)[1]
 				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
-					t.Fatalf("sent = %+v, want L2", sent)
+					t.Fatalf("published = %+v, want L2", sent)
 				}
 			},
 		},
 		{
-			name: "3 acknowledged TimerTurn armed replaced by L2 start",
+			name: "4 L1's card in a later turn takes nothing of L2 and L2 is not published again",
 			run: func(t *testing.T) {
-				h, _ := setupAckedL1(t)
-				gated := newGatedConn()
-				h.conns.Register(testToken, gated)
-
-				if err := h.m.Handle(h.ctx, reqL2); err != nil {
-					t.Fatalf("L2 start behind acknowledged ended L1: %v", err)
-				}
-				gotID := waitFor(t, "L2 send", gated.entered)
-				if gotID != reqL2.ID {
-					t.Fatalf("sent delivery = %s, want L2 (%s)", gotID, reqL2.ID)
-				}
-				if p := h.pending(); p.ID != reqL2.ID || p.CheckLook != look2 {
-					t.Fatalf("pending = %+v, want L2", p)
-				}
-				if out := h.outstanding(); len(out) != 0 {
-					t.Fatalf("outstanding prompts after L1 retirement = %v, want none", out)
-				}
-				if h.armed(TimerTurn) {
-					t.Fatal("TimerTurn is still armed after L1 retirement")
-				}
-				gated.release <- struct{}{}
-				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			},
-		},
-		{
-			name: "4 L2 send busy then L1 late turn confirms nothing then L2 resent",
-			run: func(t *testing.T) {
-				h, _ := setupAckedL1(t)
-				h.conn.SetStreaming(true)
-				h.conn.FailPrompt(busyRefusal())
-
+				h, l1Event := setupPublishedL1(t)
 				h.must(reqL2)
 				h.wantPrompts(2)
-				h.wantState(StateWorking)
 
 				h.must(StreamTurnStart{Claim: testToken})
+				h.must(StreamCardTaken{Claim: testToken, EventID: l1Event})
 				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending during L1's late turn = %+v, want L2 unconfirmed", p)
+					t.Fatalf("pending after L1's card = %+v, want L2 untaken", p)
 				}
 
-				h.conn.FailPrompt(nil)
-				h.conn.SetStreaming(false)
-				h.mustQuiet(StreamTurnEnd{Claim: testToken})
-
-				sent := h.wantPrompts(3)[2]
-				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
-					t.Fatalf("sent after L1's late turn = %+v, want L2 resent", sent)
+				h.must(StreamTurnEnd{Claim: testToken})
+				h.wantPrompts(2)
+				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("pending after the turn of L1's card = %+v, want L2 waiting for its own card", p)
 				}
 			},
 		},
 		{
-			name: "5 L1 late turn during L2 send then busy takes confirmation back",
+			name: "5 L1's card taken during L2's send takes nothing once L2's answer comes",
 			run: func(t *testing.T) {
-				h, _ := setupAckedL1(t)
-				gated := newGatedConn()
-				gated.SetStreaming(true)
-				gated.FailPrompt(busyRefusal())
-				h.conns.Register(testToken, gated)
+				h, l1Event := setupPublishedL1(t)
+				gate := h.tasks.holdPublishes()
 
 				if err := h.m.Handle(h.ctx, reqL2); err != nil {
 					t.Fatalf("L2 start: %v", err)
 				}
-				waitFor(t, "L2 send", gated.entered)
+				waitFor(t, "L2 publish", gate.entered)
 
 				if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
-					t.Fatalf("L1 late turn start: %v", err)
+					t.Fatalf("turn start during L2's publish: %v", err)
 				}
-				if p := h.pending(); p.ID != reqL2.ID || p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending on turn start during L2 send = %+v, want L2 tentatively confirmed", p)
+				if err := h.m.Handle(h.ctx, StreamCardTaken{Claim: testToken, EventID: l1Event}); err != nil {
+					t.Fatalf("L1's card during L2's publish: %v", err)
 				}
 
-				gated.release <- struct{}{}
+				gate.release <- struct{}{}
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending after busy answer = %+v, want L2 confirmation taken back", p)
+				if p := h.pending(); p.ID != reqL2.ID || p.EventID == "" || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("pending once L2's publish was answered = %+v, want L2 published and untaken", p)
 				}
 				h.wantState(StateWorking)
 
-				h.conns.Register(testToken, h.conn)
-				h.mustQuiet(StreamTurnEnd{Claim: testToken})
-				sent := h.wantPrompts(2)[1]
-				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
-					t.Fatalf("sent after L1's turn = %+v, want L2", sent)
-				}
-			},
-		},
-		{
-			name: "6 L2 acknowledged then late busy refusal takes L2 back unread and resends",
-			run: func(t *testing.T) {
-				h, _ := setupAckedL1(t)
-				h.must(reqL2)
+				h.must(StreamTurnEnd{Claim: testToken})
 				h.wantPrompts(2)
-				if p := h.pending(); p.ID != reqL2.ID || p.DeliveredAt.IsZero() {
-					t.Fatalf("pending after L2 ack = %+v, want L2 marked read", p)
-				}
-
-				h.conn.SetStreaming(true)
-				h.must(StreamLateRefusal{
-					Claim: testToken, DeliveryID: reqL2.ID,
-					Outcome: runtime.OutcomeAgentBusy, Error: busyWords,
-				})
-				p := h.pending()
-				if p.ID != reqL2.ID || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look2 {
-					t.Fatalf("pending after L2 late busy refusal = %+v, want L2 taken back unread under its id", p)
-				}
-				h.wantState(StateWorking)
-
-				h.conn.SetStreaming(false)
-				h.mustQuiet(StreamTurnEnd{Claim: testToken})
-				sent := h.wantPrompts(3)[2]
-				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
-					t.Fatalf("sent after busy turn = %+v, want L2 under its id %s", sent, reqL2.ID)
+				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("pending after the turn of L1's card = %+v, want L2 waiting for its own card", p)
 				}
 			},
 		},
 		{
-			name: "7 L1 prompt_result after L2 is pending is fenced as stale",
+			name: "7 L1's card after L2 is pending changes nothing",
 			run: func(t *testing.T) {
-				h, _ := setupAckedL1(t)
+				h, l1Event := setupPublishedL1(t)
 				h.must(reqL2)
 				h.wantPrompts(2)
 
 				before := h.claim()
-				h.must(StreamPromptResult{Claim: testToken, DeliveryID: reqL1.ID, AgentInvoked: true})
+				h.must(StreamCardTaken{Claim: testToken, EventID: l1Event})
 
 				after := h.claim()
 				if after.Pending == nil || after.Pending.ID != reqL2.ID || !after.Pending.ConfirmedAt.IsZero() {
-					t.Fatalf("pending after stale L1 prompt_result = %+v, want L2 unchanged and unconfirmed", after.Pending)
+					t.Fatalf("pending after L1's card = %+v, want L2 unchanged and untaken", after.Pending)
 				}
 				if after.ServingCheckLook != before.ServingCheckLook || after.State != before.State {
-					t.Fatalf("claim changed on stale L1 prompt_result: before=%+v after=%+v", before, after)
+					t.Fatalf("claim changed on L1's card: before=%+v after=%+v", before, after)
 				}
+				h.wantPrompts(2)
 			},
 		},
 		{
-			name: "8 confirmed L1 turn running replaced by L2 sent after turn",
+			name: "8 taken L1 turn running replaced by L2 published into that turn",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
 				h.must(reqL1)
 				h.must(StreamTurnStart{Claim: testToken})
+				h.take()
 				h.wantState(StateWorking)
 
 				fence.open(look2, look2ID)
@@ -324,15 +256,18 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				if stored := h.store.load(testToken); stored.ServingCheckLook != look1 {
 					t.Fatalf("stored ServingCheckLook = %+v, want L1 (%+v)", stored.ServingCheckLook, look1)
 				}
-				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending during L1's turn = %+v, want L2 unconfirmed", p)
+				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() || p.Replaces != reqL1.ID {
+					t.Fatalf("pending during L1's turn = %+v, want L2 untaken, naming L1 as the task it replaces", p)
 				}
-				h.wantPrompts(1)
-
-				h.mustQuiet(StreamTurnEnd{Claim: testToken})
 				sent := h.wantPrompts(2)[1]
-				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
-					t.Fatalf("sent after L1's turn = %+v, want L2", sent)
+				if sent.DeliveryID != reqL2.ID || !strings.HasSuffix(sent.Message, reqL2.Task) {
+					t.Fatalf("published during L1's turn = %+v, want L2", sent)
+				}
+
+				h.must(StreamTurnEnd{Claim: testToken})
+				h.wantPrompts(2)
+				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("pending after L1's turn = %+v, want L2 waiting for its own card", p)
 				}
 			},
 		},
@@ -368,7 +303,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			run: func(t *testing.T) {
 				failed := fixture(StateFailed)
 				failed.Failure = "prompt failures ran out"
-				failed.Budgets = Budgets{PromptFailures: 3, PromptRetires: 2}
 				failed.Pending = &Delivery{
 					ID: reqL1.ID, Task: reqL1.Task, Generation: 1,
 					CheckLook: look1, LookID: look1ID, QueuedAt: opened,
@@ -398,29 +332,25 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			},
 		},
 		{
-			name: "11 L2 replaced L1 before restart L2 unacknowledged streaming does not take L2",
+			name: "11 L2 replaced L1 before restart unsent L2 is published at the hello and no turn takes it",
 			run: func(t *testing.T) {
-				h, _ := setupAckedL1(t)
+				h, _ := setupPublishedL1(t)
 				h.conns.Remove(testToken)
 				h.must(reqL2)
-				if p := h.pending(); p.ID != reqL2.ID || !p.DeliveredAt.IsZero() {
-					t.Fatalf("pending before restart = %+v, want unacknowledged L2", p)
+				if p := h.pending(); p.ID != reqL2.ID || !p.DeliveredAt.IsZero() || p.EventID != "" {
+					t.Fatalf("pending before restart = %+v, want unpublished L2", p)
 				}
 
 				h.restart()
-				if _, askFirst := h.marks(); !askFirst {
-					t.Fatal("restarted claim has no askFirst armed")
-				}
-				h.conn.SetStreaming(true)
-				h.conn.FailPrompt(busyRefusal())
 				h.connect()
 
 				sent := h.wantPrompts(2)[1]
 				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
-					t.Fatalf("sent after restart = %+v, want L2 sent rather than taken by askFirst", sent)
+					t.Fatalf("published after restart = %+v, want L2", sent)
 				}
+				h.must(StreamTurnStart{Claim: testToken})
 				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending after busy send = %+v, want L2 unconfirmed", p)
+					t.Fatalf("pending in the agent's turn after the restart = %+v, want L2 untaken: a turn is no take", p)
 				}
 			},
 		},
@@ -490,10 +420,9 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			},
 		},
 		{
-			name: "15 pending testing task of new run stays and Reported clears budgets",
+			name: "15 pending testing task of new run stays",
 			run: func(t *testing.T) {
 				idle := fixture(StateIdle)
-				idle.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
 				idle.Pending = &Delivery{
 					ID: "outbox:20", Task: "Continue Workflow. Issue: LEGION-209. Phase: testing.",
 					Generation: 2, Phase: phase.Testing, Entry: 1, QueuedAt: opened,
@@ -509,24 +438,19 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending = %+v, want the new run's testing task kept", p)
 				}
 				c := h.claim()
-				if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 {
-					t.Fatalf("budgets = %+v, want PromptFailures=0 and PromptRetires=0", c.Budgets)
-				}
 				if c.ServingCheckLook != look1 {
 					t.Fatalf("ServingCheckLook = %+v, want %+v", c.ServingCheckLook, look1)
 				}
 				stored := h.store.load(testToken)
-				if stored.Budgets.PromptFailures != 0 || stored.Budgets.PromptRetires != 0 || stored.ServingCheckLook != look1 {
-					t.Fatalf("stored claim = budgets %+v servingLook %+v, want zero prompt budgets and %+v",
-						stored.Budgets, stored.ServingCheckLook, look1)
+				if stored.ServingCheckLook != look1 {
+					t.Fatalf("stored claim = servingLook %+v, want %+v", stored.ServingCheckLook, look1)
 				}
 			},
 		},
 		{
-			name: "16 L1 confirmed stays until turn ends and Reported clears budgets",
+			name: "16 L1 confirmed stays until turn ends",
 			run: func(t *testing.T) {
 				working := fixture(StateWorking)
-				working.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
 				working.Pending = &Delivery{
 					ID: reqL1.ID, Task: reqL1.Task, Generation: 1,
 					CheckLook: look1, LookID: look1ID,
@@ -542,9 +466,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				if p := h.pending(); p.ID != reqL1.ID || p.ConfirmedAt.IsZero() {
 					t.Fatalf("pending = %+v, want confirmed L1 kept until turn ends", p)
 				}
-				if b := h.claim().Budgets; b.PromptFailures != 0 || b.PromptRetires != 0 {
-					t.Fatalf("budgets = %+v, want PromptFailures=0 and PromptRetires=0", b)
-				}
 
 				h.must(StreamTurnEnd{Claim: testToken})
 				if p := h.claim().Pending; p != nil {
@@ -553,65 +474,8 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				if got := h.claim().ServingCheckLook; got != look1 {
 					t.Fatalf("ServingCheckLook after turn end = %+v, want %+v", got, look1)
 				}
-				if stored := h.store.load(testToken); stored.ServingCheckLook != look1 || stored.Budgets.PromptFailures != 0 || stored.Budgets.PromptRetires != 0 {
-					t.Fatalf("stored after turn end = look %+v budgets %+v", stored.ServingCheckLook, stored.Budgets)
-				}
-			},
-		},
-		{
-			name: "17 L1 unconfirmed no send with Reported retired as served TimerTurn disarmed budgets zero",
-			run: func(t *testing.T) {
-				for _, order := range []struct {
-					name  string
-					calls []bool
-				}{
-					{name: "reported then close", calls: []bool{true, false}},
-					{name: "close then reported", calls: []bool{false, true}},
-				} {
-					t.Run(order.name, func(t *testing.T) {
-						ready := fixture(StateReady)
-						ready.Pending = nil
-						ready.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
-						h, fence := newLookHarness(t, ready)
-						h.conns.Register(testToken, h.conn)
-						fence.open(look1, look1ID)
-						h.must(reqL1)
-						if !h.armed(TimerTurn) {
-							t.Fatal("setup: TimerTurn not armed")
-						}
-
-						fence.end()
-						for i, reported := range order.calls {
-							retired, err := h.m.RetireLookTask(h.ctx, look1, reported)
-							if err != nil {
-								t.Fatalf("call %d (reported=%t): %v", i, reported, err)
-							}
-							if wantRetired := i == 0; retired != wantRetired {
-								t.Fatalf("call %d (reported=%t) retired = %t, want %t", i, reported, retired, wantRetired)
-							}
-						}
-
-						if p := h.claim().Pending; p != nil {
-							t.Fatalf("pending = %+v, want nil", p)
-						}
-						if h.armed(TimerTurn) {
-							t.Fatal("TimerTurn still armed after RetireLookTask")
-						}
-						if out := h.outstanding(); len(out) != 0 {
-							t.Fatalf("outstanding = %v, want none", out)
-						}
-						c := h.claim()
-						if c.ServingCheckLook != look1 {
-							t.Fatalf("ServingCheckLook = %+v, want %+v", c.ServingCheckLook, look1)
-						}
-						if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 {
-							t.Fatalf("budgets = %+v, want zero prompt budgets", c.Budgets)
-						}
-						stored := h.store.load(testToken)
-						if stored.Pending != nil || stored.ServingCheckLook != look1 || stored.Budgets.PromptFailures != 0 || stored.Budgets.PromptRetires != 0 {
-							t.Fatalf("stored = pending %+v look %+v budgets %+v", stored.Pending, stored.ServingCheckLook, stored.Budgets)
-						}
-					})
+				if stored := h.store.load(testToken); stored.ServingCheckLook != look1 {
+					t.Fatalf("stored after turn end = look %+v", stored.ServingCheckLook)
 				}
 			},
 		},
@@ -621,12 +485,11 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
-				gated := newGatedConn()
-				h.conns.Register(testToken, gated)
+				gate := h.tasks.holdPublishes()
 				if err := h.m.Handle(h.ctx, reqL1); err != nil {
 					t.Fatalf("start L1 send: %v", err)
 				}
-				waitFor(t, "L1 send", gated.entered)
+				waitFor(t, "L1 publish", gate.entered)
 
 				fence.end()
 				if retired, err := h.m.RetireLookTask(h.ctx, look1, false); retired || !errors.Is(err, ErrTaskSending) {
@@ -636,7 +499,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending while sending = %+v, want L1 kept", p)
 				}
 
-				gated.release <- struct{}{}
+				gate.release <- struct{}{}
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 				retired, err := h.m.RetireLookTask(h.ctx, look1, false)
@@ -645,9 +508,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("pending after retry = %+v, want nil", p)
-				}
-				if h.armed(TimerTurn) {
-					t.Fatal("TimerTurn still armed after RetireLookTask retry")
 				}
 			},
 		},
@@ -658,7 +518,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 	}
 }
 
-func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) {
+func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 	t.Parallel()
 
 	opened := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
@@ -678,7 +538,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		Task:       "Production check of LEGION-209 (look 2).",
 		Generation: 1, CheckLook: look2, LookID: look2ID,
 	}
-	const seedPromptFailures, seedPromptRetires, seedDeaths = 2, 1, 2
+	const seedDeaths = 2
 	const suspendReason = "LEGION-209 left the production check"
 
 	type claimRead struct {
@@ -693,15 +553,9 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		h.t.Helper()
 		return []claimRead{{"the claim", h.claim()}}
 	}
-	wantCounts := func(h *harness, when string, reads []claimRead, promptFailures, promptRetires, deaths int) {
+	wantCounts := func(h *harness, when string, reads []claimRead, deaths int) {
 		h.t.Helper()
 		for _, r := range reads {
-			if got := r.c.Budgets.PromptFailures; got != promptFailures {
-				h.t.Fatalf("%s, %s counts PromptFailures %d, want %d", when, r.where, got, promptFailures)
-			}
-			if got := r.c.Budgets.PromptRetires; got != promptRetires {
-				h.t.Fatalf("%s, %s counts PromptRetires %d, want %d", when, r.where, got, promptRetires)
-			}
 			if got := r.c.Budgets.Deaths; got != deaths {
 				h.t.Fatalf("%s, %s counts Deaths %d, want %d", when, r.where, got, deaths)
 			}
@@ -710,10 +564,9 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 	seed := func(h *harness) {
 		h.t.Helper()
 		h.m.mu.Lock()
-		b := &h.m.claim.Budgets
-		b.PromptFailures, b.PromptRetires, b.Deaths = seedPromptFailures, seedPromptRetires, seedDeaths
+		h.m.claim.Budgets.Deaths = seedDeaths
 		h.m.mu.Unlock()
-		wantCounts(h, "after the seed", memory(h), seedPromptFailures, seedPromptRetires, seedDeaths)
+		wantCounts(h, "after the seed", memory(h), seedDeaths)
 	}
 	wantKept := func(h *harness, when, failure string, launchFailures int) {
 		h.t.Helper()
@@ -734,6 +587,9 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			}
 		}
 	}
+	retiredInStore := func(h *harness, id string) bool {
+		return slices.Contains(h.store.deliveryLog(), "retire "+id)
+	}
 	wantRetired := func(h *harness, id, after string) {
 		h.t.Helper()
 		c := h.claim()
@@ -745,7 +601,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			h.t.Fatalf("after %s, the %s claim still holds the ended look's task %s, pending and %s (look %d, look id %q, deaths %d); want it retired: the fence says its look ended and no send of it is in flight",
 				after, c.State, p.ID, confirmation, p.CheckLook.Look, p.LookID, c.Budgets.Deaths)
 		}
-		if stored, held := h.store.delivery(h.token); held || !deliveryRetired(h, id) {
+		if stored, held := h.store.delivery(h.token); held || !retiredInStore(h, id) {
 			h.t.Fatalf("after %s, the store holds the delivery %+v (held %t, delivery writes %v); want %s retired",
 				after, stored, held, h.store.deliveryLog(), id)
 		}
@@ -757,7 +613,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				h.t.Fatalf("after %s, %s holds the task %+v; want %s kept unconfirmed", after, r.where, p, id)
 			}
 		}
-		if deliveryRetired(h, id) {
+		if retiredInStore(h, id) {
 			h.t.Fatalf("after %s, the store retired %s (delivery writes %v); want it kept", after, id, h.store.deliveryLog())
 		}
 	}
@@ -768,17 +624,28 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			h.t.Fatalf("the claim is suspended by %s, want %s", got, by)
 		}
 	}
-	questioned := func(h *harness, fence *lookFence, deliver RequestDeliver) {
+	published := func(h *harness, fence *lookFence, deliver RequestDeliver) {
 		h.t.Helper()
 		fence.open(deliver.CheckLook, deliver.LookID)
-		if sent := sentByAnEarlierDaemon(h, deliver); sent.DeliveryID != deliver.ID || sent.Message != deliver.Task {
+		h.reach(StateReady)
+		h.must(deliver)
+		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != deliver.ID || sent.Message != deliver.Task {
 			h.t.Fatalf("fixture: the task went out as %+v, want %s carrying its task alone", sent, deliver.ID)
 		}
-		theAgentsWord(h, deliver.ID)
-		if stored := wantStoredConfirmed(h, deliver.ID); stored.Ran {
-			h.t.Fatalf("fixture: the stored delivery %+v holds a result, want none behind the question's confirmation", stored)
+		if p := h.pending(); p.ID != deliver.ID || !p.ConfirmedAt.IsZero() || !pendingPublicationStands(h) {
+			h.t.Fatalf("fixture: the claim holds %+v (publication standing %t), want %s published and untaken",
+				p, pendingPublicationStands(h), deliver.ID)
 		}
-		wantDoubtLines(h, AwaitsResultLine, deliver.ID, doubtByQuestion)
+	}
+	taken := func(h *harness, fence *lookFence, deliver RequestDeliver) {
+		h.t.Helper()
+		published(h, fence, deliver)
+		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
+		h.wantState(StateWorking)
+		if stored := h.store.load(h.token).Pending; stored == nil || stored.ID != deliver.ID || stored.ConfirmedAt.IsZero() || stored.Ran {
+			h.t.Fatalf("fixture: the stored delivery is %+v, want %s confirmed by the take with no run of it recorded", stored, deliver.ID)
+		}
 	}
 	keptByTheReport := func(h *harness, deaths int) {
 		h.t.Helper()
@@ -790,7 +657,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			h.t.Fatalf("pending after RetireLookTask = %+v, want %s kept confirmed until its turn ends", p, reqL1.ID)
 		}
 		wantServing(h, "after RetireLookTask", look1)
-		wantCounts(h, "after RetireLookTask", both(h), 0, 0, deaths)
+		wantCounts(h, "after RetireLookTask", both(h), deaths)
 	}
 	suspensionBy := func(h *harness, by SuspendSource) RequestSuspend {
 		return RequestSuspend{Claim: h.token, By: by, Reason: suspendReason}
@@ -804,7 +671,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 	landsAtTheTurnsEnd := func(h *harness, req RequestSuspend) {
 		h.t.Helper()
 		holdsSuspension(h, req)
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 		wantSuspendedBy(h, req.By)
 	}
 	resumesWithNothingOfLook1 := func(h *harness) {
@@ -814,7 +681,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		h.relaunched()
 		for _, sent := range h.prompts()[before:] {
 			if sent.DeliveryID == reqL1.ID || strings.Contains(sent.Message, reqL1.Task) {
-				h.t.Fatalf("after the resume the claim was sent %+v, want nothing of look 1's ended task %s", sent, reqL1.ID)
+				h.t.Fatalf("after the resume the claim was published %+v, want nothing of look 1's ended task %s", sent, reqL1.ID)
 			}
 		}
 		if p := h.claim().Pending; p != nil && (p.ID == reqL1.ID || p.CheckLook.same(look1)) {
@@ -857,10 +724,10 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		run  func(t *testing.T)
 	}{
 		{
-			name: "R1 question confirmed L1 in doubt reported then daemon suspension at turn end retires L1",
+			name: "R1 taken L1 reported then daemon suspension at turn end retires L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL1)
+				taken(h, fence, reqL1)
 				fence.end()
 
 				seed(h)
@@ -868,18 +735,18 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				keptByTheReport(h, seedDeaths)
 
 				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
+				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
 				wantServing(h, "after the retirement", look1)
 				wantKept(h, "after the retirement", before.Failure, before.Budgets.LaunchFailures)
-				wantCounts(h, "after the retirement", both(h), 0, 0, 0)
+				wantCounts(h, "after the retirement", both(h), 0)
 				resumesWithNothingOfLook1(h)
 			},
 		},
 		{
-			name: "R2 unreported then reported RetireLookTask keeps confirmed L1 then daemon suspension retires L1",
+			name: "R2 unreported then reported RetireLookTask keeps taken L1 then daemon suspension retires L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL1)
+				taken(h, fence, reqL1)
 				fence.end()
 
 				retired, err := h.m.RetireLookTask(h.ctx, look1, false)
@@ -893,60 +760,44 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				keptByTheReport(h, 0)
 
 				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
+				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
 				wantServing(h, "after the retirement", look1)
-				wantCounts(h, "after the retirement", both(h), 0, 0, 0)
+				wantCounts(h, "after the retirement", both(h), 0)
 				resumesWithNothingOfLook1(h)
 			},
 		},
 		{
-			name: "R3 L1 whose look holds is kept unconfirmed under its id and sent again on the resume",
+			name: "R3 published L1 whose look holds is kept unconfirmed under its id and published again on the resume",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL1)
+				published(h, fence, reqL1)
 
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
+				h.must(suspensionBy(h, SuspendedByDaemon))
+				wantSuspendedBy(h, SuspendedByDaemon)
 				wantKeptUnconfirmed(h, reqL1.ID, "the daemon's suspension while look 1 holds")
 
 				before := len(h.prompts())
 				h.must(RequestRuleResume{Claim: h.token, Reason: "LEGION-209's production check look 1 runs on"})
 				h.relaunched()
-				wantTaskSentToTheNextProcess(h, reqL1.ID, reqL1.Task, before)
-				if sent := h.prompts()[before]; sent.DeliveryID != reqL1.ID {
-					t.Fatalf("after the resume the task went out under %s, want its own id %s", sent.DeliveryID, reqL1.ID)
+				stored, ok := h.store.delivery(h.token)
+				sent := h.prompts()[before:]
+				if retiredInStore(h, reqL1.ID) || !ok || stored.ID != reqL1.ID ||
+					len(sent) != 1 || sent[0].DeliveryID != reqL1.ID || !strings.HasSuffix(sent[0].Message, reqL1.Task) {
+					t.Fatalf("after the resume the next process was published %+v and the store holds %+v (held %t), want one publish of L1 under its own id %s",
+						sent, stored, ok, reqL1.ID)
 				}
-			},
-		},
-		{
-			name: "R4 rebuild confirmed L1 with no result reported then daemon suspension retires L1",
-			run: func(t *testing.T) {
-				h, fence := newLookHarness(t, queuedClaim())
-				fence.open(look1, look1ID)
-				if doubt := workingInDoubt(h, reqL1); doubt != reqL1.ID {
-					t.Fatalf("fixture: the task in doubt is %s, want L1 (%s)", doubt, reqL1.ID)
-				}
-				if stored := wantStoredConfirmed(h, reqL1.ID); stored.Ran {
-					t.Fatalf("fixture: the stored delivery %+v holds a result, want none behind the rebuilt confirmation", stored)
-				}
-				wantDoubtLines(h, AwaitsResultLine, reqL1.ID, doubtByRestart)
-				fence.end()
-				keptByTheReport(h, 0)
-
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the rebuild found")
-				wantServing(h, "after the retirement", look1)
 			},
 		},
 		{
 			name: "R5 operator suspension at turn end retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL1)
+				taken(h, fence, reqL1)
 				fence.end()
 				keptByTheReport(h, 0)
 
-				landsAtTheTurnsEnd(h, operatorSuspension(h))
-				wantRetired(h, reqL1.ID, "the operator's suspension landed at the end of the turn the question confirmed")
+				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByOperator))
+				wantRetired(h, reqL1.ID, "the operator's suspension landed at the end of the turn that took it")
 				wantServing(h, "after the retirement", look1)
 			},
 		},
@@ -954,12 +805,12 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			name: "R6 released suspension at turn end retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL1)
+				taken(h, fence, reqL1)
 				fence.end()
 				keptByTheReport(h, 0)
 
 				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByReleased))
-				wantRetired(h, reqL1.ID, "the release landed at the end of the turn the question confirmed")
+				wantRetired(h, reqL1.ID, "the release landed at the end of the turn that took it")
 				wantServing(h, "after the retirement", look1)
 			},
 		},
@@ -967,7 +818,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			name: "R7 death that spends the deaths fails the claim and retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL1)
+				taken(h, fence, reqL1)
 				fence.end()
 
 				seed(h)
@@ -991,29 +842,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 						stored.State, stored.FailureCause, StateFailed, CauseDied)
 				}
 				wantServing(h, "after the retirement", look1)
-				wantCounts(h, "after the retirement", both(h), 0, 0, 0)
-			},
-		},
-		{
-			name: "R8 L1 confirmed with an acknowledged outstanding prompt is retired at turn end as before",
-			run: func(t *testing.T) {
-				h, fence := newLookHarness(t, queuedClaim())
-				fence.open(look1, look1ID)
-				h.reach(StateReady)
-				h.must(reqL1)
-				h.wantPrompts(1)
-				h.must(StreamTurnStart{Claim: h.token})
-				h.wantState(StateWorking)
-				wantStoredConfirmed(h, reqL1.ID)
-				if out := h.outstanding(); len(out) != 1 || out[0] != reqL1.ID {
-					t.Fatalf("fixture: the prompts waiting on a result are %v, want [%s]", out, reqL1.ID)
-				}
-				fence.end()
-				keptByTheReport(h, 0)
-
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn its prompt started")
-				wantServing(h, "after the retirement", look1)
+				wantCounts(h, "after the retirement", both(h), 0)
 			},
 		},
 		{
@@ -1038,45 +867,39 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			},
 		},
 		{
-			name: "R10 working then idle claim with no suspension keeps confirmed L1 and settle reads no fence",
+			name: "R10 working then idle claim with no suspension retires taken L1 at its turn's end and settle reads no fence",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				reads, _ := countReads(h, fence)
-				questioned(h, fence, reqL1)
+				taken(h, fence, reqL1)
 				if reads() == 0 {
-					t.Fatal("fixture: the sends of L1 never read the counted fence, so the count reads nothing")
+					t.Fatal("fixture: the send of L1 never read the counted fence, so the count reads nothing")
 				}
 				fence.end()
 
 				before := reads()
 				keptByTheReport(h, 0)
-				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+				h.must(StreamTurnEnd{Claim: h.token})
 				h.wantState(StateIdle)
 				if got := reads(); got != before {
 					t.Fatalf("the working and idle decisions read the look fence %d times, want none", got-before)
 				}
-				if p := h.pending(); p.ID != reqL1.ID || p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending after the turn's end = %+v, want L1 (%s) kept confirmed for its result", p, reqL1.ID)
-				}
-				wantStoredConfirmed(h, reqL1.ID)
-				if deliveryRetired(h, reqL1.ID) {
-					t.Fatalf("the store retired %s (delivery writes %v), want it kept for its result", reqL1.ID, h.store.deliveryLog())
-				}
+				wantRetired(h, reqL1.ID, "the end of the turn that took it")
+				wantServing(h, "after the turn's end", look1)
 				h.wantPrompts(1)
 			},
 		},
 		{
-			name: "R11 fence error at the suspension keeps L1 then the next decision retires it",
+			name: "R11 fence error at the suspension keeps published L1 then the next decision retires it",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				reads, failWith := countReads(h, fence)
-				questioned(h, fence, reqL1)
+				published(h, fence, reqL1)
 				fence.end()
 
-				holdsSuspension(h, suspensionBy(h, SuspendedByDaemon))
 				failWith(errBoom)
-				if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
-					t.Fatalf("the turn's end that landed the suspension answered %v, want the fence's error: the claim holds a task of a look the fence did not answer for", err)
+				if err := h.handle(suspensionBy(h, SuspendedByDaemon)); !errors.Is(err, errBoom) {
+					t.Fatalf("the suspension answered %v, want the fence's error: the claim holds a task of a look the fence did not answer for", err)
 				}
 				wantSuspendedBy(h, SuspendedByDaemon)
 				wantKeptUnconfirmed(h, reqL1.ID, "the fence's error")
@@ -1091,21 +914,22 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			},
 		},
 		{
-			name: "R12 L2 of a look that holds is kept when look 1 ends and the suspension lands",
+			name: "R12 published L2 of a look that holds is kept when look 1 ends and the suspension lands",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL2)
+				published(h, fence, reqL2)
 
 				retired, err := h.m.RetireLookTask(h.ctx, look1, true)
 				if err != nil || retired {
 					t.Fatalf("RetireLookTask(look 1, reported) over L2's task = %t, %v; want false, nil", retired, err)
 				}
-				if p := h.pending(); p.ID != reqL2.ID || p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending after RetireLookTask of look 1 = %+v, want L2 (%s) kept confirmed", p, reqL2.ID)
+				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("pending after RetireLookTask of look 1 = %+v, want L2 (%s) kept untaken", p, reqL2.ID)
 				}
 				wantServing(h, "after RetireLookTask of look 1", look1)
 
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
+				h.must(suspensionBy(h, SuspendedByDaemon))
+				wantSuspendedBy(h, SuspendedByDaemon)
 				wantKeptUnconfirmed(h, reqL2.ID, "the daemon's suspension while look 2 holds")
 				if p := h.pending(); p.CheckLook != look2 || p.LookID != look2ID {
 					t.Fatalf("pending after the suspension = %+v, want L2 of look 2 (%s)", p, look2ID)
@@ -1118,19 +942,18 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
-				gated := newGatedConn()
-				h.conns.Register(testToken, gated)
+				gate := h.tasks.holdPublishes()
 				t.Cleanup(func() {
 					select {
-					case gated.release <- struct{}{}:
+					case gate.release <- struct{}{}:
 					default:
 					}
 				})
 				if err := h.m.Handle(h.ctx, reqL1); err != nil {
 					t.Fatalf("start L1 send: %v", err)
 				}
-				if id := waitFor(t, "L1 send", gated.entered); id != reqL1.ID {
-					t.Fatalf("fixture: the gated send carries %s, want L1 (%s)", id, reqL1.ID)
+				if id := waitFor(t, "L1 publish", gate.entered); id != reqL1.ID {
+					t.Fatalf("fixture: the gated publish carries %s, want L1 (%s)", id, reqL1.ID)
 				}
 				sendInFlight := func() bool {
 					h.m.mu.Lock()
@@ -1138,7 +961,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 					return h.m.send != nil && h.m.send.id == reqL1.ID
 				}
 				if !sendInFlight() {
-					t.Fatal("fixture: no send of L1 is in flight while its prompt waits at the gate")
+					t.Fatal("fixture: no send of L1 is in flight while its publish waits at the gate")
 				}
 				h.wantState(StateReady)
 				if p := h.pending(); p.ID != reqL1.ID || !p.ConfirmedAt.IsZero() {
@@ -1161,12 +984,12 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				if after.Budgets.LaunchFailures != before.Budgets.LaunchFailures {
 					t.Fatalf("after the refused RetireLookTask the claim counts LaunchFailures %d, want %d unchanged", after.Budgets.LaunchFailures, before.Budgets.LaunchFailures)
 				}
-				wantCounts(h, "after the refused RetireLookTask", memory(h), seedPromptFailures, seedPromptRetires, seedDeaths)
+				wantCounts(h, "after the refused RetireLookTask", memory(h), seedDeaths)
 
-				gated.release <- struct{}{}
+				gate.release <- struct{}{}
 				h.settle(h.m)
 				if p := h.pending(); p.ID != reqL1.ID || !p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending once the send was answered = %+v, want L1 (%s) still unconfirmed", p, reqL1.ID)
+					t.Fatalf("pending once the publish was answered = %+v, want L1 (%s) still unconfirmed", p, reqL1.ID)
 				}
 				if sendInFlight() {
 					t.Fatal("a send of L1 is still in flight once its answer came")
@@ -1178,37 +1001,32 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 					t.Fatalf("RetireLookTask(look 1, reported) retry = %t, %v; want true, nil", retired, err)
 				}
 				wantRetired(h, reqL1.ID, "the retry of RetireLookTask")
-				if h.armed(TimerTurn) {
-					t.Fatal("TimerTurn is still armed after the retry retired L1")
-				}
-				if out := h.outstanding(); len(out) != 0 {
-					t.Fatalf("the prompts waiting on a result after the retry are %v, want none", out)
-				}
 				wantServing(h, "after the retry", look1)
-				wantCounts(h, "after the retry", both(h), 0, 0, 0)
+				wantCounts(h, "after the retry", both(h), 0)
 				wantKept(h, "after the retry", before.Failure, before.Budgets.LaunchFailures)
 			},
 		},
 		{
-			name: "R14 late prompt_result of the retired L1 is fenced and brings nothing back",
+			name: "R14 a late card of the retired L1 takes nothing and brings nothing back",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				questioned(h, fence, reqL1)
+				taken(h, fence, reqL1)
+				l1Event := h.tasks.eventOf(reqL1.ID)
 				fence.end()
 				keptByTheReport(h, 0)
 				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
+				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
 
 				mark := len(h.store.deliveryLog())
 				sent := len(h.prompts())
-				h.must(StreamPromptResult{Claim: h.token, DeliveryID: reqL1.ID, AgentInvoked: true})
+				h.must(StreamCardTaken{Claim: h.token, EventID: l1Event})
 
-				wantRetired(h, reqL1.ID, "the late prompt_result of the retired task")
+				wantRetired(h, reqL1.ID, "the late card of the retired task")
 				if writes := h.store.deliveryLog()[mark:]; len(writes) != 0 {
-					t.Fatalf("the late prompt_result wrote the deliveries %v, want none: it confirms nothing", writes)
+					t.Fatalf("the late card wrote the deliveries %v, want none: it takes nothing", writes)
 				}
 				wantSuspendedBy(h, SuspendedByDaemon)
-				wantServing(h, "after the late prompt_result", look1)
+				wantServing(h, "after the late card", look1)
 				h.wantPrompts(sent)
 			},
 		},

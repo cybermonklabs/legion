@@ -256,13 +256,9 @@ func (r *builderRig) boot(issue string, role claim.Role) {
 
 func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	r.t.Helper()
-	conn, ok := r.workers[r.token(issue, role)]
-	if !ok {
-		return nil
-	}
 	var ids []string
-	for _, prompt := range conn.Prompts() {
-		ids = append(ids, prompt.DeliveryID)
+	for _, task := range tasksOf(r.sup).to(r.token(issue, role)) {
+		ids = append(ids, task.DeliveryID)
 	}
 	return ids
 }
@@ -270,7 +266,7 @@ func (r *builderRig) delivered(issue string, role claim.Role) []string {
 func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 	r.t.Helper()
 	if got := r.delivered(issue, role); !slices.Equal(got, []string{id}) {
-		r.t.Errorf("%s's %s was prompted with %v, want its task %s once", issue, role, got, id)
+		r.t.Errorf("%s's %s was published %v, want its task %s once", issue, role, got, id)
 	}
 }
 

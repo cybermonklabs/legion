@@ -173,21 +173,28 @@ The daemon is one pipeline, and each stage has one home:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- The daemon sends no task on its own because an agent is silent.
-  An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
-  So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
-  At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
-  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-  An `owner-step` notice is an Envoy notice and carries no floor.
-  `worker_silence_minutes` bounds only the controller tick's `silent` list, the stalled-tree measure and the backstop of a released acceptance owner, whose pod runs no plugin to ask; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
+- The daemon sends each pending task to the claim's role through Envoy. A turn in progress does not hold that send.
+  The card names the delivery ID. An explicit resend can use a new key without changing that ID.
+  The daemon confirms a card when the session takes its recorded event ID. The task settles when that turn ends, or stays owed on a provider refusal.
+  When Envoy definitively refuses a publication, the daemon keeps the pending task and can resend it when it next observes the worker process alive.
+  A lost publish reply leaves the publication's outcome unknown.
+  Each host deduplicates accepted cards by delivery ID and accepts an explicit resend linked to the previous card.
+  The task API (`POST /legion/v1/claims/task`) remains available for older clients.
+  The daemon sends no task because a worker is silent.
+- The task floor is the `envoy-task-delivery` daemon API contract. The daemon accepts registration below the floor, but does not give that session a task.
+  At boot the daemon gives an idle older plugin's claim its owed task and moves the claim onto a compatible plugin when its relaunch can install one.
+  A Claude Code worker under Kubernetes keeps its task owed when only the worker image can move it onto a compatible plugin.
+  An `owner-step` notice is not a pending task and carries no floor.
+  `worker_silence_minutes` bounds the controller tick's `silent` list, the stalled-tree measure, and the backstop of a released acceptance owner. `worker_background_hours` bounds only the tick's naming of a worker whose background work is still running.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
-  While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder and asks for no task (`packages/pi-shared/ARCHITECTURE.md`), the daemon answers no task to the plugin's ask before the wait's time, and the daemon sends no backstop wake.
+  The daemon's owed answer names a standing wait, which suppresses the worker's turn-end prompt and architect notice.
+  The daemon holds task recovery and backstop wakes while the wait stands.
   The wait survives a restart of the same session, an idle release and a pod update.
   News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
   The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.
-  A pod-update message is no news.
+  A pod-update message is no news when the Envoy listener stamps it as the daemon's own (source `legion-daemon`); a message from any other sender under the same key is news.
   Each delayed end checks the declaration's id, so it never ends a later declaration.
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
@@ -238,14 +245,15 @@ The daemon is one pipeline, and each stage has one home:
 
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
-  Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
-  A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
-  The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
-  The worker lane's five-minute tick also asks each machine to write its owed results that way, so an idle machine writes one within minutes of the store's recovery.
-  A machine keeps an owed result at most a day; after that it logs the result as dropped and never writes it.
-  The result carries an id that every write of it repeats, and the transaction that queues it records the id in `worker_event_ids` and queues nothing when the id is already there, so a write whose commit reply was lost and is made again queues one row.
-  The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
-  Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
+  Worker launches, task send intents, card takes, releases, ends, accepted role notices and send-backs go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  A task records its intent before Envoy publication.
+  The worker lane counts delivery only when the session takes the matching card, not when the listener stores it.
+  When a publish times out and the store does not record that result, the claim's machine keeps it across rebuilds, but not across daemon restarts.
+  A retry can write the result with the delivery update that records the timeout, or after that update is stored.
+  The worker lane's five-minute tick also retries owed results, including for idle claims.
+  After one day, the machine logs the owed result as dropped instead of writing it.
+  Each attempt uses the same result ID. The outbox records it in `worker_event_ids` in the same transaction as the event, and a repeat queues no second event.
+  The tick deletes IDs after a week, longer than a machine keeps owed results.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.

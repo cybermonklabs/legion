@@ -9,7 +9,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - The plugin interface (`src/interface.ts`), below.
 
-- The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
+- The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the check for unreported work at turn end.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
 
@@ -63,15 +63,10 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
-- The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.
+- The claim boot starts the session's Envoy role claim as soon as `claims/ready` answers, because the daemon sends the first task to that role.
 
-- During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
-  A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
-
-- The phase reminder, not the daemon, wakes a claim that sits between turns: a due timer of a phase worker that owes its phase sends the task the daemon records for its step (`POST /legion/v1/claims/task`), an architect's timer sends the task the daemon records for it, a timer whose owed read fails asks again at the reminder's interval, and a turn closed with no `session_stop` pass arms a timer for the reminder it earned.
-  An empty answer does not end the asking: a timer that finds a worker owes nothing, or an architect's that finds no task, asks again at the reminder's interval and reports no wake, so the daemon's silence rule reads the claim's quiet as before.
-  The daemon keeps the record of each step and its task and sends no task because an agent is silent.
-  No task is read while a declared wait stands.
+- The adapters check the daemon's record for unreported work and standing declared waits when the host observes a worker's turn end.
+  The host guides (`packages/pi-legion/README.md` and `packages/claude-envoy/README.md`) describe what the worker and architect receive.
 
 ## Build and deploy
 

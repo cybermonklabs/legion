@@ -134,16 +134,16 @@ func (r *phaseEntryConvergeLive) entries() (phaseEntry, givenEntry int64) {
 
 type convergeClaimant struct {
 	*liveSession
-	mu      sync.Mutex
-	turn    bool
-	prompt  string
-	prompts chan shimwire.Prompt
+	mu   sync.Mutex
+	turn bool
+	took chan rigTask
 }
 
-func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string, inTurn bool) *convergeClaimant {
+func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string) *convergeClaimant {
 	r.t.Helper()
-	c := &convergeClaimant{liveSession: r.register(role, session), prompts: make(chan shimwire.Prompt, 8), turn: inTurn}
+	c := &convergeClaimant{liveSession: r.register(role, session), took: make(chan rigTask, 8)}
 	c.sh.serve(c.serve)
+	c.listen()
 	c.ready()
 	return c
 }
@@ -168,25 +168,42 @@ func (c *convergeClaimant) serve() {
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			c.mu.Lock()
-			inTurn := c.turn
-			c.mu.Unlock()
-			if inTurn {
-				c.send(busyAnswer(f))
-				continue
-			}
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			c.mu.Lock()
-			c.turn, c.prompt = true, f.ID
-			c.mu.Unlock()
-			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
+		}
+	}
+}
+
+func (c *convergeClaimant) listen() {
+	queue := c.tasks
+	c.sh.serving.Add(1)
+	go func() {
+		defer c.sh.serving.Done()
+		for {
 			select {
-			case c.prompts <- f:
+			case task, held := <-queue:
+				if !held {
+					return
+				}
+				c.take(task)
+				select {
+				case c.took <- task:
+				case <-c.sh.stopping:
+					return
+				}
 			case <-c.sh.stopping:
 				return
 			}
 		}
+	}()
+}
+
+func (c *convergeClaimant) take(task rigTask) {
+	c.mu.Lock()
+	starts := !c.turn
+	c.turn = true
+	c.mu.Unlock()
+	c.send(envoyCard(task.EventID))
+	if starts {
+		c.send(shimwire.AgentStart{})
 	}
 }
 
@@ -198,40 +215,49 @@ func (c *convergeClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-func (c *convergeClaimant) endTurn() {
+func (c *convergeClaimant) startOwnTurn() {
 	t := c.p.t
 	t.Helper()
 	c.mu.Lock()
-	prompt := c.prompt
-	c.turn, c.prompt = false, ""
+	c.turn = true
+	c.mu.Unlock()
+	c.send(shimwire.AgentStart{})
+	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
+		return c.p.d.claim(c.token).State == string(supervise.StateWorking)
+	})
+}
+
+func (c *convergeClaimant) endTurn() {
+	t := c.p.t
+	t.Helper()
+	c.send(workedAnswer())
+	c.mu.Lock()
+	c.turn = false
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
-	if prompt != "" {
-		c.send(shimwire.PromptResult{ID: prompt, AgentInvoked: true})
-	}
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
 		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
 	})
 }
 
-func (c *convergeClaimant) awaitPrompt(what string, bound time.Duration) shimwire.Prompt {
+func (c *convergeClaimant) awaitTask(what string, bound time.Duration) rigTask {
 	t := c.p.t
 	t.Helper()
 	select {
-	case prompt := <-c.prompts:
-		return prompt
+	case task := <-c.took:
+		return task
 	case <-time.After(bound):
 		t.Fatalf("the %s was sent no task within %s: %s", c.role, bound, what)
-		return shimwire.Prompt{}
+		return rigTask{}
 	}
 }
 
-func (c *convergeClaimant) drainPrompts() []shimwire.Prompt {
-	var drained []shimwire.Prompt
+func (c *convergeClaimant) drainTasks() []rigTask {
+	var drained []rigTask
 	for {
 		select {
-		case prompt := <-c.prompts:
-			drained = append(drained, prompt)
+		case task := <-c.took:
+			drained = append(drained, task)
 		default:
 			return drained
 		}
@@ -241,11 +267,11 @@ func (c *convergeClaimant) drainPrompts() []shimwire.Prompt {
 func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 	t := r.t
 	tester := r.token(claim.RoleTester)
-	r.imp = r.servedClaimant(claim.RoleImplementer, "ses_implementer", false)
+	r.imp = r.servedClaimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch; that launch spent the burst of %d wake(s) a minute in bursts of %d",
 		convergeWakeRate, convergeWakeBurst)
-	first := r.imp.awaitPrompt("the initial implementing task the ready repair sends", convergeOwedBound)
-	testwait.Eventually(t, "the initial implementing delivery confirmed through the worker stream", func() bool {
+	first := r.imp.awaitTask("the initial implementing task the ready repair publishes", convergeOwedBound)
+	testwait.Eventually(t, "the initial implementing delivery confirmed by the card's take", func() bool {
 		working, found, err := r.st.ReadClaim(context.Background(), r.imp.token)
 		if err != nil || !found {
 			t.Fatalf("read the implementer's claim: found %t, error %v", found, err)
@@ -254,7 +280,7 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 			working.Pending.ID == first.DeliveryID && working.Pending.Phase == phase.Implementing &&
 			!working.Pending.ConfirmedAt.IsZero()
 	})
-	r.note("read back: the initial implementing delivery %s reached the worker stream and its task's turn confirmed it", first.DeliveryID)
+	r.note("read back: the initial implementing delivery %s reached the implementer's session, and the take of its card confirmed it and opened its turn", first.DeliveryID)
 	if status, failure := r.imp.complete("implemented it", convergeFirstHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
@@ -297,15 +323,15 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
 	r.awaitLaunch(tester)
 	r.note("the pace let the tester's launch run: the fake runtime started its process")
-	r.test = r.servedClaimant(claim.RoleTester, "ses_tester", true)
-	testwait.Eventually(t, "the tester's agent answered its entry-1 task busy", func() bool {
+	r.notices.blockTaskStores(true, tester, implementer)
+	r.test = r.servedClaimant(claim.RoleTester, "ses_tester")
+	r.test.startOwnTurn()
+	testwait.Eventually(t, "the tester holding the unpublished entry-1 task in its own turn", func() bool {
 		c := r.d.claim(tester)
-		return c.State == string(supervise.StateWorking) && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
+		return c.State == string(supervise.StateWorking) && c.Pending != nil &&
+			c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
 	})
-	if sent := r.test.drainPrompts(); len(sent) != 0 {
-		t.Fatalf("the tester took %s, want its agent's busy answer: it is in a turn of its own", sent[0].DeliveryID)
-	}
-	r.note("read back: the tester is working in a turn of its own and holds delivery %s unsent: its agent answered the send busy", r.queued)
+	r.note("the tester is working in its own turn; publication of delivery %s is refused by the listener", r.queued)
 
 	if status, failure := r.test.moveBack(phase.Implementing, convergeTesterReason); status != http.StatusOK {
 		t.Fatalf("the tester's backward move to implementing = %d %s %s, want 200", status, failure.Code, failure.Error)
@@ -323,7 +349,7 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 		return owed != nil && owed.Entry == back.PhaseEntry &&
 			owed.Generation == back.Generation && owed.Phase == phase.Implementing
 	})
-	if !owed.DeliveredAt.IsZero() || !owed.ConfirmedAt.IsZero() || len(r.imp.drainPrompts()) != 0 {
+	if !owed.DeliveredAt.IsZero() || !owed.ConfirmedAt.IsZero() || len(r.imp.drainTasks()) != 0 {
 		t.Fatalf("the implementer was sent or confirmed its new entry's task %+v while it and the tester were in their turns, want it held", owed)
 	}
 	r.note("drove POST /legion/v1/phase/backward for the tester, to implementing, from a turn of its own: 200; %s is in implementing on entry %d, and the implementer's claim holds that entry's task %s unsent",
@@ -438,31 +464,32 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("the tester's own turn ended while the issue-lane lock remains held")
 	r.imp.endTurn()
 	r.note("the implementer's turn ended while the issue-lane lock remains held")
-	noTesterPrompt := func() {
-		if sent := r.test.drainPrompts(); len(sent) != 0 {
+	noTesterTask := func() {
+		if sent := r.test.drainTasks(); len(sent) != 0 {
 			t.Fatalf("the tester was sent %s while entry 2's start was locked, want entry 1 (%s) retired unsent", sent[0].DeliveryID, r.queued)
 		}
 	}
 	testwait.Eventually(t, "the obsolete tester task retired unsent while entry 2's start stays locked", func() bool {
-		noTesterPrompt()
+		noTesterTask()
 		return r.d.claim(tester).Pending == nil
 	})
-	noTesterPrompt()
+	noTesterTask()
 	testwait.Eventually(t, "the implementer's task of the implementing phase dropped unsent", func() bool {
 		return r.d.claim(implementer).Pending == nil
 	})
-	if sent := r.imp.drainPrompts(); len(sent) != 0 {
+	if sent := r.imp.drainTasks(); len(sent) != 0 {
 		t.Fatalf("the implementer was sent %s, want no task: the one its entry held was for implementing, which the issue has left", sent[0].DeliveryID)
 	}
 	r.note("read back under the lock: the obsolete tester task %s and the implementer's implementing task retired unsent", r.queued)
+	r.notices.blockTaskStores(false, tester, implementer)
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatalf("let the lane's lock go: %v", err)
 	}
 	locked = false
 
-	second := r.test.awaitPrompt("the task of the entry the phase is on", convergeOwedBound)
+	second := r.test.awaitTask("the task of the entry the phase is on", convergeOwedBound)
 	if second.DeliveryID == r.queued {
-		t.Fatalf("the tester was sent obsolete delivery %s, want entry 2's own task on the same connection", second.DeliveryID)
+		t.Fatalf("the tester was sent obsolete delivery %s, want entry 2's own task to the same session", second.DeliveryID)
 	}
 	testwait.Eventually(t, "the tester given the entry the phase is on", func() bool {
 		phaseEntry, givenEntry = r.entries()
@@ -489,8 +516,8 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 			before.State, before.Pending)
 	}
 
-	r.rev = r.servedClaimant(claim.RoleReviewer, "ses_reviewer", false)
-	r.rev.awaitPrompt("the reviewer's task", convergeOwedBound)
+	r.rev = r.servedClaimant(claim.RoleReviewer, "ses_reviewer")
+	r.rev.awaitTask("the reviewer's task", convergeOwedBound)
 	r.note("the reviewer came up on the start the move to reviewing wrote, and took its task, before the lock below")
 
 	lock, err := r.st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -523,8 +550,8 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	if _, err := r.st.Pool().Exec(ctx, "delete from outbox where id = $1", deleted.id); err != nil {
 		t.Fatalf("delete the start row %d: %v", deleted.id, err)
 	}
-	for _, left := range r.imp.drainPrompts() {
-		r.note("drained a prompt the implementer's connection received before the delete and no step read: %s (%s)",
+	for _, left := range r.imp.drainTasks() {
+		r.note("drained a task the implementer's session took before the delete and no step read: %s (%s)",
 			left.DeliveryID, firstLine(left.Message))
 	}
 	if err := lock.Rollback(ctx); err != nil {
@@ -541,7 +568,7 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 		t.Fatalf("the outbox holds %+v after the delete, want no start row of %s at all", left, r.key)
 	}
 
-	task := r.imp.awaitPrompt(fmt.Sprintf("the work of entry %d, which the implementer's phases row names and whose start row %s%d this step deleted",
+	task := r.imp.awaitTask(fmt.Sprintf("the work of entry %d, which the implementer's phases row names and whose start row %s%d this step deleted",
 		deleted.entry, outboxDeliveryPrefix, deleted.id), convergeOwedBound)
 	rest, minted := strings.CutPrefix(task.DeliveryID, outboxDeliveryPrefix)
 	if !minted {
@@ -564,7 +591,7 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 		phaseEntry, givenEntry = r.entries()
 		return phaseEntry == deleted.entry && givenEntry == deleted.entry
 	})
-	r.note("read back: with no fact of the project arriving, the sweep (period %s here, %s in the shipped binary) sent the implementer %s (%s) on its own connection, row %d above the deleted row %s%d, and the state reads phaseEntry %d, givenEntry %d",
+	r.note("read back: with no fact of the project arriving, the sweep (period %s here, %s in the shipped binary) sent the implementer %s (%s) on its own session, row %d above the deleted row %s%d, and the state reads phaseEntry %d, givenEntry %d",
 		convergeEntrySweep, entrySweepInterval, task.DeliveryID, firstLine(task.Message), row, outboxDeliveryPrefix, deleted.id, phaseEntry, givenEntry)
 	r.imp.endTurn()
 }

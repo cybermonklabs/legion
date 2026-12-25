@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -240,27 +241,18 @@ func (d *leftDispatch) deleted() int {
 	return d.deletes
 }
 
-type leftConn struct {
-	*fake.Conn
-	mu       sync.Mutex
-	onPrompt func()
-}
-
-func (c *leftConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	c.mu.Lock()
-	hook := c.onPrompt
-	c.onPrompt = nil
-	c.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return c.Conn.Prompt(ctx, send, message)
-}
-
-func (c *leftConn) beforeNextPrompt(hook func()) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.onPrompt = hook
+func (r *leftRig) beforeNextTask(token claim.Token, hook func()) {
+	holder := supervisorHolder(r.sup)
+	var once sync.Once
+	tasksOf(r.sup).answerWith(func(task rigTask) (string, error) {
+		if task.Claim == token {
+			once.Do(hook)
+		}
+		if session, held := holder(task.Claim); held {
+			return session, nil
+		}
+		return "", notify.ErrNoHolder
+	})
 }
 
 type leftSpecs struct {
@@ -302,7 +294,7 @@ type leftRig struct {
 	tick      int
 	ran       map[string]int64
 	suspended map[int64]bool
-	conns     map[claim.Token]*leftConn
+	conns     map[claim.Token]*fake.Conn
 }
 
 func newLeftRig(t *testing.T) *leftRig {
@@ -331,7 +323,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	client := newLeftDispatch(t)
 	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		specs: specs, clock: clock, dispatch: client, logs: logs, seq: 10,
-		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*leftConn{}}
+		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*fake.Conn{}}
 	client.running = r.runningRelease
 	workspaceDir := t.TempDir()
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", project: "legion",
@@ -398,7 +390,7 @@ func (r *leftRig) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	if _, known := r.conns[token]; !known {
-		conn := &leftConn{Conn: fake.NewConn()}
+		conn := fake.NewConn()
 		r.conns[token] = conn
 		r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	}
@@ -457,7 +449,7 @@ func (r *leftRig) bringUp(token claim.Token, session string) {
 	}
 	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); !supervise.SaidReady(got.State) || got.Session != session {
-		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be prompted on %s", token, got.State, got.Session, session)
+		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be published a task on %s", token, got.State, got.Session, session)
 	}
 	r.dispatch.lives(session)
 }
@@ -467,15 +459,12 @@ func leftSessionFile(session string) string { return "/tmp/" + session + ".jsonl
 func (r *leftRig) takeTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
+	machine.Wait()
 	pending := machine.Claim().Pending
 	if pending == nil {
 		return
 	}
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: token},
-		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true},
-	} {
+	for _, ev := range tookAndWorked(token, machine.Claim().Generation, tasksOf(r.sup).eventOf(pending.ID)) {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
 		}
@@ -491,10 +480,14 @@ func (r *leftRig) failTask(token claim.Token) {
 	if pending == nil {
 		r.t.Fatalf("%s holds no task for its provider to refuse", token)
 	}
+	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
-		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "invalid_request_error",
-			HTTPStatus: http.StatusBadRequest},
+		supervise.StreamCardTaken{Claim: token, EventID: tasksOf(r.sup).eventOf(pending.ID)},
+		supervise.StreamTurnStart{Claim: token},
+		supervise.StreamAnswered{Claim: token, Model: workedProvider + "/" + workedModel, StopReason: "error", Generation: generation},
+		supervise.StreamTurnEnd{Claim: token},
+		supervise.RequestTurnOutcome{Claim: token, Generation: generation, Sequence: nextTurnOf(machine.Claim()), Refused: true,
+			Message: "invalid_request_error", HTTPStatus: http.StatusBadRequest, Unprompted: true},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
@@ -504,6 +497,16 @@ func (r *leftRig) failTask(token claim.Token) {
 	if got := machine.Claim(); got.State != supervise.StateFailed {
 		r.t.Fatalf("%s after its provider's refusal is %s, want it failed", token, got.State)
 	}
+}
+
+func nextTurnOf(c supervise.Claim) uint64 {
+	var newest uint64
+	for _, o := range c.TurnOutcomes {
+		if o.Generation == c.Generation && o.Sequence > newest {
+			newest = o.Sequence
+		}
+	}
+	return newest + 1
 }
 
 func (r *leftRig) outboxRows(query string, args ...any) []record.OutboxRow {
@@ -1180,14 +1183,14 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	}
 
 	var heldAtTheTask *string
-	r.conns[architect].beforeNextPrompt(func() {
+	r.beforeNextTask(architect, func() {
 		held := r.dispatch.holder(leftRoot)
 		heldAtTheTask = &held
 	})
 	r.drain()
 	r.bringUp(architect, s2)
 	if heldAtTheTask == nil {
-		t.Fatalf("the generation-2 architect was sent no task; prompts %+v", r.conns[architect].Prompts())
+		t.Fatalf("the generation-2 architect was sent no task; published %+v", tasksOf(r.sup).to(architect))
 	}
 	if *heldAtTheTask == "session:"+s1 {
 		lines := loggedLines(t, r.logs.String(), claimUnattributedLine)
@@ -1390,7 +1393,7 @@ func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Toke
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31999:999999",
 			Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}
 	}
-	conn := &leftConn{Conn: fake.NewConn()}
+	conn := fake.NewConn()
 	r.conns[token] = conn
 	r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	holdSessionName(r.t, r.pool, "legion", c.Session, string(token))

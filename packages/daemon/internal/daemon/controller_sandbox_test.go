@@ -212,6 +212,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	tasks := taskListenerFor(t, &cfg)
 	apiSocket := takeHeldSocket(t, net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)))
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
@@ -237,6 +238,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
 		})
+	r.pods.tasks = tasks
 	kube.onPodReady = r.pods.podReady
 	kube.onPodGone = func(pod string) { r.pods.launchers.podGone(kube.prefix, pod) }
 	kube.onSecret = r.pods.launchers.project
@@ -579,6 +581,7 @@ type controllerSandboxPods struct {
 	tools     string
 	daemonURL string
 	pool      *store.Pool
+	tasks     *noticeListener
 
 	mu    sync.Mutex
 	shims map[uint64]*controllerSandboxShim
@@ -718,6 +721,7 @@ type controllerSandboxShim struct {
 	acks       int
 	registered bool
 	ended      bool
+	queue      <-chan rigTask
 }
 
 func (s *controllerSandboxShim) state() controllerSandboxShimState {
@@ -825,6 +829,9 @@ func (s *controllerSandboxShim) connect() error {
 			return err
 		}
 	}
+	done := make(chan struct{})
+	defer close(done)
+	go s.takeTasks(writer, done)
 	for {
 		line, err := lines.ReadBytes('\n')
 		if err != nil {
@@ -836,6 +843,30 @@ func (s *controllerSandboxShim) connect() error {
 		}
 		if err := s.answer(writer, frame); err != nil {
 			return err
+		}
+	}
+}
+
+func (s *controllerSandboxShim) takeTasks(writer *shimwire.Writer, done <-chan struct{}) {
+	s.mu.Lock()
+	queue := s.queue
+	s.mu.Unlock()
+	if queue == nil {
+		return
+	}
+	for {
+		select {
+		case task, held := <-queue:
+			if !held {
+				return
+			}
+			for _, frame := range []shimwire.Frame{envoyCard(task.EventID), shimwire.AgentStart{}, workedAnswer(), shimwire.AgentEnd{}} {
+				if err := writer.WriteFrame(frame); err != nil {
+					return
+				}
+			}
+		case <-done:
+			return
 		}
 	}
 }
@@ -865,6 +896,10 @@ func (s *controllerSandboxShim) register() error {
 			return fmt.Errorf("register generation %d: the shim has ended: %d %v", s.generation, status, err)
 		}
 	}
+	queue := s.pods.tasks.takeTasks(registration.ClaimToken, controllerSandboxSession)
+	s.mu.Lock()
+	s.queue = queue
+	s.mu.Unlock()
 	status, err := s.post("/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: registration.ClaimToken, SessionID: controllerSandboxSession, Secret: registration.Secret, Generation: s.generation,
 	}, nil)
@@ -908,16 +943,6 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 			return err
 		}
 		return writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-	case shimwire.Prompt:
-		for _, reply := range []shimwire.Frame{
-			shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true},
-			shimwire.AgentStart{}, shimwire.AgentEnd{},
-			shimwire.PromptResult{ID: f.ID, AgentInvoked: true},
-		} {
-			if err := writer.WriteFrame(reply); err != nil {
-				return err
-			}
-		}
 	case shimwire.Shutdown:
 		return s.pods.die(s.generation)
 	}

@@ -39,7 +39,6 @@ type freshSessionRig struct {
 	operatorAPI http.Handler
 	implementer claim.Token
 	machine     *supervise.Machine
-	conn        *fake.Conn
 }
 
 const (
@@ -93,8 +92,7 @@ func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig
 		t.Fatalf("create the implementer: %v", err)
 	}
 	rig.machine = machine
-	rig.conn = fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(rig.implementer, rig.conn)
+	sup.deps.Conns.(*fake.Conns).Register(rig.implementer, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.implementer}); err != nil {
 		t.Fatalf("spawn the implementer: %v", err)
 	}
@@ -151,17 +149,36 @@ func (r *freshSessionRig) refuseTurns(turns int) {
 	if pending == nil {
 		r.t.Fatal("the implementer holds no task for its provider to refuse")
 	}
+	event := tasksOf(r.sup).eventOf(pending.ID)
+	if event == "" || pending.EventID != event {
+		r.t.Fatalf("task %s holds Envoy event %q, publisher stored %q; want the same nonempty event", pending.ID, pending.EventID, event)
+	}
 	for turn := 1; turn <= turns; turn++ {
 		generation := r.machine.Claim().Generation
+		if turn == 1 {
+			r.must(supervise.StreamCardTaken{Claim: r.implementer, EventID: event})
+			if taken := r.machine.Claim().Pending; taken == nil || taken.ID != pending.ID || taken.ConfirmedAt.IsZero() {
+				r.t.Fatalf("the Envoy card %s left pending task %+v, want confirmed task %s", event, taken, pending.ID)
+			}
+		}
 		r.must(supervise.StreamTurnStart{Claim: r.implementer})
-		r.must(supervise.RequestTurnOutcome{Claim: r.implementer, Generation: generation, Sequence: uint64(turn), Refused: true, Message: refusal400})
+		r.must(supervise.StreamAnswered{Claim: r.implementer, Model: workedProvider + "/" + workedModel, StopReason: "error", Generation: generation})
 		r.must(supervise.StreamTurnEnd{Claim: r.implementer})
-		if got := r.machine.Claim(); got.State == supervise.StateFailed {
-			r.t.Fatalf("the report of refused turn %d failed the claim (%q); a run of refused turns fails none", turn, got.Failure)
+		if turn == 1 {
+			if owed := r.machine.Claim().Pending; owed == nil || owed.ID != pending.ID || !owed.ConfirmedAt.IsZero() {
+				r.t.Fatalf("the errored turn left pending task %+v, want the same task %s unconfirmed", owed, pending.ID)
+			}
+		}
+		report := supervise.RequestTurnOutcome{Claim: r.implementer, Generation: generation, Sequence: uint64(turn), Refused: true,
+			Message: refusal400, Unprompted: true}
+		if turn == turns {
+			report.HTTPStatus = 400
+		}
+		r.must(report)
+		if got := r.machine.Claim(); turn < turns && got.State == supervise.StateFailed {
+			r.t.Fatalf("the report of refused turn %d failed the claim (%q); a run of refused turns with no status fails none", turn, got.Failure)
 		}
 	}
-	r.must(supervise.StreamPromptResult{Claim: r.implementer, DeliveryID: pending.ID, AgentInvoked: true,
-		Error: "invalid_request_error", HTTPStatus: 400})
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
@@ -250,8 +267,8 @@ func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 		t.Fatalf("the failed implementer records session %q holding %+v, want its session and the task it owes kept", got.Session, got.Pending)
 	}
 	rig.wantsTheWorkerDiedAlone()
-	if prompts := rig.conn.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the implementer was prompted %d times, want once: a provider error that cannot clear sends nothing again", len(prompts))
+	if tasks := tasksOf(rig.sup).to(rig.implementer); len(tasks) != 1 {
+		t.Fatalf("the implementer was published %d tasks, want one: a provider error that cannot clear sends nothing again", len(tasks))
 	}
 }
 
@@ -263,9 +280,9 @@ func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testin
 	if pending == nil {
 		t.Fatal("the implementer holds no task to finish before its reminder's turn")
 	}
-	rig.must(supervise.StreamTurnStart{Claim: rig.implementer})
-	rig.must(supervise.StreamTurnEnd{Claim: rig.implementer})
-	rig.must(supervise.StreamPromptResult{Claim: rig.implementer, DeliveryID: pending.ID, AgentInvoked: true})
+	for _, ev := range tookAndWorked(rig.implementer, rig.machine.Claim().Generation, tasksOf(rig.sup).eventOf(pending.ID)) {
+		rig.must(ev)
+	}
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	if got := rig.machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil {
 		t.Fatalf("after its task's turn the implementer is %s holding %+v, want it idle owing nothing", got.State, got.Pending)
@@ -302,9 +319,9 @@ func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 	rig.wantsTheWorkerDiedAlone()
 	spawned := len(rig.rt.CallsOf("Spawn"))
 
-	if _, err := intake.ApplyFact(ctx, rig.pool, "api", "retry:"+rig.issue.Key,
-		intake.RestartPhase{Issue: rig.issue.Key, Role: claim.RoleImplementer}, rig.engine); err != nil {
-		t.Fatalf("the operator's retry: %v", err)
+	if result, err := intake.ApplyFact(ctx, rig.pool, "api", "retry:"+rig.issue.Key,
+		intake.RestartPhase{Issue: rig.issue.Key, Role: claim.RoleImplementer}, rig.engine); err != nil || result.Refusal != nil {
+		t.Fatalf("the operator's retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
 	for range 3 {
 		if err := rig.runner.RunOnce(ctx); err != nil {
@@ -324,9 +341,9 @@ func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 		t.Fatalf("the retry spawned %+v, want no new agent", spawns[spawned:])
 	}
 	rig.register(oldSession, oldSessionFile)
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) || strings.Contains(prompts[1].Message, "abandoned") {
-		t.Fatalf("the resumed session was prompted %+v, want it to end with the phase task the claim owes and name no abandoned session", prompts)
+	tasks := tasksOf(rig.sup).to(rig.implementer)
+	if len(tasks) != 2 || !strings.HasSuffix(tasks[1].Message, phaseTask) || strings.Contains(tasks[1].Message, "abandoned") {
+		t.Fatalf("the resumed session was published %+v, want it to end with the phase task the claim owes and name no abandoned session", tasks)
 	}
 }
 
@@ -409,21 +426,21 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if got := rig.machine.Claim(); got.Session != newSession || got.Session == oldSession {
 		t.Fatalf("the retried implementer registered session %q, want the new %q", got.Session, newSession)
 	}
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) {
-		t.Fatalf("the new session was prompted %+v, want it to end with its phase's task", prompts)
+	tasks := tasksOf(rig.sup).to(rig.implementer)
+	if len(tasks) != 2 || !strings.HasSuffix(tasks[1].Message, phaseTask) {
+		t.Fatalf("the new session was published %+v, want it to end with its phase's task", tasks)
 	}
-	wantsAbandonment(t, prompts[1].Message, "`legion claims forget-session`")
+	wantsAbandonment(t, tasks[1].Message, "`legion claims forget-session`")
 }
 
-func wantsAbandonment(t *testing.T, prompt, why string) {
+func wantsAbandonment(t *testing.T, task, why string) {
 	t.Helper()
 	for _, want := range []string{
 		oldSession, "abandoned", why,
 		"legion/" + "LEGION-208", "dispatch handoff-read --issue LEGION-208 --phase", "(plan, implement, test, review)",
 	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("the fresh session's first prompt does not name %q:\n%s", want, prompt)
+		if !strings.Contains(task, want) {
+			t.Errorf("the fresh session's first task does not name %q:\n%s", want, task)
 		}
 	}
 }
