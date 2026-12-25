@@ -353,29 +353,28 @@ type WorkPoint struct {
 }
 
 type Report struct {
-	Key          string
-	Claim        string
-	Role         string
-	Task         string
-	Generation   int64
-	Serving      int64
-	ClaimHolds   string
-	Entry        int64
-	Commit       string
-	Verdict      string
-	Summary      string
-	ReturnTo     int64
-	FailedTasks  []string
-	Body         string
-	Record       string
-	Version      int64
-	Session      string
-	GitHubUnread bool
-	Rating       int64
-	Reason       string
-	OwnClaim     bool
-	Read         AttestationRead
-	Place        int64
+	Key         string
+	Claim       string
+	Role        string
+	Task        string
+	Generation  int64
+	Serving     int64
+	ClaimHolds  string
+	Entry       int64
+	Commit      string
+	Verdict     string
+	Summary     string
+	ReturnTo    int64
+	FailedTasks []string
+	Body        string
+	Record      string
+	Version     int64
+	Session     string
+	Rating      int64
+	Reason      string
+	OwnClaim    bool
+	Read        AttestationRead
+	Place       int64
 }
 
 func NewReport(at core.Time, r Report) Event {

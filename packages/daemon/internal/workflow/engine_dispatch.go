@@ -73,7 +73,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
+		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links)
 		if err != nil || moved {
 			return intake.Result{}, err
 		}

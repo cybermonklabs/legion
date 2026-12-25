@@ -19,9 +19,6 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.publishEmptied(ctx, tx, emptied, now); err != nil {
 		return fmt.Errorf("clear the generation of %s: %w", issue.Key, err)
 	}
-	if err := e.rereadLinks(ctx, tx, issue.Key); err != nil {
-		return fmt.Errorf("clear the generation of %s: %w", issue.Key, err)
-	}
 	return nil
 }
 
@@ -42,25 +39,6 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 			if err := record.QueueGatePublication(ctx, e.store, tx, e.cfg.Steps, member, now); err != nil {
 				return fmt.Errorf("publish cleared gate of %s: %w", member.Key, err)
 			}
-		}
-		if err := e.rereadLinks(ctx, tx, member.Key); err != nil {
-			return fmt.Errorf("clear the generation of tree %s: %w", tree, err)
-		}
-	}
-	return nil
-}
-
-func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error {
-	links, err := e.store.PullRequestLinksOf(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	for _, link := range links {
-		if link.Refused.OutOfSet() {
-			continue
-		}
-		if err := e.enqueue(ctx, tx, issue, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number, Cleared: true}); err != nil {
-			return err
 		}
 	}
 	return nil

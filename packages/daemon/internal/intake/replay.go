@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -24,34 +23,25 @@ const replayBatch = 100
 const discardReasonRunes = storetext.FarSideErrorRunes
 
 type Records struct {
-	Pool         store.TxPool
-	Spec         ConsumerSpec
-	Repositories func() []ghrepo.Repository
-	Held         func(issue string) bool
-	links        *linkIndex
-	created      time.Time
-	Handoff      HandoffHandler
+	Pool    store.TxPool
+	Spec    ConsumerSpec
+	Held    func(issue string) bool
+	Handoff HandoffHandler
 }
 
 type GiveUps struct {
-	pool         store.TxPool
-	spec         ConsumerSpec
-	repositories func() []ghrepo.Repository
-	held         func(issue string) bool
-	links        *linkIndex
-	created      time.Time
-	handlers     []Handler
-	handoff      HandoffHandler
-	token        string
-	handoffs     string
+	pool     store.TxPool
+	spec     ConsumerSpec
+	held     func(issue string) bool
+	handlers []Handler
+	handoff  HandoffHandler
+	token    string
+	handoffs string
 }
 
 func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if records.Pool == nil {
 		return nil, errors.New("a replay of give-ups needs the Postgres pool they and every fact are kept in")
-	}
-	if records.Repositories == nil {
-		return nil, errors.New("a replay of give-ups needs the repositories GitHub intake hears, which it decodes a GitHub event against")
 	}
 	spec, err := normalizedSpec(records.Spec)
 	if err != nil {
@@ -61,8 +51,8 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, held: records.Held, links: records.links,
-		created: records.created, handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, held: records.Held,
+		handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
 }
 
 type ReplayHeldError struct{ Issue string }
@@ -127,7 +117,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	decoded, err := decodeMessage(given.Subject, g.spec.Project, given.Payload, g.spec.RankWatch)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -144,15 +134,6 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
-	created := given.StreamCreated
-	if created.IsZero() {
-		created = g.created
-		if given.StoredAt.Before(created) {
-			created = time.Time{}
-		}
-	}
-	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
-		renames: g.spec.Renames, at: g.spec.Clock.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:

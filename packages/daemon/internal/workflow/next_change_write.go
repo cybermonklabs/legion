@@ -68,7 +68,7 @@ func (e *Engine) recordOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	if fact.LinksKnown {
-		if _, err := e.takeLinks(ctx, tx, issue, fact.Links, true); err != nil {
+		if _, err := e.takeLinks(ctx, tx, issue, fact.Links); err != nil {
 			return err
 		}
 		taken, err := e.store.Issue(ctx, tx, issue.Key)

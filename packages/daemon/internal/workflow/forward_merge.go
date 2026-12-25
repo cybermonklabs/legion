@@ -7,56 +7,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	reviewing := s.reviewRoundOpen()
-	if (!reviewing && !record.StandsIn(s.issue, phase.Merging)) || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
-		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
-		return err
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	d := reviewer.Decision
-	own := true
-	if pr.Linked {
-		row, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		own = e.roundsOwn(row, *pr)
-		if !own {
-			if !worksLinks(s) || !mergesInRound(*pr, false) {
-				return nil
-			}
-			d = pr.ReviewDecision
-		}
-	}
-	from := ""
-	if d != nil && d.State == "approved" && (reviewing || !d.Person ||
-		reviewer.Completed() && (!own || reviewer.HandoffCommit == d.Head)) {
-		from = d.Head
-	}
-	if reviewing && (from == "" || from == pr.HeadSHA || pr.Base == "") {
-		return nil
-	}
-	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: s.issue.Generation, Task: pr.Task,
-		Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, From: from, Head: pr.HeadSHA}
-	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, s.issue.Key, read)
-}
 
 func (e *Engine) clearForwardReads(ctx context.Context, tx pgx.Tx, issue string, clears func(record.PullRequest) bool) error {
 	prs, err := e.store.TaskPullRequests(ctx, tx, issue)

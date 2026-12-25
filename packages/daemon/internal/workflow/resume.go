@@ -2,14 +2,11 @@ package workflow
 
 import (
 	"context"
-	"maps"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -19,9 +16,6 @@ import (
 
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.store.InitFlowBoot(ctx, tx, e.cfg.Project, e.now()); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.sweepMerged(ctx, tx); err != nil {
@@ -139,67 +133,6 @@ func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return !applied, nil
 }
 
-func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) error {
-	if fact.Links == nil {
-		return nil
-	}
-	boot := *fact.Links
-	read := map[PullRequestKey]bool{}
-	for _, r := range boot.Reads {
-		read[PullRequestKey{Repo: strings.ToLower(r.Repo), Number: r.Number}] = true
-	}
-	var updated []string
-	for _, key := range slices.Sorted(maps.Keys(boot.Issues)) {
-		booted := boot.Issues[key]
-		took, err := e.takeLinksOfRead(ctx, tx, key, booted, false, true)
-		if err != nil {
-			return err
-		}
-		if took {
-			updated = append(updated, key)
-		}
-	}
-	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
-		for _, r := range boot.Reads {
-			if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	for _, key := range updated {
-		links, err := e.store.PullRequestLinksOf(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		for _, link := range links {
-			if wasRead, _ := ghrepo.Under(e.cfg.RepositoryRenames, link.Repo, func(name string) (bool, error) {
-				return read[PullRequestKey{Repo: strings.ToLower(name), Number: link.Number}], nil
-			}); wasRead {
-				continue
-			}
-			switch {
-			case link.Refused.OutOfSet():
-				continue
-			case !link.Refused.HoldsClose():
-				pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
-				if err != nil {
-					return err
-				}
-				if pr != nil {
-					continue
-				}
-			}
-			if err := e.enqueue(ctx, tx, key, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, read.Key)
 	if err != nil || issue == nil {
@@ -214,22 +147,22 @@ func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIs
 	if !read.LinksKnown {
 		return nil
 	}
-	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links}, true, false)
+	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links})
 	return err
 }
 
-func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, read intake.IssueLinks, queueReads bool, inWorkflowOnly bool) (bool, error) {
+func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, read intake.IssueLinks) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil {
 		return false, err
 	}
-	if issue == nil || inWorkflowOnly && !InWorkflow(*issue) {
+	if issue == nil {
 		return false, nil
 	}
 	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
 		return false, nil
 	}
-	if _, err := e.takeLinks(ctx, tx, *issue, read.Links, queueReads); err != nil {
+	if _, err := e.takeLinks(ctx, tx, *issue, read.Links); err != nil {
 		return false, err
 	}
 	return true, nil
