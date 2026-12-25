@@ -2974,7 +2974,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
                     if (stopping) return
                     const text = await phaseHook.completed(response)
                     if (text === undefined || stopping) return
-                    await claude.show({ text, content: [{ type: "text", text }] })
+                    await claude.show(
+                      { text, content: [{ type: "text", text }] },
+                      { waitForSentResult: true },
+                    )
                   })
                   .catch((error: unknown) => {
                     phaseLog.warn("legion: could not continue the completed Claude Code turn", {

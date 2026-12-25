@@ -264,11 +264,52 @@ export default function legionExtension(pi: PiApi): void {
     log: logger,
   });
 
-  const sendTurnPrompt = (text: string): void => {
+  interface TurnPromptSubmission {
+    readonly text: string;
+    readonly completions: ((submission: TurnPromptSubmission) => Promise<void>)[];
+    settled: boolean;
+  }
+  const turnPromptSubmissions = new Map<string, TurnPromptSubmission>();
+
+  const settlePromptSubmission = async (
+    sessionID: string,
+    submission: TurnPromptSubmission
+  ): Promise<void> => {
+    if (submission.settled) return;
+    submission.settled = true;
+    while (turnPromptSubmissions.get(sessionID) === submission) {
+      const completion = submission.completions.shift();
+      if (completion === undefined) {
+        turnPromptSubmissions.delete(sessionID);
+        return;
+      }
+      try {
+        await completion(submission);
+      } catch (error) {
+        logger.warn("legion: could not settle a reply after the turn-end prompt", {
+          error: messageFor(error),
+        });
+      }
+    }
+  };
+
+  const sendTurnPrompt = (sessionID: string, text: string): void => {
+    const previous = turnPromptSubmissions.get(sessionID);
+    if (previous !== undefined && !previous.settled) {
+      previous.completions.push(async () => sendTurnPrompt(sessionID, text));
+      return;
+    }
+    const submission: TurnPromptSubmission = {
+      text,
+      completions: previous?.completions ?? [],
+      settled: false,
+    };
+    turnPromptSubmissions.set(sessionID, submission);
     const failed = (error: unknown): void => {
       logger.warn("legion: the turn-end prompt did not reach this worker", {
         error: messageFor(error),
       });
+      void settlePromptSubmission(sessionID, submission);
     };
     try {
       const sent = pi.sendMessage(
@@ -351,22 +392,39 @@ export default function legionExtension(pi: PiApi): void {
     const responseId = assistantResponseID(reply);
     const answered = answeredWork.get(sessionID);
     const workId = answered?.responseId === responseId ? answered?.workId : undefined;
-    return workerTurnEnd.settle(claim, assistantText(reply), {
-      current,
-      responseId,
-      workId,
-      ...(signal === undefined ? {} : { signal }),
-      completing:
-        reply !== undefined &&
-        assistantRefusal(reply) === undefined &&
-        !(
-          typeof reply === "object" &&
-          reply !== null &&
-          "stopReason" in reply &&
-          reply.stopReason === "aborted"
-        ) &&
-        !hasUpdateAnswered(sessionID),
-    });
+    const lastText = assistantText(reply);
+    const completing =
+      reply !== undefined &&
+      assistantRefusal(reply) === undefined &&
+      !(
+        typeof reply === "object" &&
+        reply !== null &&
+        "stopReason" in reply &&
+        reply.stopReason === "aborted"
+      ) &&
+      !hasUpdateAnswered(sessionID);
+    const settle = (stillCurrent: () => boolean, abort?: AbortSignal) =>
+      workerTurnEnd.settle(claim, lastText, {
+        current: stillCurrent,
+        responseId,
+        workId,
+        completing,
+        ...(abort === undefined ? {} : { signal: abort }),
+      });
+    const submission = turnPromptSubmissions.get(sessionID);
+    if (submission === undefined) return settle(current, signal);
+
+    if (completing && responseId !== undefined && workId !== undefined && current()) {
+      submission.completions.push(async (owner) => {
+        const stillCurrent = () =>
+          turnPromptSubmissions.get(sessionID) === owner &&
+          claimSession.capability(sessionID) === claim &&
+          !hasUpdateAnswered(sessionID);
+        const prompt = await settle(stillCurrent);
+        if (prompt !== undefined && stillCurrent()) sendTurnPrompt(sessionID, prompt);
+      });
+    }
+    return undefined;
   };
 
   let daemonClient: LegionDaemonClient | undefined;
@@ -717,6 +775,7 @@ export default function legionExtension(pi: PiApi): void {
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
+    turnPromptSubmissions.clear();
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
     claimSession.stop();
@@ -752,6 +811,10 @@ export default function legionExtension(pi: PiApi): void {
     }
     attachTrialHost(context);
     paneContext = context;
+    for (const sessionID of turnPromptSubmissions.keys()) {
+      if (sessionID !== context.sessionManager.getSessionId())
+        turnPromptSubmissions.delete(sessionID);
+    }
     carriedTask = undefined;
     stallWatch?.sessionChanged();
     if (classifySession(process.env).kind === "controller") await titleSession(context);
@@ -774,11 +837,18 @@ export default function legionExtension(pi: PiApi): void {
       message === null ||
       !("role" in message) ||
       message.role !== "custom" ||
-      !("customType" in message) ||
-      message.customType !== "envoy-message"
+      !("customType" in message)
     ) {
       return;
     }
+    if (message.customType === WORKER_TURN_PROMPT && !subagentEvent(context)) {
+      const submission = turnPromptSubmissions.get(sessionID);
+      if (submission !== undefined && "content" in message && message.content === submission.text) {
+        void settlePromptSubmission(sessionID, submission);
+      }
+      return;
+    }
+    if (message.customType !== "envoy-message") return;
     const details = "details" in message ? message.details : undefined;
     if (typeof details !== "object" || details === null) {
       if (claim !== undefined) await waitNews.news();
@@ -857,7 +927,7 @@ export default function legionExtension(pi: PiApi): void {
       context,
       () => sessionRuns.get(context.sessionManager.getSessionId()) === run
     );
-    if (prompt !== undefined) sendTurnPrompt(prompt);
+    if (prompt !== undefined) sendTurnPrompt(context.sessionManager.getSessionId(), prompt);
     await reportActivity(context, { turnEnd: true });
   };
   pi.on("input", async (event, context) => {
@@ -910,7 +980,8 @@ export default function legionExtension(pi: PiApi): void {
       closedWithNoPass,
     });
     const outcome = turnOutcomes.report(sessionID, event);
-    if (closed && !pendingMessages && run.prompt !== undefined) sendTurnPrompt(run.prompt);
+    if (closed && !pendingMessages && run.prompt !== undefined)
+      sendTurnPrompt(sessionID, run.prompt);
     await Promise.all([
       outcome,
       closedWithNoPass ? endClosedTurn(turnOutcomes.runReply(), context, run) : undefined,

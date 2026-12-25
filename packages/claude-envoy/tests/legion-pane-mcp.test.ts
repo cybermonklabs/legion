@@ -10,6 +10,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { span } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
@@ -546,7 +547,7 @@ describe("a Legion worker's turn end", () => {
     }, "open")
   })
 
-  test.each(["accepted", "refused"] as const)(
+  test.each(["accepted", "refused", "accepted after the deadline"] as const)(
     "a second completion waits for the first continuation to be %s",
     async (result) => {
       const acknowledgement = Promise.withResolvers<void>()
@@ -584,6 +585,10 @@ describe("a Legion worker's turn end", () => {
                   path === "/legion/v1/claims/activity" || path === "/legion/v1/claims/owed",
               )
             expect(turnCalls).toEqual(["/legion/v1/claims/activity"])
+            if (result === "accepted after the deadline") {
+              await span(31_000, "hold the native result past the existing caller deadline")
+              expect(notices).toEqual([])
+            }
           } finally {
             acknowledgement.resolve()
           }
@@ -605,9 +610,9 @@ describe("a Legion worker's turn end", () => {
         {
           async "session.message"() {
             await acknowledgement.promise
-            return result === "accepted"
-              ? { as: "prompt" }
-              : { as: "prompt", deny: "fixture withheld the continuation" }
+            return result === "refused"
+              ? { as: "prompt", deny: "fixture withheld the continuation" }
+              : { as: "prompt" }
           },
         },
       )

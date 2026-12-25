@@ -53,13 +53,18 @@ export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
 }
 
+export interface ModRequestOptions {
+  readonly timeoutMs?: number
+  readonly waitForSentResult?: true
+}
+
 export interface ModLink {
   readonly socketPath: string
   readonly events: AsyncIterableIterator<ModEvent>
   readonly request: <N extends ModCallName>(
     call: N,
     args: ModCallArguments[N],
-    options?: { readonly timeoutMs?: number },
+    options?: ModRequestOptions,
   ) => Promise<ModCallResults[N]>
   readonly sessionId: () => string | undefined
   readonly onSessionId: (listener: (sessionId: string) => void) => void
@@ -471,7 +476,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     request<N extends ModCallName>(
       call: N,
       args: ModCallArguments[N],
-      requestOptions?: { readonly timeoutMs?: number },
+      requestOptions?: ModRequestOptions,
     ): Promise<ModCallResults[N]> {
       if (closed) return Promise.reject(new ModRequestNotSentError("the mod link is closed"))
       const timeoutMs = requestOptions?.timeoutMs ?? MOD_REQUEST_TIMEOUT_MS
@@ -479,8 +484,9 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       const settle = Promise.withResolvers<ModResultValue>()
       const request = { id, call, args } as ModRequest
       const timer = setTimeout(() => {
-        pending.delete(id)
         const waiting = queued.indexOf(request)
+        if (waiting === -1 && requestOptions?.waitForSentResult === true) return
+        pending.delete(id)
         if (waiting !== -1) queued.splice(waiting, 1)
         settle.reject(
           waiting !== -1

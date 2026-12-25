@@ -740,6 +740,7 @@ interface ClaimPane {
   readonly handlers: Map<string, Handler>;
   readonly handlersFor: (event: string) => readonly Handler[];
   readonly context: SessionContext;
+  readonly pi: TestPi;
   readonly start: () => Promise<unknown>;
 }
 
@@ -919,6 +920,7 @@ async function claimPane(options: {
     handlers: fixture.handlers,
     handlersFor: fixture.handlersFor,
     context,
+    pi: fixture.pi,
     start: async () => {
       const errorLog = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
         errors.push(args.map(String).join(" "));
@@ -2446,6 +2448,51 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(worker.queuedPrompts()).toHaveLength(1);
       expect(worker.noticeRequests()).toEqual([]);
     });
+
+    test.each(["admitted", "refused"] as const)(
+      "an eligible reply waits while a fallback is pending until the host has %s it",
+      async (outcome) => {
+        const worker = await workerTurnEnd();
+        const preparation = Promise.withResolvers<void>();
+        const sent = Promise.withResolvers<SentMessage>();
+        const sendMessage = spyOn(worker.pane.pi, "sendMessage").mockImplementationOnce(
+          (message) => {
+            sent.resolve(message);
+            return preparation.promise;
+          }
+        );
+        try {
+          await worker.start();
+          await worker.step(1);
+          await worker.emit("agent_end", { messages: [worker.replyFor(1)] });
+          const prompt = await settled("the fallback submission to start", sent.promise);
+
+          await worker.start();
+          await worker.step(2);
+          expect(await worker.stop(2)).toBeUndefined();
+          expect(worker.noticeRequests()).toEqual([]);
+
+          if (outcome === "admitted") {
+            await worker.emit("message_start", { message: { ...prompt, role: "custom" } });
+          } else {
+            preparation.reject(new Error("the host refused the fallback prompt"));
+          }
+          await until(
+            "the independent reply's notice after the fallback settles",
+            () => worker.noticeRequests().length === 1
+          );
+          expect(worker.noticeRequests()).toEqual([
+            expect.objectContaining({
+              topic: destination,
+              payload: expect.stringContaining("Work log 2."),
+            }),
+          ]);
+        } finally {
+          preparation.resolve();
+          sendMessage.mockRestore();
+        }
+      }
+    );
 
     test("continues immediately once, then addresses the issue architect at the next stop", async () => {
       const worker = await workerTurnEnd();
