@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Each row declares its fixture's sessions, roles, durables and excluded subjects, and the
-// recipients and exclusions it expects, independently of the ledger: it never derives them from a
-// metric or from the listener's own judgment. The rows cover the positive cases (a matching topic,
-// a session's own agent subject in either form, a retained stopped record, a role-marked forward,
-// a kept copy, a service durable's filter) beside each exclusion: the sender, an unknown id, an
-// expired, lapsed, unretained or unknown row, the listener's own lanes, a declared excluded
-// subject, the non-service consumers, and older stored rows excluded by their full judgment,
-// each with its literal positive control counting 1.
 func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 	t.Parallel()
 	storedAt := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -31,20 +23,10 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 		push  = "notifications.github.acme.widgets.push"
 		squad = "notifications.team.squad"
 	)
-	githubDurables := []ServiceDurableRecord{
-		{Name: "intake", FilterSubjects: []string{"notifications.github.>"}, Active: true},
-		{Name: "slack-only", FilterSubjects: []string{"notifications.slack.>"}, Active: true},
-		{Name: "everything", Active: true},
-		{Name: "s-ses_x", FilterSubjects: []string{"notifications.github.>"}, Active: true},
-		{Name: "p-0001", FilterSubjects: []string{"notifications.github.acme.>"}, Active: true},
-		{Name: "", FilterSubjects: []string{"notifications.github.>"}, Active: true},
-		{Name: "paused", FilterSubjects: []string{"notifications.github.>"}},
-	}
 	for _, row := range []struct {
 		name           string
 		sessions       []SessionRecord
 		roles          []RoleRecord
-		durables       []ServiceDurableRecord
 		excluded       [][2]string
 		msg            StoredMessage
 		want           map[string]int
@@ -86,12 +68,11 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			msg:      StoredMessage{Subject: contracts.LegacyAgentSubject("ses_nobody")},
 		},
 		{
-			name:           "the sender is no recipient of its own message",
+			name:           "the sender counts when its session follows the topic",
 			sessions:       []SessionRecord{live("ses_sender", squad), live("ses_follow", squad)},
 			msg:            StoredMessage{Subject: squad, SenderSession: "ses_sender"},
-			want:           map[string]int{RecipientSession: 1},
-			wantRecipients: []string{"session/ses_follow"},
-			wantExcluded:   map[string]string{"session/ses_sender": exclusionSender},
+			want:           map[string]int{RecipientSession: 2},
+			wantRecipients: []string{"session/ses_follow", "session/ses_sender"},
 		},
 		{
 			name: "a stopped session whose record and interest are retained still receives",
@@ -181,18 +162,6 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			wantExcluded: map[string]string{"session/ses_all": exclusionPrivateLane},
 		},
 		{
-			name:           "a service durable counts where its filter takes the subject, and no other consumer does",
-			durables:       githubDurables,
-			msg:            StoredMessage{Subject: push},
-			want:           map[string]int{RecipientServiceDurable: 2},
-			wantRecipients: []string{"service_durable/everything", "service_durable/intake"},
-			wantExcluded: map[string]string{
-				"service_durable/":       exclusionEphemeral,
-				"service_durable/p-0001": exclusionPassedOver, "service_durable/paused": exclusionInactive,
-				"service_durable/s-ses_x": exclusionSessionDurable,
-			},
-		},
-		{
 			name: "an older row following the team topic by wildcards is excluded beside its literal control",
 			sessions: []SessionRecord{
 				oldRow("ses_old_team", "old_row_full_judgment", "notifications.>", "*.team.>"),
@@ -255,9 +224,6 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			}
 			for _, r := range row.roles {
 				ledger.PutRole(r)
-			}
-			for _, d := range row.durables {
-				ledger.PutServiceDurable(d)
 			}
 			for _, x := range row.excluded {
 				ledger.ExcludeSubjects(x[0], x[1])

@@ -2762,17 +2762,12 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 					},
 				}, nil
 			}
-			type serviceSnapshot struct {
-				consumers map[int]*nats.ConsumerInfo
-				eligible  EligibleResult
-			}
-			var snapshots []serviceSnapshot
+			var snapshots []map[int]*nats.ConsumerInfo
 			read := run.options.ReadStep
 			const refused = "service lifetime required read refused"
 			run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
 				if path == "/raftz" {
-					snapshot := serviceSnapshot{consumers: map[int]*nats.ConsumerInfo{},
-						eligible: run.work.ledger.EligibleRecipients(StoredMessage{Subject: "notifications.github.service-lifetime", StoredAt: time.Now().UTC()})}
+					snapshot := map[int]*nats.ConsumerInfo{}
 					for id := range 2 {
 						info, err := run.rig.js.ConsumerInfo(bus.Stream, serviceDurableName(id), nats.Context(ctx))
 						if errors.Is(err, nats.ErrConsumerNotFound) {
@@ -2781,7 +2776,7 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 						if err != nil {
 							return nil, err
 						}
-						snapshot.consumers[id] = info
+						snapshot[id] = info
 					}
 					snapshots = append(snapshots, snapshot)
 					if failRead && len(snapshots) == 4 {
@@ -2803,10 +2798,10 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 				t.Fatalf("the run captured %d service populations and built %d schedules, want four of each", len(snapshots), len(fences))
 			}
 			for i, snapshot := range snapshots {
-				if len(snapshot.consumers) != populations[i] || snapshot.eligible.ByKind[RecipientServiceDurable] != populations[i] {
-					t.Errorf("step %d has %d real service consumers and ledger population %v, want %d", i, len(snapshot.consumers), snapshot.eligible.ByKind, populations[i])
+				if len(snapshot) != populations[i] {
+					t.Errorf("step %d has %d real service consumers, want %d", i, len(snapshot), populations[i])
 				}
-				for id, info := range snapshot.consumers {
+				for id, info := range snapshot {
 					wantDelivered, wantStream, wantPending := uint64(2*(i+1)), uint64(2*(i+1)), uint64(2*(i+1))
 					if id == 1 {
 						wantDelivered, wantStream, wantPending = 2, fences[i]+2, 2
@@ -2825,8 +2820,15 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 				t.Fatalf("the record's phases do not read as four steps: %v (%s)", err, end.LoadSections.Phases)
 			}
 			for i, phase := range phases {
-				if got := phase.Offered.RecipientsPerMessageByKind[RecipientServiceDurable]; got != float64(populations[i]) {
-					t.Errorf("step %d retained service recipient mean %v, want %d", i, got, populations[i])
+				var eligible uint64
+				for _, info := range snapshots[i] {
+					if info.Delivered.Stream > fences[i] {
+						eligible += min(info.Delivered.Stream-fences[i], uint64(4))
+					}
+				}
+				want := float64(eligible) / 4
+				if got := phase.Offered.RecipientsPerMessageByKind[RecipientServiceDurable]; got != want {
+					t.Errorf("step %d retained service recipient mean %v, want %v from the observed delivered positions", i, got, want)
 				}
 				if got := phase.Counts; got.Stored != 4 || got.Eligible != 1 || got.Delivered != 1 || got.Lost != 0 || got.DeliveredTwice != 0 {
 					t.Errorf("step %d retained counts %+v, want four stored, one eligible and delivered, none lost or duplicated", i, got)
@@ -2836,9 +2838,6 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 				if info, err := run.rig.js.ConsumerInfo(bus.Stream, serviceDurableName(id), nats.Context(ctx)); !errors.Is(err, nats.ErrConsumerNotFound) {
 					t.Errorf("after the run durable %s remains %+v (%v), want no server-side consumer", serviceDurableName(id), info, err)
 				}
-			}
-			if got := run.work.ledger.EligibleRecipients(StoredMessage{Subject: "notifications.github.service-lifetime"}); got.ByKind[RecipientServiceDurable] != 0 {
-				t.Errorf("after the run the ledger still owns service recipients %+v", got)
 			}
 		})
 	}

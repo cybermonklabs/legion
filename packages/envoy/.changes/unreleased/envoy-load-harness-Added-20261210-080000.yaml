@@ -25,6 +25,10 @@ body: |-
   Service consumers keep their cursors across steps that still need them;
   surplus consumers are deleted before the next step and newly created ones
   begin with new messages rather than replaying earlier steps.
+  Service-recipient counts use actual consumer creation, filter and delivered
+  position observations within each phase, exclude retention and unread
+  consumers, and retain per-lifetime exclusion counts.
+  A sender counts when its own session follows the stored topic.
   Fan-out stress increases session and service-durable recipients while keeping
   the role distribution unchanged.
   Session-consumer INFO requests retry unanswered reads within the original

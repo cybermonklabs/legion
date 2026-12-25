@@ -61,14 +61,6 @@ type RoleRecord struct {
 	KeptCopy        bool
 }
 
-// ServiceDurableRecord is one durable consumer of the stream: its name, its filter subjects (none
-// takes every subject) and whether it is active.
-type ServiceDurableRecord struct {
-	Name           string
-	FilterSubjects []string
-	Active         bool
-}
-
 // Recipient is one eligible recipient of a message: its kind and its id (a session id, kept:<role>
 // for a kept copy, or a durable's name).
 type Recipient struct {
@@ -94,7 +86,6 @@ const (
 	exclusionNotRetained    = "stopped_not_retained"
 	exclusionNotRoleHolder  = "not_role_holder"
 	exclusionNotKept        = "not_kept"
-	exclusionInactive       = "inactive"
 	exclusionEphemeral      = "ephemeral"
 	exclusionSessionDurable = "session_consumer"
 	exclusionPassedOver     = "passed_over_consumer"
@@ -103,9 +94,10 @@ const (
 // EligibleResult is the eligible recipients of one stored message: the count of each kind (every
 // kind present, 0 included), each recipient, and each candidate excluded with its reason.
 type EligibleResult struct {
-	ByKind     map[string]int
-	Recipients []Recipient
-	Exclusions []Exclusion
+	ByKind           map[string]int
+	Recipients       []Recipient
+	Exclusions       []Exclusion
+	ServiceConsumers []ServiceConsumerEligibility
 }
 
 // RecipientLedger is the harness's independent session, topic, role and durable state. Its methods
@@ -116,12 +108,14 @@ type RecipientLedger struct {
 	// exact and wildcard hold the sessions that follow each topic, and holds how many roles each
 	// session holds. A step's accounting asks for each stored message's recipients, so a scan of
 	// every session for each would take time that grows with the square of the load.
-	exact    map[string]map[string]bool
-	wildcard map[string]map[string]bool
-	holds    map[string]int
-	roles    map[string]RoleRecord
-	durables map[string]ServiceDurableRecord
-	excluded []subjectExclusion
+	exact            map[string]map[string]bool
+	wildcard         map[string]map[string]bool
+	holds            map[string]int
+	roles            map[string]RoleRecord
+	serviceConsumers []*ServiceConsumerLifetime
+	serviceExact     map[string]map[*ServiceConsumerLifetime]bool
+	serviceWildcard  map[string]map[*ServiceConsumerLifetime]bool
+	excluded         []subjectExclusion
 }
 
 type subjectExclusion struct {
@@ -131,12 +125,13 @@ type subjectExclusion struct {
 // NewRecipientLedger returns an empty ledger.
 func NewRecipientLedger() *RecipientLedger {
 	return &RecipientLedger{
-		sessions: make(map[string]SessionRecord),
-		exact:    make(map[string]map[string]bool),
-		wildcard: make(map[string]map[string]bool),
-		holds:    make(map[string]int),
-		roles:    make(map[string]RoleRecord),
-		durables: make(map[string]ServiceDurableRecord),
+		sessions:        make(map[string]SessionRecord),
+		exact:           make(map[string]map[string]bool),
+		wildcard:        make(map[string]map[string]bool),
+		holds:           make(map[string]int),
+		roles:           make(map[string]RoleRecord),
+		serviceExact:    make(map[string]map[*ServiceConsumerLifetime]bool),
+		serviceWildcard: make(map[string]map[*ServiceConsumerLifetime]bool),
 	}
 }
 
@@ -185,14 +180,6 @@ func (l *RecipientLedger) PutRole(r RoleRecord) {
 	l.roles[r.Role] = r
 }
 
-// PutServiceDurable records r, replacing the durable's earlier record.
-func (l *RecipientLedger) PutServiceDurable(r ServiceDurableRecord) {
-	r.FilterSubjects = slices.Clone(r.FilterSubjects)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.durables[r.Name] = r
-}
-
 // ExcludeSubjects declares that no session receives a message whose subject pattern matches: a
 // subject the build under test does not advertise, or one a case excludes. Each session that would
 // follow such a message is recorded excluded under reason.
@@ -202,18 +189,22 @@ func (l *RecipientLedger) ExcludeSubjects(pattern, reason string) {
 	l.excluded = append(l.excluded, subjectExclusion{pattern, reason})
 }
 
-// EligibleRecipients is msg's eligible recipients by the ledger's state now.
+// EligibleRecipients returns msg's session and role recipients from the ledger's current state.
+// Service recipients require consumer observations and a phase window; use EligibleRecipientsInWindow.
 //
 // A role message (RecipientKind RecipientRole) is a role recipient alone: on its holder's agent
 // subject it reaches that holder when a role record names the holder, and on a role's kept lane it
 // reaches the role's next holder when the role keeps copies; it reaches no session as a session.
+// A role forward to its sender is excluded.
 // Every other message reaches each session whose topics match its subject by NATS wildcards, or
 // whose own agent subject it is in either form, except on the listener's own lanes (kept, resume,
-// takeover), which no session follows, and on a declared excluded subject. A session reached
-// receives when it is not the sender and its row is valid and within its lifetime. Every message
-// reaches each active service durable whose filter takes it, and no session consumer or
-// passed-over consumer, nor one without a durable name.
+// takeover), which no session follows, and on a declared excluded subject. A reached session
+// receives when its row is valid and within its lifetime, even when it sent the message.
 func (l *RecipientLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
+	return l.eligibleRecipients(msg, time.Time{}, time.Time{}, false)
+}
+
+func (l *RecipientLedger) eligibleRecipients(msg StoredMessage, from, until time.Time, observed bool) EligibleResult {
 	result := EligibleResult{ByKind: make(map[string]int, len(recipientKinds))}
 	for _, kind := range recipientKinds {
 		result.ByKind[kind] = 0
@@ -225,7 +216,9 @@ func (l *RecipientLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 	} else {
 		l.sessionRecipients(msg, &result)
 	}
-	l.durableRecipients(msg, &result)
+	if observed {
+		l.observedServiceRecipients(msg, from, until, &result)
+	}
 	return result
 }
 
@@ -259,8 +252,6 @@ func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleR
 		switch {
 		case reason != "":
 			result.exclude(RecipientSession, id, reason)
-		case id == msg.SenderSession:
-			result.exclude(RecipientSession, id, exclusionSender)
 		default:
 			if why := rowExclusion(r, msg.StoredAt); why != "" {
 				result.exclude(RecipientSession, id, why)
@@ -300,31 +291,7 @@ func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResul
 	}
 }
 
-func (l *RecipientLedger) durableRecipients(msg StoredMessage, result *EligibleResult) {
-	for _, name := range slices.Sorted(maps.Keys(l.durables)) {
-		d := l.durables[name]
-		if len(d.FilterSubjects) > 0 && !slices.ContainsFunc(d.FilterSubjects, func(filter string) bool { return subjectMatches(filter, msg.Subject) }) {
-			continue
-		}
-		switch {
-		case !d.Active:
-			result.exclude(RecipientServiceDurable, name, exclusionInactive)
-		case name == "":
-			result.exclude(RecipientServiceDurable, name, exclusionEphemeral)
-		case strings.HasPrefix(name, sessionConsumerNamePrefix):
-			result.exclude(RecipientServiceDurable, name, exclusionSessionDurable)
-		case strings.HasPrefix(name, passedOverConsumerNamePrefix):
-			result.exclude(RecipientServiceDurable, name, exclusionPassedOver)
-		default:
-			result.add(RecipientServiceDurable, name)
-		}
-	}
-}
-
-const (
-	sessionConsumerNamePrefix    = "s-"
-	passedOverConsumerNamePrefix = "p-"
-)
+const passedOverConsumerNamePrefix = "p-"
 
 func rowExclusion(r SessionRecord, storedAt time.Time) string {
 	if !r.ValidRow {

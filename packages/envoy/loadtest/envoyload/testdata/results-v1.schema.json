@@ -1169,6 +1169,10 @@
           "$comment": "Only in a run that selects an observer other than core: for each label of the listener's that a series keeps whole, the values the step's own requests and the messages the stream stored in it carried, as the listener labels them (README, \"The observer driver handle\").",
           "type": "array",
           "items": { "$ref": "#/$defs/offered_label" }
+        },
+        "service_consumers": {
+          "$comment": "Per-lifetime census of non-session consumers observed in the step's consumer reads over [ramp_end_at, ended_at], with each lifetime's eligible and excluded message counts.",
+          "$ref": "#/$defs/service_consumer_phase"
         }
       }
     },
@@ -1180,6 +1184,45 @@
         "metric": { "type": "string", "minLength": 1 },
         "label": { "type": "string", "minLength": 1 },
         "values": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "service_consumer_phase": {
+      "type": "object",
+      "required": ["from", "until", "stored", "consumers"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "$ref": "#/$defs/time" },
+        "until": { "$ref": "#/$defs/time" },
+        "stored": { "$ref": "#/$defs/count" },
+        "consumers": { "type": "array", "items": { "$ref": "#/$defs/service_consumer_comparison" } }
+      }
+    },
+    "service_consumer_comparison": {
+      "type": "object",
+      "required": [
+        "name",
+        "created",
+        "durable",
+        "samples",
+        "first_read_at",
+        "last_read_at",
+        "filter_subjects",
+        "max_delivered_stream_seq",
+        "eligible",
+        "excluded"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "created": { "$ref": "#/$defs/time" },
+        "durable": { "type": "string" },
+        "samples": { "$ref": "#/$defs/count" },
+        "first_read_at": { "$ref": "#/$defs/time" },
+        "last_read_at": { "$ref": "#/$defs/time" },
+        "filter_subjects": { "type": "array", "items": { "type": "string" } },
+        "max_delivered_stream_seq": { "$ref": "#/$defs/count" },
+        "eligible": { "$ref": "#/$defs/count" },
+        "excluded": { "$ref": "#/$defs/counts_by_name" }
       }
     },
     "lost_delivery": {

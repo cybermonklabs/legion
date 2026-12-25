@@ -1059,7 +1059,7 @@ The run measures each axis from the harness's own record over a phase's steady w
 | `live_sessions` | sessions | the mean of the 10-second counts of registered simulated sessions |
 | `session_starts_and_ends_per_min` | starts a minute, and ends a minute alike | `starts` and `ends`: session starts and session ends a minute |
 | `stored_per_s_by_family` | messages a second by subject family | the harness's own ordered consumer on the stream, each subject given its family by `eventline.SubjectFamily` of the build under test; it sees each stored message, delivered or not |
-| `recipients_per_message_by_kind` | a distribution by recipient kind | the mean, by kind, of the eligible recipients the harness computes for each stored message |
+| `recipients_per_message_by_kind` | a distribution by recipient kind | each kind's eligible-recipient total divided by every in-window store, including stores with no recipient of that kind |
 | `registrations_per_s` | registrations a second | registrations a second |
 | `topics_per_session` | a distribution | the mean of the topics each registration names |
 | `roles_held` | roles | the mean of the 10-second counts of roles the simulated sessions hold |
@@ -1070,6 +1070,19 @@ The run measures each axis from the harness's own record over a phase's steady w
 
 `phases[].offered.keep_alives_per_s` is no axis: it is the sessions' own keep-alive registrations a second over the same window ("The session driver").
 `registrations_per_s` and `topics_per_session` leave them out, so they measure the profile's axes, and the two rates together count every registration of the run's sessions answered in the window.
+
+Session recipients include a sender whose own consumer follows the stored subject.
+Role and legacy fan-out echo refusals remain skipped outcomes, not client receipts.
+A service recipient comes from actual consumer-list observations, not the schedule's intended readers.
+Its consumer must exist by the message's storage time, match the full subject in a read during that UTC minute, and have an in-window delivered stream position at or above the message's sequence.
+The retention durable `keep-to-max-age-g<gen>`, unread consumers, session consumers and the independent observer add no service recipient.
+An API sample uses each page or direct reply's timestamp; a server-kill sample uses each survivor `/jsz` page's completion time.
+Incomplete samples add no eligibility evidence.
+
+`phases[].service_consumers` keeps each observed non-session consumer lifetime, keyed by name and exact creation time, with its sample count, first and last read, observed filter union and maximum delivered sequence.
+Each lifetime's `eligible` count and per-reason `excluded` counts partition the phase's stored messages, including filter mismatches.
+The raw consumer reads retain the minute-specific filters and positions; the summary's filter union is not an eligibility test.
+The field is optional when reading older results.
 
 Each axis scales alone: the resolver keeps every axis independent of the others.
 A multiplier of 2 on a distribution axis doubles each value, so its mean doubles and its shape stays.

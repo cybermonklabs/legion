@@ -49,6 +49,8 @@ go_library(
         "results.go",
         "routes.go",
         "run.go",
+        "service_census.go",
+        "service_census_workload.go",
         "sessions.go",
         "sessions_listener.go",
         "stage.go",
@@ -67,6 +69,7 @@ go_library(
     deps = [
         "//packages/envoy/alertrules",
         "//packages/envoy/cmd/envoy-probe/probe",
+        "//packages/envoy/consumernames",
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -156,6 +159,8 @@ go_test(
         "routes_test.go",
         "run_test.go",
         "runs_test.go",
+        "service_census_test.go",
+        "service_census_workload_test.go",
         "sessions_test.go",
         "spike_check_test.go",
         "spike_observer_test.go",
@@ -214,6 +219,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/cmd/envoy-probe/probe",
+        "//packages/envoy/consumernames",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bodybudget",

@@ -1899,6 +1899,9 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 			err = context.DeadlineExceeded
 		}
 	}
+	if err == nil {
+		w.observeServiceConsumers(read, survivors, window != nil)
+	}
 	durationMS := float64(duration) / float64(time.Millisecond)
 	cancel()
 	at := ended.UTC()
@@ -4084,7 +4087,6 @@ func (w *loadWorkload) reconcileServiceDurables(ctx context.Context, needed map[
 			err = errors.Join(err, fmt.Errorf("load workload: delete service consumer %s: %w", name, deleteErr))
 			continue
 		}
-		w.ledger.PutServiceDurable(ServiceDurableRecord{Name: name, FilterSubjects: []string{"notifications.>"}, Active: false})
 		delete(w.serviceDurables, id)
 	}
 	return err
@@ -4288,8 +4290,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			}
 			stored = append(stored, message)
 			bytesRead += uint64(message.Bytes)
-			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
 		}
+		serviceCensus := w.serviceConsumerCensus(stored, rampEnd, ended)
 		absent := sessions.absentSessions()
 		lost := []LostDelivery{}
 		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
@@ -4396,6 +4398,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
+			"service_consumers": serviceCensus,
 		}
 		if w.labels != nil {
 			phaseRecord["offered_labels"] = w.labels.take()
@@ -4470,7 +4473,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 						return err
 					}
 					w.serviceDurables[recipient] = true
-					w.ledger.PutServiceDurable(ServiceDurableRecord{Name: name, FilterSubjects: []string{"notifications.>"}, Active: true})
 				}
 				subscription, err := w.legacy.PullSubscribe("", name, nats.Bind(bus.Stream, name))
 				if err != nil {
