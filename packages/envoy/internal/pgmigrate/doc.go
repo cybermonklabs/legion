@@ -170,7 +170,7 @@
 //   - A row whose identity is neither the file's own nor one of its replaces identities
 //     is refused.
 //   - A row whose identity passes but whose applied checksum, if present, matches neither the
-//     file's text, a replaces checksum nor a text its superseding file accepts is refused.
+//     file's text nor a replaces checksum always stops the start.
 //   - All other rows pass unchanged. An L-only release refuses the skip because it cannot accept
 //     N's applied text.
 //
