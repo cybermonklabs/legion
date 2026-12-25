@@ -535,6 +535,26 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a wrapped client supplies its own issue row", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("the wrapped client sent an unexpected %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer server.Close()
+		httpClient := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+		client := issueRowOverride{HTTPClient: httpClient}
+
+		got, path, err := ReadIssueRowWithPath(t.Context(), client, "ACME-1")
+		if err != nil || got.Key != "ACME-1" || path != "" {
+			t.Errorf("issue row = %#v, path = %q, error = %v; want the wrapper's row without an HTTP path", got, path, err)
+		}
+	})
+}
+
+type issueRowOverride struct{ *HTTPClient }
+
+func (issueRowOverride) IssueRow(_ context.Context, key string) (Issue, error) {
+	return Issue{Key: key}, nil
 }
 
 func TestTheClientNamesItself(t *testing.T) {

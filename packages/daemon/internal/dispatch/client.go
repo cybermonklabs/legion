@@ -201,11 +201,11 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 }
 
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
-	issue, _, err := c.IssueRowWithPath(ctx, key)
+	issue, _, err := c.issueRowWithPath(ctx, key)
 	return issue, err
 }
 
-func (c *HTTPClient) IssueRowWithPath(ctx context.Context, key string) (Issue, string, error) {
+func (c *HTTPClient) issueRowWithPath(ctx context.Context, key string) (Issue, string, error) {
 	var response issueResponse
 	path, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response)
 	if err != nil {
@@ -215,10 +215,8 @@ func (c *HTTPClient) IssueRowWithPath(ctx context.Context, key string) (Issue, s
 }
 
 func ReadIssueRowWithPath(ctx context.Context, client Client, key string) (Issue, string, error) {
-	if reader, ok := client.(interface {
-		IssueRowWithPath(context.Context, string) (Issue, string, error)
-	}); ok {
-		return reader.IssueRowWithPath(ctx, key)
+	if reader, ok := client.(*HTTPClient); ok {
+		return reader.issueRowWithPath(ctx, key)
 	}
 	issue, err := client.IssueRow(ctx, key)
 	return issue, "", err

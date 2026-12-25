@@ -678,23 +678,28 @@ func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
 func TestRegisterPlanReadsItsDispatchDocument(t *testing.T) {
 	t.Parallel()
 	checkRegisterPlanDispatchReads(t, false)
-	checkRegisterPlanOwnershipReadFailures(t)
+	checkRegisterPlanOwnershipReads(t)
 }
 
-func checkRegisterPlanOwnershipReadFailures(t *testing.T) {
+func checkRegisterPlanOwnershipReads(t *testing.T) {
 	t.Helper()
 	const (
-		issue     = "LEGION-209"
-		issueRead = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
-		listRead  = "GET /api/v1/issues?project=LEGION"
-		marker    = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
+		issue        = "LEGION-209"
+		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
+		approvalRead = "GET /api/v1/artifacts/" + planDoc
+		versionRead  = approvalRead + "/versions/1?blocks=true&task-identities=true"
+		listRead     = "GET /api/v1/issues?project=LEGION"
+		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
 	)
+	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
 	for _, row := range []struct {
-		name       string
-		listStatus int
+		name        string
+		listStatus  int
+		issueInList bool
 	}{
 		{name: "issue read fails and project list omits the issue", listStatus: http.StatusOK},
 		{name: "issue read and project list both fail", listStatus: http.StatusBadGateway},
+		{name: "the project listing supplies the issue and the plan registers", listStatus: http.StatusOK, issueInList: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -710,10 +715,20 @@ func checkRegisterPlanOwnershipReadFailures(t *testing.T) {
 					w.WriteHeader(http.StatusServiceUnavailable)
 				case listRead:
 					if row.listStatus == http.StatusOK {
+						if row.issueInList {
+							_, _ = w.Write([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`))
+							return
+						}
 						_, _ = w.Write([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`))
 						return
 					}
 					w.WriteHeader(row.listStatus)
+				case approvalRead:
+					_, _ = w.Write([]byte(`{"issue_key":"LEGION-209","slug":"plan-md","approval":{"state":"draft","latest_version":1}}`))
+					return
+				case versionRead:
+					_, _ = w.Write([]byte(versionBody))
+					return
 				default:
 					http.NotFound(w, r)
 					return
@@ -737,10 +752,31 @@ func checkRegisterPlanOwnershipReadFailures(t *testing.T) {
 			mu.Lock()
 			gotRequests := slices.Clone(requests)
 			mu.Unlock()
-			if want := []string{issueRead, listRead}; !slices.Equal(gotRequests, want) {
-				t.Errorf("Dispatch requests = %q, want %q", gotRequests, want)
+			wantRequests := []string{issueRead, listRead}
+			if row.issueInList {
+				wantRequests = append(wantRequests, approvalRead, versionRead, approvalRead)
 			}
-			want := []string{`\bregister_plan\b`, regexp.QuoteMeta(issueRead) + `[^0-9]*\b503\b`}
+			if !slices.Equal(gotRequests, wantRequests) {
+				t.Errorf("Dispatch requests = %q, want %q", gotRequests, wantRequests)
+			}
+			issueCause := regexp.QuoteMeta(issueRead) + `[^0-9]*\b503\b`
+			if row.issueInList {
+				if answer.Code != http.StatusOK {
+					t.Errorf("registration = %d %s, want HTTP 200 after the ownership fallback", answer.Code, answer.Body)
+				}
+				got := facts.recorded()
+				if len(got) != 1 {
+					t.Errorf("the registration applied %d facts, want one", len(got))
+				} else if fact, ok := got[0].(intake.PlanGiven); !ok || fact.Issue != issue {
+					t.Errorf("the registration applied %#v, want a plan for %s", got[0], issue)
+				}
+				warnings := logged.lines("level=WARN")
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "register_plan") || !regexp.MustCompile(issueCause).MatchString(warnings[0]) {
+					t.Errorf("warnings = %q, want one with the failed ownership GET and its 503 status", warnings)
+				}
+				return
+			}
+			want := []string{`\bregister_plan\b`, issueCause}
 			if row.listStatus != http.StatusOK {
 				want = append(want, regexp.QuoteMeta(listRead)+`[^0-9]*\b502\b`)
 			}
