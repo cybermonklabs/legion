@@ -728,7 +728,9 @@ go_test_part(
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_SETTLEMENT_STRESS + _ROOM_HEAP) + "/^(prose|task)$$",
+        anchored(_SETTLEMENT_STRESS + _FORK + _ROOM_HEAP),
+        "-test.skip",
+        anchored(_ROOM_HEAP) + "/^(ask|asks-checks)$$",
         "-test.v",
     ],
     deadline = 120,
@@ -783,7 +785,9 @@ go_test_part(
     of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(_ROOM_HEAP) + "/^(ask|asks-checks)$$",
+        anchored(_INDEX_COST + _ROOM_HEAP),
+        "-test.skip",
+        anchored(_ROOM_HEAP) + "/^(prose|task)$$",
         "-test.v",
     ],
     shared = True,
@@ -800,36 +804,6 @@ go_test_part(
     ],
     shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
-)
-
-# keep
-go_test_part(
-    name = "docs_norace_index_cost_test",
-    size = "small",
-    timeout = "short",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_INDEX_COST),
-        "-test.v",
-    ],
-    deadline = 60,
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "docs_norace_fork_test",
-    size = "small",
-    timeout = "short",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_FORK),
-        "-test.v",
-    ],
-    deadline = 60,
-    shared = True,
 )
 
 # keep

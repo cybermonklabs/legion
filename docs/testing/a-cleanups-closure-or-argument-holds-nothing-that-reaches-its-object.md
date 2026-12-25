@@ -26,7 +26,7 @@ CI runs it in the document package's race tests, `docs_test` and its numbered sh
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
 The same `env` reaches the package's plain Bazel test targets:
 
-- `docs_norace_test` checks settlement past ygo's default pending queue and the room heap of the prose and task fixtures, and `docs_norace_room_heap_test` the room heap of the ask and asks-and-checks fixtures.
+- `docs_norace_test` checks settlement past ygo's default pending queue, an agent edit's fork reads and the room heap of the prose and task fixtures, and `docs_norace_room_heap_test` an edit's index allocations and the room heap of the ask and asks-and-checks fixtures.
 
 - `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
 
