@@ -452,6 +452,13 @@ func (h *heldRun) holder() string {
 	return "fanout-" + strconv.Itoa(h.holders)
 }
 
+func (h *heldRun) quietOptions() service.Options {
+	opts := h.r.FanoutOptions(h.holder())
+	opts.AuthorityPassEvery = 10 * time.Minute
+	opts.FenceRefreshEvery = 10 * time.Minute
+	return opts
+}
+
 func (h *heldRun) start(t *testing.T, opts service.Options, prepare ...func(*testnats.Proxy)) *Fanout {
 	t.Helper()
 	f := h.r.StartFanout(t, 0, opts, prepare...)
@@ -564,17 +571,11 @@ func TestMarksVLongStop2(t *testing.T) {
 	filler := h.r.FillMarks(t)
 	identity := h.r.StreamIdentity(t, "KV_"+native.MarksBucket) + "-2"
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
-	opts1 := h.r.FanoutOptions(h.holder())
-	opts1.AuthorityPassEvery = 10 * time.Minute
-	opts1.FenceRefreshEvery = 10 * time.Minute
-	h.startLate(t, opts1)
+	h.startLate(t, h.quietOptions())
 	h.awaitGate(t, "the start's reconcile gate to hold ends under envoy_session_marks' new identity", false)
 	identity += "-3"
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
-	opts2 := h.r.FanoutOptions(h.holder())
-	opts2.AuthorityPassEvery = 10 * time.Minute
-	opts2.FenceRefreshEvery = 10 * time.Minute
-	h.restart(t, opts2)
+	h.restart(t, h.quietOptions())
 	h.awaitGate(t, "the restarted replica's gate to hold ends", false)
 	h.awaitCollected(t)
 	owner := h.f.Owner(0)
@@ -607,15 +608,9 @@ func TestMarksVLongStop3(t *testing.T) {
 	h := startHeldRun(t, RigOptions{})
 	h.stop(t)
 	record := h.undecodable(t)
-	opts1 := h.r.FanoutOptions(h.holder())
-	opts1.AuthorityPassEvery = 10 * time.Minute
-	opts1.FenceRefreshEvery = 10 * time.Minute
-	h.startLate(t, opts1)
+	h.startLate(t, h.quietOptions())
 	h.awaitMarkheld(t, true)
-	opts2 := h.r.FanoutOptions(h.holder())
-	opts2.AuthorityPassEvery = 10 * time.Minute
-	opts2.FenceRefreshEvery = 10 * time.Minute
-	h.restart(t, opts2)
+	h.restart(t, h.quietOptions())
 	h.awaitMarkheld(t, true)
 	h.awaitCollected(t)
 	owner := h.f.Owner(0)
@@ -745,11 +740,11 @@ func TestMarksVLongStop4(t *testing.T) {
 	h.stop(t)
 	first := newSettleGate(t)
 	defer first.Release()
-	h.startLate(t, first.options(h.r.FanoutOptions(h.holder())))
+	h.startLate(t, first.options(h.quietOptions()))
 	testwait.Receive(t, "the start's reconcile to hold A's session before it settles it", first.reached)
 	second := newSettleGate(t)
 	defer second.Release()
-	h.crashRestart(t, second.options(h.r.FanoutOptions(h.holder())), first.Release)
+	h.crashRestart(t, second.options(h.quietOptions()), first.Release)
 	testwait.Receive(t, "the restarted replica's reconcile to hold A's session before it settles it", second.reached)
 	h.awaitCollected(t)
 	ended := time.Now()
@@ -764,7 +759,7 @@ func TestMarksVLongStop5(t *testing.T) {
 	h.stop(t)
 	snap := fanouttest.SnapshotBucket(t, h.r.Ops, native.MarksBucket)
 	h.undecodable(t)
-	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.startLate(t, h.quietOptions())
 	h.awaitMarkheld(t, true)
 	shut := h.f.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
 	defer shut.Release()
@@ -788,14 +783,14 @@ func TestMarksVLongStop7(t *testing.T) {
 	filler := h.r.FillMarks(t)
 	identity := h.r.StreamIdentity(t, "KV_"+native.MarksBucket) + "-2"
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
-	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.startLate(t, h.quietOptions())
 	h.awaitGate(t, "the start's reconcile gate to hold ends under envoy_session_marks' new identity", false)
 	fanoutIdentity := h.r.StreamIdentity(t, "KV_"+native.FanoutBucket) + "-empty"
 	fanouttest.RecreateBucket(t, h.r.Ops, native.FanoutBucket, h.r.partitions, fanoutIdentity, "long-stop-empty-"+fanoutIdentity)
 	if since := time.Since(h.stopped); since >= h.l.keep {
 		t.Fatalf("envoy_fanout's empty start came %s after S, not before S + K", since)
 	}
-	h.restart(t, h.r.FanoutOptions(h.holder()))
+	h.restart(t, h.quietOptions())
 	h.awaitGate(t, "the restarted replica's gate to hold ends after the empty start", false)
 	h.awaitCollected(t)
 	ended := time.Now()
@@ -814,9 +809,9 @@ func TestMarksVLongStop8(t *testing.T) {
 	h.r.AwaitCheckpointPast(t, 0, p)
 	h.stop(t)
 	record := h.undecodable(t)
-	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.startLate(t, h.quietOptions())
 	h.awaitMarkheld(t, true)
-	h.restart(t, h.r.FanoutOptions(h.holder()))
+	h.restart(t, h.quietOptions())
 	h.awaitMarkheld(t, true)
 	h.awaitCollected(t)
 	ended := time.Now()
@@ -880,14 +875,14 @@ func longStopNinth(t *testing.T, restarts int) {
 		opts.LagReadHooks.BeforeMarkcopyListing = listing.wait
 		return opts
 	}
-	h.startLate(t, listed(h.r.FanoutOptions(h.holder())))
+	h.startLate(t, listed(h.quietOptions()))
 	listing.await(t, "the start's reconcile to be held before its markcopy.* listing returns")
 	h.r.AwaitCheckpointPast(t, 0, max(retirement, sources[len(sources)-1]))
 	for range restarts {
 		previous := listing
 		listing = newVcopyHold(t)
 		defer listing.Release()
-		h.crashRestart(t, listed(h.r.FanoutOptions(h.holder())), previous.Release)
+		h.crashRestart(t, listed(h.quietOptions()), previous.Release)
 		listing.await(t, "the restarted replica's reconcile to be held before its listing returns")
 		h.r.AwaitCheckpointPast(t, 0, retirement)
 	}
@@ -1262,9 +1257,9 @@ func TestMarksVLongStop6(t *testing.T) {
 		}
 	}
 
-	h.startLate(t, r.FanoutOptions(h.holder()))
+	h.startLate(t, h.quietOptions())
 	awaitPendingWrittenBack("the takeover's reconcile to leave A's view pending")
-	h.restart(t, r.FanoutOptions(h.holder()))
+	h.restart(t, h.quietOptions())
 	awaitPendingWrittenBack("the restarted replica to keep A's view pending")
 	frontier := awaitFrontier(t, r, "the running owner to carry the ends frontier", 0)
 
@@ -1771,7 +1766,7 @@ func TestMarksVLongStop11(t *testing.T) {
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
 	writes := &KeyWatch{}
 	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0))
-	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.startLate(t, h.quietOptions())
 	h.awaitGate(t, "the start's reconcile gate to hold ends under envoy_session_marks' new identity", false)
 	frontier := awaitFrontier(t, h.r, "the start under the gate to commit the ends frontier", 0)
 	rawAt, err := json.Marshal(frontier)
@@ -1805,7 +1800,7 @@ func TestMarksVLongStop11(t *testing.T) {
 	if got := h.r.Checkpoint(t, 0); got >= firstFull {
 		t.Fatalf("while envoy_fanout was full, partition 0's checkpoint reached %d, passing unfollowed source %d", got, firstFull)
 	}
-	h.restart(t, h.r.FanoutOptions(h.holder()))
+	h.restart(t, h.quietOptions())
 	h.awaitGate(t, "the restarted replica's gate to hold ends while envoy_fanout stays full", false)
 	testwait.Span(t, 3*store.CheckpointEvery, "checkpoint attempts after restart while envoy_fanout stays full")
 	if got := h.r.Checkpoint(t, 0); got >= firstFull {
