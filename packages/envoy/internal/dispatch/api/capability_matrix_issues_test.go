@@ -109,11 +109,17 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	},
 	fill:  fillCapabilityMatrixIssues,
 	cases: capabilityMatrixIssuesCases,
+	apart: []string{"dispatch_issue_update"},
 })
 
 func TestCapabilityMatrixIssues(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrix(t, "issues")
+}
+
+func TestCapabilityMatrixIssueUpdates(t *testing.T) {
+	t.Parallel()
+	runCapabilityMatrixApart(t, "issues", "dispatch_issue_update")
 }
 
 const matrixOutsideAssignee = "matrix-outside-assignee@example.com"

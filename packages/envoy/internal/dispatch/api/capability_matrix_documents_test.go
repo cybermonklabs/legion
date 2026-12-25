@@ -77,11 +77,22 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	},
 	fill:  fillCapabilityMatrixDocuments,
 	cases: capabilityMatrixDocumentsCases,
+	apart: []string{"dispatch_request_approval", "dispatch_doc_edit"},
 })
 
 func TestCapabilityMatrixDocuments(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrix(t, "documents")
+}
+
+func TestCapabilityMatrixDocumentApprovalRequests(t *testing.T) {
+	t.Parallel()
+	runCapabilityMatrixApart(t, "documents", "dispatch_request_approval")
+}
+
+func TestCapabilityMatrixDocumentEdits(t *testing.T) {
+	t.Parallel()
+	runCapabilityMatrixApart(t, "documents", "dispatch_doc_edit")
 }
 
 func TestCapabilityFormFilteringPropagatesReadErrors(t *testing.T) {

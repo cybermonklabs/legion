@@ -25,6 +25,7 @@ type capabilityMatrixFamily struct {
 	options func(t *testing.T) testServerOptions
 	fill    func(t *testing.T, fill capabilityMatrixFill) error
 	cases   []capabilityMatrixCase
+	apart   []string
 }
 
 var capabilityMatrixFamilies = map[string]capabilityMatrixFamily{}
@@ -255,14 +256,37 @@ type capabilityMatrixState struct {
 }
 
 func runCapabilityMatrix(t *testing.T, family string) {
+	matrix := registeredCapabilityMatrixFamily(t, family)
+	for _, tool := range matrix.apart {
+		if !slices.ContainsFunc(matrix.cases, func(each capabilityMatrixCase) bool { return each.tool == tool }) {
+			t.Errorf("the %s family runs %s in a test of its own, and none of its cases is of that tool", family, tool)
+		}
+	}
+	runCapabilityMatrixTools(t, matrix, func(tool string) bool { return !slices.Contains(matrix.apart, tool) })
+}
+
+func runCapabilityMatrixApart(t *testing.T, family, tool string) {
+	matrix := registeredCapabilityMatrixFamily(t, family)
+	if !slices.Contains(matrix.apart, tool) {
+		t.Fatalf("the %s family's own test runs %s, which it does not set apart", family, tool)
+	}
+	runCapabilityMatrixTools(t, matrix, func(each string) bool { return each == tool })
+}
+
+func registeredCapabilityMatrixFamily(t *testing.T, family string) capabilityMatrixFamily {
+	t.Helper()
 	matrix, registered := capabilityMatrixFamilies[family]
 	if !registered {
 		t.Fatalf("no capability matrix family %s is registered", family)
 	}
+	return matrix
+}
+
+func runCapabilityMatrixTools(t *testing.T, matrix capabilityMatrixFamily, runs func(tool string) bool) {
 	fill := capabilityMatrixFixture(t)
 	var tools []string
 	for _, each := range matrix.cases {
-		if !slices.Contains(tools, each.tool) {
+		if runs(each.tool) && !slices.Contains(tools, each.tool) {
 			tools = append(tools, each.tool)
 		}
 	}
