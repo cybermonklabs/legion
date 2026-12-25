@@ -65,9 +65,9 @@ func TestAnOrdinaryFrameIsJudgedByTheStoredSubjectItsRelayNames(t *testing.T) {
 		{"a copy on the session's own notice lane of a project it does not hold", stored(native.NoticePrefix + relaySocketOtherProject + "." + session), notice(), frameDrops(withheldProjectNotHeld)},
 		{"a copy whose trusted origin is another session's form of a project it holds", stored(native.NoticePrefix + relaySocketProject + "." + other), notice(), framePasses()},
 		{"a copy whose trusted origin is another session's form of a project it does not hold", stored(native.NoticePrefix + relaySocketOtherProject + "." + other), notice(), frameDrops(withheldProjectNotHeld)},
-		{"a scope subject that is the frame's own Envoy-Subject", stored(own), notice(), frameDrops(withheldScopeSubject)},
-		{"a scope subject named twice", stored(native.NoticePrefix+relaySocketProject+"."+session, native.NoticePrefix+relaySocketProject+"."+session), notice(), frameDrops(withheldScopeSubject)},
-		{"a scope subject named in another case", respelt, notice(), frameDrops(withheldScopeSubject)},
+		{"a scope subject that is the frame's own Envoy-Subject", stored(own), notice(), frameEnds(withheldScopeSubject)},
+		{"a scope subject named twice", stored(native.NoticePrefix+relaySocketProject+"."+session, native.NoticePrefix+relaySocketProject+"."+session), notice(), frameEnds(withheldScopeSubject)},
+		{"a scope subject named in another case", respelt, notice(), frameEnds(withheldScopeSubject)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			verdict, cause := socket.frameVerdict(own, &natsgo.Msg{Header: row.header, Data: row.data})

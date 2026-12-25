@@ -158,9 +158,9 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"the relay's notice of the session's own form copy, under the session's agent subject", headerOf(formSeq), noticeOf(formSeq, formData, headerOf(formSeq)), framePasses()},
 		{"a notice under the session's agent subject at the sequence of another session's form copy", headerOf(otherFormSeq), noticeOf(otherFormSeq, otherFormData, headerOf(otherFormSeq)), unread},
 		{"a notice under the session's agent subject at the sequence of a copy on its agent subject of a project", headerOf(projectSeq), noticeOf(projectSeq, projectData, headerOf(projectSeq)), unread},
-		{"a notice of the session's own form copy framed under that form", shownForm, noticeOf(formSeq, formData, shownForm), frameDrops(withheldShownFormSubject)},
+		{"a notice of the session's own form copy framed under that form", shownForm, noticeOf(formSeq, formData, shownForm), frameEnds(withheldShownFormSubject)},
 		{"a notice under the session's agent subject at the sequence of a direct get's answer aimed at its notice lane", headerOf(answer.Sequence), noticeOf(answer.Sequence, answer.Data, headerOf(answer.Sequence)),
-			frameVerdict{action: frameDrop, reason: bus.LaneRefusedDirectGet, storedSubject: lane}},
+			frameVerdict{action: frameEnd, reason: bus.LaneRefusedDirectGet, storedSubject: lane}},
 		{"a notice under the session's agent subject at the sequence of the listener's notice on its notice lane", headerOf(kept.Sequence), noticeOf(kept.Sequence, keptMsg.Data, headerOf(kept.Sequence)), framePasses()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
