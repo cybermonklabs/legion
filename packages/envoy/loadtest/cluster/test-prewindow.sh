@@ -1,6 +1,25 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, embed_args and replay_mix_file, and its replay_mix_setup sets run and run_dir
 
+# loadtest_image_tree DIR: the files docker/Dockerfile's loadtest stage puts in the image for an
+# in-cluster run: cluster.sh and the files it sources in DIR/bin, its manifests beside them and
+# common.sh in DIR, and nothing else of the checkout.
+loadtest_image_tree() {
+  mkdir -p -- "$1/bin" &&
+    cp -- "$here/cluster.sh" "$here/standins.sh" "$here/prewindow.sh" "$here/cilane.sh" "$1/bin/" &&
+    cp -R -- "$here/manifests" "$1/bin/manifests" &&
+    cp -- "$here/../common.sh" "$1/common.sh"
+}
+
+run_cluster_at() {
+  local self=$1
+  shift
+  set +e
+  bash "$self" "$@" >"$tmp/out" 2>&1
+  RC=$?
+  set -e
+}
+
 part_background() {
 
 local key start end_ stub run_at pgstop stub_at roll_at bg_at dep want bad flags
@@ -74,9 +93,10 @@ run_cluster down --namespace "$ns"
 pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
 }
 
-part_prewindow() {
-
-local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark deadline_err unbound_err ci_read pod first second cancels
+# prewindow_setup: the run each prewindow part replays on, a split copy with the GitHub fake and
+# its merge-group cancel named in state.json, and the webhook rates, their UTC-day twin and the
+# background base, in the calling part's rates, utc_rates, bgbase and hook.
+prewindow_setup() {
 export FAKE_DRIVE_UNTIL_TERM=1
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 rates=$tmp/prewindow-webhook-rates.json utc_rates=$tmp/prewindow-webhook-rates-utc.json bgbase=$tmp/prewindow-background-base.json
@@ -91,9 +111,16 @@ export FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 1 10"
 hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
 { jq '.github_fake.merge_group_cancels = "cybermonklabs/legion/ci.yaml"' "$run_dir/state.json" >"$tmp/prewindow-state.json" &&
   mv "$tmp/prewindow-state.json" "$run_dir/state.json"; } || fail "could not name the copy's merge-group cancel in state.json"
-FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
+}
+
+part_prewindow() {
+
+local fake_image rates utc_rates bgbase hook got want at prev steps cancels image=$tmp/loadtest-image
+prewindow_setup
+loadtest_image_tree "$image" || fail "could not lay out the loadtest image's files in $image"
+FAKE_COPY_SOURCE=seed run_cluster_at "$image/bin/cluster.sh" replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
   --merges-per-day 100 --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base "$bgbase" --phase-pending 300
-((RC == 0)) || fail "replay-mix --background-multiple 10 exited $RC: $(cat "$tmp/out")"
+((RC == 0)) || fail "replay-mix --background-multiple 10, run from the loadtest image's files alone, exited $RC: $(cat "$tmp/out")"
 
 steps=(
   "replay's personal token|$(rline 'loadgen mix-credentials')"
@@ -130,8 +157,11 @@ for at in "${steps[@]}"; do
   prev=${at#*|}
 done
 got=$(awk -v b="$base" 'NR > b && index($0, " exec -i drive-x7k2p -c drive -- sh -c ") && index($0, "/work/loadgen open-docs ")' "$fake/kubectl.log")
-[[ $got == *"/work/loadgen open-docs -url http://dispatch.$ns.svc:8766 -multiple 10 -mix /work/open-docs-2026-11-30.json -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt "*" -updates-per-minute 1 -out /work/out"* ]] ||
-  fail "step 3's drive is not loadgen open-docs at -multiple 10 on the copy's documents (-docs, -fallback), each socket typing an update a minute: $got"
+[[ $got == *"/work/loadgen open-docs -url http://dispatch.$ns.svc:8766 -multiple 10 -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt "*" -updates-per-minute 1 -out /work/out"* ]] ||
+  fail "step 3's drive is not loadgen open-docs of the reading its binary carries (no -mix) at -multiple 10 on the copy's documents (-docs, -fallback), each socket typing an update a minute: $got"
+! grep -qF 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log" || fail "step 3 copied a reading file into the drive's pod: $(grep -F 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log")"
+jq -e '.mix_file == "open-docs-2026-11-30.json (embedded)"' "$run_dir/steps/pw/phase-rooms/open-docs.json" >/dev/null ||
+  fail "the phase's drive did not hold the reading its binary carries: $(jq -c .mix_file "$run_dir/steps/pw/phase-rooms/open-docs.json" 2>/dev/null)"
 got=$(grep '^phase-rooms-pw ' "$fake/runner-starts") || fail "the phase listed no documents of the copy for its drive"
 [[ $got == "phase-rooms-pw /work/loadgen open-docs-lists -multiple 10 -pg-file /work/secrets/phase-rooms-pw."*"/pg-url -out /work/steps/pw/phase-rooms" ]] ||
   fail "the drive's documents are not loadgen open-docs-lists at -multiple 10 on the copy's database: $got"
@@ -208,6 +238,15 @@ grep -qF 'rollout.json phase.json background-before.json background-drain.json b
   fail "replay-mix does not ship the phase's files, the two background counts and the window sender's record with the step's files: $(cat "$fake/job-files-runs")"
 
 ! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the pre-window run exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --background-multiple, run from the loadtest image's files alone, runs the pre-window phase's steps 0 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's drive holding the reading its binary carries on the copy's documents, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, every api and rooms pod stopped at once and started again, phase.json (M, T, the target, state.json's stub embedder record, each pod's stop) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step"
+}
+
+part_prewindow_failures() {
+
+local fake_image rates utc_rates bgbase hook got mark deadline_err unbound_err ci_read pod first second at
+prewindow_setup
 deadline_err="cistore: the watch of the keys of #41 at $(printf 'b%.0s' {1..40}) ended before it delivered them all: context deadline exceeded"
 unbound_err='NATS is not connected, so the CI record reader cannot be bound yet'
 ci_read='level=WARN msg="dispatch: read the CI record of a head whose check states are owed; the issue is settled again later"'
@@ -250,6 +289,14 @@ FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps -
   fail "a step 3 sender that failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
 { [ ! -e "$run_dir/steps/ps/phase.json" ] && ! grep -qE '^(background-start-ps|replay-mix-ps) ' "$fake/runner-starts"; } ||
   fail "the run went on past a failed step 3 sender"
+FAKE_DRIVE_PARTIAL=1 run_cluster_override 'DRIVE_BESIDE_WARMUP=1s DRIVE_HOLD_MARGIN_SECONDS=2' replay-mix --namespace "$ns" ph --mix "$replay_mix_file" \
+  --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 \
+  --webhook-no-record "the test's day holds no delivery"
+{ ((RC != 0)) && grep -qF "replay-mix ph: the pre-window phase stopped at step 3: the open-documents drive did not hold the copy's documents" "$tmp/out" &&
+  grep -qF "open-docs ph: not every socket of the drive synced within 3 s (at the warm-up's end it held 1 of 350 documents, 1 of 490 sockets)" "$tmp/out"; } ||
+  fail "a step 3 drive that synced 1 of its 490 sockets did not stop the run naming its count: exit $RC: $(tail -n 5 "$tmp/out")"
+{ [ ! -e "$run_dir/steps/ph/phase.json" ] && ! grep -qE '^(phase-ph|background-start-ph|replay-mix-ph) ' "$fake/runner-starts"; } ||
+  fail "the run sent step 3's writes, or went on, past a drive that never synced every socket"
 FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
 { ((RC != 0)) && grep -qF 'replay-mix pd: loadgen pr-subscribers wrote no record of its sessions and ended with 0, so no pull request is subscribed; its log is /work/logs/pr-subscribers-pd.log' "$tmp/out"; } ||
@@ -288,6 +335,15 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pa --mix "$replay
 { [ ! -d "$run_dir/steps/pa" ] && ! grep -qE '^(background-before|replay-mix)-pa ' "$fake/runner-starts"; } ||
   fail "replay-mix started something of a run on a seed's copy it refused"
 
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
+pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits); with --webhook-no-record no sender runs, a dump's copy stages and reads nothing, and a --background-multiple above the copy's multiple and a seed's run with no --merges-per-day are refused before the step is made"
+}
+
+part_prewindow_refusals() {
+
+local fake_image rates utc_rates bgbase hook bad flags
+prewindow_setup
 for bad in "--phase-duration 5m|--phase-duration belongs to --background-multiple" \
   "--embed-pending 1500|--embed-pending belongs to --background-multiple" \
   "--background-base $bgbase|--background-base belongs to --background-multiple" \
@@ -339,5 +395,5 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" nf --mix "$replay
 { [ ! -d "$run_dir/steps/nf" ] && ! grep -qE '^replay-mix-nf ' "$fake/runner-starts"; } || fail "replay-mix started something of a run on a seed's copy with no GitHub fake"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused pre-window runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --background-multiple runs the pre-window phase's steps 0 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, every api and rooms pod stopped at once and started again, phase.json (M, T, the target, state.json's stub embedder record, each pod's stop) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step; a dump's copy stages and reads nothing; a failed count or step 3 sender stops the run naming it, and each malformed phase or sender flag, a phase on layout all, a sender with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake are refused before the step is made"
+pass "replay-mix refuses before the step is made each malformed phase or sender flag, a phase on layout all, a sender with no GitHub fake, a pre-window phase on a split copy with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake"
 }

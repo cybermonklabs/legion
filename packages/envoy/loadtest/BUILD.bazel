@@ -98,6 +98,7 @@ go_library(
         "keptlines.go",
         "legion_settings.go",
         "live.go",
+        "live_documents.go",
         "lockprobe.go",
         "locksampler.go",
         "logger.go",
@@ -262,6 +263,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
@@ -287,6 +289,7 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/pgmigrate",
@@ -707,6 +710,7 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_dump_test.go
 # gazelle:exclude copy_private_ids_test.go
 # gazelle:exclude copy_private_regression_test.go
 # gazelle:exclude copy_value_tuples_test.go
@@ -716,6 +720,7 @@ go_test(
     name = "loadtest_copy_private_test",
     size = "small",
     srcs = [
+        "copy_dump_test.go",
         "copy_private_ids_test.go",
         "copy_private_regression_test.go",
         "copy_source_test.go",
@@ -743,6 +748,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
@@ -758,6 +764,7 @@ go_test(
     size = "small",
     srcs = [
         "copy_census_test.go",
+        "copy_dump_test.go",
         "copy_owned_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
@@ -989,9 +996,11 @@ go_test(
 # gazelle:exclude mix_credentials_test.go
 # gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
+# gazelle:exclude mix_phase_replicas_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
+# gazelle:exclude seed_test.go
 # gazelle:exclude server_routes_test.go
 # keep
 go_test(
@@ -1014,13 +1023,26 @@ go_test(
         "mix_edits_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
+        "mix_phase_replicas_test.go",
         "mix_plan_test.go",
         "mix_replay_test.go",
         "mix_targets_test.go",
         "oidc_subjects_test.go",
+        "seed_test.go",
         "server_routes_test.go",
         "testmain_test.go",
         "version_delta_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
+            "TestThePhasesCopiesWriteTheReplicasOfOneItem",
+            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
+            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
+            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
+            "TestTheMergesDriverStartsOnACopyOfTheSeed",
+        ]),
     ],
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
@@ -1062,6 +1084,52 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal"]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_phases_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(["TestThePhasesCopiesWriteTheReplicasOfOneItem"]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_routes_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
+            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
+        ]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_writes_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
+            "TestTheMergesDriverStartsOnACopyOfTheSeed",
+        ]),
     ],
 )
 

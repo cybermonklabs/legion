@@ -13,8 +13,8 @@ body: |-
   `-floors tenfold`. Dispatch serves `envoy_dispatch_delivery_view_dirty_age_seconds` and
   `envoy_dispatch_delivery_view_recompute_seconds`. Each Dispatch process sends the commit times of
   its event writes on a Postgres channel, `dispatch_event_commits`, and listens on it, each on a
-  connection of its own, so it opens at most 138 connections to Postgres, not 136, and `infra/gcp`'s
-  `dispatchConnectionsPerPod` is 138 to match.
+  connection of its own, so it opens at most 140 connections to Postgres, not 138, and `infra/gcp`'s
+  `dispatchConnectionsPerPod` is 140 to match.
 time: 2026-12-18T23:00:00Z
 custom:
     Issue: pr6800

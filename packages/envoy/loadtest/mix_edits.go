@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,14 +37,19 @@ type mixEditStep struct {
 }
 
 type mixEditWalk struct {
+	setup    *mixEditBody
 	steps    []mixEditStep
-	spare    []mixEditStep
+	spare    *mixEditWalk
 	fallback bool
+	padded   bool
 	depth    int
 	back     bool
 }
 
 func (w *mixEditWalk) next() (body mixEditBody, down bool) {
+	if w.setup != nil {
+		return *w.setup, true
+	}
 	switch w.depth {
 	case 0:
 		w.back = true
@@ -58,8 +64,10 @@ func (w *mixEditWalk) next() (body mixEditBody, down bool) {
 
 func (w *mixEditWalk) answered(down, landed bool) {
 	switch {
-	case !landed && !w.fallback && (down && w.depth == 0 || !down && w.depth == len(w.steps)):
-		w.steps, w.fallback, w.depth = w.spare, true, 0
+	case !landed && w.spare != nil && (w.setup != nil || down && w.depth == 0 || !down && w.depth == len(w.steps)):
+		*w = *w.spare
+	case w.setup != nil && landed:
+		w.setup = nil
 	case !landed:
 		w.back = !down
 	case down:
@@ -107,18 +115,96 @@ func planEditWalk(newestFirst []mixEditVersion, pad string) *mixEditWalk {
 			redo: mixEditBody{Ops: redo, Summary: newer.summaryOf()},
 		})
 	}
-	if len(w.steps) > 0 || len(newestFirst) == 0 {
-		w.spare = editPadSteps(newestFirst, pad)
-		return w
+	spare := fallbackEditWalk(vs, pad)
+	if len(w.steps) == 0 {
+		return spare
 	}
-	w.steps, w.fallback = editPadSteps(newestFirst, pad), true
+	w.spare = spare
 	return w
 }
 
-func editPadSteps(newestFirst []mixEditVersion, pad string) []mixEditStep {
+func fallbackEditWalk(vs []mixEditVersion, pad string) *mixEditWalk {
+	padded := &mixEditWalk{steps: editPadSteps(vs, pad), fallback: true, padded: true}
+	if len(vs) < 2 {
+		return padded
+	}
+	w := copyEditWalk(vs[1], vs[0], fmt.Sprintf("%sv%d", pad, vs[0].number))
+	if w == nil {
+		return padded
+	}
+	w.spare = padded
+	return w
+}
+
+func copyEditWalk(older, newer mixEditVersion, id string) *mixEditWalk {
+	removed, added := changedChunks(older.text, newer.text)
+	was, now := copyBlock(removed, id), copyBlock(added, id)
+	if was == "" && now == "" {
+		return nil
+	}
+	turn := func(from, to, summary string) mixEditBody {
+		var ops []replayEditOp
+		if from != "" {
+			ops = append(ops, replayEditOp{Op: "delete", Block: id})
+		}
+		if to != "" {
+			ops = append(ops, replayEditOp{Op: "insert", After: "end", Markdown: to})
+		}
+		return mixEditBody{Ops: ops, Summary: summary}
+	}
+	w := &mixEditWalk{fallback: true}
+	if was == "" {
+		w.steps = []mixEditStep{{undo: turn("", now, newer.summaryOf()), redo: turn(now, "", older.summaryOf())}}
+		return w
+	}
+	if now != "" {
+		setup := turn("", now, "")
+		w.setup = &setup
+	}
+	w.steps = []mixEditStep{{undo: turn(now, was, older.summaryOf()), redo: turn(was, now, newer.summaryOf())}}
+	return w
+}
+
+func changedChunks(older, newer string) (removed, added []string) {
+	was, _ := mdChunkTexts(older)
+	now, _ := mdChunkTexts(newer)
+	encoded := chunkLines(was)
+	diff, _ := dispatchtext.UnifiedDiffCut(encoded, chunkLines(now), math.MaxInt)
+	runs, _ := diffRuns(strings.Split(encoded, "\n"), diff)
+	for _, run := range runs {
+		removed = append(removed, chunkTexts(run.removed)...)
+		added = append(added, chunkTexts(run.added)...)
+	}
+	return removed, added
+}
+
+var (
+	typedBlockIDShort  = regexp.MustCompile(`(?m)^([ \t]*:{3,}[A-Za-z][\w-]*\{#)([^\s}]+)`)
+	typedBlockIDQuoted = regexp.MustCompile(`(?m)^([ \t]*:{3,}[A-Za-z][\w-]*\{[^}\n]*\bid=")([^"]*)`)
+)
+
+func copyBlock(chunks []string, id string) string {
+	if len(chunks) == 0 {
+		return ""
+	}
+	body := strings.Join(chunks, "\n\n")
+	body = typedBlockIDShort.ReplaceAllString(body, "${1}${2}-"+id)
+	body = typedBlockIDQuoted.ReplaceAllString(body, "${1}${2}-"+id)
+	fence := 3
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		if n := len(trimmed) - len(strings.TrimLeft(trimmed, ":")); n >= fence {
+			fence = n + 1
+		}
+	}
+	colons := strings.Repeat(":", fence)
+	return colons + "callout{#" + id + "}\n" + body + "\n" + colons
+}
+
+func editPadSteps(vs []mixEditVersion, pad string) []mixEditStep {
 	size := mixEditPadLeast
-	if len(newestFirst) > 1 {
-		size = max(size, abs(len(newestFirst[0].text)-len(newestFirst[1].text)))
+	if len(vs) > 1 {
+		size = max(size, abs(len(vs[0].text)-len(vs[1].text)))
 	}
 	paragraph := padParagraph(pad, min(size, mixEditPadMost))
 	return []mixEditStep{{
@@ -152,7 +238,7 @@ func mdChunkTexts(text string) ([]string, bool) {
 		trimmed := strings.TrimSpace(line)
 		inCode := i < len(code) && code[i]
 		if !inCode && strings.HasPrefix(trimmed, ":::") {
-			if trimmed == ":::" {
+			if closesTypedBlock(trimmed) {
 				depth = max(0, depth-1)
 			} else {
 				depth++
@@ -305,14 +391,14 @@ func chunkLineOps(cur []string, at int, old, added []string) ([]replayEditOp, bo
 }
 
 var (
-	typedBlockOpening = regexp.MustCompile(`^:::[A-Za-z][\w-]*\{#([^\s}]+)`)
+	typedBlockOpening = regexp.MustCompile(`^:{3,}[A-Za-z][\w-]*\{#([^\s}]+)`)
 	headingLine       = regexp.MustCompile(`^#{1,6} +(\S.*)$`)
 	topListItem       = regexp.MustCompile(`^(?:[-*+]|\d+[.)]) +(\S.*)$`)
 )
 
 func typedBlockID(chunk string) string {
 	lines := strings.Split(chunk, "\n")
-	if len(lines) < 2 || strings.TrimSpace(lines[len(lines)-1]) != ":::" {
+	if len(lines) < 2 || !closesTypedBlock(strings.TrimSpace(lines[len(lines)-1])) {
 		return ""
 	}
 	if m := typedBlockOpening.FindStringSubmatch(lines[0]); m != nil {
@@ -416,6 +502,7 @@ type mixEditCounts struct {
 	Walked            int64 `json:"walked"`
 	WalkedOps         int64 `json:"walked_ops"`
 	Fallback          int64 `json:"fallback"`
+	Padded            int64 `json:"padded"`
 	Refused           int64 `json:"refused"`
 	NotLanded         int64 `json:"not_landed"`
 	Unread            int64 `json:"unread"`
@@ -431,15 +518,14 @@ type mixEditSlot struct {
 
 type mixEditWalks struct {
 	pgURL string
-	open  sync.Once
+	open  sync.Mutex
 	pool  *pgxpool.Pool
 	form  versions.Form
-	err   error
 
 	mu    sync.Mutex
 	slots map[string]*mixEditSlot
 
-	walked, walkedOps, fallback, refused, notLanded, unread, documents, fallbackDocuments atomic.Int64
+	walked, walkedOps, fallback, padded, refused, notLanded, unread, documents, fallbackDocuments atomic.Int64
 }
 
 func newMixEditWalks(pgURL string) *mixEditWalks {
@@ -447,29 +533,38 @@ func newMixEditWalks(pgURL string) *mixEditWalks {
 }
 
 func (ws *mixEditWalks) connect(ctx context.Context) error {
-	ws.open.Do(func() {
-		cfg, err := pgxpool.ParseConfig(ws.pgURL)
-		if err != nil {
-			ws.err = fmt.Errorf("the edits' versions: %w", err)
-			return
-		}
-		cfg.MaxConns = 4
-		if ws.pool, err = pgxpool.NewWithConfig(context.WithoutCancel(ctx), cfg); err != nil {
-			ws.err = fmt.Errorf("the edits' versions: %w", err)
-			return
-		}
-		if ws.form, err = versions.ReadForm(ctx, ws.pool); err != nil {
-			ws.err = fmt.Errorf("the edits' versions: %w", err)
-		}
-	})
-	return ws.err
+	ws.open.Lock()
+	defer ws.open.Unlock()
+	if ws.pool != nil {
+		return nil
+	}
+	cfg, err := pgxpool.ParseConfig(ws.pgURL)
+	if err != nil {
+		return fmt.Errorf("the edits' versions: %w", err)
+	}
+	cfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(context.WithoutCancel(ctx), cfg)
+	if err != nil {
+		return fmt.Errorf("the edits' versions: %w", err)
+	}
+	form, err := versions.ReadForm(ctx, pool)
+	if err != nil {
+		pool.Close()
+		return fmt.Errorf("the edits' versions: %w", err)
+	}
+	ws.pool, ws.form = pool, form
+	return nil
 }
 
 func (ws *mixEditWalks) close() {
-	if ws == nil || ws.pool == nil {
+	if ws == nil {
 		return
 	}
-	ws.pool.Close()
+	ws.open.Lock()
+	defer ws.open.Unlock()
+	if ws.pool != nil {
+		ws.pool.Close()
+	}
 }
 
 func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
@@ -482,8 +577,9 @@ func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 	ws.mu.Unlock()
 	slot.mu.Lock()
 	if !slot.read {
-		slot.read = true
-		if vs, err := ws.versionsOf(ctx, id); err == nil && len(vs) > 0 {
+		vs, err := ws.versionsOf(ctx, id)
+		slot.read = err == nil
+		if slot.read && len(vs) > 0 {
 			slot.walk = planEditWalk(vs, "lt"+mixEditPadTag(id))
 			ws.documents.Add(1)
 			if slot.walk.fallback {
@@ -534,8 +630,9 @@ func (ws *mixEditWalks) counts() mixEditCounts {
 	if ws == nil {
 		return mixEditCounts{}
 	}
-	return mixEditCounts{Walked: ws.walked.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(), Refused: ws.refused.Load(),
-		NotLanded: ws.notLanded.Load(), Unread: ws.unread.Load(), Documents: ws.documents.Load(), FallbackDocuments: ws.fallbackDocuments.Load()}
+	return mixEditCounts{Walked: ws.walked.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(), Padded: ws.padded.Load(),
+		Refused: ws.refused.Load(), NotLanded: ws.notLanded.Load(), Unread: ws.unread.Load(), Documents: ws.documents.Load(),
+		FallbackDocuments: ws.fallbackDocuments.Load()}
 }
 
 type mixEdit struct {
@@ -599,6 +696,9 @@ func (e *mixEdit) answered(res callResult) {
 	case !landed:
 		ws.notLanded.Add(1)
 		walk.answered(e.down, false)
+	case walk.padded:
+		ws.padded.Add(1)
+		walk.answered(e.down, true)
 	case walk.fallback:
 		ws.fallback.Add(1)
 		walk.answered(e.down, true)

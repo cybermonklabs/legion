@@ -163,6 +163,32 @@ func TestKeysFollowTheMixsSpread(t *testing.T) {
 	}
 }
 
+// TestAHoleWithNoRestDrawsAnItemUnlessItsPoolTakesOne: the rest share of a hole whose rest the
+// copy holds no item of goes to the hole's last top key, since an empty value would put an empty
+// segment in the path; only a hole whose rest is a pool's tail draws none, pooled, for its caller
+// to take an item of the pool.
+func TestAHoleWithNoRestDrawsAnItemUnlessItsPoolTakesOne(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(3, 4))
+	route := &mixHoleDraw{hole: "id", top: []string{"a", "b"}, cum: []float64{0.2, 0.4}}
+	pool := &mixHoleDraw{hole: "id", top: []string{"a", "b"}, cum: []float64{0.2, 0.4}, poolRest: true}
+	var routeEmpty, poolEmpty int
+	for range 1000 {
+		if v, _ := route.draw(r); v == "" {
+			routeEmpty++
+		}
+		if v, pooled := pool.draw(r); v == "" && pooled {
+			poolEmpty++
+		}
+	}
+	if routeEmpty != 0 {
+		t.Errorf("a route's hole with no rest drew an empty value %d times of 1000; want its last top key", routeEmpty)
+	}
+	if poolEmpty < 500 {
+		t.Errorf("a pool's hole with no rest drew none, pooled, %d times of 1000; want about 600", poolEmpty)
+	}
+}
+
 // TestTheThreeMultiplesAreIndependent: doubling r doubles the offered requests and not the
 // sessions, polls or sockets; doubling s doubles the sessions, polls and sockets and not the other
 // routes; the corpus multiple is the copy's under both.

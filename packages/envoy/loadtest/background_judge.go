@@ -7,11 +7,12 @@ import (
 )
 
 const (
-	prewindowBaseFloor      = 20
-	prewindowStartBand      = 0.1
-	prewindowLowerShare     = 0.9
-	prewindowCompactionTail = 2 * time.Minute
-	prewindowStopsApart     = time.Minute
+	prewindowBaseFloor        = 20
+	prewindowStartBandDivisor = 10
+	prewindowStartBand        = 1.0 / prewindowStartBandDivisor
+	prewindowLowerShare       = 0.9
+	prewindowCompactionTail   = 2 * time.Minute
+	prewindowStopsApart       = time.Minute
 )
 
 const (
@@ -30,7 +31,6 @@ func prewindowMeasures(bg reportBackground) []measure {
 		return nil
 	}
 	var out []measure
-	m := float64(p.Multiple)
 	sameT := ""
 	switch {
 	case base.Prewindow == nil:
@@ -76,12 +76,24 @@ func prewindowMeasures(bg reportBackground) []measure {
 			out = append(out, prewindowMeasure(startID, 0, startLimit, startCompare, unitRatio, startWhy, ""))
 			continue
 		}
-		share := float64(s) / (m * float64(b))
-		value, why := math.Abs(share-1), fmt.Sprintf("start %d, base %d, M %g: start ÷ (M × base) = %.3f", s, b, m, share)
+		times := int64(p.Multiple) * b
 		if def.lowerOnly != "" {
-			value, why = share, why+"; only its lower side is gated: "+def.lowerOnly
+			share := float64(s) / float64(times)
+			out = append(out, prewindowMeasure(startID, share, startLimit, startCompare, unitRatio, "",
+				fmt.Sprintf("start %d, base %d, M %d: start ÷ (M × base) = %.3f; only its lower side is gated: %s", s, b, p.Multiple, share, def.lowerOnly)))
+			continue
 		}
-		out = append(out, prewindowMeasure(startID, value, startLimit, startCompare, unitRatio, "", why))
+		off, band := s-times, times/prewindowStartBandDivisor
+		if off < 0 {
+			off = -off
+		}
+		line := prewindowMeasure(startID, float64(off)/float64(times), startLimit, startCompare, unitRatio, "",
+			fmt.Sprintf("start %d, base %d, M %d: |start − M × base| = %d, M × base ÷ %d = %d", s, b, p.Multiple, off, prewindowStartBandDivisor, band))
+		line.State = measurePass
+		if off > band {
+			line.State = measureFail
+		}
+		out = append(out, line)
 	}
 	if len(p.Pods) == 0 {
 		out = append(out, prewindowMeasure(measurePrewindowPodStops, 0, prewindowCompactionTail.Seconds(), compareAtMost, unitSeconds,

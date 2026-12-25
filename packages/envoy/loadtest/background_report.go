@@ -78,10 +78,14 @@ type reportPrewindow struct {
 }
 
 type prewindowRooms struct {
-	Multiple int               `json:"multiple"`
-	Sockets  int               `json:"sockets"`
-	BySize   prewindowRoomPick `json:"by_size"`
-	Fallback prewindowRoomPick `json:"fallback"`
+	Multiple      int               `json:"multiple"`
+	Sockets       int               `json:"sockets"`
+	BySize        prewindowRoomPick `json:"by_size"`
+	Fallback      prewindowRoomPick `json:"fallback"`
+	HoldingAt     string            `json:"holding_at"`
+	StoppedAt     time.Time         `json:"stopped_at"`
+	RoomsAtStop   int               `json:"rooms_at_stop"`
+	SocketsAtStop int               `json:"sockets_at_stop"`
 }
 
 type prewindowRoomPick struct {
@@ -107,13 +111,19 @@ func (r prewindowRoomPick) text(what string) string {
 	return fmt.Sprintf("%d %s (%d to %d bytes, %d in all)", r.Rooms, what, r.Smallest, r.Largest, r.Bytes)
 }
 
-func readPrewindowRooms(step string) (*prewindowRooms, error) {
+func readPrewindowRooms(step string, stoppedAt time.Time) (*prewindowRooms, error) {
 	path := filepath.Join(step, prewindowRoomsFile)
 	drive, found, err := readStepFile[openDocsReport](path, "pre-window phase's rooms", "an open-documents drive report", true)
 	if err != nil || !found {
 		return nil, err
 	}
-	rooms := &prewindowRooms{Multiple: drive.Multiple}
+	switch {
+	case drive.HoldingAt == nil:
+		return nil, fmt.Errorf("%s is the report of a drive whose sockets never all synced (holding_at null): the pre-window phase holds its rooms only once every socket has synced", path)
+	case stoppedAt.IsZero():
+		return nil, fmt.Errorf("%s records the phase's rooms, and %s records no stop of the api and rooms pods, at which they are counted", path, prewindowFile)
+	}
+	rooms := &prewindowRooms{Multiple: drive.Multiple, HoldingAt: *drive.HoldingAt, StoppedAt: stoppedAt}
 	for _, doc := range drive.Documents {
 		var stored int64
 		if doc.StoredBytes != nil {
@@ -129,7 +139,36 @@ func readPrewindowRooms(step string) (*prewindowRooms, error) {
 		}
 		rooms.Sockets += doc.Sockets
 	}
+	sockets, docs := map[string]bool{}, map[string]bool{}
+	for _, s := range drive.Sockets {
+		connected, err := s.connectedAt(stoppedAt)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if connected {
+			sockets[s.Caller], docs[s.Doc] = true, true
+		}
+	}
+	rooms.SocketsAtStop, rooms.RoomsAtStop = len(sockets), len(docs)
 	return rooms, nil
+}
+
+func (s openDocsReportSocket) connectedAt(at time.Time) (bool, error) {
+	opened, err := time.Parse(time.RFC3339Nano, s.Opened)
+	if err != nil {
+		return false, fmt.Errorf("socket %s's connection opened at %q, not a time", s.Caller, s.Opened)
+	}
+	if opened.After(at) {
+		return false, nil
+	}
+	if s.Closed == "" {
+		return true, nil
+	}
+	closed, err := time.Parse(time.RFC3339Nano, s.Closed)
+	if err != nil {
+		return false, fmt.Errorf("socket %s's connection closed at %q, not a time", s.Caller, s.Closed)
+	}
+	return !closed.Before(at), nil
 }
 
 type reportPrewindowPod struct {
@@ -279,7 +318,13 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 		return nil, err
 	}
 	p.Readings = readingsBeforeWindow(procs, window, ws, we)
-	if p.Rooms, err = readPrewindowRooms(step); err != nil {
+	var stoppedAt time.Time
+	for _, pod := range rec.Pods {
+		if stoppedAt.IsZero() || pod.ScaledAt.Before(stoppedAt) {
+			stoppedAt = pod.ScaledAt
+		}
+	}
+	if p.Rooms, err = readPrewindowRooms(step, stoppedAt); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -409,8 +454,10 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		fmt.Fprintf(b, "The merges driver published %d merges at %g a day, each %d times.\n", p.Merges.Merges, p.Merges.PerDay, max(p.Merges.Copies, 1))
 	}
 	if r := p.Rooms; r != nil {
-		fmt.Fprintf(b, "Rooms from step 3 through step 4's stop of the api and rooms pods: loadgen open-docs held the reading's documents %d times, %s and %s, with %d sockets.\n",
-			r.Multiple, r.BySize.text("by the reading's sizes"), r.Fallback.text("from the copy's documents that hold a mention or an ask block, whatever their size"), r.Sockets)
+		fmt.Fprintf(b, "Rooms: loadgen open-docs held the reading's documents %d times, %s and %s, with %d sockets, every one synced at %s; "+
+			"as step 4 stopped the api and rooms pods, at %s, %d of the %d rooms and %d of the %d sockets were connected.\n",
+			r.Multiple, r.BySize.text("by the reading's sizes"), r.Fallback.text("from the copy's documents that hold a mention or an ask block, whatever their size"), r.Sockets,
+			r.HoldingAt, r.StoppedAt.UTC().Format(time.RFC3339), r.RoomsAtStop, r.BySize.Rooms+r.Fallback.Rooms, r.SocketsAtStop, r.Sockets)
 	} else {
 		fmt.Fprintf(b, "Rooms: the step holds no %s, so the rooms the phase held are unrecorded.\n", prewindowRoomsFile)
 	}

@@ -175,6 +175,9 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 		defer mr.setup.edits.close()
 		var wg sync.WaitGroup
 		defer wg.Wait()
+		refills := make(chan struct{})
+		defer close(refills)
+		wg.Go(func() { mr.refillEvery(ctx, st.cfg.ep.pg, refills) })
 		st.openLoop(ctx, p.requestStream, mr.setup.drawnPerSecond(), st.mixPlan, load.pace, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			var reqs []mixRequest
@@ -182,6 +185,9 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 				reqs = d.drawCopies(r.Uint64())
 			} else {
 				reqs = []mixRequest{d.draw(r)}
+			}
+			if reqs = slices.DeleteFunc(reqs, func(req mixRequest) bool { return req.idle }); len(reqs) == 0 {
+				return
 			}
 			c := mr.counts[reqs[0].entry.Name]
 			var minute *mixMinuteCounts
@@ -304,6 +310,54 @@ func searchItemsFound(body []byte) (found, listed bool) {
 		return len(*page.Items) > 0, true
 	}
 	return false, false
+}
+
+const mixRefillEvery = 10 * time.Second
+
+func (mr *mixRun) refillEvery(ctx context.Context, pgURL string, stop <-chan struct{}) {
+	tick := time.NewTicker(mixRefillEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-stop:
+			return
+		case <-tick.C:
+			mr.refillTargets(ctx, pgURL)
+		}
+	}
+}
+
+// refillTargets reads again from the copy each once-only pool a draw found with no item left in
+// the state its write changes, so the items the run's own writes made since (an ask opened, a
+// result recorded, a retro ended) take the place of the spent ones. Until then such a draw goes
+// out on no item.
+func (mr *mixRun) refillTargets(ctx context.Context, pgURL string) {
+	var wanted []string
+	for _, mount := range sortedKeys(mr.setup.pools.targets) {
+		if mr.setup.pools.targets[mount].wanted() {
+			wanted = append(wanted, mount)
+		}
+	}
+	if len(wanted) == 0 {
+		return
+	}
+	conn, err := pgx.Connect(ctx, pgURL)
+	if err != nil {
+		mr.lg.Printf("mix: refill the writes' targets: %v", err)
+		return
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	for _, mount := range wanted {
+		pool := mr.setup.pools.targets[mount]
+		rows, err := pool.read(ctx, conn)
+		if err != nil {
+			mr.lg.Printf("mix: refill the targets of %s: %v", mount, err)
+			continue
+		}
+		mr.lg.Printf("mix: refilled the targets of %s: %d new of %d read", mount, pool.refill(rows), len(rows))
+	}
 }
 
 func (mr *mixRun) markers() []int64 {

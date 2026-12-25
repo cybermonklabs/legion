@@ -224,6 +224,10 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
+	return f.settle(ctx, db)
+}
+
+func (f seedFinisher) settle(ctx context.Context, db pgSession) error {
 	var keyed bool
 	if err := db.QueryRow(ctx, sqlRequestKeysTable).Scan(&keyed); err != nil {
 		return fmt.Errorf("%s: %w", sqlRequestKeysTable, err)

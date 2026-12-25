@@ -16,7 +16,8 @@
 # and pkg/loose_test.go, which git does not track, declares TestLoose.
 #
 # It covers one case each: a passing table; a missing id; a doubled id; a row with no evidence; a
-# row naming an absent spec block (#b-r-nonesuch@v3); a rejected row with no rejected_by; the
+# row naming an absent spec block (#b-r-nonesuch@v3); a rejected row with no rejected_by; a
+# rejected row whose rejected_by (dispatch://ACME-1/comment/a) holds no uuid; the
 # default read of the table from the implement handoff; a failed findings read (which exits 2 and
 # names --version 3); a failed spec read (which exits 2); a row with no entry (reported by its
 # index); a holder with no version; a spec holder at a version that exists but does not hold the
@@ -25,6 +26,8 @@
 # table; the same entry at a version that does not hold it (v1); an artifact holder naming
 # F-other-0. at v1, which holds only F-other-02 (a pattern match would pass it); an artifact holder
 # naming F-other-02: at v2, which holds F-other-02 (the fragment carries the heading's delimiter);
+# holders that are the passing row's link as a string, not an array; holders that hold a null
+# beside that link; a holder that is an empty string; a row with no holders field;
 # a row whose evidence names TestOne/case and TestGone, which only pkg/gone.go, not a test file,
 # declares (the line names TestGone alone); a row whose evidence names TestAfterRaw, TestRaw and
 # TestInComment, where pkg/raw_test.go has a `func TestRaw(` line only inside a raw string and a
@@ -36,9 +39,11 @@
 # PENDING; a row naming a test, run outside any git repository (exit 2);
 # --findings-version 2, which reads version 2's different ids; --findings-version x, a usage
 # error (exit 2); the docs_answers form, ACME-1's handoff's `docs_answers` table against ACME-3,
-# which passes; a docs_answers table missing an id of ACME-3; and --table with --table-key, and
-# --no-proposals with --proposals-version, each a usage error (exit 2) in a call that passes
-# without the other flag. Each case asserts the exit status and the line that names the fault.
+# which passes; a docs_answers table missing an id of ACME-3; a docs_answers table whose rows carry
+# no holders field, which passes; a docs_answers row whose holders are a string; and --table with
+# --table-key, and --no-proposals with --proposals-version, each a usage error (exit 2) in a call
+# that passes without the other flag. Each case asserts the exit status and the line that names
+# the fault.
 #
 # Run it with `bash scripts/dispatch/answers-check.test.sh` from the repository root.
 set -uo pipefail
@@ -291,6 +296,12 @@ printf '%s\n' "$docs_rows" >"$fix/docs.json"
 # A docs_answers table missing the F-third-02 row.
 jq -c '[.[] | select(.entry != "F-third-02")]' <<<"$docs_rows" >"$fix/docs-missing.json"
 
+# A docs_answers table whose rows carry no holders field.
+jq -c '[.[] | del(.holders)]' <<<"$docs_rows" >"$fix/docs-noholders.json"
+
+# A docs_answers table whose F-third-01 holders are its link as a string, not an array.
+jq -c '[.[] | if .entry == "F-third-01" then .holders = "dispatch://ACME-3/artifact/findings-md#F-third-01@v1" else . end]' <<<"$docs_rows" >"$fix/docs-holders-string.json"
+
 # A table missing the P-acme-01 row.
 jq -c '[.[] | select(.entry != "P-acme-01")]' <<<"$pass_rows" >"$fix/missing.json"
 
@@ -303,8 +314,23 @@ jq -c '[.[] | if .entry == "F-acme-02" then .evidence = "" else . end]' <<<"$pas
 # A table whose F-acme-01 row names a spec block the spec does not hold.
 jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#b-r-nonesuch@v3"] else . end]' <<<"$pass_rows" >"$fix/badholder.json"
 
+# A table whose F-acme-01 holders are the passing row's link as a string, not an array.
+jq -c '[.[] | if .entry == "F-acme-01" then .holders = "dispatch://ACME-1/spec#b-r-good@v3" else . end]' <<<"$pass_rows" >"$fix/holders-string.json"
+
+# A table whose F-acme-01 holders hold a null beside the passing row's link.
+jq -c '[.[] | if .entry == "F-acme-01" then .holders += [null] else . end]' <<<"$pass_rows" >"$fix/holders-null.json"
+
+# A table whose F-acme-02 holders hold an empty string.
+jq -c '[.[] | if .entry == "F-acme-02" then .holders = [""] else . end]' <<<"$pass_rows" >"$fix/holders-empty.json"
+
+# A table whose F-acme-02 row carries no holders field.
+jq -c '[.[] | if .entry == "F-acme-02" then del(.holders) else . end]' <<<"$pass_rows" >"$fix/holders-absent.json"
+
 # A table whose P-acme-01 row is rejected but carries no rejected_by.
 jq -c '[.[] | if .entry == "P-acme-01" then (.answer = "rejected" | .parent_answer = "reject" | .rejected_by = null) else . end]' <<<"$pass_rows" >"$fix/rejected.json"
+
+# A table whose P-acme-01 row is rejected by a comment link whose id is no uuid.
+jq -c '[.[] | if .entry == "P-acme-01" then (.answer = "rejected" | .parent_answer = "reject" | .rejected_by = "dispatch://ACME-1/comment/a") else . end]' <<<"$pass_rows" >"$fix/rejected-nouuid.json"
 
 # A table with a fourth row that has no entry (entry null).
 jq -c '. + [{entry: null, parent_answer: "x", answer: "x", evidence: "x", holders: [], rejected_by: null}]' <<<"$pass_rows" >"$fix/noentry.json"
@@ -401,6 +427,9 @@ assert "a row naming an absent spec block is refused" 1 "b-r-nonesuch" \
   -- --issue ACME-1 --table "$fix/badholder.json"
 assert "a rejected row with no rejected_by is refused" 1 "rejected answer has no rejected_by" \
   -- --issue ACME-1 --table "$fix/rejected.json"
+assert_line "a rejected_by whose comment id is no uuid is refused" 1 \
+  "P-acme-01: rejected_by is not a dispatch://<KEY>/comment/<uuid> link: dispatch://ACME-1/comment/a" \
+  -- --issue ACME-1 --table "$fix/rejected-nouuid.json"
 assert "the default table is read from the implement handoff" 0 "answers-check: 3 ids, 0 wrong" \
   -- --issue ACME-1
 
@@ -431,6 +460,16 @@ assert "an artifact holder's entry is matched as written, not as a pattern" 1 "h
   -- --issue ACME-1 --table "$fix/patternentry.json"
 assert "an artifact holder's fragment that carries the heading's delimiter is refused" 1 "holder dispatch://ACME-2/artifact/findings-md#F-other-02:@v2 names no entry" \
   -- --issue ACME-1 --table "$fix/delimiterentry.json"
+assert_line "holders that are a string, not an array, are refused" 1 \
+  'F-acme-01: holders is not an array of strings: "dispatch://ACME-1/spec#b-r-good@v3"' \
+  -- --issue ACME-1 --table "$fix/holders-string.json"
+assert_line "holders that hold a null beside a good link are refused" 1 \
+  'F-acme-01: holders is not an array of strings: ["dispatch://ACME-1/spec#b-r-good@v3",null]' \
+  -- --issue ACME-1 --table "$fix/holders-null.json"
+assert_line "an empty holder is refused" 1 "F-acme-02: holder  is of no known form" \
+  -- --issue ACME-1 --table "$fix/holders-empty.json"
+assert_line "a row with no holders field is refused" 1 "F-acme-02: holders is not an array of strings: null" \
+  -- --issue ACME-1 --table "$fix/holders-absent.json"
 
 # Each Go test the evidence names must be declared by a tracked test file, outside any testdata
 # directory, of the repository the script runs in.
@@ -489,6 +528,11 @@ assert "a docs_answers table checked against a findings-only issue passes" 0 "an
   -- --issue ACME-3 --handoff-issue ACME-1 --table-key docs_answers --findings-version 1 --no-proposals
 assert_line "a docs_answers table missing an id of a findings-only issue is refused" 1 "F-third-02: no row in the table" \
   -- --issue ACME-3 --table "$fix/docs-missing.json" --findings-version 1 --no-proposals
+assert "a docs_answers table whose rows carry no holders field passes" 0 "answers-check: 2 ids, 0 wrong" \
+  -- --issue ACME-3 --table "$fix/docs-noholders.json" --findings-version 1 --no-proposals
+assert_line "a docs_answers row whose holders are a string is refused" 1 \
+  'F-third-01: holders is not an array of strings: "dispatch://ACME-3/artifact/findings-md#F-third-01@v1"' \
+  -- --issue ACME-3 --table "$fix/docs-holders-string.json" --findings-version 1 --no-proposals
 assert "--table with --table-key is a usage error" 2 "--table reads the table from a file, so it takes neither --handoff-issue nor --table-key" \
   -- --issue ACME-3 --table "$fix/docs.json" --findings-version 1 --no-proposals --table-key docs_answers
 assert "--no-proposals with --proposals-version is a usage error" 2 "--no-proposals reads no proposals document, so it takes no --proposals-version" \

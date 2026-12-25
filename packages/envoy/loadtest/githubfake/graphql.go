@@ -45,8 +45,9 @@ type selection struct {
 type variable string
 
 type graphQLObject struct {
-	typename string
-	fields   map[string]func(arguments map[string]any) any
+	typename   string
+	fields     map[string]func(arguments map[string]any) any
+	interfaces []string
 }
 
 type graphQLNull struct{ of func() *graphQLObject }
@@ -66,7 +67,7 @@ func (q graphQLQuery) answer(object *graphQLObject, set []selection) (map[string
 	out := make(map[string]any, len(set))
 	for _, s := range set {
 		if s.on != "" {
-			if s.on != object.typename {
+			if s.on != object.typename && !slices.Contains(object.interfaces, s.on) {
 				of, ok := q.types[s.on]
 				if !ok {
 					return nil, fmt.Errorf("a fragment on %s, a type the fake does not hold", s.on)
@@ -204,6 +205,13 @@ func objectOf(typename string, of fields) *graphQLObject {
 	return &graphQLObject{typename: typename, fields: of}
 }
 
+const nodeInterface = "Node"
+
+func nodeOf(typename, id string, of fields) *graphQLObject {
+	of["id"] = scalar(id)
+	return &graphQLObject{typename: typename, fields: of, interfaces: []string{nodeInterface}}
+}
+
 func connection(typename string, nodes func() []*graphQLObject, of func() *graphQLObject, more fields, also ...func() *graphQLObject) func(map[string]any) any {
 	return func(arguments map[string]any) any {
 		all := nodes()
@@ -246,6 +254,12 @@ const example = "example/example"
 
 func (f *Fake) queryRoot() *graphQLObject {
 	return objectOf("Query", fields{
+		"node": func(arguments map[string]any) any {
+			if review := f.reviewByNodeID(stringArgument(arguments, "id")); review != nil {
+				return review
+			}
+			return graphQLNull{of: func() *graphQLObject { return f.reviewObject(example, 1, HeadSHA(example, 1), 1) }}
+		},
 		"repository": func(arguments map[string]any) any {
 			owner, name := stringArgument(arguments, "owner"), stringArgument(arguments, "name")
 			if owner == "" || name == "" {
@@ -298,7 +312,7 @@ func (f *Fake) mergedSearch(query string) []*graphQLObject {
 			}
 			pull := f.pullRequestObject(full, number)
 			if fact.author == "" {
-				pull.fields["author"] = object(func() *graphQLObject { return objectOf("User", fields{"login": scalar(searched)}) })
+				pull.fields["author"] = object(func() *graphQLObject { return userObject(searched) })
 			}
 			found = append(found, pull)
 		}
@@ -308,16 +322,11 @@ func (f *Fake) mergedSearch(query string) []*graphQLObject {
 
 func (f *Fake) repositoryObject(full string) *graphQLObject {
 	return objectOf("Repository", fields{
-		"nameWithOwner": scalar(full),
-		"databaseId":    scalar(repositoryPayload(full)["id"]),
-		"visibility":    scalar("PUBLIC"),
-		"isPrivate":     scalar(false),
-		"defaultBranchRef": object(func() *graphQLObject {
-			return objectOf("Ref", fields{
-				"name":   scalar(defaultBranch),
-				"target": object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }),
-			})
-		}),
+		"nameWithOwner":    scalar(full),
+		"databaseId":       scalar(repositoryPayload(full)["id"]),
+		"visibility":       scalar("PUBLIC"),
+		"isPrivate":        scalar(false),
+		"defaultBranchRef": object(func() *graphQLObject { return f.refObject(full, defaultBranch) }),
 		"mergeQueue": object(func() *graphQLObject {
 			return objectOf("MergeQueue", fields{
 				"entries": connection("MergeQueueEntryConnection", none, func() *graphQLObject { return f.mergeQueueEntryObject(full) }, nil),
@@ -360,26 +369,27 @@ func (f *Fake) blobObject() *graphQLObject {
 	return objectOf("Blob", fields{"byteSize": scalar(0), "isBinary": scalar(false), "isTruncated": scalar(false), "text": scalar("")})
 }
 
+func (f *Fake) refObject(full, branch string) *graphQLObject {
+	return objectOf("Ref", fields{
+		"name":   scalar(branch),
+		"target": object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, branch)) }),
+	})
+}
+
+func userObject(login string) *graphQLObject {
+	return nodeOf("User", "U_"+login, fields{"login": scalar(login)})
+}
+
 func (f *Fake) commitObject(full, sha string) *graphQLObject {
-	rollup := func() *graphQLObject { return objectOf("StatusCheckRollup", fields{"state": scalar("SUCCESS")}) }
 	file := func() *graphQLObject {
 		return objectOf("TreeEntry", fields{"object": object(f.blobObject)})
 	}
-	statusContext := func() *graphQLObject {
-		return objectOf("StatusContext", fields{"context": scalar(""), "state": scalar("SUCCESS"), "description": scalar(""),
-			"targetUrl": scalar(""), "createdAt": scalar(recorded)})
-	}
 	status := func() *graphQLObject {
-		return objectOf("Status", fields{"context": func(map[string]any) any { return graphQLNull{of: statusContext} }})
+		return objectOf("Status", fields{"context": func(map[string]any) any { return graphQLNull{of: statusContextObject} }})
 	}
 	return objectOf("Commit", fields{
-		"oid": scalar(sha),
-		"statusCheckRollup": func(map[string]any) any {
-			if drawCount(f.checkRuns, sha) == 0 {
-				return graphQLNull{of: rollup}
-			}
-			return rollup()
-		},
+		"oid":               scalar(sha),
+		"statusCheckRollup": func(map[string]any) any { return f.rollupOf(full, sha) },
 		"file": func(arguments map[string]any) any {
 			if stringArgument(arguments, "path") == "" {
 				return graphQLNull{of: file}
@@ -388,19 +398,52 @@ func (f *Fake) commitObject(full, sha string) *graphQLObject {
 		},
 		"checkSuites": connection("CheckSuiteConnection", none, func() *graphQLObject { return f.checkSuiteObject(full, sha) }, nil),
 		"status":      func(map[string]any) any { return graphQLNull{of: status} },
+		"parents":     connection("CommitConnection", none, func() *graphQLObject { return f.commitObject(full, sha) }, nil),
 	})
+}
+
+func (f *Fake) rollupOf(full, sha string) any {
+	rollup := func() *graphQLObject {
+		return objectOf("StatusCheckRollup", fields{
+			"state":  scalar("SUCCESS"),
+			"commit": object(func() *graphQLObject { return f.commitObject(full, sha) }),
+			"contexts": connection("StatusCheckRollupContextConnection", func() []*graphQLObject {
+				runs := f.headCI(full, sha).runs
+				contexts := make([]*graphQLObject, len(runs))
+				for i, run := range runs {
+					contexts[i] = f.checkRunObject(full, sha, run)
+				}
+				return contexts
+			}, func() *graphQLObject { return f.checkRunObject(full, sha, exampleRun) }, nil, statusContextObject),
+		})
+	}
+	if drawCount(f.checkRuns, sha) == 0 {
+		return graphQLNull{of: rollup}
+	}
+	return rollup()
+}
+
+var exampleRun = CheckRun{ID: 1, Name: "check-1", Status: "completed", Conclusion: "success", StartedAt: recorded, CompletedAt: recorded}
+
+func (f *Fake) checkRunObject(full, sha string, run CheckRun) *graphQLObject {
+	return nodeOf("CheckRun", "CR_"+strconv.FormatInt(run.ID, 10), fields{
+		"databaseId": scalar(run.ID), "name": scalar(run.Name),
+		"status": scalar(strings.ToUpper(run.Status)), "conclusion": scalar(strings.ToUpper(run.Conclusion)),
+		"startedAt": scalar(run.StartedAt), "completedAt": scalar(run.CompletedAt),
+		"checkSuite": object(func() *graphQLObject { return f.checkSuiteObject(full, sha) }),
+	})
+}
+
+func statusContextObject() *graphQLObject {
+	return nodeOf("StatusContext", "", fields{"context": scalar(""), "state": scalar("SUCCESS"), "description": scalar(""),
+		"targetUrl": scalar(""), "createdAt": scalar(recorded)})
 }
 
 func (f *Fake) checkSuiteObject(full, sha string) *graphQLObject {
 	return objectOf("CheckSuite", fields{
-		"app":    object(func() *graphQLObject { return objectOf("App", fields{"databaseId": scalar(actionsAppID)}) }),
-		"commit": object(func() *graphQLObject { return f.commitObject(full, sha) }),
-		"checkRuns": connection("CheckRunConnection", none, func() *graphQLObject {
-			return objectOf("CheckRun", fields{
-				"databaseId": scalar(1), "name": scalar("check-1"), "status": scalar("COMPLETED"), "conclusion": scalar("SUCCESS"),
-				"completedAt": scalar(recorded),
-			})
-		}, nil),
+		"app":       object(func() *graphQLObject { return objectOf("App", fields{"databaseId": scalar(actionsAppID)}) }),
+		"commit":    object(func() *graphQLObject { return f.commitObject(full, sha) }),
+		"checkRuns": connection("CheckRunConnection", none, func() *graphQLObject { return f.checkRunObject(full, sha, exampleRun) }, nil),
 	})
 }
 
@@ -442,19 +485,9 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 			labels = append(labels, objectOf("Label", fields{"name": scalar(name)}))
 		}
 	}
-	actor := func(login string) func() *graphQLObject {
-		return func() *graphQLObject { return objectOf("User", fields{"login": scalar(login)}) }
-	}
 	decision := "REVIEW_REQUIRED"
 	if ReviewCount(head) > 0 {
 		decision = "APPROVED"
-	}
-	review := func(i int) *graphQLObject {
-		return objectOf("PullRequestReview", fields{
-			"databaseId": scalar(int64(number)*1000 + int64(i)), "state": scalar("APPROVED"),
-			"submittedAt": scalar(recorded.Add(time.Duration(i) * time.Minute)), "author": object(actor("reviewer-" + strconv.Itoa(i))),
-			"commit": object(func() *graphQLObject { return f.commitObject(full, head) }),
-		})
 	}
 	movedAt := func() time.Time { return time.Now().UTC().Truncate(time.Second) }
 	added := func() *graphQLObject {
@@ -484,15 +517,24 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		"stack": scalar(graphQLNull{of: func() *graphQLObject {
 			return objectOf("PullRequestStack", fields{"number": scalar(number), "baseRefName": scalar("main")})
 		}}),
-		"author": object(actor(author)),
-		"labels": connection("LabelConnection", func() []*graphQLObject { return labels }, func() *graphQLObject { return objectOf("Label", fields{"name": scalar("label")}) }, nil),
+		"baseRef":           object(func() *graphQLObject { return f.refObject(full, defaultBranch) }),
+		"statusCheckRollup": func(map[string]any) any { return f.rollupOf(full, head) },
+		"potentialMergeCommit": func(map[string]any) any {
+			if facts.merged != nil {
+				return graphQLNull{of: func() *graphQLObject { return f.testMergeObject(full, number, head) }}
+			}
+			return f.testMergeObject(full, number, head)
+		},
+		"repository": object(func() *graphQLObject { return f.repositoryObject(full) }),
+		"author":     object(func() *graphQLObject { return userObject(author) }),
+		"labels":     connection("LabelConnection", func() []*graphQLObject { return labels }, func() *graphQLObject { return objectOf("Label", fields{"name": scalar("label")}) }, nil),
 		"latestOpinionatedReviews": connection("PullRequestReviewConnection", func() []*graphQLObject {
 			reviews := make([]*graphQLObject, ReviewCount(head))
 			for i := range reviews {
-				reviews[i] = review(i + 1)
+				reviews[i] = f.reviewObject(full, number, head, i+1)
 			}
 			return reviews
-		}, func() *graphQLObject { return review(1) }, nil),
+		}, func() *graphQLObject { return f.reviewObject(full, number, head, 1) }, nil),
 		"timelineItems": func(arguments map[string]any) any {
 			asked, filtered := arguments["itemTypes"].([]any)
 			var moves []*graphQLObject
@@ -508,6 +550,50 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		},
 		"commits": connection("PullRequestCommitConnection", func() []*graphQLObject { return []*graphQLObject{f.pullRequestCommitObject(full, head)} },
 			func() *graphQLObject { return f.pullRequestCommitObject(full, head) }, nil),
+	})
+}
+
+func (f *Fake) testMergeObject(full string, number int, head string) *graphQLObject {
+	base := f.branchSHA(full, defaultBranch)
+	merge := f.commitObject(full, shaOf(full+"#"+strconv.Itoa(number)+"@"+base+"+"+head))
+	merge.fields["parents"] = connection("CommitConnection", func() []*graphQLObject {
+		return []*graphQLObject{f.commitObject(full, base), f.commitObject(full, head)}
+	}, func() *graphQLObject { return f.commitObject(full, base) }, nil)
+	return merge
+}
+
+const reviewNodePrefix = "PRR_"
+
+func reviewNodeID(full string, number, i int) string {
+	return reviewNodePrefix + full + "#" + strconv.Itoa(number) + "/" + strconv.Itoa(i)
+}
+
+func (f *Fake) reviewByNodeID(id string) *graphQLObject {
+	rest, ours := strings.CutPrefix(id, reviewNodePrefix)
+	full, at, numbered := strings.Cut(rest, "#")
+	n, i, indexed := strings.Cut(at, "/")
+	number, numberErr := strconv.Atoi(n)
+	index, indexErr := strconv.Atoi(i)
+	if !ours || !numbered || !indexed || numberErr != nil || indexErr != nil || number < 1 || index < 1 {
+		return nil
+	}
+	if _, err := ownerOf(full); err != nil {
+		return nil
+	}
+	head := f.pullOf(full, number).head
+	if index > ReviewCount(head) {
+		return nil
+	}
+	return f.reviewObject(full, number, head, index)
+}
+
+func (f *Fake) reviewObject(full string, number int, head string, i int) *graphQLObject {
+	return nodeOf("PullRequestReview", reviewNodeID(full, number, i), fields{
+		"databaseId": scalar(int64(number)*1000 + int64(i)), "state": scalar("APPROVED"),
+		"submittedAt": scalar(recorded.Add(time.Duration(i) * time.Minute)),
+		"author":      object(func() *graphQLObject { return userObject("reviewer-" + strconv.Itoa(i)) }),
+		"commit":      object(func() *graphQLObject { return f.commitObject(full, head) }),
+		"pullRequest": object(func() *graphQLObject { return f.pullRequestObject(full, number) }),
 	})
 }
 

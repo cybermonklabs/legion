@@ -391,6 +391,7 @@ var familyTable = []struct {
 		"GET /api/v1/issues/{key}/messages/{id}",
 		"PUT /api/v1/issues/{key}/plans/{id}",
 		"PUT /api/v2/issues/{key}/plans/{id}",
+		"GET /api/v2/issues/{key}/pull-requests",
 		"GET /api/v1/issues/{key}/results",
 		"POST /api/v1/issues/{key}/results",
 		"POST /api/v2/issues/{key}/results",

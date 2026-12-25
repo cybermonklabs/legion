@@ -44,6 +44,7 @@ fixture() {
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
   ln -s "$script_dir/workflow_conditions.py" "$root/.github/scripts/workflow_conditions.py"
   write_green "$root/.github/workflows"
+  printf 'jobs: {}\n' > "$root/.github/workflows/dispatch-ci-inputs.yaml"
   echo "$root"
 }
 
@@ -654,7 +655,17 @@ run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 10 credentialed job(s) and 6 build job(s) across 9 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 10 credentialed job(s) and 6 build job(s) across 10 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the Dispatch archive builder cannot receive a credential"
+root=$(fixture dispatch-input-builder-credential)
+cp -- "$script_dir/../workflows/dispatch-ci-inputs.yaml" "$root/.github/workflows/"
+run_check "$root"
+check "accepts the archive workflow with a separate scanner and publisher" "$(is "$status" 0)"
+mutate "$root/.github/workflows/dispatch-ci-inputs.yaml" $'permissions:\n  contents: read\n' $'permissions:\n  contents: write\n'
+run_check "$root"
+check "rejects write scope in Dispatch archive assembly" "$(is "$status" 1)"
+check "names the archive builder" "$(contains "$out" "job 'build' holds a credential")"
 
 echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
 root=$(fixture backfill-upload-go)

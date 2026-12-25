@@ -201,7 +201,7 @@ func fallbackCandidates(text string) []string {
 			continue
 		}
 		if strings.HasPrefix(trimmed, ":::") {
-			if trimmed == ":::" {
+			if closesTypedBlock(trimmed) {
 				directive = max(0, directive-1)
 			} else {
 				directive++

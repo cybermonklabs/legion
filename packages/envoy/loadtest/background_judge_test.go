@@ -214,6 +214,44 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	}
 }
 
+// c-copy-background holds each loop's start to 9 to 11 times its base at multiple 10, both ends
+// in: at a base of 20, a start of 180 or 220 passes every start line, and one of 179 or 221 fails
+// the start of each loop that side gates, by its name, the compaction sweep's at 179 alone. A line
+// that passes holds a value no greater than its limit, and one that fails a greater one.
+func TestThePrewindowStartBandHoldsBothOfItsEnds(t *testing.T) {
+	t.Parallel()
+	twenty := func(backgroundLoopDef) int64 { return 20 }
+	var all, upper []string
+	for _, def := range judgedLoops() {
+		all = append(all, startID(def))
+		if def.lowerOnly == "" {
+			upper = append(upper, startID(def))
+		}
+	}
+	for _, c := range []struct {
+		start int64
+		fails []string
+	}{{180, nil}, {220, nil}, {179, all}, {221, upper}} {
+		measures := prewindowMeasures(prewindowRun(10, twenty, func(backgroundLoopDef, int64) int64 { return c.start }, []float64{40}, 40))
+		code, ids := reportExit(measures)
+		want := exitFailed
+		if len(c.fails) == 0 {
+			want = exitAllPass
+		}
+		if code != want || !slices.Equal(slices.Sorted(slices.Values(ids)), slices.Sorted(slices.Values(c.fails))) {
+			t.Errorf("a start of %d at multiple 10 over a base of 20 exits %d naming %v, want %d naming %v", c.start, code, ids, want, c.fails)
+		}
+		for _, m := range measures {
+			if !slices.Contains(all, m.ID) || m.Comparison != compareAtMost {
+				continue
+			}
+			if over := *m.Value > *m.Limit; over != (m.State == measureFail) {
+				t.Errorf("a start of %d judges %s %s with value %g and limit %g", c.start, m.ID, m.State, *m.Value, *m.Limit)
+			}
+		}
+	}
+}
+
 // A loop the run's CI lane mode stops, which the base and the start both hold inactive with no
 // owed work, has no line, and the run passes; a base and a start counted in different modes leave
 // that loop's lines unmeasured, naming the side that holds it inactive and why.

@@ -474,6 +474,9 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 			t.Fatalf("%s sent %d requests, want one to each of %d replicas", reqs[0].entry.Name, len(reqs), copies)
 		}
 		for _, req := range reqs {
+			if req.idle {
+				continue
+			}
 			segments := strings.Split(req.path, "/")
 			key, id := segments[4], segments[6]
 			if issueOf[id] != key {
@@ -667,12 +670,28 @@ func TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName(t *testing.T) {
 // each route of the mix whose items the seed holds: the Legion daemon's plan, step and rating
 // writes, each landing on a record of the issue its path names (a record the copy held or a new
 // run of one), the two uploads and the read of named handoffs, each naming an item the copy holds,
-// and each answered 2xx. Taken for a copy of production, the same database holds the mix to its day
-// and its issues, and refuses the uploads and the handoffs read.
+// and each answered 2xx; an issue's upload, which a closed issue refuses 409 ISSUE_CLOSED, lands on
+// an open issue though the seed closed some issues and the test closes half the open ones it did
+// not work. Taken for a copy of production, the same database holds the mix to its day and its
+// issues, and refuses the uploads and the handoffs read.
 func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	t.Parallel()
 	database, handler, start, end := seedTestDatabase(t)
 	ctx := context.Background()
+	idle, err := database.Pool.Query(ctx, `select i.key from issues i where i.closed_at is null
+		and not exists (select 1 from workflow_nodes n where n.attributes->>'issue' = i.key) order by i.key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unworked, err := pgx.CollectRows(idle, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, key := range unworked {
+		if i%2 == 0 {
+			editTestOK(t, handler, http.MethodPatch, "/api/v1/issues/"+key, "alice", map[string]any{"status": "done"})
+		}
+	}
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true,
 		RecoveryPoint: start, WriteTargetsFrom: time.Unix(0, 0).UTC(), WriteTargetsTo: end.Add(time.Second)})
 	if err != nil {
@@ -717,12 +736,18 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	}
 	sizes := held(`select size::text from artifact_versions where size is not null and markdown is null`)
 	s := planAsTheRunDoes(t, database, doc, *rec)
+	asProduction := *rec
+	asProduction.Source.Kind = copySourceDump
+	_, production := prepareAsTheRunDoes(t, database, doc, asProduction)
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(5, 11))
 	sent := map[string]int{}
 	issueOf := workflowIssues(t, ctx, database, 300)
 	for range 240 {
 		req := d.draw(r)
+		if req.idle {
+			continue
+		}
 		path, rawQuery, _ := strings.Cut(req.path, "?")
 		segments := strings.Split(path, "/")
 		switch req.entry.Name {
@@ -759,18 +784,17 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 		}
 	}
 
-	asProduction := *rec
-	asProduction.Source.Kind = copySourceDump
-	_, err = prepareAsTheRunDoes(t, database, doc, asProduction)
-	refused := func(name string) bool { return err != nil && strings.Contains(err.Error(), "\n  "+name+" (") }
+	refused := func(name string) bool {
+		return production != nil && strings.Contains(production.Error(), "\n  "+name+" (")
+	}
 	for _, name := range []string{issueUploads, projectUploads, bodies} {
 		if !refused(name) {
-			t.Errorf("taken for a copy of production, the seed's copy planned %s, which names the mix's day or its issues, with %v; want it refused", name, err)
+			t.Errorf("taken for a copy of production, the seed's copy planned %s, which names the mix's day or its issues, with %v; want it refused", name, production)
 		}
 	}
 	for _, name := range []string{plans, steps, ratings} {
 		if refused(name) {
-			t.Errorf("taken for a copy of production, the seed's copy refused %s, whose records it holds: %v", name, err)
+			t.Errorf("taken for a copy of production, the seed's copy refused %s, whose records it holds: %v", name, production)
 		}
 	}
 }
@@ -871,6 +895,35 @@ func TestEveryPlaceholderOfAReadsQueryIsADrawTheReplayFills(t *testing.T) {
 		if _, query, _ := strings.Cut(req.path, "?"); strings.ContainsAny(query, "{}") {
 			t.Fatalf("%s went out with a draw unfilled: %s", req.entry.Name, req.path)
 		}
+	}
+}
+
+// TestMixOnlyPlansOnItsOwnEntrysPools: the step reads the pools of -mix-only's one entry alone,
+// and its plan judges that entry alone, so another write of the mix above mixRefuseAbove a day,
+// whose pool the step did not read, refuses nothing. The control is the same pools planned for
+// the whole mix, which refuses that other write.
+func TestMixOnlyPlansOnItsOwnEntrysPools(t *testing.T) {
+	t.Parallel()
+	const claims, answers = "POST /api/v1/issues/{key}/claim", "POST /api/v1/asks/{id}/answer"
+	var routes []mixRoute
+	for _, mount := range []string{claims, answers} {
+		method, pattern, _ := strings.Cut(mount, " ")
+		r := readRoute(method, pattern, 2*mixRefuseAbove)
+		r.Kind = kindWrite
+		routes = append(routes, r)
+	}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: routes}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}}
+	pool := newMixTargetPool(true, nil)
+	pool.hold(mixTarget{id: "ED-1", source: "ED-1"})
+	pools := mixPools{read: true, targets: map[string]*mixTargetPool{claims: pool}}
+	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, only: claims}
+	if s, err := planMixSetup(o, doc, "", rec, "", pools); err != nil || len(s.entries) != 1 || s.entries[0].Name != claims {
+		t.Errorf("-mix-only %s on the pools of that entry alone planned %v: %v", claims, s, err)
+	}
+	o.only = ""
+	if _, err := planMixSetup(o, doc, "", rec, "", pools); err == nil || !strings.Contains(err.Error(), answers) {
+		t.Errorf("the whole mix on the pools of %s alone was planned (%v); want %s refused", claims, err, answers)
 	}
 }
 

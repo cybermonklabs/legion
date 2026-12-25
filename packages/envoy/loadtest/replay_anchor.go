@@ -207,7 +207,7 @@ func sectionStarts(text string) []int {
 		switch {
 		case code[i]:
 		case strings.HasPrefix(s, ":::"):
-			if s == ":::" {
+			if closesTypedBlock(s) {
 				directive = max(0, directive-1)
 			} else {
 				directive++

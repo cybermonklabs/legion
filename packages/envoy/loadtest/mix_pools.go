@@ -29,7 +29,6 @@ type mixPools struct {
 	handoffs      map[string][]string
 	handoffIssues []string
 	blockPairs    [][2]string
-	versionPairs  [][2]string
 	changePairs   [][2]string
 	repos         [][2]string
 	deployRepos   []string
@@ -41,8 +40,15 @@ type mixPools struct {
 	// no spec until each has gone once: two open issues of one spec refuse each other's create
 	// 409 POSSIBLE_DUPLICATE, which production's creates of distinct specs do not meet.
 	specNext *atomic.Uint64
-	dry      bool
-	read     bool
+	// forcedCreates is the share of the creates of the copy's day (the seed's, on a copy of the
+	// seed) that asked for force, which near_copy_checks records of each create the gate checked.
+	forcedCreates float64
+	// openIssues are the copy's open issues, and openSources those of replica 0 by project, for
+	// the writes a closed issue refuses (mixOpenIssueWrites).
+	openIssues  map[string]bool
+	openSources map[string][]string
+	dry         bool
+	read        bool
 }
 
 type mixDoc struct {
@@ -170,9 +176,17 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			return p, fmt.Errorf("mix pools: document blocks: %w", err)
 		}
 	}
-	if planned[correlateVersion] {
-		if p.versionPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, number::text from public.artifact_versions order by md5(artifact_id::text) limit $1`); err != nil {
+	for _, e := range s.entries {
+		mount := e.Method + " " + e.Route
+		if e.correlation != correlateVersion || p.targets[mount] != nil {
+			continue
+		}
+		pool, err := loadMixTargetPool(ctx, conn, s, e, "id", mixVersionsHeld)
+		if err != nil {
 			return p, fmt.Errorf("mix pools: document versions: %w", err)
+		}
+		if pool != nil {
+			p.targets[mount] = pool
 		}
 	}
 	if planned[correlateRepo] || plannedQuery(s, drawRepo) {
@@ -204,6 +218,19 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	for _, owned := range mixPlannedOwnedPools(s) {
 		if err := loadMixOwned(ctx, conn, &p, owned, s.spans); err != nil {
 			return p, fmt.Errorf("mix pools: the rows of %s: %w", owned.table.pool(), err)
+		}
+	}
+	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return mixOpenIssueWrites[e.Method+" "+e.Route] }) {
+		open, err := strs(`select key from public.issues where closed_at is null order by md5(key)`)
+		if err != nil {
+			return p, fmt.Errorf("mix pools: the open issues: %w", err)
+		}
+		p.openIssues, p.openSources = map[string]bool{}, map[string][]string{}
+		for _, key := range open {
+			p.openIssues[key] = true
+			if project, number, err := splitIssueKey(key); err == nil && number <= s.spans[project] {
+				p.openSources[project] = append(p.openSources[project], key)
+			}
 		}
 	}
 	if err := loadMixTargets(ctx, conn, &p, s); err != nil {

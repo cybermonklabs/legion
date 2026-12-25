@@ -109,7 +109,11 @@
 #       which a Dispatch server writes its envoy_dispatch_ series to its log as its shutdown ends.
 #       A build's servers and its migrate Job carry it only where the build lists it in
 #       `envoy-dispatch settings`, since a build stops its migrate step on a DISPATCH_* setting it
-#       does not define. For a build that does not list it (an older --seed-image, --fleet or
+#       does not define. The probe's log ends the listing with its exit (`settings: exit N`): a
+#       listing that exits 0 and lists no setting, or exits otherwise than a build from before the
+#       settings table refusing the subcommand as unknown, stops the command before any server or
+#       Job of the build is rendered, naming the listing's end. For a build that lists no such
+#       setting or has no settings subcommand (an older --seed-image, --fleet or
 #       --rollback-after-ddl build, or the build of a redeploy or a rollout), no pod or Job of that
 #       build has the setting, so its processes log no final metrics line, and the command's log
 #       names the image. state.json keeps the answer for the running build (final_metrics_log);
@@ -318,12 +322,15 @@
 #       --recovery-point.
 #   cluster.sh copy --namespace NS --private-projects KEYS|none
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
-#                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume]
+#                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume] [--mix FILE]
 #       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
 #       which restore loaded, or the database outside the pod that up named -- and ranks both the
 #       source and the copy, in five steps, every loadgen step run in the runner pod, which
 #       composes the database's DSN from its own secretKeyRef env (no part of the login is on a
-#       command line): (1) the target guard (again, since copy may run in a later shell than up);
+#       command line): (1) the target guard (again, since copy may run in a later shell than up),
+#       then the listener at one replica, its buckets provisioned and ENVOY_NOTIFICATIONS read, as
+#       before every start of the copy's Dispatch (restore stops it, and up on a database outside
+#       the pod never starts it);
 #       (2) the source's ranking -- loadgen copy -make-rank-copy makes dispatch_rank, a file copy of
 #       the source on the same server, the guard checks it, dispatch-rank (manifests/dispatch.yaml
 #       rendered a second time with DISPATCH_NAME=dispatch-rank on dispatch_rank) is applied, scaled
@@ -335,7 +342,11 @@
 #       production and have no default; the other kinds' counts are the baseline of 2026-12-01), with
 #       -private-projects KEYS, resumable through public.loadtest_copy_progress under the run id,
 #       and refused before it writes when the chosen multiple is above the --claim-multiple up
-#       sized the claim for; (4) scale the copy's Dispatch up (one replica), wait until it serves,
+#       sized the claim for; with --mix FILE, the mix a later replay-mix runs, the multiply takes
+#       its named day (source.from to source.to) as the copy's write-target window
+#       (-write-targets-from, -write-targets-to), as tenfold's copy does, so the replay's upload
+#       routes draw file versions made on that day; a copy with no --mix has no write targets;
+#       (4) scale the copy's Dispatch up (one replica), wait until it serves,
 #       then loadgen copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy
 #       -rank -rank-side copy through it, so copy.json is complete: it ends the copy's build and
 #       records the time the copy is ready, once (copy.json's ready_at). The copy's source is the
@@ -507,8 +518,11 @@
 #       read at 0 twice, since every Dispatch pod settles and the other drains feed it; step 2
 #       holds the Legion daemons' stand-in's publishing (POST /loadgen/publishing?mode=hold),
 #       scales dispatch-worker to 0 and reads R
-#       (-phase held); step 3 replays the mix's writes for T at --mix-hour, each sent M times at its
-#       offset to a different replica (loadgen run -phase-copies M, with the merges driver under
+#       (-phase held); step 3 first holds M × the documents of the reading loadgen open-docs
+#       carries open on the copy's documents (loadgen open-docs-lists, then loadgen open-docs in the
+#       drive's Job, no reading file copied) and stops the run unless every socket syncs within the
+#       drive's warm-up and 15 min more, then replays the mix's writes for T at --mix-hour, each sent
+#       M times at its offset to a different replica (loadgen run -phase-copies M, with the merges driver under
 #       --merges-per-day, which tells the GitHub fake of each merge, -github-fake), and, with
 #       --webhook-rates, each delivery M times (loadgen webhooks
 #       -phase-copies M), into <step>/phase/, while the Legion stand-in publishes the day at
@@ -582,7 +596,10 @@
 #       commit from before the hook), the switch is refused before anything is made unless
 #       --ci-backfill-commit names a backfill commit, main plus the hook, whose envoy-dispatch then
 #       runs the backfill in a pod of its own, ci-backfill, made from the Dispatch pod's settings
-#       with that commit's own image, envoy:<commit> by digest (--ci-backfill-image in-cluster),
+#       with that commit's own image by digest, envoy:<commit>, else the candidate
+#       envoy:test-<commit> that image-candidate-build.yaml publishes for a branch (An image for a
+#       commit, below; a commit with neither is refused before load, naming that workflow;
+#       --ci-backfill-image in-cluster),
 #       and deleted after it. The run checks in the checkout's git store that the measured build is
 #       the main commit the checkout's head last merged: of the two parents of the last merge on the
 #       head's first-parent line, the one refs/remotes/origin/main holds, refused, naming why, where
@@ -696,7 +713,8 @@
 #       copy's own guard), checks that copy.json's copy-id is a complete copy in the run's
 #       database's public.loadtest_copy_progress (loadgen copy -check-complete, which refuses a
 #       foreign or unfinished copy-id), stages the validated record at /work/copy/copy.json for
-#       replay, and only then scales Dispatch up (one replica). A refused check or failed transfer
+#       replay, and only then starts the listener as copy does and scales Dispatch up (one
+#       replica). A refused check or failed transfer
 #       scales nothing. Once Dispatch serves, it runs loadgen seed-finish as copy does, so a copy
 #       whose first run stopped before seed-finish has every fill seed-finish waits for done before
 #       replay-mix: the search items fill among them, until which Dispatch refuses every search
@@ -1412,7 +1430,8 @@
 #       With --ci-lane serve or --ci-backfill-commit, and --dispatch-commit, run-job makes the CI
 #       lane's check of --ci-backfill-commit against that build and the checkout's head in its git
 #       store (or, with no --ci-backfill-commit, that the build takes the spacing hook), resolves
-#       the backfill commit's image envoy:<commit> and refuses a --ci-backfill-image other than it,
+#       the backfill commit's image (envoy:<commit>, else envoy:test-<commit>) and refuses a
+#       --ci-backfill-image of another digest,
 #       prints no Job where it refuses, and carries its record as --ci-backfill-check
 #       ci-backfill-check/ci-backfill-check.json, which the Job takes only where the loadtest image
 #       is of the checkout's head (The CI lane, replay-mix above). It refuses, printing no Job, args
@@ -1451,7 +1470,8 @@
 # loadtest:test-<full sha> without attestation. The loadtest image contains cluster.sh, its
 # manifests, kubectl, jq and a static loadgen; pass its digest to `cluster.sh run-job --image`.
 # If neither envoy image is available, up refuses before creating anything and looks for the
-# newest first-parent ancestor with a production image.
+# newest first-parent ancestor with a production image. The CI lane's --ci-backfill-commit takes
+# the same two images in the same order, and never an ancestor's.
 #
 # In-cluster mode (the run's Job in dispatch-scratch, LOADTEST_CLUSTER_IN_CLUSTER=1): cluster.sh
 # runs kubectl on the pod's own ServiceAccount token -- the in-cluster config kubectl reads from
@@ -1585,8 +1605,11 @@
 # the reset and before loadgen run, with a 5 min warm-up and a -duration of that load's warm-up,
 # window and grace and 10 min more, in LGD for a step and in the project of the replay bundle's
 # state.json for a replay; loadgen run starts only once the drive's log holds its holding line
-# (`open-docs: holding ...`). A drive that ends before it, or prints none within its warm-up and
-# 15 min more, fails the step (step-failed.json kind open_docs) with no load sent, its log named.
+# (`open-docs: holding <n> documents, <k> sockets`, every socket synced) or, at the warm-up's end,
+# the line of the documents and sockets it holds then, which open-docs-judge's reached clause
+# judges and the step's log names. A drive that ends before either, or prints neither within its
+# warm-up and 15 min more, fails the step (step-failed.json kind open_docs) with no load sent, its
+# log named. The pre-window phase's step 3 takes the holding line alone: its rooms have no judge.
 # Once the load has ended the drive is sent SIGTERM (it closes its sockets and writes its
 # report), copied back and deleted, before the stored-order check; after that check loadgen
 # open-docs-series reads it over the load's window (meta.json window_start and window_end) and
@@ -2445,14 +2468,8 @@ resolve_image() {
   printf '%s/%s@%s\n' "$registry" "$repo" "$got"
 }
 
-image_for_commit() {
-  local commit=$1 image c i status=0
-  if [ -n "${INCLUSTER_IMAGES[$commit]:-}" ]; then
-    printf '%s\n' "${INCLUSTER_IMAGES[$commit]}"
-    return 0
-  fi
-  [ -z "$IN_CLUSTER" ] ||
-    die "in-cluster mode has no GitHub credential to walk to an image of $commit: pass its image by digest (--dispatch-image for up, --fleet-image $commit=<ref@sha256> for replay-mix --fleet, --to-image for a rollout)"
+commit_image() {
+  local commit=$1 image status=0
   image=$(resolve_image "$ENVOY_IMAGE_REPO:$commit") || status=$?
   [ "$status" -eq 0 ] || [ "$status" -eq 3 ] ||
     die "could not read the production image for $commit"
@@ -2462,10 +2479,27 @@ image_for_commit() {
     [ "$status" -eq 0 ] || [ "$status" -eq 3 ] ||
       die "could not read the candidate image for $commit"
   fi
-  if [ "$status" -eq 0 ]; then
-    printf '%s\n' "$image"
+  [ "$status" -eq 0 ] || return 3
+  printf '%s\n' "$image"
+}
+
+image_for_commit() {
+  local commit=$1 image c i status=0
+  if [ -n "${INCLUSTER_IMAGES[$commit]:-}" ]; then
+    printf '%s\n' "${INCLUSTER_IMAGES[$commit]}"
     return 0
   fi
+  [ -z "$IN_CLUSTER" ] ||
+    die "in-cluster mode has no GitHub credential to walk to an image of $commit: pass its image by digest (--dispatch-image for up, --fleet-image $commit=<ref@sha256> for replay-mix --fleet, --to-image for a rollout)"
+  image=$(commit_image "$commit") || status=$?
+  case $status in
+    0)
+      printf '%s\n' "$image"
+      return 0
+      ;;
+    3) ;;
+    *) exit 1 ;;
+  esac
   c=$commit
   for ((i = 0; i < 100; i++)); do
     c=$(gh api "repos/$LEGION_REPO/commits/$c" --jq '.parents[0].sha // empty') ||
@@ -3721,11 +3755,15 @@ nats_provision() {
   note "the copy's NATS holds $what, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
-start_copy() {
+listener_start() {
   nats_provision nats-provision "the KV buckets a listener copies"
   scale_to "${P}listener" 1
   wait_notification_stream
   bus_allow_batched
+}
+
+start_copy() {
+  listener_start
   dispatch_start
   check_stream_replicas
 }
@@ -3890,7 +3928,7 @@ migrate_probe_start() {
 }
 
 migrate_probe_result() {
-  local image=$1 deadline cond="" out log listed
+  local image=$1 deadline cond="" out log listed settings why
   deadline=$(($(now) + MIGRATE_PROBE_SECONDS))
   while :; do
     cond=$(kube_read get job "${P}migrate-probe" -o json 2>/dev/null | jq -r "$JOB_END_JQ" 2>/dev/null) || cond=""
@@ -3910,13 +3948,28 @@ migrate_probe_result() {
   else
     die "the probe of $image (Job ${P}migrate-probe) ended $cond with neither migrate's usage nor a refusal of migrate; its log: $(tr '\n' ' ' <<<"$log")"
   fi
-  BUILD_SETTINGS=$(sed -n 's/^setting \([A-Z][A-Z0-9_]*\)$/\1/p' <<<"$out")
-  if grep -qx 'setting DISPATCH_FINAL_METRICS_LOG' <<<"$out"; then
-    FINAL_METRICS_LOG=1
-  else
+  listed=$(grep -c '^setting ' <<<"$out") || true
+  settings=$(sed -n 's/^settings: exit \([0-9][0-9]*\)$/\1/p' <<<"$out")
+  why=$(sed -n '/^settings: exit /d; s/^settings: //p' <<<"$out" | tr '\n' ' ')
+  why=${why% }
+  if [ "$settings" = 0 ] && ((listed > 0)); then
+    BUILD_SETTINGS=$(sed -n 's/^setting \([A-Z][A-Z0-9_]*\)$/\1/p' <<<"$out")
+    if grep -qx 'setting DISPATCH_FINAL_METRICS_LOG' <<<"$out"; then
+      FINAL_METRICS_LOG=1
+    else
+      FINAL_METRICS_LOG=""
+      note "the image $image lists no DISPATCH_FINAL_METRICS_LOG among the $listed settings of its envoy-dispatch settings: its pods and migrate Jobs run without it, so its processes log no final metrics line"
+    fi
+  elif [ -n "$settings" ] && [ "$settings" != 0 ] && [[ $why == *'unknown subcommand "settings"'* ]]; then
+    BUILD_SETTINGS=""
     FINAL_METRICS_LOG=""
-    listed=$(grep -c '^setting ' <<<"$out") || true
-    note "the image $image lists no DISPATCH_FINAL_METRICS_LOG among the $listed settings of its envoy-dispatch settings: its pods and migrate Jobs run without it, so its processes log no final metrics line"
+    note "the image $image refuses envoy-dispatch settings as an unknown subcommand, so it is a build from before the settings table and DISPATCH_FINAL_METRICS_LOG: its pods and migrate Jobs run without it, so its processes log no final metrics line"
+  elif [ "$settings" = 0 ]; then
+    die "the probe of $image (Job ${P}migrate-probe): envoy-dispatch settings exited 0 and listed no setting, so whether the build defines DISPATCH_FINAL_METRICS_LOG is unknown, and none of its servers or Jobs is rendered"
+  elif [ -n "$settings" ]; then
+    die "the probe of $image (Job ${P}migrate-probe): envoy-dispatch settings exited $settings: ${why:-it printed nothing}, so whether the build defines DISPATCH_FINAL_METRICS_LOG is unknown, and none of its servers or Jobs is rendered"
+  else
+    die "the probe of $image (Job ${P}migrate-probe): its log holds no end of envoy-dispatch settings ('settings: exit <status>'), so whether the build defines DISPATCH_FINAL_METRICS_LOG is unknown, and none of its servers or Jobs is rendered; its log: $(tr '\n' ' ' <<<"$log")"
   fi
   kube delete job "${P}migrate-probe" --ignore-not-found --cascade=foreground --wait=false >/dev/null ||
     note "deleting the Job ${P}migrate-probe failed; down deletes it with the run"
@@ -4612,6 +4665,7 @@ copy_run() {
 
   copy_guard copy ", so no Dispatch was scaled above 0; its message is above"
   dispatch_stop
+  listener_start
 
   if "$resume" && copy_rank_clone_done; then
     note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
@@ -4644,6 +4698,7 @@ copy_run() {
   github_fake_start
   COPY_DISPATCH_STARTED=$(utc_ms)
   dispatch_start
+  check_stream_replicas
   note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
   script=$(copy_script copy-probe dispatch -probe-projects "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")
   started=$(utc_ms)
@@ -5466,7 +5521,7 @@ typing_stop() {
 DRIVE_START='secrets=$1; shift; mkdir -p /work/logs /work/out && rm -f /work/logs/drive.rc || exit 1; (umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; (umask 077 && IFS= read -r v && printf "%s\n" "$v" >"$secrets/dispatch-token") || { rm -rf -- "$secrets"; exit 1; }; trap - HUP INT TERM; ( '"$RUNNER_SECRETS_CLEANUP"'cd /work || exit 1; "$@" >/work/logs/drive.log 2>&1 & child=$!; echo "$child" >/work/logs/drive.pid; wait "$child"; echo "$?" >/work/logs/drive.rc ) </dev/null >/dev/null 2>&1 &'
 
 # shellcheck disable=SC2016 # expanded by the drive pod's sh
-DRIVE_STATE_SCRIPT='if [ -f /work/logs/drive.rc ]; then echo "ended $(cat /work/logs/drive.rc)"; elif grep -q "^open-docs: holding " /work/logs/drive.log 2>/dev/null; then echo holding; else echo starting; fi'
+DRIVE_STATE_SCRIPT='if [ -f /work/logs/drive.rc ]; then echo "ended $(cat /work/logs/drive.rc)"; elif grep -Eq "^open-docs: holding [0-9]+ documents, [0-9]+ sockets$" /work/logs/drive.log 2>/dev/null; then echo holding; elif held=$(sed -n "s/^open-docs: holding \([0-9]*\) of \([0-9]*\) documents, \([0-9]*\) of \([0-9]*\) sockets at the warm-up.s end$/\1 \2 \3 \4/p" /work/logs/drive.log 2>/dev/null) && [ -n "$held" ]; then echo "partial $held"; else echo starting; fi'
 
 # shellcheck disable=SC2016 # expanded by the drive pod's sh
 DRIVE_TERM_SCRIPT='pid=$(cat /work/logs/drive.pid 2>/dev/null) && kill -TERM "$pid" 2>/dev/null; exit 0'
@@ -5598,13 +5653,21 @@ drive_state() {
 }
 
 drive_wait_holding() {
-  local name=$1 deadline=$(($(now) + $2)) got
+  local name=$1 deadline=$(($(now) + $2)) partial_ok=${3:-} got held="" docs all sockets total
   while :; do
     got=$(drive_state)
     case $got in
       holding)
-        note "open-docs $name: the drive holds its documents; the load starts"
+        note "open-docs $name: the drive holds its documents, every socket synced; the load starts"
         return 0
+        ;;
+      "partial "*)
+        read -r docs all sockets total <<<"${got#partial }"
+        held="at the warm-up's end it held $docs of $all documents, $sockets of $total sockets"
+        if [ -n "$partial_ok" ]; then
+          note "open-docs $name: $held; the load starts, and open-docs-judge judges the documents it held"
+          return 0
+        fi
         ;;
       "ended "*)
         note "open-docs $name: the drive ended (exit ${got#ended }) before it held its documents; its log: $DRIVE_DIR/open-docs.log"
@@ -5617,7 +5680,11 @@ drive_wait_holding() {
         ;;
     esac
     (($(now) < deadline)) || {
-      note "open-docs $name: the drive printed no holding line within $2 s; its log: $DRIVE_DIR/open-docs.log"
+      if [ -n "$held" ]; then
+        note "open-docs $name: not every socket of the drive synced within $2 s ($held); its log: $DRIVE_DIR/open-docs.log"
+      else
+        note "open-docs $name: the drive printed no holding line within $2 s; its log: $DRIVE_DIR/open-docs.log"
+      fi
       return 1
     }
     sleep "$DRIVE_POLL_SECONDS"
@@ -5823,7 +5890,7 @@ drive_beside_start() {
   warmup=$(duration_seconds "$DRIVE_BESIDE_WARMUP")
   if drive_create "$dir" $((warmup + OPEN_DOCS_SECONDS + DRIVE_DEADLINE_SLACK_SECONDS)) &&
     drive_start "$name" "$OPEN_DOCS" "$OPEN_DOCS_PROJECT" "$DRIVE_BESIDE_WARMUP" "${OPEN_DOCS_SECONDS}s" 1 &&
-    drive_wait_holding "$name" $((warmup + DRIVE_HOLD_MARGIN_SECONDS)); then
+    drive_wait_holding "$name" $((warmup + DRIVE_HOLD_MARGIN_SECONDS)) partial; then
     return 0
   fi
   [ -z "$DRIVE_DIR" ] || drive_finish "$name" 0 term
@@ -6415,10 +6482,7 @@ replay_prepare_run() {
 
   t0=$EPOCHREALTIME
   nats_purge
-  nats_provision nats-provision "the KV buckets a listener copies"
-  scale_to "${P}listener" 1
-  wait_notification_stream
-  bus_allow_batched
+  listener_start
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
   replay_prepare_start_dispatch 1800
   wait_dispatch_healthy 1800
@@ -7196,7 +7260,7 @@ seed_run() {
   wait_dispatch_healthy
   put_loadgen
   endpoints seed
-  note "seeding through Dispatch's Service from the runner (the harness's 4 projects, 1,000 issues, 8 comments each)"
+  note "seeding through Dispatch's Service from the runner (the harness's 4 projects: 1,000 open and 250 closed issues of 8 comments each, each closed one with status done, and on one issue in four a plan document, Verification checks with results, open questions and threads)"
   runner_start -c "$JOB_SECRETS" seed /work/loadgen seed -allow-foreign "${ENDPOINTS[@]}" -out /work/seed.json
   rc=$(runner_wait seed 5400)
   [ "$rc" = 0 ] || die "loadgen seed ended with $rc; see $RUN_DIR/logs/seed.log"
@@ -7501,16 +7565,23 @@ cmd_restore() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix" "resume" "$@"
   positional 0 "no positional arguments"
-  local private=${OPT[private-projects]:-} resume=false snapshot build_start
+  local private=${OPT[private-projects]:-} resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
   copy_check_opts copy false
+  if [ -n "$mix" ]; then
+    [ -f "$mix" ] || die "copy: --mix '$mix' is not a file"
+    write_from=$(jq -er '.source.from' "$mix") || die "copy: --mix '$mix' holds no source.from"
+    write_to=$(jq -er '.source.to' "$mix") || die "copy: --mix '$mix' holds no source.to"
+    valid rfc3339 "$write_from" || die "copy: --mix '$mix' source.from is not an RFC3339 timestamp"
+    valid rfc3339 "$write_to" || die "copy: --mix '$mix' source.to is not an RFC3339 timestamp"
+  fi
   use_run
   require_own_issuer
   snapshot=$(copy_snapshot copy)
   build_start=$(copy_build_start copy)
-  copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$resume" "$snapshot" "$build_start"
+  copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$resume" "$snapshot" "$build_start" "$write_from" "$write_to"
 }
 
 cmd_replay_mix() {
@@ -8822,9 +8893,9 @@ reuse_copy_run() {
   reuse_check_complete "$file_copy_id"
   runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
   runner_put "$file" "$COPY_DIR/copy.json"
-  note "start --reuse-copy: copy $file_copy_id is complete on the run's database; starting the copy's Dispatch"
+  note "start --reuse-copy: copy $file_copy_id is complete on the run's database; starting the copy's listener and Dispatch"
   github_fake_start
-  dispatch_start
+  start_copy
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
   copy_detached reuse-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"

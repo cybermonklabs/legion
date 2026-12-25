@@ -405,6 +405,28 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 				}
 			}},
 		{name: "a branch's rules", class: "GET /repos/{owner}/{repo}/rules/branches/{branch}", method: "GET", path: "/repos/acme/widgets/rules/branches/main?per_page=100&page=1", token: "installation", status: 200, check: emptyList},
+		{name: "a ruleset", class: "GET /repos/{owner}/{repo}/rulesets/{id}", method: "GET", path: "/repos/acme/widgets/rulesets/7", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				ruleset := decode[struct {
+					ID          int64     `json:"id"`
+					Target      string    `json:"target"`
+					Enforcement string    `json:"enforcement"`
+					UpdatedAt   time.Time `json:"updated_at"`
+					Conditions  struct {
+						RefName struct {
+							Include []string `json:"include"`
+						} `json:"ref_name"`
+					} `json:"conditions"`
+					Rules []json.RawMessage `json:"rules"`
+				}](t, body)
+				if ruleset.ID != 7 || ruleset.Target != "branch" || ruleset.Enforcement != "active" || !slices.Equal(ruleset.Conditions.RefName.Include, []string{"~ALL"}) ||
+					ruleset.Rules == nil || len(ruleset.Rules) != 0 {
+					t.Errorf("ruleset 7 answered %s; want ruleset 7, an active branch ruleset of every branch that holds no rule, as each branch's rules are none", body)
+				}
+				if since := time.Since(ruleset.UpdatedAt); since < 0 || since > time.Minute {
+					t.Errorf("ruleset 7 answered updated_at %s; want the fake's clock at the read, so no revision a webhook delivered is newer", ruleset.UpdatedAt)
+				}
+			}},
 		{name: "a pull request", class: "GET /repos/{owner}/{repo}/pulls/{number}", method: "GET", path: "/repos/acme/widgets/pulls/7", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				pull := decode[struct {

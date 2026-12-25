@@ -79,7 +79,7 @@ func refsSample() ([][]int, error) {
 	return rows, nil
 }
 
-func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
+func makeRefPlan(sf seedFile, sample [][]int, targets int) (refPlan, error) {
 	rng := rand.New(rand.NewPCG(refRNGSeed, refRNGSeed))
 	var pooled []int
 	for _, row := range sample {
@@ -100,7 +100,7 @@ func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
 	sort.Strings(hosts)
 	sort.Strings(lga)
 	p := refPlan{sources: map[string][]int{}, lga: lga}
-	for n := range refTargetCount {
+	for n := range targets {
 		t := refTarget{n: n, issue: hosts[n%len(hosts)], versions: pooled[rng.IntN(len(pooled))]}
 		perm := rng.Perm(refWriterPool)
 		t.writers = perm[:1+rng.IntN(3)]
@@ -116,7 +116,7 @@ func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
 	}
 	for i, key := range lga {
 		m := len(sample[i%len(sample)])
-		cited := rng.Perm(refTargetCount)[:min(m, refTargetCount)]
+		cited := rng.Perm(targets)[:min(m, targets)]
 		sort.Ints(cited)
 		p.sources[key] = cited
 	}
@@ -193,7 +193,7 @@ func runSeedRefs(args []string) error {
 	if err != nil {
 		return err
 	}
-	p, err := makeRefPlan(sf, sample)
+	p, err := makeRefPlan(sf, sample, refTargetCount)
 	if err != nil {
 		return err
 	}

@@ -1,7 +1,9 @@
 # migrate-probe.yaml: how the copy learns whether a Dispatch image carries envoy-dispatch migrate,
 # and which settings it defines, in-cluster as on a worker, with no source tree: one pod of the
 # image runs `envoy-dispatch settings`, whose JSON (cmd/dispatch/settings.go) the image's sed turns
-# into one `setting <name>` line for each setting, then `envoy-dispatch migrate --help`, which a
+# into one `setting <name>` line for each setting, then `settings: exit <status>`, the listing's
+# end, which a failed listing follows with its last lines, each after `settings: `; then
+# `envoy-dispatch migrate --help`, which a
 # build with the command answers with its usage and exit 0 (cmd/dispatch/migrate.go) and a build
 # without it refuses with `unknown subcommand "migrate"` and exit 2 (cmd/dispatch/subcommands.go);
 # the pod ends as migrate's answer does. The pod has no env, no Secret and no volume, so no build,
@@ -40,7 +42,13 @@ spec:
           command: [/bin/sh, -c]
           args:
             - |
-              /usr/local/bin/envoy-dispatch settings | sed -n 's/.*"name": "\([A-Z][A-Z0-9_]*\)".*/setting \1/p'
+              if listing=$(/usr/local/bin/envoy-dispatch settings 2>&1); then
+                printf '%s\n' "$listing" | sed -n 's/.*"name": "\([A-Z][A-Z0-9_]*\)".*/setting \1/p'
+                echo 'settings: exit 0'
+              else
+                echo "settings: exit $?"
+                printf '%s\n' "$listing" | tail -n 5 | sed 's/^/settings: /'
+              fi
               exec /usr/local/bin/envoy-dispatch migrate --help
           terminationMessagePolicy: FallbackToLogsOnError
           resources:

@@ -244,9 +244,6 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 }
 
 func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects, repoNames []string, seed uint64) (*copyPrivateIDs, error) {
-	if len(privateProjects) == 0 {
-		return &copyPrivateIDs{seed: seed, words: map[string]string{}, keys: map[string]string{}}, nil
-	}
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {

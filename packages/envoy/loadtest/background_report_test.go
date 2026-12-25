@@ -398,15 +398,21 @@ func TestThePrewindowReaderRefusesAnIncompletePhase(t *testing.T) {
 
 // The phase's rooms come from the open-documents drive's report, which step 4 leaves as
 // phase-rooms.json: the report names how many rooms the drive held by the reading's sizes and how
-// many from the copy's documents that hold a mention or an ask block, each with their sizes, and the
-// sockets; a phase with no such file says its rooms are unrecorded, and a document of another pick
+// many from the copy's documents that hold a mention or an ask block, each with their sizes, the
+// sockets, when every socket had synced, and how many rooms and sockets were connected as step 4
+// stopped the api and rooms pods (phase.json's first scaled_at); a phase with no such file says its
+// rooms are unrecorded, and a document of another pick, or a drive whose sockets never all synced,
 // is refused, naming it.
 func TestTheReportNamesThePhasesRoomsByHowEachWasPicked(t *testing.T) {
 	t.Parallel()
 	step, ws, start := prewindowStep(t)
+	read := func() (*reportPrewindow, error) {
+		t.Helper()
+		return readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(10*time.Minute))
+	}
 	render := func() string {
 		t.Helper()
-		p, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(10*time.Minute))
+		p, err := read()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -418,21 +424,36 @@ func TestTheReportNamesThePhasesRoomsByHowEachWasPicked(t *testing.T) {
 		t.Errorf("a phase with no rooms file renders\n%s\nwant it to say its rooms are unrecorded", got)
 	}
 	size := func(n int64) *int64 { return &n }
-	drive := openDocsReport{Multiple: 10, Documents: []openDocsReportDocument{
+	holding := "2026-12-20T09:59:30.000000Z"
+	drive := openDocsReport{Multiple: 10, HoldingAt: &holding, Documents: []openDocsReportDocument{
 		{ID: "a", StoredBytes: size(1000), Sockets: 1, Pick: openDocsPickSize},
 		{ID: "b", StoredBytes: size(52000), Sockets: 2, Pick: openDocsPickSize},
 		{ID: "c", StoredBytes: size(300), Sockets: 1, Pick: openDocsPickFallback},
+	}, Sockets: []openDocsReportSocket{
+		{Doc: "a", Caller: "opendocs-0-0", Opened: "2026-12-20T09:59:10.000000Z", Closed: "2026-12-20T10:10:25.000000Z"},
+		{Doc: "b", Caller: "opendocs-1-0", Opened: "2026-12-20T09:59:10.000000Z", Closed: "2026-12-20T10:05:00.000000Z"},
+		{Doc: "b", Caller: "opendocs-1-0", Opened: "2026-12-20T10:05:05.000000Z", Closed: "2026-12-20T10:10:21.000000Z"},
+		{Doc: "b", Caller: "opendocs-1-1", Opened: "2026-12-20T09:59:10.000000Z", Closed: "2026-12-20T10:09:00.000000Z"},
+		{Doc: "c", Caller: "opendocs-2-0", Opened: "2026-12-20T10:10:21.000000Z", Closed: ""},
+		{Doc: "c", Caller: "opendocs-2-0", Opened: "2026-12-20T09:59:10.000000Z", Closed: "2026-12-20T10:10:19.000000Z"},
 	}}
 	writeStepJSON(t, filepath.Join(step, prewindowRoomsFile), drive)
-	want := "Rooms from step 3 through step 4's stop of the api and rooms pods: loadgen open-docs held the reading's documents 10 times, " +
+	want := "Rooms: loadgen open-docs held the reading's documents 10 times, " +
 		"2 by the reading's sizes (1000 to 52000 bytes, 53000 in all) and 1 from the copy's documents that hold a mention or an ask block, " +
-		"whatever their size (300 to 300 bytes, 300 in all), with 4 sockets."
+		"whatever their size (300 to 300 bytes, 300 in all), with 4 sockets, every one synced at 2026-12-20T09:59:30.000000Z; " +
+		"as step 4 stopped the api and rooms pods, at 2026-12-20T10:10:20Z, 2 of the 3 rooms and 2 of the 4 sockets were connected."
 	if got := render(); !strings.Contains(got, want) {
 		t.Errorf("the phase's rooms render\n%s\nwant\n%s", got, want)
 	}
+	drive.HoldingAt = nil
+	writeStepJSON(t, filepath.Join(step, prewindowRoomsFile), drive)
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), "whose sockets never all synced (holding_at null)") {
+		t.Errorf("a rooms file of a drive whose sockets never all synced read with %v, want a refusal naming it", err)
+	}
+	drive.HoldingAt = &holding
 	drive.Documents = append(drive.Documents, openDocsReportDocument{ID: "d", StoredBytes: size(10), Sockets: 1, Pick: openDocsPickSeed})
 	writeStepJSON(t, filepath.Join(step, prewindowRoomsFile), drive)
-	if _, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(10*time.Minute)); err == nil || !strings.Contains(err.Error(), `document d picked "seed"`) {
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), `document d picked "seed"`) {
 		t.Errorf("a rooms file holding a seeded document read with %v, want a refusal naming it", err)
 	}
 }

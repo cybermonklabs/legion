@@ -17,7 +17,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type mixTarget struct {
@@ -26,6 +29,8 @@ type mixTarget struct {
 	person  string
 	session string
 	extra   string
+	source  string
+	replica int
 	body    map[string]any
 	refused bool
 	bound   bool
@@ -46,13 +51,32 @@ type mixTargetSpec struct {
 }
 
 const (
-	mixLiveDocument = `a.kind = 'doc' and a.session_id is null
-		and not exists (select 1 from public.artifact_retirements x where x.artifact_id = a.id)
-		and not exists (select 1 from public.artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
 	mixOpenIssueDocument = `a.issue_key is not null and exists (select 1 from public.issues i where i.key = a.issue_key and i.closed_at is null)`
 	mixPlanDocument      = `coalesce(a.role = 'plan' or (a.role is null and a.slug = 'plan-md'), false)`
-	mixNewestVersion     = `(select max(v.number) from public.artifact_versions v where v.artifact_id = a.id)::text`
+	mixNewestNumber      = `(select max(v.number) from public.artifact_versions v where v.artifact_id = a.id)`
+	mixNewestVersion     = mixNewestNumber + `::text`
 	mixHasVersion        = `exists (select 1 from public.artifact_versions v where v.artifact_id = a.id)`
+	mixApprovedAtNewest  = `exists (select 1 from (select kind, state, version from public.artifact_reviews
+			where artifact_id = a.id and ` + docs.CurrentReviewAuthoritySQL + ` order by ` + docs.ReviewOrder + ` limit 1) newest
+		where newest.kind = '` + docs.ReviewKindPerson + `' and newest.state = 'approved' and newest.version = ` + mixNewestNumber + `)`
+	mixOpenApprovalAsk = `exists (select 1 from (select a.id::text as artifact) document, public.asks a
+		where a.kind = 'approval' and a.state = 'open' and ` + docs.ApprovalDocumentsJSONPath + ` ? document.artifact)`
+)
+
+var (
+	mixLiveDocument         = liveDocumentSQL("a") + ` and a.session_id is null`
+	mixVerificationDocument = `coalesce(a.role = '` + model.ArtifactRoleVerification + `' or (a.role is null and a.slug = '` +
+		model.RoleDocumentSlugs[model.ArtifactRoleVerification] + `'), false)`
+	mixRecordedChecks = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'commit', r.commit_sha,
+			'negative_control', r.negative_control, 'verdict', r.verdict, 'failed', r.failed, 'skipped', r.skipped,
+			'excluded', r.excluded) order by r.created_at, r.id)::text
+		from public.check_results r join public.artifacts a on a.id = r.check_artifact_id
+		where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + `
+			and exists (select 1 from public.document_blocks d where d.artifact_id = a.id and d.block_id = r.check_block_id and d.type = 'check')
+			and not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
+		group by r.issue_key`
+	mixResultSpec = mixTargetSpec{hole: "key", what: "an open issue with a check of a Verification document a session's result recorded",
+		next: nextResult, held: mixRecordedChecks}
 )
 
 var mixTargetSpecs = map[string]mixTargetSpec{
@@ -65,9 +89,11 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 			and ` + mixOpenIssueDocument + ` and ` + mixPlanDocument + ` and ` + mixHasVersion,
 		refused: `select a.id::text, '', '', '1' from public.artifacts a where ` + mixLiveDocument + `
 			and ` + mixOpenIssueDocument + ` and not ` + mixPlanDocument + ` and ` + mixHasVersion},
-	"POST /api/v1/artifacts/{id}/approval-requests": {hole: "id", what: "a document of an open issue other than its plan",
+	"POST /api/v1/artifacts/{id}/approval-requests": {hole: "id", once: true,
+		what: "a document of an open issue other than its plan that no person approved at its newest version and no open approval request names",
 		held: `select a.id::text, '', '', '' from public.artifacts a where ` + mixLiveDocument + `
-			and ` + mixOpenIssueDocument + ` and not ` + mixPlanDocument + ` and ` + mixHasVersion,
+			and ` + mixOpenIssueDocument + ` and not ` + mixPlanDocument + ` and ` + mixHasVersion + `
+			and not ` + mixApprovedAtNewest + ` and not ` + mixOpenApprovalAsk,
 		refused: `select a.id::text, '', '', '' from public.artifacts a where ` + mixLiveDocument + `
 			and ` + mixOpenIssueDocument + ` and ` + mixPlanDocument + ` and ` + mixHasVersion},
 	"PUT /api/v1/me/documents/{id}/read": {hole: "id", what: "a document with a version",
@@ -98,11 +124,25 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 		held: mixWorkflowNodes(workflowstore.KindStep, ` and n.attributes ? 'task' and n.attributes ? 'generation'`)},
 	mixRatingRoute: {hole: "id", what: "a retro of an open issue nobody rated", once: true, next: nextRating,
 		held: mixWorkflowNodes(workflowstore.KindStep, ` and n.attributes->>'kind' = '`+workflowstore.StepKindRetro+`' and not n.attributes ? 'rating'`)},
+	mixResultRoute:              mixResultSpec,
+	mixResultRoute + "/dry-run": mixResultSpec,
+	"PUT /api/v1/issues/{key}/role-holders": {hole: "key", what: "an open issue", next: nextRoleHolders,
+		held: `select i.key, '', '', coalesce((select jsonb_object_agg(h.role, h.session) from public.issue_role_holders h where h.issue_key = i.key), '{}')::text
+			from public.issues i where i.closed_at is null`},
+	"PUT /api/v1/issues/{key}/design-gates": {hole: "key", what: "an open issue with a spec", next: nextDesignGates,
+		held: `select i.key, '', '', jsonb_build_object('spec', a.id::text, 'holds', coalesce(g.holds, false))::text
+			from public.issues i join public.artifacts a on a.issue_key = i.key and a.is_primary and ` + mixLiveDocument + `
+			left join public.design_gates g on g.issue = i.key and g.step = '` + model.GatedStepSpec + `'
+			where i.closed_at is null`},
 }
 
 const (
 	mixRefusedTargetLimit = 5000
 	mixRatingRoute        = "PUT /api/v1/issues/{key}/steps/{id}/rating"
+	mixResultRoute        = "POST /api/v1/issues/{key}/results"
+	mixNoCheck            = "lgm-no-such-check"
+	mixNoGatedStep        = "design"
+	mixNoIssueRole        = "controller"
 )
 
 func mixWorkflowNodes(kind, where string) string {
@@ -175,7 +215,7 @@ func nextStepRun(t mixTarget, uses int) mixTarget {
 	} else {
 		body["result"], body["ended_at"] = workflowstore.ResultPassed, now
 		if held[workflowstore.AttributeKind] == workflowstore.StepKindRetro {
-			t.fed = &mixTarget{id: t.id, extra: t.extra}
+			t.fed = &mixTarget{id: t.id, extra: t.extra, replica: t.replica}
 		}
 	}
 	t.body = body
@@ -192,40 +232,270 @@ func nextRating(t mixTarget, uses int) mixTarget {
 	return t
 }
 
+// nextResult is the evidence a session's result of the issue recorded for one of its checks, the
+// checks taken in turn: the check, the commit, the verdict, the counts of a fail and the negative
+// control a before_merge pass needs.
+func nextResult(t mixTarget, uses int) mixTarget {
+	var checks []map[string]any
+	_ = json.Unmarshal([]byte(t.extra), &checks)
+	if len(checks) == 0 {
+		return t
+	}
+	recorded := checks[uses%len(checks)]
+	body := map[string]any{"check": recorded["check"], "commit": recorded["commit"], "verdict": recorded["verdict"]}
+	for _, count := range []string{"failed", "skipped", "excluded"} {
+		if n := heldNumber(recorded, count); n > 0 {
+			body[count] = n
+		}
+	}
+	if control, _ := recorded["negative_control"].(string); control != "" {
+		body["negative_control"] = control
+	}
+	if t.refused {
+		body["check"] = mixNoCheck
+	}
+	t.body = body
+	return t
+}
+
+// nextRoleHolders is the issue's holder set with a new session in one role, the roles taken in
+// turn, as the daemon publishes the set once a new claim holds a role: each write names a set
+// that differs from the one before it.
+func nextRoleHolders(t mixTarget, uses int) mixTarget {
+	held := heldAttributes(t)
+	role := legionclaim.Roles[uses%len(legionclaim.Roles)]
+	held[role] = mixRunID(t.id+":"+role, uses)
+	holders := make([]map[string]any, 0, len(held)+1)
+	for _, name := range legionclaim.Roles {
+		if session, ok := held[name].(string); ok {
+			holders = append(holders, map[string]any{"role": name, "session": session})
+		}
+	}
+	if t.refused {
+		holders = append(holders, map[string]any{"role": mixNoIssueRole, "session": held[role]})
+	}
+	t.body = map[string]any{"holders": holders}
+	return t
+}
+
+// nextDesignGates is the gate of the issue's spec with the other verdict than the write before
+// it, the first the other of the verdict the copy holds.
+func nextDesignGates(t mixTarget, uses int) mixTarget {
+	held := heldAttributes(t)
+	holds, _ := held["holds"].(bool)
+	step := model.GatedStepSpec
+	if t.refused {
+		step = mixNoGatedStep
+	}
+	t.body = map[string]any{"gates": []any{map[string]any{"step": step, "artifact_id": held["spec"], "holds": holds == (uses%2 == 1)}}}
+	return t
+}
+
+type mixReplicaOf struct {
+	source  string
+	replica int
+}
+
+// mixSources are a pool's items of replica 0 in the order a route's recorded spread takes them.
+// A recorded item the copy holds is itself; one it lacks (a seed's copy holds none of the day's)
+// has an item no recorded one names stand in for it, so its weight stays on one item; and the
+// rest of the day's spread falls on as many more items as the day named beside its top ones.
+type mixSources struct {
+	list  []string
+	stand map[string]string
+	tail  []string
+}
+
+func (src *mixSources) spread(spread mixKeySpread) {
+	held := make(map[string]bool, len(src.list))
+	for _, id := range src.list {
+		held[id] = true
+	}
+	named := map[string]bool{}
+	for _, kw := range spread.Top {
+		named[kw.Key] = true
+	}
+	var others []string
+	for _, id := range src.list {
+		if !named[id] {
+			others = append(others, id)
+		}
+	}
+	src.stand = map[string]string{}
+	next := 0
+	for _, kw := range spread.Top {
+		if held[kw.Key] || len(others) == 0 {
+			continue
+		}
+		src.stand[kw.Key] = others[next%len(others)]
+		next++
+	}
+	if rest := spreadRest(spread); rest > 0 && len(others) > 0 {
+		from := next
+		if from >= len(others) {
+			from = 0
+		}
+		src.tail = others[from:min(len(others), from+rest)]
+	}
+}
+
 type mixTargetPool struct {
 	mu            sync.Mutex
 	held, refused []mixTarget
 	byID          map[string]int
+	replicas      map[mixReplicaOf]int
+	sources       mixSources
+	named         map[string]bool
+	perReplica    bool
+	unused        map[int]int
+	unusedAll     int
 	used          map[string]bool
 	uses          map[string]int
+	read          func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)
+	exhausted     bool
+}
+
+func newMixTargetPool(perReplica bool, read func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)) *mixTargetPool {
+	return &mixTargetPool{byID: map[string]int{}, replicas: map[mixReplicaOf]int{}, named: map[string]bool{}, perReplica: perReplica,
+		unused: map[int]int{}, used: map[string]bool{}, uses: map[string]int{}, read: read}
+}
+
+// hold takes a row into the pool under its source and replica, and answers whether the pool held
+// no row of its id before.
+func (p *mixTargetPool) hold(t mixTarget) bool {
+	i, held := p.byID[t.id]
+	if !held {
+		i = len(p.held)
+		p.byID[t.id] = i
+		p.held = append(p.held, t)
+		p.unused[t.replica]++
+		p.unusedAll++
+	}
+	if _, ok := p.replicas[mixReplicaOf{t.source, t.replica}]; !ok {
+		p.replicas[mixReplicaOf{t.source, t.replica}] = i
+	}
+	if !p.named[t.source] {
+		p.named[t.source] = true
+		p.sources.list = append(p.sources.list, t.source)
+	}
+	return !held
 }
 
 func (p *mixTargetPool) add(t mixTarget) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, held := p.byID[t.id]; held {
+	t.source = t.id
+	p.hold(t)
+}
+
+func (p *mixTargetPool) spend(t mixTarget) {
+	if p.used[t.id] {
 		return
 	}
-	p.byID[t.id] = len(p.held)
-	p.held = append(p.held, t)
+	p.used[t.id] = true
+	p.unused[p.held[p.byID[t.id]].replica]--
+	p.unusedAll--
+}
+
+func (p *mixTargetPool) wanted() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exhausted
+}
+
+func (p *mixTargetPool) refill(rows []mixTarget) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.exhausted = false
+	added := 0
+	for _, t := range rows {
+		if p.hold(t) {
+			added++
+		}
+	}
+	return added
 }
 
 func (p *mixTargetPool) usable(t mixTarget, spec mixTargetSpec, person bool) bool {
 	return (!spec.once || !p.used[t.id]) && (!spec.byKind || (t.person != "") == person)
 }
 
-func (p *mixTargetPool) pick(r *rand.Rand, spec mixTargetSpec, person bool) (mixTarget, bool) {
-	for range 64 {
-		if t := p.held[r.IntN(len(p.held))]; p.usable(t, spec, person) {
+// take draws the row a write lands on: replica's row of the item the drawn source names, or of its
+// stand-in. Where that row is spent or of the other kind of writer, another item's row of the
+// replica, and with no replica pinned any replica's. A once-only pool with no such row left takes
+// none and asks for a refill (refillTargets): it reuses no spent row. Every other pool takes a row
+// of the other kind of writer before none.
+func (p *mixTargetPool) take(r *rand.Rand, spec mixTargetSpec, src string, pooled bool, replica int, person, pinned bool) (mixTarget, bool, bool) {
+	source, remapped := src, false
+	if stand, ok := p.sources.stand[src]; ok && !pooled {
+		source, remapped = stand, true
+	}
+	if spec.once && (p.unusedAll == 0 || (pinned && p.perReplica && p.unused[replica] == 0)) {
+		p.exhausted = true
+		return mixTarget{}, remapped, false
+	}
+	usable := func(t mixTarget) bool { return p.usable(t, spec, person) }
+	if i, ok := p.replicas[mixReplicaOf{source, replica}]; ok && usable(p.held[i]) {
+		return p.held[i], remapped, true
+	}
+	remapped = remapped || (!pooled && src != "")
+	fits := []func(mixTarget) bool{usable}
+	if !spec.once {
+		fits = append(fits, func(mixTarget) bool { return true })
+	}
+	for _, fit := range fits {
+		if t, ok := p.anyOf(r, replica, fit); ok {
+			return t, remapped, true
+		}
+		if pinned {
+			continue
+		}
+		if t, ok := p.anyHeld(r, fit); ok {
+			return t, remapped, true
+		}
+	}
+	p.exhausted = true
+	return mixTarget{}, remapped, false
+}
+
+func (p *mixTargetPool) anyOf(r *rand.Rand, replica int, fit func(mixTarget) bool) (mixTarget, bool) {
+	list := p.sources.list
+	at := func(source string) (mixTarget, bool) {
+		i, ok := p.replicas[mixReplicaOf{source, replica}]
+		return p.heldAt(i, ok && fit(p.held[i]))
+	}
+	for range min(64, len(list)) {
+		if t, ok := at(list[r.IntN(len(list))]); ok {
 			return t, true
 		}
 	}
-	for _, t := range p.held {
-		if p.usable(t, spec, person) {
+	for _, source := range list {
+		if t, ok := at(source); ok {
 			return t, true
 		}
 	}
 	return mixTarget{}, false
+}
+
+func (p *mixTargetPool) anyHeld(r *rand.Rand, fit func(mixTarget) bool) (mixTarget, bool) {
+	for range min(64, len(p.held)) {
+		if t := p.held[r.IntN(len(p.held))]; fit(t) {
+			return t, true
+		}
+	}
+	for _, t := range p.held {
+		if fit(t) {
+			return t, true
+		}
+	}
+	return mixTarget{}, false
+}
+
+func (p *mixTargetPool) heldAt(i int, ok bool) (mixTarget, bool) {
+	if !ok {
+		return mixTarget{}, false
+	}
+	return p.held[i], true
 }
 
 func (p *mixTargetPool) refusal(r *rand.Rand) mixTarget {
@@ -257,6 +527,10 @@ func entryCorrelationOf(method, route string) mixCorrelation {
 	return mixCorrelationOf(route, mixReadQueries[method+" "+route])
 }
 
+// actAs sends a write as the writer its item holds: a person's comment as that person, a
+// session's under a credential that carries the session its body names. A broker token proves a
+// session of its own and a person's sign-in names none, so such a caller's edit goes on the
+// shared token; every other credential stays the one the day's line named.
 func (req *mixRequest) actAs(t *mixTarget) {
 	switch {
 	case t == nil || t.refused:
@@ -264,7 +538,10 @@ func (req *mixRequest) actAs(t *mixTarget) {
 		req.caller, req.who, req.reader = mixPersonKind, who{person: t.person}, t.person
 		req.credential, req.anonymous, req.conditional = "", false, false
 	case t.session != "" && (t.bound || req.caller != mixPersonKind):
-		req.caller, req.credential = accesslog.KindSession, accesslog.KindSharedToken
+		if req.caller == mixPersonKind || req.credential == accesslog.KindBrokerToken {
+			req.who, req.conditional, req.credential = who{}, false, accesslog.KindSharedToken
+		}
+		req.caller = accesslog.KindSession
 	}
 }
 
@@ -306,10 +583,10 @@ func (d *mixDrawer) correlateTarget(r *rand.Rand, e *mixEntry, person bool) (*mi
 	}
 	pool := s.pools.targets[mount]
 	if s.pools.dry || pool == nil {
-		t := mixTarget{id: d.replicate(r, spec, src)}
-		if t.id == "" && spec.hole == "key" {
-			t.id = s.sourceKey(r)
+		if src == "" && spec.hole == "key" {
+			src = s.sourceKey(r)
 		}
+		t := mixTarget{id: d.replicate(r, spec, src)}
 		return drawn(t, src, 0)
 	}
 	pool.mu.Lock()
@@ -317,27 +594,19 @@ func (d *mixDrawer) correlateTarget(r *rand.Rand, e *mixEntry, person bool) (*mi
 	if !spec.noRefusal && (spec.refused == "" || len(pool.refused) > 0) && r.Float64() < refusedShare(e.source) {
 		return drawn(advance(pool.refusal(r), pool), src, 0)
 	}
-	remapped := 0
-	var t mixTarget
-	found := false
-	if !pooled && src != "" {
-		if i, ok := pool.byID[d.replicate(r, spec, src)]; ok && pool.usable(pool.held[i], spec, person) {
-			t, found = pool.held[i], true
-		}
-	}
-	if !found {
-		if t, found = pool.pick(r, spec, person); !found {
-			t = pool.held[r.IntN(len(pool.held))]
-		}
-		if !pooled {
-			remapped++
-		}
+	t, remapped, ok := pool.take(r, spec, src, pooled, s.drawReplica(r), person, s.pin > 0)
+	if !ok {
+		return nil, nil, nil, 0, ""
 	}
 	if spec.once {
-		pool.used[t.id] = true
+		pool.spend(t)
 	}
 	t.bound = spec.byKind
-	return drawn(advance(t, pool), cmp.Or(src, t.id), remapped)
+	n := 0
+	if remapped {
+		n = 1
+	}
+	return drawn(advance(t, pool), cmp.Or(src, t.source), n)
 }
 
 func (d *mixDrawer) replicate(r *rand.Rand, spec mixTargetSpec, src string) string {
@@ -351,21 +620,40 @@ func (d *mixDrawer) replicate(r *rand.Rand, spec mixTargetSpec, src string) stri
 	return copyReplicaID(src, d.s.drawReplica(r))
 }
 
-func mixTargetTop(s *mixSetup, e *mixEntry, spec mixTargetSpec) []string {
+// mixReplicaForm is how a pool's items repeat across the copy's replicas: an issue key's replica
+// k is its number plus k spans, a replicated table's id the copy's uid of it, and any other row is
+// every replica's.
+type mixReplicaForm struct {
+	multiple   int
+	key        bool
+	replicated bool
+	spans      map[string]int
+}
+
+func mixReplicaFormOf(s *mixSetup, route, hole string) mixReplicaForm {
+	f := mixReplicaForm{multiple: max(1, s.copy.Multiple), spans: s.spans}
+	switch hole {
+	case "":
+	case "key":
+		f.key = true
+	default:
+		_, table := holeResolver(route, hole)
+		how, _ := table.held()
+		f.replicated = how == mixIDReplicated
+	}
+	return f
+}
+
+func mixTargetTop(s *mixSetup, spread mixKeySpread, hole string) []string {
 	var out []string
-	for _, kw := range holeSpread(e.source.Keys, spec.hole).Top {
-		if spec.hole == "key" {
+	for _, kw := range spread.Top {
+		if hole == "key" {
 			project, number, err := splitIssueKey(kw.Key)
-			if span := s.spans[project]; err == nil && span > 0 && number <= span {
-				for replica := range max(1, s.copy.Multiple) {
-					out = append(out, project+"-"+strconv.Itoa(number+replica*span))
-				}
+			if span := s.spans[project]; err != nil || span == 0 || number > span {
+				continue
 			}
-			continue
 		}
-		for replica := range max(1, s.copy.Multiple) {
-			out = append(out, copyReplicaID(kw.Key, replica))
-		}
+		out = append(out, kw.Key)
 	}
 	return out
 }
@@ -377,26 +665,16 @@ func loadMixTargets(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetu
 		if !ok || p.targets[mount] != nil {
 			continue
 		}
-		top := mixTargetTop(s, e, spec)
-		pool := &mixTargetPool{byID: map[string]int{}, used: map[string]bool{}, uses: map[string]int{}}
-		var err error
-		if pool.held, err = readMixTargets(ctx, conn, spec.held, top, mixPoolLimit); err != nil {
-			return fmt.Errorf("%s: %w", mount, err)
-		}
-		if len(pool.held) == 0 {
-			continue
-		}
-		for i, t := range pool.held {
-			if _, seen := pool.byID[t.id]; !seen {
-				pool.byID[t.id] = i
-			}
-		}
-		if spec.refused != "" {
-			if pool.refused, err = readMixTargets(ctx, conn, spec.refused, nil, mixRefusedTargetLimit); err != nil {
+		pool, err := loadMixTargetPool(ctx, conn, s, e, spec.hole, spec.held)
+		if err != nil || pool == nil {
+			if err != nil {
 				return fmt.Errorf("%s: %w", mount, err)
 			}
-			for i := range pool.refused {
-				pool.refused[i].refused = true
+			continue
+		}
+		if spec.refused != "" {
+			if pool.refused, err = readMixRefusals(ctx, conn, spec.refused); err != nil {
+				return fmt.Errorf("%s: %w", mount, err)
 			}
 		}
 		p.targets[mount] = pool
@@ -404,14 +682,63 @@ func loadMixTargets(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetu
 	return nil
 }
 
-func readMixTargets(ctx context.Context, conn *pgx.Conn, query string, top []string, limit int) ([]mixTarget, error) {
-	rows, err := conn.Query(ctx, `select t.id, t.person, t.session, t.extra from (`+query+`) t(id, person, session, extra)
-		order by (t.id = any($1)) desc, md5(t.id) limit $2`, top, limit)
+// loadMixTargetPool reads the items of held, each source of replica 0 with its row in every
+// replica, the day's recorded items first; nil where the copy holds none.
+func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, s *mixSetup, e *mixEntry, hole, held string) (*mixTargetPool, error) {
+	spread := holeSpread(e.source.Keys, hole)
+	form := mixReplicaFormOf(s, e.Route, hole)
+	top := mixTargetTop(s, spread, hole)
+	read := func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error) {
+		return readMixTargets(ctx, conn, held, top, mixPoolLimit, form)
+	}
+	rows, err := read(ctx, conn)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	pool := newMixTargetPool(form.key || form.replicated, read)
+	for _, t := range rows {
+		pool.hold(t)
+	}
+	pool.sources.spread(spread)
+	return pool, nil
+}
+
+func readMixTargets(ctx context.Context, conn *pgx.Conn, held string, top []string, limit int, f mixReplicaForm) ([]mixTarget, error) {
+	source, replica := "true", "s.id"
+	args := []any{top, max(1, limit/f.multiple), f.multiple}
+	switch {
+	case f.key:
+		source = `split_part(h.id, '-', 2) ~ '^[0-9]+$' and split_part(h.id, '-', 2)::bigint <= ($4::jsonb ->> split_part(h.id, '-', 1))::bigint`
+		replica = `split_part(s.id, '-', 1) || '-' || (split_part(s.id, '-', 2)::bigint + r.k * ($4::jsonb ->> split_part(s.id, '-', 1))::bigint)`
+		args = append(args, f.spans)
+	case f.replicated && f.multiple > 1:
+		source = `exists (select 1 from h twin where twin.id = md5(h.id || ':1')::uuid::text)`
+		replica = `case when r.k = 0 then s.id else md5(s.id || ':' || r.k)::uuid::text end`
+	}
+	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra from (`+held+`) t(id, person, session, extra)),
+		s as (select h.id, row_number() over (order by (h.id = any($1)) desc, md5(h.id)) o from h where `+source+` order by o limit $2)
+		select h.id, h.person, h.session, h.extra, s.id, r.k from s cross join generate_series(0, $3::integer - 1) r(k)
+		join h on h.id = `+replica+` order by s.o, r.k`, args...)
 	if err != nil {
 		return nil, err
 	}
 	var out []mixTarget
 	var t mixTarget
+	_, err = pgx.ForEachRow(rows, []any{&t.id, &t.person, &t.session, &t.extra, &t.source, &t.replica}, func() error {
+		out = append(out, t)
+		return nil
+	})
+	return out, err
+}
+
+func readMixRefusals(ctx context.Context, conn *pgx.Conn, query string) ([]mixTarget, error) {
+	rows, err := conn.Query(ctx, `select t.id, t.person, t.session, t.extra from (`+query+`) t(id, person, session, extra)
+		order by md5(t.id) limit $1`, mixRefusedTargetLimit)
+	if err != nil {
+		return nil, err
+	}
+	var out []mixTarget
+	t := mixTarget{refused: true}
 	_, err = pgx.ForEachRow(rows, []any{&t.id, &t.person, &t.session, &t.extra}, func() error {
 		out = append(out, t)
 		return nil
@@ -432,22 +759,34 @@ func loadMixSpecs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup)
 	if err != nil {
 		return err
 	}
-	rows, err := conn.Query(ctx, `select coalesce(`+form.TextOf("v")+`, '') from public.artifacts a
+	rows, err := conn.Query(ctx, `select s.text from (select coalesce(`+form.TextOf("v")+`, '') text, md5(a.id::text) o from public.artifacts a
 		join public.issues i on i.key = a.issue_key and i.closed_at is not null
 		cross join lateral (select v.* from public.artifact_versions v where v.artifact_id = a.id and `+form.IsDocument("v")+`
 			order by v.number limit 1) v
-		where a.is_primary and a.kind = 'doc' and `+mixSourceIssue("a.issue_key", 2)+`
-		order by md5(a.id::text) limit $1`, mixSpecPoolLimit, s.spans)
+		where a.is_primary and a.kind = 'doc' and `+mixSourceIssue("a.issue_key", 2)+`) s
+		where s.text <> '' group by s.text order by min(s.o) limit $1`, mixSpecPoolLimit, s.spans)
 	if err != nil {
 		return err
 	}
 	var text string
 	_, err = pgx.ForEachRow(rows, []any{&text}, func() error {
-		if text != "" && len(text) <= mixMarkdownMax {
+		if len(text) <= mixMarkdownMax {
 			p.specs = append(p.specs, text)
 		}
 		return nil
 	})
 	p.specNext = new(atomic.Uint64)
-	return err
+	if err != nil {
+		return err
+	}
+	_, from, to := s.uploadWindow()
+	var forced, creates int64
+	if err := conn.QueryRow(ctx, `select count(*) filter (where force), count(*) from public.near_copy_checks
+		where created_at >= $1 and created_at < $2`, from, to).Scan(&forced, &creates); err != nil {
+		return err
+	}
+	if creates > 0 {
+		p.forcedCreates = float64(forced) / float64(creates)
+	}
+	return nil
 }

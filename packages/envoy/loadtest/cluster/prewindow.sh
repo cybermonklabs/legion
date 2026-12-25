@@ -259,8 +259,7 @@ prewindow_rooms_start() {
   warmup=$(duration_seconds "$DRIVE_BESIDE_WARMUP")
   duration=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS + DRIVE_BESIDE_EXTRA_SECONDS))
   drive_create "$dir" $((warmup + duration + DRIVE_DEADLINE_SLACK_SECONDS)) || return 1
-  # shellcheck disable=SC2153 # DRIVE_MIX is cluster.sh's
-  drive_put "$LOADGEN" /work/loadgen && drive_exec chmod 755 /work/loadgen && drive_put "$DRIVE_MIX" "$DRIVE_MIX_POD" &&
+  drive_put "$LOADGEN" /work/loadgen && drive_exec chmod 755 /work/loadgen &&
     drive_put "$dir/docs.txt" /work/phase-rooms-docs.txt && drive_put "$dir/fallback.txt" /work/phase-rooms-fallback.txt || return 1
   secrets=$RUNNER_SECRETS/drive.$(random_hex 8)
   token=$(state .secrets.dispatch_token) || token=""
@@ -269,12 +268,12 @@ prewindow_rooms_start() {
     return 1
   }
   drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://dispatch.$NS.svc:8766" \
-    -multiple "$m" -mix "$DRIVE_MIX_POD" -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt \
+    -multiple "$m" -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt \
     -token-file "$secrets/dispatch-token" -warmup "$DRIVE_BESIDE_WARMUP" -duration "${duration}s" -updates-per-minute 1 -out /work/out <<<"$token" || {
     note "replay-mix $name: the open-documents drive was not started in its pod $DRIVE_POD"
     return 1
   }
-  note "replay-mix $name: step 3: loadgen open-docs holds $m × the documents of ${DRIVE_MIX##*/} open on the copy's documents, by the reading's sizes where the copy holds them and else from those that hold a mention or an ask block, each socket typing an update a minute, until step 4 has stopped the api and rooms pods"
+  note "replay-mix $name: step 3: loadgen open-docs holds $m × the documents of the reading it carries open on the copy's documents, by the reading's sizes where the copy holds them and else from those that hold a mention or an ask block, each socket typing an update a minute, until step 4 has stopped the api and rooms pods; the writes wait until every socket has synced"
   drive_wait_holding "$name" $((warmup + DRIVE_HOLD_MARGIN_SECONDS))
 }
 
