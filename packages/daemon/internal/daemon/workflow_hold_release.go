@@ -113,9 +113,15 @@ func (w *workflowRuntime) releaseCaughtUpKeys(ctx context.Context, position inta
 	if len(candidates) == 0 {
 		return nil
 	}
-	confirmed, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, target, candidates, w.dispatch.EventsPage, w.dispatch.IssueRow)
+	grantor, ok := w.dispatch.(interface {
+		ConfirmAdmissionAt(context.Context, string, int64) (bool, error)
+	})
+	if !ok {
+		return fmt.Errorf("the Dispatch client cannot confirm an admission grant")
+	}
+	confirmed, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, target, candidates, w.dispatch.EventsPage, w.dispatch.IssueRow, grantor.ConfirmAdmissionAt)
 	if err != nil {
-		w.log.Debug("could not read every held issue's Dispatch history", "error", err)
+		w.log.Debug("could not confirm admission for every held Dispatch issue", "error", err)
 	}
 	if len(confirmed.Keys) == 0 {
 		return nil

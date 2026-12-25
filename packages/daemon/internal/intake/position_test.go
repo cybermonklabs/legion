@@ -129,7 +129,7 @@ func TestTheHoldReadFindsPendingIssueEventsInBothSubjectForms(t *testing.T) {
 	issueRow := func(_ context.Context, key string) (dispatch.Issue, error) {
 		return dispatch.Issue{Key: key, LastSeq: 3}, nil
 	}
-	confirmed, err := consumers.CheckDispatchHolds(testwait.Context(t), int64(floor), int64(target), candidates, page, issueRow)
+	confirmed, err := consumers.CheckDispatchHolds(testwait.Context(t), int64(floor), int64(target), candidates, page, issueRow, checkFixtureAdmission)
 	if err != nil {
 		t.Fatalf("CheckDispatchHolds: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestTheHoldHistoryNeedsItsOwnAdmissionEventsThroughTheListing(t *testing.T)
 	for key := range history {
 		candidates[key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 3}
 	}
-	confirmed, err := consumers.CheckDispatchHolds(ctx, 0, int64(target), candidates, page, issueRow)
+	confirmed, err := consumers.CheckDispatchHolds(ctx, 0, int64(target), candidates, page, issueRow, checkFixtureAdmission)
 	if err != nil {
 		t.Fatalf("CheckDispatchHolds: %v", err)
 	}
@@ -249,13 +249,20 @@ func TestHoldReceiptReadersCanOverlapOnTheSupervisionPool(t *testing.T) {
 	issueRow := func(_ context.Context, key string) (dispatch.Issue, error) {
 		return dispatch.Issue{Key: key, LastSeq: 3}, nil
 	}
-	confirmed, err := consumers.CheckDispatchHolds(pg.Track(ctx, pg.ClassSupervise), 0, int64(target), candidates, page, issueRow)
+	confirmed, err := consumers.CheckDispatchHolds(pg.Track(ctx, pg.ClassSupervise), 0, int64(target), candidates, page, issueRow, checkFixtureAdmission)
 	if got, want := slices.Sorted(maps.Keys(confirmed.Keys)), []string{"CAPTURE-31", "CAPTURE-32"}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("confirmed holds = %v, error %v, want both issues whose claims already applied", got, err)
 	}
 	if reads := overlap.calls.Load(); reads < 2 {
 		t.Fatalf("receipt transactions = %d, want at least one from each overlapping worker", reads)
 	}
+}
+
+func checkFixtureAdmission(_ context.Context, key string, seq int64) (bool, error) {
+	if seq != 3 {
+		return false, fmt.Errorf("admission check of %s at sequence %d, want 3", key, seq)
+	}
+	return true, nil
 }
 
 type overlappingHoldReads struct {
