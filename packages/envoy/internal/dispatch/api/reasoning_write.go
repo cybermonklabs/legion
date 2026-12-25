@@ -184,7 +184,7 @@ func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) er
 	return nil
 }
 
-var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_at, mark.deleted_by
+var deletedStandingDocumentQuery = `select stood.slug, stood.name, coalesce(stood.project_key, ''), mark.deleted_at, mark.deleted_by
 	from artifacts stood
 	join artifact_deletions mark on mark.artifact_id = stood.id
 	where stood.ref_key = ` + refs.StandingDocumentSQL(`$1`, `$2`) + ` and mark.deleted_at is not null`
@@ -214,7 +214,7 @@ func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd
 	var deletedAt *time.Time
 	var deletedBy []byte
 	err := tx.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
-		Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
+		Scan(&document.Slug, &document.Name, &document.Project, &deletedAt, &deletedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
