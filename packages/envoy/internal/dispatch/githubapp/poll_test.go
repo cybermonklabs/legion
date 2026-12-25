@@ -59,19 +59,6 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
-func commitStatusPage(n, describe int) string {
-	statuses := make([]map[string]any, n)
-	for i := range statuses {
-		statuses[i] = map[string]any{"id": i + 1, "context": "ci/check-" + strconv.Itoa(i+1), "state": "success",
-			"description": strings.Repeat("y", describe)}
-	}
-	body, err := json.Marshal(statuses)
-	if err != nil {
-		panic(err)
-	}
-	return string(body)
-}
-
 func checkObjects(field string, objects []map[string]any) string {
 	body, err := json.Marshal(map[string]any{"total_count": len(objects), field: objects})
 	if err != nil {
@@ -86,6 +73,19 @@ func manyObjects(n int) []map[string]any {
 		objects[i] = map[string]any{"id": float64(i + 1), "name": "check-" + strconv.Itoa(i+1), "status": "completed"}
 	}
 	return objects
+}
+
+func commitStatusPage(n, describe int) string {
+	statuses := make([]map[string]any, n)
+	for i := range statuses {
+		statuses[i] = map[string]any{"id": i + 1, "context": "ci/check-" + strconv.Itoa(i+1), "state": "success",
+			"description": strings.Repeat("y", describe)}
+	}
+	body, err := json.Marshal(statuses)
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
 }
 
 func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
