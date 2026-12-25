@@ -208,9 +208,9 @@ export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
 memory_root=${BUN_RUNNER_TEST_ONLY_MEMORY_ROOT:-/dev/shm}
 disk_root=${BUN_RUNNER_TEST_ONLY_DISK_ROOT:-/tmp}
-# Measured TMPDIR peaks were 292 MiB for one target and 346 MiB at concurrency seven;
-# 1 GiB leaves headroom and excludes the 64 MiB /dev/shm default.
-memory_need_kib=$((1024 * 1024))
+# verified_github held 1,811,076 KiB in TMPDIR and used 1,845,736 KiB of /dev/shm;
+# requiring 3 GiB free leaves headroom but does not reserve space against other writers.
+memory_need_kib=$((3 * 1024 * 1024))
 memory_free() {
   local fields
   fields=$(df -PkT -- "$TMPDIR") || return 1

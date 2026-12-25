@@ -1,5 +1,6 @@
 import { describe, expect, jest, setDefaultTimeout, setSystemTime, spyOn, test } from "bun:test";
 import {
+  accessSync,
   chmodSync,
   closeSync,
   constants,
@@ -464,13 +465,29 @@ describe("readEnvoyConfig", () => {
     });
   });
 
-  const shm = "/dev/shm";
-  const shmDirectory = temporaryDirectories("envoy-config", { root: shm });
-  test.skipIf(!existsSync(shm) || statSync(shm).dev === statSync(tmpdir()).dev)(
+  const temporaryDevice = statSync(tmpdir()).dev;
+  const otherRoot = [process.env.TEST_TMPDIR, "/tmp", "/dev/shm"].find((root) => {
+    if (!root) return false;
+    try {
+      accessSync(root, constants.W_OK | constants.X_OK);
+      const stat = statSync(root);
+      return stat.isDirectory() && stat.dev !== temporaryDevice;
+    } catch {
+      return false;
+    }
+  });
+  const otherDirectory = temporaryDirectories("envoy-config", { root: otherRoot });
+  test.skipIf(otherRoot === undefined && !process.env.TEST_SRCDIR)(
     "a move across real filesystems names the file to create, and no mv command",
     async () => {
       const home = tempDir();
-      const elsewhere = shmDirectory("elsewhere");
+      if (otherRoot === undefined) {
+        throw new Error(
+          `The real-filesystem move test needs a writable filesystem different from TMPDIR=${tmpdir()}; none of TEST_TMPDIR, /tmp or /dev/shm qualifies`
+        );
+      }
+      const elsewhere = otherDirectory("elsewhere");
+      expect(statSync(home).dev).not.toBe(statSync(elsewhere).dev);
       mkdirSync(path.join(home, ".config"));
       symlinkSync(elsewhere, path.join(home, ".config", "opencode"));
       const old = writeFile(path.join(home, ".config", "opencode", "envoy.json"), {});

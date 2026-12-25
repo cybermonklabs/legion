@@ -140,13 +140,13 @@ if run command > "$scratch/command.log" 2>&1; then
 fi
 grep -F 'not one literal bun test command' "$scratch/command.log"
 
-memory_need_kib=1048576
+memory_need_kib=3145728
 mkdir "$scratch/stub-bin" "$scratch/memory" "$scratch/disk"
 cat > "$scratch/stub-bin/df" <<EOF
 #!/usr/bin/env bash
 available=\$(<"$scratch/df-available")
 printf 'Filesystem Type 1024-blocks Used Available Capacity Mounted on\n'
-printf 'stub tmpfs 2097152 0 %s 0%% %s\n' "\$available" "$scratch/memory"
+printf 'stub tmpfs 6291456 0 %s 0%% %s\n' "\$available" "$scratch/memory"
 EOF
 chmod +x "$scratch/stub-bin/df"
 
