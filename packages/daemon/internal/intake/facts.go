@@ -1887,6 +1887,15 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var unnamed []PullRequestLink
 	for attempt := 1; ; {
 		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+		var read SettlementRead
+		if errors.As(err, &read) {
+			var stop func()
+			ctx, stop = read(ctx, pool)
+			if stop != nil {
+				defer stop()
+			}
+			continue
+		}
 		var refused *pullRequestKeyNotHeld
 		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
 			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
@@ -2031,7 +2040,15 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 				return err
 			}
 		}
-		return closeReplayed(ctx, tx, record.IntakeApplied)
+		if err := closeReplayed(ctx, tx, record.IntakeApplied); err != nil {
+			return err
+		}
+		if !joins {
+			if read := ReadFromSettlement(ctx, all...); read != nil {
+				return read
+			}
+		}
+		return nil
 	}); err != nil {
 		return Result{}, err
 	}

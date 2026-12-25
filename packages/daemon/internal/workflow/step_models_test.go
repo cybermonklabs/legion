@@ -266,7 +266,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			finals: []bool{true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads, nil)
+			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads.usedRead, nil)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("stepSpans = %+v, want %+v", got, tc.want)
 			}
@@ -635,13 +635,19 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	}
 }
 
+func testTotals(read func([]claim.Token) (FactReads, FactPendingFinals)) func(context.Context) TotalsWindow {
+	return func(context.Context) TotalsWindow {
+		return TotalsWindow{Read: read, Close: func() {}}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	logged := &testlog.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
+	engine.cfg.OpenTotals = testTotals(func([]claim.Token) (FactReads, FactPendingFinals) { return nil, nil })
 	stale := lateCountFixture()
 	stale.Spans, stale.Awaits = stale.Spans[:1], stale.Awaits[:1]
 	seedAt(t, pool, record.Issue{Key: stale.Issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
