@@ -61,6 +61,16 @@ Most writers take their row locks and row writes, the owner row's among them, on
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
+`issue-rank` comes before `spec-terms` and `document-room`.
+A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then `spec-terms` when it also moves the issue under a spec root, or the rooms of the issue's documents when it closes an issue with an open ask.
+The one write that takes a room and then `issue-rank` is a create, and its room is `document-room (created)`, which stands before `issue-rank`.
+
+`spec-terms` has no single place against `document-room`.
+No test of the lock-order lane takes it, since none of them configures a spec root.
+Its writers take it before a document's room, as a PATCH that reopens an issue under the parent-status rule and the decisions step's restore do, and after one, as a settlement that carries an approval under a spec root does.
+Each such pair first holds the owner lock of the same issue on the same key, so two of them take turns there and never deadlock.
+So the place of `spec-terms` in `Order` claims no order against `document-room`.
+
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
 <!-- advisory lock order -->
@@ -83,14 +93,14 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
+- `document-room (created)`
+- `issue-rank`
 - `spec-terms`
 - `conditional-edit-queue`
 - `project-copies`
 - `decision-step`
 - `decision-restore`
 - `document-room`
-- `document-room (created)`
-- `issue-rank`
 - `owner-lock/issue (created)`
 - `owner-lock/artifact (created)`
 - `priority-rank`
