@@ -241,8 +241,9 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // with no whole-issue event in that project with a message and three asks on it and one in
 // another project with one ask on it (cutReadsEventlessIssue). Each runs the cases of cutReadsEachCase:
 // no item, one in twenty and one in two changed after the cut, each for every reader and for a reader
-// who may see few.
-// The cases run one after another to fit a test server's 3 GiB: each PostgreSQL backend keeps
+// who may see few. In original each reader's case is a test of its own, since the build of the
+// scenario's template and both readers' searches together can pass the 60 s case cap.
+// The cases of one test run one after another to fit a test server's 3 GiB: each PostgreSQL backend keeps
 // the memory its largest statement took until its connection closes.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
@@ -291,40 +292,56 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 0)
+	holdCutScenario(t, false, cutReadsCase{every: 0})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadsCase{every: 0, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 20)
+	holdCutScenario(t, false, cutReadsCase{every: 20})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadsCase{every: 20, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 2)
+	holdCutScenario(t, false, cutReadsCase{every: 2})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadsCase{every: 2, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 0)
+	holdCutScenario(t, true, cutReadsCasesOf(0)...)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 20)
+	holdCutScenario(t, true, cutReadsCasesOf(20)...)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 2)
+	holdCutScenario(t, true, cutReadsCasesOf(2)...)
 }
 
-func holdCutScenario(t *testing.T, crossing bool, every int) {
+func holdCutScenario(t *testing.T, crossing bool, cases ...cutReadsCase) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
 		var shared *store.Store
 		if crossing {
+			every := cases[0].every
 			shared = storetest.Open(t)
 			counts := cutScenarioCounts().scaled(0.15)
 			counts.projects = cutReadsCounts.projects
@@ -334,7 +351,7 @@ func holdCutScenario(t *testing.T, crossing bool, every int) {
 				cutReadsChangeEvery(t, shared, every, written.crossingMessage)
 			}
 		}
-		for _, c := range cutReadsCasesOf(every) {
+		for _, c := range cases {
 			t.Run(c.name(), func(t *testing.T) {
 				database := shared
 				if !crossing {
