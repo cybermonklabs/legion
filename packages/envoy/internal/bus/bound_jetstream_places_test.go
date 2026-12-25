@@ -17,9 +17,8 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the answer must fit within heldBound and heldMargin while the lock is held.
 func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	js, err := JetStreamOn(conn)
@@ -37,7 +36,7 @@ func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T
 			return err
 		}),
 	}
-	hold.HoldReconnect(t, conn)
+	hold.HoldReconnectUntilEnded(t, conn)
 	answerByName(t, hold, conn, rows)
 	releaseUntilConnected(t, hold, conn)
 }

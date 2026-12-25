@@ -142,9 +142,8 @@ func TestALostRequestFailsAtTheDropWhileTheReconnectLineIsHeld(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // its read must answer within the held handshake's attempt, a wall-clock bound.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
+	t.Parallel()
 	const (
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"
@@ -172,7 +171,7 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 	t.Cleanup(lane.Close)
 	t.Cleanup(hold.Release)
 	laneConn := lane.Connection()
-	hold.HoldReconnect(t, laneConn)
+	hold.HoldReconnectUntilEnded(t, laneConn)
 	resent := make(chan struct{})
 	go func() {
 		_ = lane.ResendRefusedCore()

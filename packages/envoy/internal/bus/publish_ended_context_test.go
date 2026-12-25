@@ -170,9 +170,8 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
@@ -190,7 +189,7 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 	confirmed(t, "before the hold")
 
-	hold.HoldReconnect(t, conn)
+	hold.HoldReconnectUntilEnded(t, conn)
 	answerByName(t, hold, conn, []heldRow{
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)

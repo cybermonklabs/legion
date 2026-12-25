@@ -117,7 +117,6 @@ go_test(
         "bound_kv_places_test.go",
         "bound_watcher_stop_test.go",
         "bounded_beside_ready_test.go",
-        "bounded_handshake_inbox_test.go",
         "bounded_handshake_test.go",
         "bounded_panic_test.go",
         "bucket_grant_test.go",

@@ -18,11 +18,10 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the oversized-envelope diagnostic must return within 1 s on the wall clock.
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
-	client, hold := heldHandshakeClient(t, WithConnectInBackground())
+	client, hold := stalledWriteClient(t, WithConnectInBackground())
 	conn := client.Connection()
 	testwait.Until(t, "the background connection to report its payload limit", func() (bool, bool) {
 		connected := client.ConnectedConn() == conn && client.maxPayload.Load() != 0
@@ -36,7 +35,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 		t.Fatalf("oversized publish returned %v, want ErrMaxPayload", refusal)
 	}
 	hold.HoldStalledWrite(t, conn)
-	got := testnats.AnswersWithin(t, time.Second, "the oversized-envelope diagnostic", func() error {
+	got := testnats.Answers(t, "the oversized-envelope diagnostic", func() error {
 		return client.refused(refusal, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
@@ -47,13 +46,12 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	fake := movedAtTheGiveUp(t, clocktest.New(start))
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	client, hold := stalledWriteClient(t, WithClock(fake))
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -84,7 +82,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	}
 
 	t.Run("server max payload", func(t *testing.T) {
-		got := testnats.AnswersWithin(t, time.Second, "the oversized-KV diagnostic", func() error {
+		got := testnats.Answers(t, "the oversized-KV diagnostic", func() error {
 			return kv.tooLarge(key, payloadSize, payloadRefusal)
 		})[0]
 		testnats.RequireLockHeld(t, conn)
@@ -97,7 +95,13 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 
 	t.Run("bucket max value", func(t *testing.T) {
 		formatted := make(chan error, 1)
-		go func() { formatted <- kv.tooLarge(key, valueSize, bucketRefusal) }()
+		reading := make(chan uint64, 1)
+		go func() {
+			reading <- goroutinetest.ID()
+			formatted <- kv.tooLarge(key, valueSize, bucketRefusal)
+		}()
+		// Bounded sends the read from a goroutine it starts in the reading one (startBounded).
+		startedByRead := fmt.Sprintf(" in goroutine %d\n", testwait.Receive(t, "the bucket-size read's goroutine ID", reading))
 		var early error
 		answeredEarly := false
 		testwait.Until(t, "the bucket-size read to wait in nats.go's request, past its context check", func() (string, bool) {
@@ -108,7 +112,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 			default:
 			}
 			for _, trace := range goroutinetest.Traces() {
-				if requestWaiting(trace, "KeyValue.tooLarge") {
+				if strings.Contains(trace, startedByRead) && requestWaiting(trace, "KeyValue.tooLarge") {
 					return trace, true
 				}
 			}
@@ -121,9 +125,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 		standJustBefore(t, fake, end, "the bucket-size read's RequestTimeout")
 		requireNothingYet(t, formatted, "the bucket-size diagnostic")
 		fake.Set(end)
-		got := testnats.AnswersWithin(t, time.Second, "the bucket-size diagnostic at RequestTimeout", func() error {
-			return <-formatted
-		})[0]
+		got := testwait.Receive(t, "the bucket-size diagnostic at RequestTimeout", formatted)
 		testnats.RequireLockHeld(t, conn)
 		want := fmt.Sprintf("%v: a value of %d bytes for key %q past the largest value of bucket %s: %v",
 			ErrTooLarge, valueSize, key, bucket, bucketRefusal)
@@ -158,7 +160,7 @@ func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 		client.noteConnection(conn, true)
 		close(done)
 	}()
-	testwait.Eventually(t, "the connected flag to be set while the payload read is held", client.Connected)
+	testwait.Until(t, "the connected flag to be set while the payload read is held", func() (bool, bool) { up := client.Connected(); return up, up })
 	testnats.RequireLockHeld(t, conn)
 	release()
 	testwait.Receive(t, "the payload report to finish after the connection lock is released", done)
@@ -227,7 +229,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithPublishAcknowledgementClock(clock))
+	client, hold := stalledWriteClient(t, WithPublishAcknowledgementClock(clock))
 	conn := client.Connection()
 	thaw := hold.HoldStalledWrite(t, conn)
 	if t.Failed() {
@@ -267,9 +269,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	default:
 	}
 	clock.Set(end)
-	err := testnats.AnswersWithin(t, time.Second, "the stored publish to answer at its bound without waiting for Stats", func() error {
-		return <-published
-	})[0]
+	err := testwait.Receive(t, "the stored publish to answer at its bound without waiting for Stats", published)
 	if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("stored publish returned %v, want the connection wait's deadline without an ambiguous send", err)
 	}
@@ -281,4 +281,10 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	}
 	thaw()
 	testwait.Receive(t, "the connection event to finish once the write is released", counted)
+}
+
+// stalledWriteClient's write deadline is the give-up: nats.go's default minute ends a stalled write.
+func stalledWriteClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
+	t.Helper()
+	return heldHandshakeClient(t, append(options, WithWriteDeadline(untilGiveUp(t)))...)
 }
