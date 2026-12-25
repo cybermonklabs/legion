@@ -1,0 +1,5 @@
+kind: Added
+body: The message card reader identifies the words in a Dispatch controller feed so the host can show them when it folds the card.
+time: 2026-12-22T07:40:22Z
+custom:
+  Issue: INFRA-9487
