@@ -195,3 +195,81 @@ func TestALateMergeabilityReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsAnswer(
 		})
 	}
 }
+
+// A pull request read that answers its new head's mergeability late stores it though a repair of the
+// head the pull request left stamped the facts row since: that newer read answered nothing for the
+// new head.
+func TestARepairOfALeftHeadDoesNotRefuseALateAnswerForTheNewHead(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	stamped := func() (string, time.Time) {
+		t.Helper()
+		var head string
+		var at time.Time
+		if err := r.pool.QueryRow(ctx, `select head_sha, mergeable_read_at from pull_request_window_facts
+			where repo = 'acme/widgets' and number = 7`).Scan(&head, &at); err != nil {
+			t.Fatalf("read #7's facts: %v", err)
+		}
+		return head, at
+	}
+	_, first := stamped()
+	entered, release := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	var held atomic.Bool
+	fake.mu.Lock()
+	moved := windowTestPullAt(7, "main", "head-7b")
+	moved["mergeable"] = "CONFLICTING"
+	moved["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
+	fake.pulls = []map[string]any{moved}
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7b")
+	fake.direct[7]["mergeable"] = "CONFLICTING"
+	fake.rest[7] = windowRESTPullAt(7, "an approved change", "main", "head-7b")
+	fake.beforeReviews = func() {
+		if held.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	fake.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- r.Pass(ctx)
+	}()
+	defer func() {
+		cancel()
+		answer()
+		if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("cancel the full read: %v", err)
+		}
+	}()
+	testwait.Receive(t, "the full read of #7 at head-7b", entered)
+
+	repair := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger).WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+	repair.clock = clocktest.New(windowTestStart)
+	if err := repair.Refresh(ctx); err != nil {
+		t.Fatalf("the mergeability repair: %v", err)
+	}
+	if head, at := stamped(); head != "head-7" || !at.After(first) {
+		t.Fatalf("control: after the repair #7's facts are at %s, read %s; want head-7, read after %s", head, at, first)
+	}
+
+	answer()
+	if err := testwait.Receive(t, "the full read", done); err != nil {
+		t.Fatalf("the full read: %v", err)
+	}
+	var conflicting, conflictingBase, mergeable *string
+	if err := r.pool.QueryRow(ctx, `select conflicting_head, conflicting_base_ref, mergeable_head from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&conflicting, &conflictingBase, &mergeable); err != nil {
+		t.Fatalf("read #7's mergeability: %v", err)
+	}
+	if got, want := fmt.Sprintf("conflicting %v on %v, mergeable %v", windowValue(conflicting), windowValue(conflictingBase), windowValue(mergeable)),
+		"conflicting head-7b on main, mergeable none"; got != want {
+		t.Fatalf("after the full read's late answer for head-7b: %s, want %s", got, want)
+	}
+}
