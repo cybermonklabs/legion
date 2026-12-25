@@ -138,21 +138,40 @@ func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated
 	if found && !peerPending {
 		gate = &admission
 	}
-	if r := readyBeforeIssue(pr, gate, seen.snapshot.DefaultBranch, base); !r.Ready {
-		return r, nil
+	r := readyBeforeIssue(pr, gate, seen.snapshot.DefaultBranch, base)
+	awaits := awaitsMergeabilityRead(r)
+	if awaits && r.Fact == mergewindow.UnreadMergeability {
+		if known := readyBeforeIssue(assumedMergeable(pr), gate, seen.snapshot.DefaultBranch, base); !known.Ready && known.Reason != LeftOutFactNotRead {
+			return known, nil
+		}
 	}
-	if !found && !peerPending {
+	switch {
+	case !r.Ready && !awaits:
+		return r, nil
+	case !awaits && !found && !peerPending:
 		return Readiness{}, errNoWindowAdmission
 	}
 	results, err := b.readIssue(ctx, repo, pr, member.Head, base)
 	if err != nil {
 		return Readiness{}, err
 	}
-	r := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results))
-	if r.Ready && peerPending {
+	issue := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results))
+	switch {
+	case !issue.Ready:
+		return issue, nil
+	case awaits:
+		return r, nil
+	case peerPending:
 		return Readiness{}, errPeerReadPending
 	}
-	return r, nil
+	return issue, nil
+}
+
+func assumedMergeable(pr mergewindow.PullRequest) mergewindow.PullRequest {
+	o := *pr.GitHubReadiness
+	o.Conflict = mergewindow.MergeableYes
+	pr.GitHubReadiness = &o
+	return pr
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
