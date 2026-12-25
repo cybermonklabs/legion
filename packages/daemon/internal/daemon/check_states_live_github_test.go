@@ -125,7 +125,7 @@ type statesGitHub struct {
 	runs     map[string][]statesRun
 	pulls    map[statesPullKey]statesPull
 	branches map[string]string
-	window   *rankWindowGitHub
+	window   *mergeWindowGitHub
 	land     *statesLandGitHub
 }
 
@@ -394,7 +394,7 @@ func (g *statesGitHub) appAnswer(method, path string, body []byte) (int, any) {
 		answer := map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": asked.Permissions}
 		if (len(asked.RepositoryIDs) != 0 || len(asked.Repositories) != 0) && g.window != nil {
 			repositories := []map[string]any{}
-			for _, repo := range append([]*rankWindowGitHub{g.window}, g.window.others...) {
+			for _, repo := range append([]*mergeWindowGitHub{g.window}, g.window.others...) {
 				_, name, _ := strings.Cut(repo.repo, "/")
 				if slices.Contains(asked.RepositoryIDs, repo.repoID) || slices.Contains(asked.Repositories, name) {
 					repositories = append(repositories, map[string]any{"id": repo.repoID, "full_name": repo.repo})
@@ -533,7 +533,7 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	case isRepository && len(parts) == 6 && strings.Join(parts[2:], "/") == "git/ref/heads/main":
 		if g.window != nil {
 			repo := parts[0] + "/" + parts[1]
-			for _, window := range append([]*rankWindowGitHub{g.window}, g.window.others...) {
+			for _, window := range append([]*mergeWindowGitHub{g.window}, g.window.others...) {
 				if window.repo == repo {
 					window.mu.Lock()
 					head := window.base
