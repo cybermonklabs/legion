@@ -339,6 +339,21 @@ func (r *Rig) AwaitMarksOn(t *testing.T, f *Fanout) {
 	})
 }
 
+// AwaitRuns waits until f runs partition and the partition's marks gate there answers On, as after
+// a takeover: f's reconcile opens the gate at its next pass once the owner key records its gate.
+func (r *Rig) AwaitRuns(t *testing.T, f *Fanout, partition uint32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to run partition %d with its marks gate On", f.Holder, partition), func() (scan.GateAnswer, bool) {
+		owner := f.Owner(partition)
+		if owner == nil || !slices.Contains(f.Owned(), partition) {
+			return nil, false
+		}
+		answer := owner.MarksGate().MarksOn(testnats.Context(t))
+		_, on := answer.(scan.On)
+		return answer, on
+	})
+}
+
 // StreamIdentity is stream's identity, read at its leader.
 func (r *Rig) StreamIdentity(t *testing.T, stream string) string {
 	t.Helper()
@@ -454,6 +469,38 @@ func (r *Rig) AnswersOf(t *testing.T, owner, sid string) []LaneAnswer {
 		}
 	}
 	return out
+}
+
+// LaneEnd is one end answer on an owner's lane, with the sequence and the stored time of its
+// message in ENVOY_NOTIFICATIONS.
+type LaneEnd struct {
+	native.EndAnswer
+	Seq  uint64
+	Time time.Time
+}
+
+// EndAnswersOf is every end answer on owner's lane to an end of sid, in the order stored.
+func (r *Rig) EndAnswersOf(t *testing.T, owner, sid string) []LaneEnd {
+	t.Helper()
+	var out []LaneEnd
+	for _, m := range r.Lane(t, owner) {
+		if a := m.EndAnswer; a != nil && a.Session == sid {
+			out = append(out, LaneEnd{EndAnswer: *a, Seq: m.Seq, Time: m.Time})
+		}
+	}
+	return out
+}
+
+// AwaitAnswer waits for the rig owner's answer to sid's mark under publication id id, its first.
+func (r *Rig) AwaitAnswer(t *testing.T, sid, id string) LaneAnswer {
+	t.Helper()
+	return testwait.Until(t, "the answer to "+sid+"'s mark under "+id, func() (LaneAnswer, bool) {
+		answers := r.AnswersTo(t, sid, id)
+		if len(answers) == 0 {
+			return LaneAnswer{}, false
+		}
+		return answers[0], true
+	})
 }
 
 // WakesOf are the stored times of the wakes of sid on owner's lane, in the order stored.
