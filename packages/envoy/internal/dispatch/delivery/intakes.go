@@ -49,34 +49,50 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 	return leases, nil
 }
 
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
-	return startIntakes(ctx, tunedBy(options), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
+// A caller names only the fields it sets, so a dependency one caller adds leaves every other caller,
+// the tests among them, unedited.
+type IntakeDeps struct {
+	Connect      func(name string) (*bus.Client, error)
+	Pool         *store.Pool
+	Leases       IntakeLeases
+	GitHub       *githubapp.Client
+	Broker       *events.Broker
+	SettingsWake <-chan struct{}
+	Pushes       PushImports
+	Attributor   *Attributor
+	WindowRepos  []string
+	WindowCI     CIRecords
+	Cancels      []cancel.Entry
 }
 
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
-	if github == nil {
-		if connect == nil || pool == nil {
+func StartIntakes(ctx context.Context, deps IntakeDeps, options ...IntakeOption) (stop func(), err error) {
+	return startIntakes(ctx, tunedBy(options), deps)
+}
+
+func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (stop func(), err error) {
+	if deps.GitHub == nil {
+		if deps.Connect == nil || deps.Pool == nil {
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 			return func() {}, nil
 		}
-		return startRecordWatchOnly(ctx, tuning, connect, pool, leases, attributor)
+		return startRecordWatchOnly(ctx, tuning, deps.Connect, deps.Pool, deps.Leases, deps.Attributor)
 	}
-	intakeClient, err := connect(intakeConnectionName)
+	intakeClient, err := deps.Connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the intake: %w", err)
 	}
-	jobClient, err := connect(jobIntakeConnectionName)
+	jobClient, err := deps.Connect(jobIntakeConnectionName)
 	if err != nil {
 		intakeClient.Close()
 		return nil, fmt.Errorf("connect the job intake: %w", err)
 	}
-	settings := newSettingsCache(pool, settingsWake, tuning)
-	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)
-	intake.pushes = pushes
-	intake.windowRepos = windowRepos
-	intake.windowCI = windowCI
-	intake.cancels = cancels
-	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, tuning.clock, settings)
+	settings := newSettingsCache(deps.Pool, deps.SettingsWake, tuning)
+	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
+	intake.pushes = deps.Pushes
+	intake.windowRepos = deps.WindowRepos
+	intake.windowCI = deps.WindowCI
+	intake.cancels = deps.Cancels
+	job := newJobIntake(tuning, jobClient, deps.Pool, deps.Leases.jobs, deps.GitHub, tuning.clock, settings)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
