@@ -1,0 +1,18 @@
+r4-e3226392-bus exit=0 secs=26 database_skips=0 |      63 pass | fails: 
+r4-e3226392-cmd-dispatch exit=0 secs=249 database_skips=0 |      20 pass | fails: 
+r4-e3226392-listener-rolelane exit=0 secs=168 database-skips.sh: -run takes an anchored alternation of test names, ^(Name|Name|...)$, not "RoleLane" (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE]) |      20 pass | fails: 
+r4-e3226392-outbox exit=0 secs=192 database_skips=0 |     129 pass | fails: 
+r4-e3226392-alone-TestABatchCutOffInFlightKeepsItsOrder exit=0 secs=28 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond exit=0 secs=13 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal exit=0 secs=12 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites exit=0 secs=14 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce exit=0 secs=14 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded exit=0 secs=30 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestAnOutboxThatLosesNATSReleasesThePublisher exit=0 secs=12 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther exit=0 secs=19 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestOnlyOneOutboxPublishesAtATime exit=0 secs=25 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop exit=0 secs=25 database_skips=0 |       1 pass | fails: 
+r4-e3226392-alone-TestTheOutboxDoesNotScanWhileIdle exit=0 secs=71 database_skips=0 |       1 pass | fails: 
+r4-e3226392-duty exit=0 secs=101 database_skips=0 |       7 pass | fails: 
+r4-e3226392-natsgrant exit=0 secs=10 database_skips=0 |       2 pass | fails: 
+BATCH1 DONE
