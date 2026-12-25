@@ -264,8 +264,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			x.keep[word] = true
 		}
 	}
+	// A meaning_vectors partition's project check names its project's key, a value of the rows, not
+	// a word of the schema (store's attachMeaningVectorPartitionInTx), so it keeps no private key.
 	rows, err := pool.Query(ctx, `
-		select pg_get_constraintdef(c.oid) from pg_constraint c where c.contype = 'c' and c.connamespace = 'public'::regnamespace
+		select pg_get_constraintdef(c.oid) from pg_constraint c
+		 where c.contype = 'c' and c.connamespace = 'public'::regnamespace
+		   and not exists (select from pg_inherits h join pg_class p on p.oid = h.inhrelid
+		                    where h.inhrelid = c.conrelid and h.inhparent = to_regclass('public.meaning_vectors')
+		                      and c.conname = p.relname || '_project_check')
 		union all
 		select quote_literal(e.enumlabel) from pg_enum e join pg_type ty on ty.oid = e.enumtypid where ty.typnamespace = 'public'::regnamespace`)
 	if err != nil {
@@ -399,6 +405,27 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
+	}
+	if len(keyRenames) > 0 {
+		// A renamed key's copies wait in meaning_vectors_default once its old partition is dropped:
+		// the partition the server would make for it is made now, so the multiply's copies route to it.
+		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+			return nil, fmt.Errorf("make the meaning vector partitions of the renamed keys: %w", err)
+		}
+		renamed := make([]string, len(keyRenames))
+		for i, r := range keyRenames {
+			renamed[i] = r.new
+		}
+		var missing []string
+		if err := pool.QueryRow(ctx, `select coalesce(array_agg(k order by k), '{}') from unnest($1::text[]) k
+			where not exists (select from pg_inherits h join pg_class c on c.oid = h.inhrelid
+			                   where h.inhparent = 'public.meaning_vectors'::regclass and c.relnamespace = 'public'::regnamespace
+			                     and c.relname = public.meaning_vectors_partition_name(k))`, renamed).Scan(&missing); err != nil {
+			return nil, fmt.Errorf("read the meaning vector partitions of the renamed keys: %w", err)
+		}
+		if len(missing) > 0 {
+			return nil, fmt.Errorf("no meaning vector partition was made for the renamed keys %v", missing)
+		}
 	}
 	return x, reseedDocuments(ctx, database, reseed)
 }
