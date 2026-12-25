@@ -111,12 +111,35 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     actorId: string,
   ): SendHandoffRecord | undefined => {
     if (accepted.receipt !== "unwritten" || accepted.handoffPending !== true) return undefined
-    records.acceptedPending()
     const { delivery } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    return records.record({ messageId: delivery.id, attempt: delivery.attempt }, actorId, {
-      owed: () => true,
-      owned: () => state.canRecover(key),
+    return records.record({ messageId: delivery.id, attempt: delivery.attempt }, actorId, () =>
+      state.canRecover(key),
+    )
+  }
+  let handoffs: Promise<unknown> = Promise.resolve()
+  const inOrder = <T>(act: () => Promise<T>): Promise<T> => {
+    const turn = handoffs.then(act)
+    handoffs = turn.catch(() => undefined)
+    return turn
+  }
+  const handOverInOrder = (
+    accepted: UnwrittenSend,
+    actorId: string,
+    check: () => void,
+    started: () => void,
+    underOwner: <T>(act: () => Promise<T>) => Promise<T>,
+    eventId?: string,
+  ): Promise<{ readonly queued: Promise<void> } | undefined> => {
+    const record = handoffRecord(accepted, actorId)
+    return inOrder(async () => {
+      for (;;) {
+        const handed = await underOwner(() =>
+          handoff(accepted, actorId, check, record, started, eventId),
+        )
+        if (handed !== RECORD_HELD) return handed
+        await record?.pause()
+      }
     })
   }
 
@@ -168,6 +191,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     actorId: string,
     check: () => void,
     record: SendHandoffRecord | undefined,
+    started: () => void,
     eventId?: string,
   ): Promise<{ readonly queued: Promise<void> } | typeof RECORD_HELD | undefined> => {
     check()
@@ -197,19 +221,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     if (record !== undefined && !codexHolds(key)) {
       const recorded = await record.step()
       if (recorded === "held") return RECORD_HELD
-      if (recorded === "refused") {
-        await state.retireReservation(key)
+      if (recorded === "refused" || recorded === "settled") {
+        await state.confirmReceipt(key)
         return undefined
       }
-      if (recorded === "recorded") {
-        try {
-          check()
-        } catch (error) {
-          await records.clear({ messageId: delivery.id, attempt: delivery.attempt }, actorId)
-          throw error
-        }
-      }
+      check()
     }
+    started()
     options.expect(
       turn.body,
       turn.messageId,
@@ -274,7 +292,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     }
     if (options.sessionId() !== actorId) return
     await recoverCommandReplies({ ...options, taken: writes.take }, codexCommandRefusal(), actorId)
-    let recordHeld = false
     await recoverReservations({
       actorId,
       dispatch: async () => {
@@ -284,7 +301,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
         return client
       },
       state: reservations,
-      recordsHandoff: records.served,
+      recordsHandoff: () => true,
       commandRunning: () => false,
       hostHolds: (key) => submitted.has(key) && !hostWrote(key),
       recovery: {
@@ -305,24 +322,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
               return true
             })
           } else {
-            const send = `the Send of attempt ${delivery.attempt} of message ${delivery.id}`
-            if (recordHeld) {
-              throw new Error(`${send} waits behind an earlier Send's handoff record`)
-            }
-            const check = (): void => checkActor(actorId)
-            const started = await handoff(
+            const handed = await handOverInOrder(
               accepted,
               actorId,
-              check,
-              handoffRecord(accepted, actorId),
+              () => checkActor(actorId),
+              () => undefined,
+              (act) => act(),
             )
-            if (started === RECORD_HELD) {
-              recordHeld = true
-              throw new Error(
-                `${send} waits for its handoff record, which the next pass asks again`,
-              )
-            }
-            await started?.queued
+            await handed?.queued
           }
         },
       },
@@ -403,7 +410,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           handle: (key) => state.handle(key),
           handled: state.handled,
           handoffEnds: frameEnds,
-          recordsHandoff: records.served,
+          recordsHandoff: () => true,
           rendered,
           receiptConfirmed: state.receiptConfirmed,
           reservations,
@@ -454,18 +461,25 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           ...(accepted.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
           handoff: async () => {
             check()
-            startHandoff()
-            const record = handoffRecord(accepted, actorId)
-            for (;;) {
-              const started = await actOnAttempt(key, () =>
-                handoff(accepted, actorId, check, record, rendered.envelope?.event_id),
-              )
-              if (started !== RECORD_HELD) {
-                await started?.queued
-                return
-              }
-              await record?.pause()
+            if (accepted.receipt === "unwritten" && accepted.handoffPending === true) {
+              records.acceptedPending()
             }
+            let started = false
+            const start = (): void => {
+              if (started) return
+              started = true
+              startHandoff()
+            }
+            const handed = await handOverInOrder(
+              accepted,
+              actorId,
+              check,
+              start,
+              (act) => actOnAttempt(key, act),
+              rendered.envelope?.event_id,
+            )
+            start()
+            await handed?.queued
           },
         }
       })

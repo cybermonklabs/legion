@@ -19154,7 +19154,7 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
-    test("a Send whose handoff record Dispatch refuses for good never reaches Oh My Pi, and one whose session closed after its record is cleared and goes back unwritten", async () => {
+    test("a Send whose handoff record Dispatch refuses for good never reaches Oh My Pi", async () => {
       const refused = await bootDirectSession("native-handoff-refused", {
         accept: () => ({ accepted: true, writeReceipt: "pending", handoff: "pending" }),
         dispatch: (url) =>
@@ -19173,18 +19173,20 @@ describe("envoy OMP extension", () => {
       await settle();
       expect(refused.sends).toEqual([]);
       expect(refused.inputs).toEqual([]);
+    });
 
-      const cleared: string[] = [];
-      const closing = await bootDirectSession("native-handoff-cleared", {
+    test("a Send whose handoff record Dispatch has not taken yet stays unwritten while it waits", async () => {
+      const recorded = Promise.withResolvers<void>();
+      const asked = Promise.withResolvers<void>();
+      const calls: string[] = [];
+      const { agent, delivered } = await bootDirectSession("native-handoff-waits", {
         accept: () => ({ accepted: true, writeReceipt: "pending", handoff: "pending" }),
+        beforeSend: () => calls.push("native write"),
         dispatch: async (url, init) => {
-          if (url.pathname.endsWith("/handoff-clears")) cleared.push(url.pathname);
-          else if (!url.pathname.endsWith("/handoffs")) return undefined;
-          else
-            await closing.fixture.handlers.get("session_switch")?.(
-              { reason: "new" },
-              sessionContext("ses_after_handoff_record")
-            );
+          if (!url.pathname.endsWith("/handoffs")) return undefined;
+          calls.push("handoff asked");
+          asked.resolve();
+          await recorded.promise;
           return keyedLayer(
             () =>
               Response.json({
@@ -19192,18 +19194,19 @@ describe("envoy OMP extension", () => {
                 accepted_as: "user_turn",
                 body: DIRECT_MESSAGE_BODY,
                 write_receipt: "pending",
-                handoff: "pending",
+                handoff: "recorded",
               }),
             { judged: () => true }
           )(url, init);
         },
       });
-      closing.agent.push(directDispatchEnvelope("steer", "native-handoff-cleared"));
-      await until("the record's clear", () => cleared.length > 0);
-      expect(cleared).toEqual([
-        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/handoff-clears`,
-      ]);
-      expect(closing.sends).toEqual([]);
+      agent.push(directDispatchEnvelope("steer", "native-handoff-waits"));
+      await asked.promise;
+      await settle();
+      expect(calls).toEqual(["handoff asked"]);
+      recorded.resolve();
+      await delivered(1);
+      expect(calls).toEqual(["handoff asked", "native write"]);
     });
 
     test("confirms a native Send once across heartbeats, a session return and a restart", async () => {
@@ -22535,6 +22538,47 @@ describe("envoy OMP extension", () => {
         await until("the shell command's message to be recorded as taken", () =>
           ledgerRecords(fixture.entries).includes("dispatch-shell-command-ran")
         );
+      });
+
+      test("a shell Send whose accept holds its handoff pending is recorded handed over before its command runs", async () => {
+        const recorded = Promise.withResolvers<void>();
+        const asked = Promise.withResolvers<void>();
+        const order: string[] = [];
+        const { agent, replied, work } = await bootShellSession("shell-command-handoff-record", {
+          accept: () => ({
+            accepted: true,
+            body: "!touch ran",
+            writeReceipt: "pending",
+            handoff: "pending",
+          }),
+          dispatch: async (url, init) => {
+            if (!url.pathname.endsWith("/handoffs")) return undefined;
+            order.push(`handoff asked, ran=${existsSync(join(work, "ran"))}`);
+            asked.resolve();
+            await recorded.promise;
+            return keyedLayer(
+              () =>
+                Response.json({
+                  ...storedAttempt(1, "steer"),
+                  accepted_as: "user_turn",
+                  body: "!touch ran",
+                  write_receipt: "pending",
+                  handoff: "recorded",
+                }),
+              { judged: () => true }
+            )(url, init);
+          },
+        });
+        agent.push(
+          directDispatchEnvelope("steer", "shell-command-handoff-record", { body: "!touch ran" })
+        );
+        await asked.promise;
+        await settle();
+        expect(existsSync(join(work, "ran"))).toBe(false);
+        recorded.resolve();
+        await replied(1);
+        expect(order).toEqual(["handoff asked, ran=false"]);
+        expect(existsSync(join(work, "ran"))).toBe(true);
       });
 
       test("the agent's copy of the report, written by a busy host at its next prompt, adds nothing to the live stream", async () => {

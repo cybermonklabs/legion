@@ -11,7 +11,7 @@ export interface HandoffAttempt {
   readonly attempt: number;
 }
 
-export type HandoffRecordStep = "recorded" | "unrecorded" | "refused" | "held";
+export type HandoffRecordStep = "recorded" | "unrecorded" | "refused" | "settled" | "held";
 
 export interface SendHandoffRecord {
   step(): Promise<HandoffRecordStep>;
@@ -19,14 +19,13 @@ export interface SendHandoffRecord {
 }
 
 export interface HandoffRecords {
-  served(): boolean;
   acceptedPending(): void;
   record(
     attempt: HandoffAttempt,
     actor: string,
-    send: { readonly owed: () => boolean; readonly owned: () => boolean }
+    owned: () => boolean,
+    owed?: boolean
   ): SendHandoffRecord;
-  clear(attempt: HandoffAttempt, actor: string): Promise<void>;
 }
 
 export interface HandoffRecordsOptions {
@@ -60,45 +59,42 @@ function retryWithTimer(retry: () => void, ms: number): void {
   setTimeout(retry, ms).unref();
 }
 
+type Asked =
+  | { readonly recorded: true; readonly answered: boolean }
+  | { readonly recorded: false; readonly refusal: unknown };
+
 // Dispatch shows a gone session's accepted Send "Not delivered" only where no handed-over record
 // names it, so a host records the handoff before its native write, as the Claude bridge does.
-// The route's absence, as on a Dispatch rolled back past it, holds an owed Send for at most
-// HANDOFF_ROUTE_RECHECK_MS on one clock for the whole plugin, since a wait with no bound would
-// keep that Send and every later one from the host with no word to the person.
+// A Dispatch with no route for the record (404 NO_ROUTE, as after a rollback) holds a Send at
+// most HANDOFF_ROUTE_RECHECK_MS, counted on one clock for the whole plugin from its first such
+// answer since Dispatch last took a record or answered an accept with its handoff pending: a wait
+// with no bound would keep that Send and every later one from the host with no word to the person.
 export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
   const now = options.now ?? Date.now;
   const retryAfter = options.retryAfter ?? retryWithTimer;
   const { host, warn } = options;
-  let routeAbsentAt: number | undefined;
   let routeRefusedSince: number | undefined;
-  const served = (): boolean =>
-    routeAbsentAt === undefined || now() - routeAbsentAt >= HANDOFF_ROUTE_RECHECK_MS;
 
-  const client = async (actor: string): Promise<DispatchClient> => {
-    const dispatch = await options.dispatch(actor);
-    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff");
-    return dispatch;
-  };
-
-  const ask = async (
-    attempt: HandoffAttempt,
-    actor: string
-  ): Promise<{ readonly refusal: unknown } | undefined> => {
-    const dispatch = await client(actor);
+  const ask = async (attempt: HandoffAttempt, actor: string): Promise<Asked> => {
     const started = Date.now();
+    let answered: boolean;
     try {
-      await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
-        actor: { kind: "session", id: actor },
-      });
+      const dispatch = await options.dispatch(actor);
+      if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff");
+      const answer = await dispatch.recordMessageDeliveryHandoff(
+        attempt.messageId,
+        attempt.attempt,
+        { actor: { kind: "session", id: actor } }
+      );
+      answered = answer.answered === true;
     } catch (refusal) {
-      return { refusal };
+      return { recorded: false, refusal };
     }
-    routeAbsentAt = undefined;
     routeRefusedSince = undefined;
     options.log?.(
       `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`
     );
-    return undefined;
+    return { recorded: true, answered };
   };
 
   const schedule = (): (() => Promise<void>) => {
@@ -112,11 +108,10 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
   };
 
   return {
-    served,
     acceptedPending() {
       routeRefusedSince = undefined;
     },
-    record(attempt, actor, { owed, owned }) {
+    record(attempt, actor, owned, owed = true) {
       const send = `the Send of attempt ${attempt.attempt} of message ${attempt.messageId}`;
       const pause = schedule();
       let held = false;
@@ -125,7 +120,7 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
           await pause();
           if (!owned()) return;
           const asked = await ask(attempt, actor);
-          if (asked === undefined) {
+          if (asked.recorded) {
             warn(
               `Dispatch took the handoff record of ${send} late, after it went to ${host} with none`
             );
@@ -141,9 +136,14 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
         }
       };
       const step = async (): Promise<HandoffRecordStep> => {
-        if (!owed() && !served()) return "unrecorded";
         const asked = await ask(attempt, actor);
-        if (asked === undefined) {
+        if (asked.recorded) {
+          if (asked.answered) {
+            warn(
+              `Dispatch already settled ${send}, so it does not go to ${host}`
+            );
+            return "settled";
+          }
           if (held) {
             warn(
               `Dispatch took the handoff record of ${send}, which waited for it: it goes to ${host} in its order`
@@ -159,22 +159,13 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
           return "refused";
         }
         if (handoffRouteAbsent(refusal)) {
+          if (!owed) return "unrecorded";
           const at = now();
           routeRefusedSince ??= at;
-          if (!owed()) {
-            if (routeAbsentAt === undefined) {
-              warn(
-                `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so each person's Send whose record is not owed goes to ${host} with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(refusal)}`
-              );
-            }
-            routeAbsentAt = at;
-            return "unrecorded";
-          }
           if (at - routeRefusedSince >= HANDOFF_ROUTE_RECHECK_MS) {
             warn(
-              `Dispatch has no route for a Send's handoff record: its router has answered handoff records 404 NO_ROUTE for ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes with none taken, longer than a rolling deploy lasts, as where Dispatch is rolled back, so ${send} goes to ${host} with no record yet, as does each later Send whose record the router answers so, and its record is asked again until Dispatch takes it: ${messageFor(refusal)}`
+              `Dispatch has no route for a Send's handoff record: its router has answered handoff records 404 NO_ROUTE for ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes with none taken, longer than a rolling deploy lasts, as where Dispatch is rolled back, so ${send} goes to ${host} with no record yet, and its record is asked again until Dispatch takes it: ${messageFor(refusal)}`
             );
-            routeAbsentAt = at;
             void late().catch((error: unknown) => {
               warn(`could not ask again for the handoff record of ${send}: ${messageFor(error)}`);
             });
@@ -190,22 +181,6 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
         return "held";
       };
       return { step, pause };
-    },
-    async clear(attempt, actor) {
-      try {
-        await (await client(actor)).clearMessageDeliveryHandoff(
-          attempt.messageId,
-          attempt.attempt,
-          {
-            actor: { kind: "session", id: actor },
-          }
-        );
-      } catch (error) {
-        if (handoffRouteAbsent(error)) return;
-        warn(
-          `could not clear the handoff record of attempt ${attempt.attempt} of message ${attempt.messageId}, which ${host} never had; once its session is gone the Send shows that the session has not confirmed it: ${messageFor(error)}`
-        );
-      }
     },
   };
 }

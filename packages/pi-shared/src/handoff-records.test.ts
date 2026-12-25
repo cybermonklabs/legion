@@ -5,24 +5,18 @@ import { HANDOFF_ROUTE_RECHECK_MS, handoffRecords } from "./handoff-records";
 
 const ATTEMPT = { messageId: "message-1", attempt: 1 };
 
-function rig(answers: (call: number) => Error | undefined) {
+function rig(answers: (call: number) => Error | { readonly answered: true } | undefined) {
   let now = 1_000_000;
+  let client: DispatchClient | undefined;
   const asked: string[] = [];
-  const cleared: string[] = [];
   const warnings: string[] = [];
   const retries: (() => void)[] = [];
-  const client = {
+  client = {
     recordMessageDeliveryHandoff: async (id: string, attempt: number, input: unknown) => {
       asked.push(`${id}#${attempt} ${JSON.stringify(input)}`);
-      const refusal = answers(asked.length);
-      if (refusal !== undefined) throw refusal;
-      return {};
-    },
-    clearMessageDeliveryHandoff: async (id: string, attempt: number) => {
-      cleared.push(`${id}#${attempt}`);
-      const refusal = answers(asked.length + cleared.length);
-      if (refusal !== undefined) throw refusal;
-      return {};
+      const answer = answers(asked.length);
+      if (answer instanceof Error) throw answer;
+      return answer ?? { handoff: "recorded" };
     },
   } as unknown as DispatchClient;
   const records = handoffRecords({
@@ -35,11 +29,13 @@ function rig(answers: (call: number) => Error | undefined) {
   return {
     records,
     asked,
-    cleared,
     warnings,
     retries,
     advance: (ms: number) => {
       now += ms;
+    },
+    unconfigure: () => {
+      client = undefined;
     },
   };
 }
@@ -47,10 +43,11 @@ function rig(answers: (call: number) => Error | undefined) {
 const unavailable = () => new DispatchServiceError("UNAVAILABLE", 503, "Dispatch is restarting");
 const noRoute = () => new DispatchServiceError("NO_ROUTE", 404, "no route for POST");
 const notFound = () => new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found");
+const owned = () => true;
 
 test("a Send's handoff is recorded as the accepting session, and a record Dispatch cannot take yet holds the Send until it does", async () => {
   const run = rig((call) => (call === 1 ? unavailable() : undefined));
-  const send = run.records.record(ATTEMPT, "session-1", { owed: () => true, owned: () => true });
+  const send = run.records.record(ATTEMPT, "session-1", owned);
   expect(await send.step()).toBe("held");
   const paused = send.pause();
   expect(run.retries).toHaveLength(1);
@@ -66,24 +63,36 @@ test("a Send's handoff is recorded as the accepting session, and a record Dispat
   expect(run.warnings[1]).toContain("which waited for it: it goes to the host in its order");
 });
 
+test("a session with no Dispatch client holds the Send as any other failed record does", async () => {
+  const run = rig(() => undefined);
+  run.unconfigure();
+  const send = run.records.record(ATTEMPT, "session-1", owned);
+  expect(await send.step()).toBe("held");
+  expect(run.warnings[0]).toContain("Dispatch is not configured to record a handoff");
+});
+
 test("a record Dispatch refuses for good gives the Send up", async () => {
   const run = rig(() => notFound());
-  const send = run.records.record(ATTEMPT, "session-1", { owed: () => true, owned: () => true });
+  const send = run.records.record(ATTEMPT, "session-1", owned);
   expect(await send.step()).toBe("refused");
   expect(run.warnings[0]).toContain("is given up and never goes to the host");
 });
 
-test("an owed record that Dispatch's router answers 404 NO_ROUTE holds the Send for HANDOFF_ROUTE_RECHECK_MS, then the Send goes with none and its record is asked again until Dispatch takes it", async () => {
+test("a record Dispatch answers for an attempt it already settled stops the Send's handoff", async () => {
+  const run = rig(() => ({ answered: true }));
+  const send = run.records.record(ATTEMPT, "session-1", owned);
+  expect(await send.step()).toBe("settled");
+});
+
+test("a record that Dispatch's router answers 404 NO_ROUTE holds the Send for HANDOFF_ROUTE_RECHECK_MS, then the Send goes with none and its record is asked again until Dispatch takes it", async () => {
   let routed = false;
   const run = rig(() => (routed ? undefined : noRoute()));
-  const send = run.records.record(ATTEMPT, "session-1", { owed: () => true, owned: () => true });
+  const send = run.records.record(ATTEMPT, "session-1", owned);
   expect(await send.step()).toBe("held");
   run.advance(HANDOFF_ROUTE_RECHECK_MS - 1);
   expect(await send.step()).toBe("held");
-  expect(run.records.served()).toBe(true);
   run.advance(1);
   expect(await send.step()).toBe("unrecorded");
-  expect(run.records.served()).toBe(false);
   expect(run.asked).toHaveLength(3);
   await until("the late ask's first pause", () => run.retries.length === 1);
   run.retries.shift()?.();
@@ -95,43 +104,20 @@ test("an owed record that Dispatch's router answers 404 NO_ROUTE holds the Send 
     run.warnings.some((line) => line.includes("late, after it went to the host"))
   );
   expect(run.asked).toHaveLength(5);
-  expect(run.records.served()).toBe(true);
 });
 
-test("a Send whose record is not owed goes with none at the route's first 404 NO_ROUTE, and for HANDOFF_ROUTE_RECHECK_MS no record is asked and no accept asks Dispatch to hold a handoff pending", async () => {
+test("the route's ten minutes run on one clock for the plugin, and start again only once Dispatch takes a record or answers an accept with its handoff pending", async () => {
   const run = rig(() => noRoute());
-  const first = run.records.record(ATTEMPT, "session-1", { owed: () => false, owned: () => true });
-  expect(await first.step()).toBe("unrecorded");
-  expect(run.records.served()).toBe(false);
-  const second = run.records.record({ messageId: "message-2", attempt: 1 }, "session-1", {
-    owed: () => false,
-    owned: () => true,
-  });
-  expect(await second.step()).toBe("unrecorded");
-  expect(run.asked).toHaveLength(1);
-  run.advance(HANDOFF_ROUTE_RECHECK_MS);
-  expect(run.records.served()).toBe(true);
-});
-
-test("an accept that answered its handoff pending starts the route's ten minutes again", async () => {
-  const run = rig(() => noRoute());
-  const send = run.records.record(ATTEMPT, "session-1", { owed: () => true, owned: () => true });
-  expect(await send.step()).toBe("held");
+  const first = run.records.record(ATTEMPT, "session-1", owned);
+  expect(await first.step()).toBe("held");
   run.advance(HANDOFF_ROUTE_RECHECK_MS - 1);
-  run.records.acceptedPending();
+  const second = run.records.record({ messageId: "message-2", attempt: 1 }, "session-1", owned);
+  expect(await second.step()).toBe("held");
   run.advance(1);
-  expect(await send.step()).toBe("held");
-  run.advance(HANDOFF_ROUTE_RECHECK_MS);
-  expect(await send.step()).toBe("unrecorded");
-});
-
-test("a clear Dispatch cannot take is said, and one its router has no route for is not", async () => {
-  const quiet = rig(() => noRoute());
-  await quiet.records.clear(ATTEMPT, "session-1");
-  expect(quiet.cleared).toEqual(["message-1#1"]);
-  expect(quiet.warnings).toEqual([]);
-  const failed = rig(() => unavailable());
-  await failed.records.clear(ATTEMPT, "session-1");
-  expect(failed.warnings).toHaveLength(1);
-  expect(failed.warnings[0]).toContain("could not clear the handoff record of attempt 1");
+  expect(await second.step()).toBe("unrecorded");
+  run.records.acceptedPending();
+  const third = run.records.record({ messageId: "message-3", attempt: 1 }, "session-1", owned);
+  expect(await third.step()).toBe("held");
+  run.advance(HANDOFF_ROUTE_RECHECK_MS - 1);
+  expect(await third.step()).toBe("held");
 });

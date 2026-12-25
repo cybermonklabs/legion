@@ -2138,7 +2138,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
       frame,
       handoffEnds: frameDone,
-      recordsHandoff: sendHandoffs.served,
+      recordsHandoff: () => true,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
@@ -3042,6 +3042,33 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         })
         .finally(() => owner.waitingHandoffs.delete(held));
     };
+    const recordHandedOver = async (
+      attempt: { readonly messageId: string; readonly attempt: number },
+      stopped: () => boolean,
+      owed: boolean,
+      withdrawn?: Promise<unknown>
+    ): Promise<"go" | "stopped" | "refused" | "settled"> => {
+      const address = {
+        session_id: session,
+        message_id: attempt.messageId,
+        attempt: attempt.attempt,
+      };
+      const record = sendHandoffs.record(
+        attempt,
+        session,
+        () => !nativeWrites.confirmed(address) && !nativeWrites.withdrawn(address),
+        owed
+      );
+      while (!stopped()) {
+        const step = await record.step();
+        if (step === "recorded" || step === "unrecorded") return "go";
+        if (step === "refused" || step === "settled") return step;
+        await (withdrawn === undefined
+          ? record.pause()
+          : Promise.race([record.pause(), withdrawn]));
+      }
+      return "stopped";
+    };
     return claim.handoff(async () => {
       if (input?.cancellation.signal.aborted) return;
       const direct = rendered.delivery;
@@ -3093,6 +3120,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             cancelReturnedShell(commandAddressKey(command));
             finishCommand(answer);
             return;
+          }
+          const owed = accepted?.receipt === "unwritten" && accepted.handoffPending === true;
+          if (owed || (resumedCommand !== undefined && pending.answer === undefined)) {
+            const recorded = await recordHandedOver(
+              { messageId: direct.id, attempt: direct.attempt },
+              () => !relayOpen(owner),
+              owed
+            );
+            if (recorded === "stopped") {
+              returnPendingCommand(owner, commandKey);
+              owner.waitingHandoffs.delete(held);
+              goBack();
+              return;
+            }
+            if (recorded !== "go") {
+              owner.pendingCommands.delete(commandKey);
+              markCommand(command, "refuse");
+              finishCommand(Promise.resolve(true));
+              return;
+            }
           }
           if (resumedCommand === undefined) {
             owner.pendingCommands.delete(commandKey);
@@ -3290,53 +3337,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 ? await pictures
                 : await Promise.race([pictures, input.withdrawn]);
           if (input?.cancellation.signal.aborted) return;
-          const handedAttempt = {
-            messageId: accepted.delivery.id,
-            attempt: accepted.delivery.attempt,
-          };
-          let recorded = false;
           if (accepted.receipt === "unwritten" && accepted.handoffPending === true) {
             sendHandoffs.acceptedPending();
-            const record = sendHandoffs.record(handedAttempt, session, {
-              owed: () => true,
-              owned: () => !nativeWrites.confirmed(address) && !nativeWrites.withdrawn(address),
-            });
-            while (
-              !input?.cancellation.signal.aborted &&
-              savedOutcome() === undefined &&
-              relayOpen(owner)
-            ) {
-              const step = await record.step();
-              if (step === "recorded" || step === "unrecorded") {
-                recorded = step === "recorded";
-                break;
-              }
-              if (step === "refused") {
-                await actOnAttempt(key, () => nativeWrites.cancel(address));
-                if (commandKey !== undefined) owner.pendingCommands.delete(commandKey);
-                owner.waitingHandoffs.delete(held);
-                await taken();
-                return;
-              }
-              await (input === undefined
-                ? record.pause()
-                : Promise.race([record.pause(), input.withdrawn]));
+            const recorded = await recordHandedOver(
+              { messageId: accepted.delivery.id, attempt: accepted.delivery.attempt },
+              () =>
+                input?.cancellation.signal.aborted === true ||
+                savedOutcome() !== undefined ||
+                !relayOpen(owner),
+              true,
+              input?.withdrawn
+            );
+            if (recorded === "refused" || recorded === "settled") {
+              await actOnAttempt(key, () => nativeWrites.cancel(address));
+              if (commandKey !== undefined) owner.pendingCommands.delete(commandKey);
+              owner.waitingHandoffs.delete(held);
+              await taken();
+              return;
             }
           }
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
           const sendUserInput = pi.sendUserInput;
-          const handed = await actOnAttempt(key, async () => {
+          const handed = await actOnAttempt(key, () => {
             const saved = savedOutcome();
             if (saved === "withdrawn") return saved;
             if (input?.cancellation.signal.aborted) return "cancelled" as const;
             if (saved !== undefined) return saved;
             const open = relayOpen(owner);
             if (open && envelope !== undefined) noteInbox(envelope);
-            if (delivery === undefined || !open) {
-              if (recorded) await sendHandoffs.clear(handedAttempt, session);
-              return "gone" as const;
-            }
+            if (delivery === undefined || !open) return "gone" as const;
             if (commandKey !== undefined && command?.state === "pending") {
               owner.pendingCommands.delete(commandKey);
               markCommand(command, "spent");
