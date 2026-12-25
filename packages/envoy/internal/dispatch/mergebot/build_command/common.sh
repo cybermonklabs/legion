@@ -52,7 +52,11 @@ bazel_args=(--config=ci "${options[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --
 # The targets that full_suite's bazel test //... runs: every target of //... at the commit that is
 # not tagged manual and is compatible with the native platform. A target that the native platform
 # cannot run and MB_ARM_PLATFORM can runs in one Arm part after the native parts.
+bazel query --output=label_kind '//...' >"$out/label-kinds.every"
 bazel query --output=label_kind 'let t = //... in $t except attr(tags, "\bmanual\b", $t)' >"$out/label-kinds.all"
+# Every target the plan leaves out, with its reason, so a reader can tell a target dropped on
+# purpose from one the plan lost.
+awk 'NR == FNR { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.all" "$out/label-kinds.every" >"$out/dropped"
 compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the platform can build
 	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
 	[[ -s $1 ]] || return 0
@@ -64,6 +68,8 @@ compatible "$out/label-kinds.all" >"$out/native"
 awk 'NR == FNR { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
 compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
 cat "$out/native" "$out/arm" >"$out/compatible"
+awk 'NR == FNR { ok[$0] = 1; next } !ok[$NF] { print $NF, "incompatible" }' "$out/arm" "$out/label-kinds.other" >>"$out/dropped"
+sort -u -o "$out/dropped" "$out/dropped"
 awk 'NR == FNR { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
 awk '{ print $NF }' "$out/label-kinds" | sort -u >"$out/targets.txt"
 sha256sum "$out/targets.txt" | cut -d' ' -f1 >"$out/targets.sha256"

@@ -201,7 +201,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "bep_summary_without_completion", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
-			// A passing summary, and no event that the test target built.
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
 			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label) + bepEnd(0))
@@ -212,6 +211,20 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.tester.Settings.ArmJob = nil
 			r.read()
 			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			return r.read()
+		}},
+		{name: "plan_drops_a_target_it_also_lists", want: "both lists and drops", run: func(t *testing.T, r *buildRig) BuildRead {
+			r.read()
+			p := r.plan()
+			p.Dropped = append(p.Dropped, buildDropped{Label: p.Targets[0].Label, Reason: droppedManual})
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: map[string][]byte{BuildPlanObject: mustJSON(p)}})
+			return r.read()
+		}},
+		{name: "plan_drops_a_target_for_no_known_reason", want: "for the reason", run: func(t *testing.T, r *buildRig) BuildRead {
+			r.read()
+			p := r.plan()
+			p.Dropped = append(p.Dropped, buildDropped{Label: "//x:gone", Reason: "because"})
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: map[string][]byte{BuildPlanObject: mustJSON(p)}})
 			return r.read()
 		}},
 		{name: "delete_uid_mismatch", run: func(t *testing.T, r *buildRig) BuildRead {

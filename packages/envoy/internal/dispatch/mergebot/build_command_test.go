@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// The stand-ins answer as Bazel would at a commit with four targets: a test, a library, a test
-// tagged manual and a test that the target platform cannot run. Its query leaves out the manual
-// test only for an expression that excludes the tag, and its cquery names the incompatible test
-// only where the expression asks for IncompatiblePlatformProvider.
 const fakeBazel = `#!/usr/bin/env bash
 case $1 in
 query)
@@ -101,6 +97,13 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	}
 	if targetsSHA256(labels) != p.TargetsSHA256 || len(p.Parts) != 3 || !slices.Equal(p.BazelOptions, settings.BazelOptions) {
 		t.Fatalf("plan %+v", p)
+	}
+	dropped := map[string]string{}
+	for _, d := range p.Dropped {
+		dropped[d.Label] = d.Reason
+	}
+	if len(dropped) != 2 || dropped["//m:manual_test"] != "manual" || dropped["//i:incompat_test"] != "incompatible" {
+		t.Fatalf("the plan drops %v, want the manual target as manual and the target no platform runs as incompatible", dropped)
 	}
 	if arm := p.Parts[2]; arm.Arch != "arm64" || !slices.Equal(arm.Targets, []string{"//r:arm_only_test"}) {
 		t.Fatalf("the plan's third part is %+v, want the arm64 part of the test that only arm64 runs", arm)

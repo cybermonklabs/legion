@@ -41,6 +41,12 @@ const (
 	BuildEvidence = "evidence"
 )
 
+// BuildEventKinds is every kind the journal stores, which its column's check lists.
+var BuildEventKinds = []string{
+	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
+	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence,
+}
+
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
 	Name       string `json:"name"`
@@ -65,14 +71,11 @@ const (
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run.
 type BuildEvent struct {
-	Repo    string
-	Staging uuid.UUID
-	Push    int
-	Kind    string
-	// Job is the Job's run key: its generateName prefix, its RT_RUN and its objects' directory.
-	Job string
-	// Name is the name the API server gave the Job, in a job_created event, or the name a
-	// refusal was asked for.
+	Repo        string
+	Staging     uuid.UUID
+	Push        int
+	Kind        string
+	Job         string
 	Name        string            `json:",omitempty"`
 	Token       string            `json:",omitempty"`
 	Role        string            `json:",omitempty"`
@@ -96,14 +99,10 @@ type BuildEvent struct {
 type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
-	// BuildJobEvents is every event of the Job that the API server named name, found by the run
-	// key of the create whose answer gave that name, and every event that names name itself, in
-	// the order of their writes.
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 }
 
 type buildJobState struct {
-	// name is the run key; jobName is the manager's name of the Job, from the create's answer.
 	name, jobName, token, role, arch string
 	part                             int
 	created                          bool

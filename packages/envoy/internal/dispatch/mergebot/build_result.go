@@ -49,7 +49,18 @@ type buildPlan struct {
 	BaseFiles     map[string]string `json:"base_files"`
 	TargetsSHA256 string            `json:"targets_sha256"`
 	Targets       []buildTarget     `json:"targets"`
+	Dropped       []buildDropped    `json:"dropped"`
 	Parts         []buildPlanPart   `json:"parts"`
+}
+
+const (
+	droppedManual       = "manual"
+	droppedIncompatible = "incompatible"
+)
+
+type buildDropped struct {
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
 }
 
 type buildTarget struct {
@@ -249,6 +260,22 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 	case !slices.Equal(p.BazelOptions, settings.BazelOptions):
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
 	}
+	listed := map[string]bool{}
+	for _, target := range p.Targets {
+		listed[target.Label] = true
+	}
+	dropped := map[string]bool{}
+	for _, d := range p.Dropped {
+		switch {
+		case d.Reason != droppedManual && d.Reason != droppedIncompatible:
+			return fmt.Sprintf("the plan drops target %s for the reason %q", d.Label, d.Reason)
+		case listed[d.Label]:
+			return fmt.Sprintf("the plan both lists and drops target %s", d.Label)
+		case dropped[d.Label]:
+			return fmt.Sprintf("the plan drops target %s twice", d.Label)
+		}
+		dropped[d.Label] = true
+	}
 	seen := map[string]int{}
 	for i, part := range p.Parts {
 		if part.Part != i+1 {
@@ -313,8 +340,6 @@ type bepTargetEvent struct {
 	LastMessage bool `json:"lastMessage"`
 }
 
-// bepRun is what a part's BEP says of the whole build: whether it ended, with which exit, and
-// whether its stream reached its last message.
 type bepRun struct {
 	finished    bool
 	exit        int

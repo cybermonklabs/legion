@@ -35,9 +35,6 @@ func newFakeManager() *fakeManager { return &fakeManager{jobs: map[string]*fakeB
 
 func (m *fakeManager) newUID() string { m.uids++; return fmt.Sprintf("uid-manager-%d", m.uids) }
 
-// buildJobsAdmission is the shape of the manager's build-jobs admission policy: the API server
-// names each build Job from its generateName, and the pod template's deadline is set and no
-// longer than the Job's own.
 func buildJobsAdmission(raw json.RawMessage) error {
 	var job struct {
 		Metadata struct {
@@ -360,7 +357,6 @@ func (r *buildRig) jobsOf(role string) []string {
 	return names
 }
 
-// jobName is the name the API server gave the Job of run key run, from the journal.
 func (r *buildRig) jobName(run string) string {
 	for _, e := range r.jr.kinds(BuildJobCreated) {
 		if e.Job == run {
@@ -390,7 +386,8 @@ func (r *buildRig) plan() buildPlan {
 		labels[i] = t.Label
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BaseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)},
-		TargetsSHA256: targetsSHA256(labels), Targets: r.targets}
+		TargetsSHA256: targetsSHA256(labels), Targets: r.targets,
+		Dropped: []buildDropped{{Label: "//m:manual_test", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
 	}
@@ -412,7 +409,6 @@ func (r *buildRig) plan() buildPlan {
 	return p
 }
 
-// armPart gives the plan a test that runs only on arm64, and returns the number of its part.
 func (r *buildRig) armPart() int {
 	r.targets = append(r.targets, buildTarget{Label: "//r:arm_only_test", Test: true})
 	r.armTargets = append(r.armTargets, "//r:arm_only_test")
@@ -611,7 +607,6 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 	return map[string][]byte{BuildPartObject: data, BuildBEPObject: []byte(strings.Join(bep, "\n") + "\n" + bepEnd(exit)), BuildExitObject: []byte(fmt.Sprintf("%d 0\n", exit))}
 }
 
-// bepEnd is a BEP's end: the build's finish with its exit, and the stream's last message.
 func bepEnd(exit int) string {
 	return fmt.Sprintf(`{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":%d}}}`+"\n"+`{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`+"\n", exit)
 }

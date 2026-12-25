@@ -14,6 +14,9 @@ const (
 	TesterBuild  = "build"
 )
 
+// Testers is every tester a staging can record, which its column's check lists.
+var Testers = []string{TesterGitHub, TesterBuild}
+
 // GroupTester tests the commit of a staging that the bot pushed and moves the staging on from its
 // result. The GitHub tester reads the push's run of ci.yaml; its step is the run-reading code of
 // tryStagingTransition, which stays in place there. The build-service tester is BuildTester.
@@ -22,9 +25,6 @@ type GroupTester interface {
 	step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error)
 }
 
-// newStagingTester is the tester of a staging that starts now. A bot set to the build-service
-// tester with no build-service tester starts no staging: a staging of that tester never runs on
-// GitHub's.
 func (b *Bot) newStagingTester() (string, error) {
 	switch b.NewStagingTester {
 	case TesterBuild:
