@@ -25,6 +25,9 @@ var _ = declareRoute(routeDecl{
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
+		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +
+		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document. Give at most one of results or check. " +
+		"With results=standing, comparisons=none omits the list of comparison bases and per-subject evidence, without changing the overall result. " +
 		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
 		"Results come newest first by created_at (when the recording transaction began), then by id descending. A client reading one result per check reads the first. " +
@@ -331,6 +334,7 @@ var _ = declareRoute(routeDecl{
 		WriteNote: "A read-only caller's read stores nothing of what it reads from GitHub but GitHub's rate limit (below). " +
 			"In event mode the read reads Dispatch's CI record without asking GitHub for CI or writing into the record. " +
 			"A writer's read can store what it reads from GitHub: pull request heads (pull_request_heads), with the rows a head's write changes beside it; the answers of its branch and holds compares (branch_commits, commit_holds); and, for every Dispatch process, the result commits whose pull requests it read (commit_pull_reads, delivery.RecordCommitPullAnswered). " +
+			"Closing without a merge or reopening removes former heads whose push is no later than the bound of the lifetime it ends (pull_request_former_heads, endHeadLifetime). A merge keeps former heads for result carries. " +
 			"A read that recorded any of those commits then runs the delete of the commit_pull_reads rows whose hold has ended (delivery.SweepCommitPullReads). " +
 			"Those records, that delete and the keep pass of a read whose request ended (keepFetched) run on contexts the request's end does not cancel, under recordAnsweredBound or keepFetchedBound. " +
 			"With Dispatch-Trees: 1, either caller's read may store the trees it reads (text_trees) on a context the request's end does not cancel. " +

@@ -38,6 +38,8 @@ const (
 
 const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
 
+const takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
+
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	sql, err := takeSQL(key)
 	if err != nil {
@@ -72,6 +74,8 @@ func takeSQL(key Key) (string, error) {
 		return takeEngine, nil
 	case KeyEvidenceTable:
 		return takeEvidenceTable, nil
+	case KeyAgentSessionWorkspace:
+		return takeAgentSessionWorkspace, nil
 	default:
 		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
 	}
