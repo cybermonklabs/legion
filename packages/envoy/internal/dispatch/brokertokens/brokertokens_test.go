@@ -7,7 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -22,10 +25,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -392,4 +399,164 @@ func otherAuthority(t *testing.T) string {
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	require.NoError(t, err)
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestAColdBrokerTokenWithTheShareSpentAsksNothing(t *testing.T) {
+	t.Parallel()
+	rig := newComparisonGrantRig(t, time.Hour)
+	share := &comparisonShare{}
+	_, err := rig.compare(githubapp.WithRESTRequestPermit(t.Context(), share.permit))
+	var refused *githubapp.RESTPermitRefusal
+	require.ErrorAs(t, err, &refused, "a miss with a cold token under a spent share")
+	require.Empty(t, rig.brokerRequests(), "the secrets broker was asked nothing")
+	require.Zero(t, rig.githubSends(), "GitHub was sent nothing")
+}
+
+func TestAColdBrokerTokenTakesOnePermitForItsGrant(t *testing.T) {
+	t.Parallel()
+	rig := newComparisonGrantRig(t, 20*time.Second)
+	share := &comparisonShare{left: 2}
+	ctx := githubapp.WithRESTRequestPermit(t.Context(), share.permit)
+	holds, err := rig.compare(ctx)
+	require.NoError(t, err, "the first miss, whose grant and compare a share of 2 admits")
+	require.True(t, holds)
+	require.Equal(t, 1, rig.grantRequests(), "the first miss's grant requests")
+	require.Equal(t, 1, rig.githubSends(), "the first miss's GitHub sends")
+	_, err = rig.compare(ctx)
+	var refused *githubapp.RESTPermitRefusal
+	require.ErrorAs(t, err, &refused, "a second miss, whose token is cold again, asks a third permit for its grant")
+	require.Equal(t, 1, rig.grantRequests(), "the refused grant asked the secrets broker nothing")
+	require.Equal(t, 1, rig.githubSends(), "the refused miss sent GitHub nothing")
+}
+
+const (
+	comparisonRepository = "acme/widgets"
+	comparisonProfile    = "github-comparison-read"
+	comparisonCommit     = "8080808080808080808080808080808080808080"
+	comparisonMerge      = "8181818181818181818181818181818181818181"
+	comparisonToken      = "ghs_comparison"
+)
+
+var errComparisonShareSpent = errors.New("the test's comparison share is spent")
+
+type comparisonShare struct {
+	mu   sync.Mutex
+	left int
+}
+
+func (s *comparisonShare) permit(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.left == 0 {
+		return errComparisonShareSpent
+	}
+	s.left--
+	return nil
+}
+
+type comparisonGrantRig struct {
+	client *githubapp.Client
+
+	mu     sync.Mutex
+	broker []string
+	sends  int
+}
+
+func newComparisonGrantRig(t *testing.T, lifetime time.Duration) *comparisonGrantRig {
+	t.Helper()
+	rig := &comparisonGrantRig{}
+	locations, err := record.TargetLocations([]string{"github"}, []string{comparisonRepository})
+	require.NoError(t, err)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rig.mu.Lock()
+		rig.broker = append(rig.broker, r.Method+" "+r.URL.Path)
+		rig.mu.Unlock()
+		var answer any
+		switch path := r.URL.Path; {
+		case r.Method != http.MethodPost:
+		case path == "/v1/launcher-credentials/token":
+			answer = map[string]string{"credential_id": "credential-1"}
+		case path == "/v1/enrollments":
+			answer = map[string]any{"enrollment_id": "enrollment-1", "lease_expires_at": time.Now().Add(15 * time.Minute)}
+		case path == "/v1/requests":
+			answer = map[string]string{"request_id": "request-1", "state": "granted", "grant_id": uuid.NewString()}
+		case strings.HasPrefix(path, "/v1/grants/") && strings.HasSuffix(path, "/values"):
+			expires := time.Now().Add(lifetime)
+			value, err := json.Marshal(map[string]any{"installations": map[string]any{
+				"acme": map[string]any{"installation_id": 7, "token": comparisonToken, "expires_at": expires},
+			}})
+			if err != nil {
+				t.Errorf("encode the released installation: %v", err)
+			}
+			answer = map[string]any{"values": map[string]string{comparisonProfile: string(value)}, "locations": locations, "expires_at": expires}
+		}
+		if answer == nil {
+			http.Error(w, `{"code":"NOT_FOUND","error":"no such broker route"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Errorf("encode the broker's answer to %s %s: %v", r.Method, r.URL.Path, err)
+		}
+	}))
+	t.Cleanup(broker.Close)
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rig.mu.Lock()
+		rig.sends++
+		rig.mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer "+comparisonToken ||
+			r.URL.Path != "/repos/acme/widgets/compare/"+comparisonCommit+"..."+comparisonMerge {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"behind"}`)
+	}))
+	t.Cleanup(github.Close)
+	tokenFile := filepath.Join(t.TempDir(), "projected-token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(projectedPodToken()), 0o600))
+	target, err := cipherclient.NewGitHubRepositoryTarget(comparisonRepository)
+	require.NoError(t, err)
+	source, err := brokertokens.NewRepositoryReader(broker.URL, cipherclient.ProjectedToken{Path: tokenFile}, accountsessiontest.WriterService, comparisonProfile, target)
+	require.NoError(t, err)
+	rig.client, err = githubapp.NewRepositoryReader(github.URL, source)
+	require.NoError(t, err)
+	return rig
+}
+
+func (r *comparisonGrantRig) compare(ctx context.Context) (bool, error) {
+	token, err := r.client.RepositoryToken(ctx, "acme", "widgets")
+	if err != nil {
+		return false, err
+	}
+	return r.client.CommitOnBranch(ctx, token, "acme", "widgets", comparisonCommit, comparisonMerge)
+}
+
+func (r *comparisonGrantRig) brokerRequests() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.broker)
+}
+
+func (r *comparisonGrantRig) grantRequests() int {
+	grants := 0
+	for _, request := range r.brokerRequests() {
+		if request == "POST /v1/requests" {
+			grants++
+		}
+	}
+	return grants
+}
+
+func (r *comparisonGrantRig) githubSends() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sends
+}
+
+func projectedPodToken() string {
+	encode := base64.RawURLEncoding.EncodeToString
+	return encode([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." +
+		encode([]byte(`{"sub":"system:serviceaccount:dispatch:envoy-dispatch","kubernetes.io":{"pod":{"uid":"9b2f6c1e-1d2a-4c3b-8e4f-5a6b7c8d9e0f"}}}`)) + "." +
+		encode([]byte("signature"))
 }

@@ -30,7 +30,9 @@
 // The four timing fields and github_calls are on every line write emits, immediately after bytes
 // and before the optional fields, and read zero when nothing was counted; a member's line (Member)
 // carries none. github_history_calls, the calls of them sent under HistoryCaller, follows
-// github_calls on the line of a request that sent one, and is left out of every other.
+// github_calls on the line of a request that sent one, and is left out of every other; so does
+// github_comparison_calls, the calls of them sent for a results read's missing comparison
+// (WithComparisonCalls), which follows both.
 // A request whose work asked for its log id (LogID) carries it as log_id among the optional fields.
 // docs/site/src/content/docs/dispatch/server/access-log.md says which other lines carry it.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
@@ -211,25 +213,27 @@ func (rec *recorder) log() *slog.Logger {
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
 // session list, as roster_wait_ms (api's readRouteRoster), and its requests to GitHub, as
-// github_calls, and those of them sent under HistoryCaller, a pull request's history read's calls
-// for its history, as github_history_calls (GitHubTransport). They add through the request's
-// context (TimingOf), so work run on another context - the server's lifetime, a background
-// worker's, a context Detached masks - adds nothing to the line. That work is the listener fetch
-// behind roster_wait_ms and its write of the stored copy (api's readRouteRoster), the work a
-// request hands to the background, which is a broadcast's delivery, a question's answering run and
-// the store of display trees (api's detachedFrom, each on a context that masks the request's line),
-// and a websocket's credential checks of its caller, once a second (api's whileCallerResolves,
-// api.Deps.CredentialCheck). Each add is atomic: statements a request runs side by side each add
-// their own time, so db_ms can pass elapsed_ms.
+// github_calls, those of them sent under HistoryCaller, a pull request's history read's calls
+// for its history, as github_history_calls, and those of them sent for a results read's missing
+// comparison (WithComparisonCalls), as github_comparison_calls (GitHubTransport). They add
+// through the request's context (TimingOf), so work run on another context - the server's
+// lifetime, a background worker's, a context Detached masks - adds nothing to the line. That
+// work is the listener fetch behind roster_wait_ms and its write of the stored copy (api's
+// readRouteRoster), the work a request hands to the background, which is a broadcast's delivery,
+// a question's answering run and the store of display trees (api's detachedFrom, each on a
+// context that masks the request's line), and a websocket's credential checks of its caller, once
+// a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each add is atomic: statements a
+// request runs side by side each add their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
-	database     atomic.Int64
-	statements   atomic.Int64
-	poolWait     atomic.Int64
-	rosterWait   atomic.Int64
-	githubCalls  atomic.Int64
-	historyCalls atomic.Int64
+	database        atomic.Int64
+	statements      atomic.Int64
+	poolWait        atomic.Int64
+	rosterWait      atomic.Int64
+	githubCalls     atomic.Int64
+	historyCalls    atomic.Int64
+	comparisonCalls atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -278,16 +282,17 @@ func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
 
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
-// whatever GitHub answers, and each of them whose context carries HistoryCaller to its
-// github_history_calls too. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
-// githuboauth.New), so an answer a client serves from its cache, and a request a rate limit holds
-// before it is sent, add nothing, and a revalidation GitHub answers 304 adds one. A shared fetch
-// keeps the values of the context of the request that started it (githubapp's ttlCache.get,
-// githubapi's responseCache.read), so its requests count on that request's line alone, and on
-// none of those that wait on it, while that request still waits on it: the fetch runs on after
-// that request stops waiting, and a request it sends once that request's line is written counts
-// on no line. A request githubrate.WithoutCounting marks is no request to GitHub (githubapp's
-// download of an artifact from the storage GitHub redirects to), and adds nothing.
+// whatever GitHub answers, each of them whose context carries HistoryCaller to its
+// github_history_calls too, and each of them whose context WithComparisonCalls made to its
+// github_comparison_calls too. Each of Dispatch's clients of GitHub sends through it
+// (githubapp.New, githuboauth.New), so an answer a client serves from its cache, and a request a
+// rate limit holds before it is sent, add nothing, and a revalidation GitHub answers 304 adds one.
+// A shared fetch keeps the values of the context of the request that started it (githubapp's
+// ttlCache.get, githubapi's responseCache.read), so its requests count on that request's line
+// alone, and on none of those that wait on it, while that request still waits on it: the fetch
+// runs on after that request stops waiting, and a request it sends once that request's line is
+// written counts on no line. A request githubrate.WithoutCounting marks is no request to GitHub
+// (githubapp's download of an artifact from the storage GitHub redirects to), and adds nothing.
 func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
@@ -297,6 +302,15 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 // HistoryCaller a request sends are its line's github_history_calls, beside github_calls, which
 // counts them too.
 const HistoryCaller = "commit_history"
+
+type comparisonCallsKey struct{}
+
+// WithComparisonCalls is ctx with each request it sends through GitHubTransport counted as a
+// results read's comparison call: the line of the request ctx carries counts it as
+// github_comparison_calls, beside github_calls, which counts it too.
+func WithComparisonCalls(ctx context.Context) context.Context {
+	return context.WithValue(ctx, comparisonCallsKey{}, true)
+}
 
 type gitHubTransport struct {
 	base http.RoundTripper
@@ -315,6 +329,9 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 		count.Add(1)
 		if timing != nil && githubrate.CallerOf(ctx) == HistoryCaller {
 			timing.historyCalls.Add(1)
+		}
+		if compared, _ := ctx.Value(comparisonCallsKey{}).(bool); timing != nil && compared {
+			timing.comparisonCalls.Add(1)
 		}
 	}
 	return t.base.RoundTrip(request)
@@ -1157,6 +1174,8 @@ const (
 
 	fieldGitHubHistoryCalls = "github_history_calls"
 
+	fieldGitHubComparisonCalls = "github_comparison_calls"
+
 	fieldReadShape = "read_shape"
 
 	fieldCredential = "credential"
@@ -1271,6 +1290,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if history := rec.timing.historyCalls.Load(); history > 0 {
 		attrs = append(attrs, fieldGitHubHistoryCalls, history)
+	}
+	if compared := rec.timing.comparisonCalls.Load(); compared > 0 {
+		attrs = append(attrs, fieldGitHubComparisonCalls, compared)
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

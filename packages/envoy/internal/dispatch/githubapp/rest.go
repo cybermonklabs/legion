@@ -75,9 +75,11 @@ func (e *ResponseReadError) Unwrap() error { return e.err }
 
 var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
 
-type restPermitRefusal struct{ error }
+// RESTPermitRefusal is a send that the permit on its context (WithRESTRequestPermit) refused: the
+// send never left, and the error wraps the permit's refusal.
+type RESTPermitRefusal struct{ error }
 
-func (e *restPermitRefusal) Unwrap() error { return e.error }
+func (e *RESTPermitRefusal) Unwrap() error { return e.error }
 
 type restRequestPermitKey struct{}
 
@@ -85,6 +87,20 @@ type restRequestPermitKey struct{}
 // including retries, redirects and token requests. A refused permit sends nothing.
 func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
+}
+
+// TakeRESTRequestPermit asks the permit on ctx (WithRESTRequestPermit) for one send that leaves
+// through no client of this package, such as a token grant at the secrets broker, and admits it
+// where ctx carries none. A refusal is a *RESTPermitRefusal, and the caller sends nothing.
+func TakeRESTRequestPermit(ctx context.Context) error {
+	permit := restRequestPermit(ctx)
+	if permit == nil {
+		return nil
+	}
+	if err := permit(ctx); err != nil {
+		return &RESTPermitRefusal{err}
+	}
+	return nil
 }
 
 func restRequestPermit(ctx context.Context) func(context.Context) error {
@@ -146,7 +162,7 @@ func (c *Client) buildREST() error {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
-				return nil, &restPermitRefusal{err}
+				return nil, &RESTPermitRefusal{err}
 			}
 		}
 		if call == nil {
@@ -461,7 +477,7 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 }
 
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
-	var refused *restPermitRefusal
+	var refused *RESTPermitRefusal
 	if errors.As(err, &refused) {
 		return nil, 0, nil, refused
 	}

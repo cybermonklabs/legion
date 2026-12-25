@@ -276,6 +276,66 @@ func TestTheRequestLineCountsHistoryCalls(t *testing.T) {
 	}
 }
 
+func TestARequestLineCountsItsComparisonCalls(t *testing.T) {
+	t.Parallel()
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))
+	t.Cleanup(github.Close)
+	client := &http.Client{Transport: GitHubTransport(nil)}
+	send := func(t *testing.T, ctx context.Context) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, github.URL, nil)
+		if err != nil {
+			t.Fatalf("build the request: %v", err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("send the request: %v", err)
+		}
+		_ = response.Body.Close()
+	}
+	for _, row := range []struct {
+		name   string
+		serve  func(t *testing.T, ctx context.Context)
+		want   string
+		absent bool
+	}{
+		{name: "two comparison calls beside a call of another kind",
+			serve: func(t *testing.T, ctx context.Context) {
+				compared := WithComparisonCalls(ctx)
+				send(t, compared)
+				send(t, ctx)
+				send(t, compared)
+			},
+			want: ` roster_wait_ms=0 github_calls=3 github_comparison_calls=2 credential=shared-token`},
+		{name: "calls of another kind alone",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, ctx)
+			},
+			want: ` roster_wait_ms=0 github_calls=1 credential=shared-token`, absent: true},
+		{name: "a comparison call on a context Detached masks",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, WithComparisonCalls(Detached(ctx)))
+			},
+			want: ` roster_wait_ms=0 github_calls=0 credential=shared-token`, absent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logged := &lockedBuffer{}
+			HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				row.serve(t, r.Context())
+			}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			got := line(t, logged)
+			carries(t, got, row.want)
+			if row.absent && strings.Contains(got, "github_comparison_calls=") {
+				t.Errorf("access-log line %q names github_comparison_calls, want it left out where the request sent no comparison call", got)
+			}
+		})
+	}
+}
+
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	logged := capture(t)
 	if TimingOf(context.Background()) != nil {

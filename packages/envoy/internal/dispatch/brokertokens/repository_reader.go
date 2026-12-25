@@ -18,6 +18,9 @@ const repositoryTokenAcquisitionTimeout = 20 * time.Second
 
 // NewRepositoryReader holds one direct installation token for repository. Building the source
 // makes no broker call: result reads must be able to fail without holding up Dispatch's boot.
+// Each grant it asks the secrets broker for takes one permit of the caller's context first
+// (githubapp.TakeRESTRequestPermit), and a refused permit asks the broker nothing. The GitHub
+// sends the broker makes for the grant are the broker's own: the permit counts none of them.
 func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile string, target cipherclient.GitHubRepositoryTarget) (githubapp.RepositoryTokenSource, error) {
 	if profile == "" {
 		return nil, errors.New("a GitHub comparison reader needs a broker profile")
@@ -49,6 +52,9 @@ func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken,
 		}
 		defer func() { <-held }()
 		if time.Until(current.ExpiresAt) <= 30*time.Second {
+			if err := githubapp.TakeRESTRequestPermit(ctx); err != nil {
+				return "", 0, time.Time{}, err
+			}
 			granted, err := session.GitHubRepositoryGrant(ctx, profile, target)
 			if err != nil {
 				return "", 0, time.Time{}, fmt.Errorf("read a GitHub comparison token from the secrets broker: %w", err)

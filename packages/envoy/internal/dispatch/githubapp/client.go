@@ -1051,7 +1051,7 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
-		var refused *restPermitRefusal
+		var refused *RESTPermitRefusal
 		if !errors.As(err, &refused) {
 			c.repositories.forget(name)
 		}
