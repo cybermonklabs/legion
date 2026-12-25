@@ -1751,6 +1751,14 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 					p.held = &heldSource{src: src, head: true}
 					return nil
 				}
+				if err := p.writeWitness(ctx, cls, *rec); err != nil {
+					if stop := p.stopped(ctx); stop != nil {
+						return stop
+					}
+					p.log.Warn("the owner could not write a registration's witness before it acts on its pair; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
+					p.held = &heldSource{src: src, head: true}
+					return nil
+				}
 			}
 			if p.confirms(cls, known, *rec, src.Seq) {
 				confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
@@ -1823,6 +1831,32 @@ func (p *Partition) confirms(cls protocol.Classification, known *protocol.Contex
 	}
 	_, applied := protocol.ApplyHead(before, known != nil, rec, seq)
 	return applied
+}
+
+func (p *Partition) writeWitness(ctx context.Context, cls protocol.Classification, rec protocol.ContextRecord) error {
+	r := rec.Resolution
+	if r == nil || r.Outcome != listenerwire.CatchupResolutionPair || r.Pair == nil || r.Row != 3 && r.Row != 4 {
+		return nil
+	}
+	reg := rec.Head.Registration
+	if reg.ContextRetirementPair == nil || reg.Witness != nil && reg.Witness.ContextRetirementPair == *r.Pair {
+		return nil
+	}
+	attempt, err := p.owner.HeadAttempt()
+	if err != nil {
+		return err
+	}
+	key, err := attempt.ReadHead(ctx, cls.Session, cls.Context)
+	if err != nil {
+		return err
+	}
+	if key.Head == nil || key.Head.Lost != "" || key.Head.Registration.ID != reg.ID || key.Head.Registration.ContextRetirementPair == nil {
+		return nil
+	}
+	if w := key.Head.Registration.Witness; w != nil && w.ContextRetirementPair == *r.Pair {
+		return nil
+	}
+	return attempt.WriteWitness(ctx, key, *r.Pair)
 }
 
 // owedOf is what result, src's, owes: its copies and markers, in order. A wake and a retirement

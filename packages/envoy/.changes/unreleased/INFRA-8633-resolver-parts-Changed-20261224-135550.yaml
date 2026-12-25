@@ -37,7 +37,8 @@ body: |-
   resolution or such a start, is counted `context_lost` where the core steps it, as at an earlier
   position. A live owner reads the bucket's epoch again after each writer hold and, after a restore
   of `envoy_context_records` alone, copies nothing until each head value of its partition has
-  landed.
+  landed. An owner that gets a confirmed registration's pair from the resolver's third or fourth row
+  writes it as the witness before it acts on it (`store.HeadAttempt.WriteWitness`).
   `listenerwire.CheckMoveBackSender` is a stand-in of the move-back endpoint's sender rule.
 time: 2026-12-24T13:55:50Z
 custom:

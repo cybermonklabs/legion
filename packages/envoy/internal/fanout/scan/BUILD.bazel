@@ -50,6 +50,7 @@ go_test(
         "start_heads_live_test.go",
         "takeover_requests_live_test.go",
         "window_test.go",
+        "witness_live_test.go",
     ],
     deadline = 600,  # keep
     embed = [":scan"],
