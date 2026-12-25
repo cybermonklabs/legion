@@ -13,14 +13,6 @@ load(":lastseqfault.bzl", "lastseqfault_tests")
 
 _RELEASE_ONE_COMMIT = PINS["RELEASE_ONE_BASE_COMMIT"] if PINS["RELEASE_ONE_BASE_COMMIT"] == PINS["RELEASE_ONE_LISTENER_COMMIT"] else fail("RELEASE_ONE_BASE_COMMIT and RELEASE_ONE_LISTENER_COMMIT must match: the release-1 builds share one source")
 
-exports_files(
-    [
-        "code-rules-vet.sh",
-        "database-skips.sh",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -194,13 +186,6 @@ exports_files(
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
-    ],
-)
-
-exports_files(
-    ["forced-order.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -591,6 +576,7 @@ bun_script_test(
         "packages/envoy/scripts/count-filters/run.ts",
     ],
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    deadline = 60,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
@@ -622,7 +608,6 @@ filegroup(
         "dispatch-build-prepare.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
@@ -754,6 +739,7 @@ exports_files(
     [
         "pack-envoy-binaries.sh",
         "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
 )
@@ -770,7 +756,7 @@ harness_test(
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
-        "//.github/scripts:test-lib.sh",
         "//bazel:change-base.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )
