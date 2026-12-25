@@ -49,7 +49,13 @@ func streamInfoStandIn(t testing.TB, answer func(*nats.Msg)) *nats.Conn {
 	standIn := open()
 	_, err = standIn.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, answer)
 	require.NoError(t, err)
-	require.NoError(t, standIn.FlushWithContext(testwait.Context(t)))
+	// nats.go refuses a flush whose context has no deadline (ErrNoDeadlineContext), and under
+	// -timeout 0 testwait.Context has none. Made inside the bubble, this deadline is on the bubble's
+	// clock, which reaches it only once every goroutine in the bubble is durably blocked, when no
+	// answer to the flush can come.
+	flushed, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
+	defer cancel()
+	require.NoError(t, standIn.FlushWithContext(flushed))
 	return open()
 }
 
