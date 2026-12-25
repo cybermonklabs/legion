@@ -18,6 +18,9 @@ import collections, json, math, re, statistics, sys
 # request gate. A Job with no timed first save is "no reading", never a pass, a re-run too, since each such log is read by
 # itself. So is one with fewer than 100 timed turns, unless its first saves already sum to more than 1,500 ms, which
 # fails. In every other log the first-save mean is recorded and decides nothing.
+# A log with the line "CPF-JUDGES requests" decides the request gate alone, and its runs join the act's (Verification
+# v33: "in every Job of this check ..., the Jobs that trace the act's requests included"). The share rule pools the
+# head's runs of the act over the logs read, as it pools main's; the per-run clause holds each run alone.
 
 def p(values, q):
     v = sorted(values)
@@ -30,7 +33,7 @@ paid = collections.defaultdict(set)           # (pair label, backend pid) -> mar
 groups, rows, failed_req, meta = [], [], collections.Counter(), collections.defaultdict(list)
 pair_status = {}
 pool_idle = {}                                # log -> harness|production|<n>s
-judges = {}                                   # log -> all|first-save
+judges = {}                                   # log -> all|first-save|requests
 for path in sys.argv[1:]:
     job = path
     for line in open(path, encoding="utf-8", errors="replace"):
@@ -112,8 +115,8 @@ for job, lines in sorted(meta.items()):
             say(f"META {job.rsplit('/', 1)[-1]} | {l[:400]}")
 for path in sys.argv[1:]:
     say(f"pool idle: {pool_idle.get(path, 'not logged')}" + (f" | {path.rsplit('/', 1)[-1]}" if len(sys.argv) > 2 else ""))
-    if judges.get(path) == "first-save":
-        say(f"judges: the first-save bound alone | {path.rsplit('/', 1)[-1]}")
+    if judges.get(path, "all") != "all":
+        say(f"judges: {'the first-save bound' if judges[path] == 'first-save' else 'the request gate'} alone | {path.rsplit('/', 1)[-1]}")
 
 # A Job that decides the first-save bound alone runs under another pool setting than the rest, so none of its runs
 # joins another Job's gate or pool, and each is judged by itself.
@@ -123,6 +126,11 @@ for label, rs in runs.items():
     first_only[label] = any(judges.get(job) == "first-save" for job in jobs)
     if first_only[label] and len(jobs) > 1:
         sys.exit(f"analyze_v29.py: {label} is in {len(jobs)} logs, one of them a Job that decides the first-save bound alone: read each by itself")
+# A Job that decides the request gate alone (JUDGES=requests, the trace Jobs of one act) is untimed: its runs join the
+# act's request gate and share, and no verdict of a time is taken from it.
+requests_only = {label: any(judges.get(job) == "requests" for _, _, job in rs) for label, rs in runs.items()}
+def joins_all(label):
+    return not first_only[label] and not requests_only[label]
 
 # Main's timed runs of each act at each width, over every Job (the request gate's pool).
 def width_act(label):
@@ -131,10 +139,17 @@ def width_act(label):
 # no other log's gate sees its runs.
 def pool_key(label, page, act):
     return label if first_only[label] else label[0], page, act
+# v33's share rule reads the head's runs "over the same runs" as main's, those of every Job of the act at this width. A
+# control's label reads a build that holds a planted fault, so no act's share takes its runs.
+def head_key(label, page, act):
+    return (label, page, act) if re.match(r"[ci]_ctl", label) else pool_key(label, page, act)
 pool_main = collections.defaultdict(list)       # (width, act record name) -> main counted runs
 pool_warm = collections.defaultdict(list)
+pool_head = collections.defaultdict(list)       # the same key, or a control's label -> head paired runs
 for label, rs in runs.items():
     for side, r, job in rs:
+        if side == "head" and r.get("set") == "paired":
+            pool_head[head_key(label, r.get("page"), r.get("act"))].append(r)
         if side != "main":
             continue
         key = pool_key(label, r.get("page"), r.get("act"))
@@ -208,7 +223,7 @@ def v29_save(label):
 save_v29 = {label: v29_save(label) for label in runs}
 # v29: "after three such Jobs for one act and width, the act goes to INFRA-7172's architect with them, and no result of
 # that act is recorded until that architect rules." The count runs over the Jobs (logs) given to this run.
-counted = [s for label, s in save_v29.items() if s and not first_only[label]]
+counted = [s for label, s in save_v29.items() if s and joins_all(label)]
 new_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in counted if s["verdict"] == "new-job")
 noisy_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in counted if s["verdict"] == "noisy")
 for s in save_v29.values():
@@ -370,17 +385,26 @@ for label in sorted(runs):
         dist = lambda xs: "{" + ", ".join(f"{v}x{xs.count(v)}" for v in sorted(set(xs))) + "}"
         failing, shares, dropped, parts, never = [], [], [], [], []
         warm = pool_warm[pool_key(label, page, act)]
-        for k in sorted(set().union(*hc, *mc)):
+        act_heads = pool_head[head_key(label, page, act)]
+        ac = [counts(r) for r in act_heads]
+        above, mine = [], set().union(*hc, *mc)
+        for k in sorted(mine.union(*ac)):
             hv, mv = [c.get(k, 0) for c in hc], [c.get(k, 0) for c in mc]
             most = max(mv)
             usual = max(set(mv), key=lambda x: (mv.count(x), -x))
+            own_notices = lambda r: (r.get("notices") or 0) if k == OWN else 0
+            head_share = lambda rs, cs: sum(1 for r, c in zip(rs, cs) if max(0, c.get(k, 0) - own_notices(r)) > usual) / len(rs) * 100
+            hs, label_share = head_share(act_heads, ac), head_share(hp, hc)
+            ms = sum(1 for v in mv if v > usual) / len(mv) * 100
+            told = f"{k}: head {hs:.1f}% of the act's {len(act_heads)} runs, main {ms:.1f}% of its {len(mv)}, this label's head {label_share:.1f}% of {len(hp)} (usual {usual})"
+            if hs or ms:
+                above.append(told)
+            if hs > ms + 2.0 + 1e-9:
+                shares.append(f"{told}: more than main's + 2")
+            if k not in mine:
+                continue
             if most == 0:
                 never.append(k)
-            h_adj = [max(0, v - ((r.get("notices") or 0) if k == OWN else 0)) for r, v in zip(hp, hv)]
-            hs = sum(1 for v in h_adj if v > usual) / len(h_adj) * 100
-            ms = sum(1 for v in mv if v > usual) / len(mv) * 100
-            if hs > ms + 2.0 + 1e-9:
-                shares.append(f"{k}: head {hs:.1f}% > main {ms:.1f}% + 2 (usual {usual})")
             if all(v > 0 for v in mv) and all(v == 0 for v in hv):
                 dropped.append(k)
             parts.append(f"{k}: head {dist(hv)} main {dist(mv)}")
@@ -425,6 +449,7 @@ for label in sorted(runs):
                      f" | head notices {dist([r.get('notices') or 0 for r in hp])}"
                      f"{' | missing flush: ' + '; '.join(missing[:8]) if missing else ''}"
                      f"{' | failing runs: ' + '; '.join(failing) if failing else ''}"
+                     f" | runs above main's usual count: {'; '.join(above) or 'none'}"
                      f"{' | share: ' + '; '.join(shares) if shares else ''}{' | dropped: ' + ', '.join(dropped) if dropped else ''}"
                      f" | requests in the window's last 100 ms: {dict(late) or 'none'} verdict={rv}")
         verdicts[(label, "requests")] = rv
@@ -470,10 +495,11 @@ for label in sorted(runs):
                 part += f" (backend logged for {len(keys)})"
             parts.append(part)
         lines.append(f"  churn {side}: " + "; ".join(parts))
-    if first_only[label]:
-        for key in [k for k in verdicts if k[0] == label and k[1] != "marks_v25_first"]:
+    only = {"marks_v25_first"} if first_only[label] else {"requests", "playwright_head", "playwright_main"} if requests_only[label] else None
+    if only:
+        for key in [k for k in verdicts if k[0] == label and k[1] not in only]:
             del verdicts[key]
-        lines.append("  this Job decides the first-save bound alone: every other verdict above is recorded and decides nothing")
+        lines.append(f"  this Job decides {'the first-save bound' if first_only[label] else 'the request gate'} alone: every other verdict above is recorded and decides nothing")
     for l in lines:
         say(l)
 
@@ -485,7 +511,7 @@ def three_noisy(readings):
     """Per act and width with three or more noisy Jobs among the logs read: those Jobs, in the order the logs were given."""
     by_act = collections.defaultdict(list)
     for label, r in readings.items():
-        if r and r["verdict"] == "noisy" and not first_only[label]:
+        if r and r["verdict"] == "noisy" and joins_all(label):
             by_act[r["key"]].append((log_order.get(r["job"], len(log_order)), label, r))
     return {key: sorted(xs, key=lambda x: (x[0], x[1])) for key, xs in by_act.items() if len(xs) >= 3}
 
