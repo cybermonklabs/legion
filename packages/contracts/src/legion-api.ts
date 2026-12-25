@@ -1969,10 +1969,7 @@ export const LegionReviewSubmitRequest = z
   .strictObject({
     grantId: nonEmptyString,
     event: z.enum(LEGION_REVIEW_EVENTS),
-    head: z
-      .string()
-      .regex(/^[0-9a-f]{40}$/)
-      .optional(),
+    head: z.string().regex(COMMIT_ID_PATTERN).optional(),
     body: z.string(),
     comments: z
       .array(
@@ -2133,7 +2130,7 @@ export const LegionReviewAssignRequest = z.strictObject({
   issue: nonEmptyString,
   repo: nonEmptyString,
   pullRequest: z.number().int().positive(),
-  head: z.string().regex(/^[0-9a-f]{40}$/),
+  head: z.string().regex(COMMIT_ID_PATTERN),
 });
 
 export const LegionPlanRegisterRequest = z.strictObject({
