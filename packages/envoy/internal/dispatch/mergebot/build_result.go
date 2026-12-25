@@ -451,8 +451,18 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	if len(out.failed) > 0 {
 		if data, ok := objects[BuildFailedObject]; ok {
 			out.evidence = DecodeFailedTargets(data)
+			if file := out.evidence.File; file != nil && !file.TargetsOnly {
+				for _, label := range out.failed {
+					if results[label].result(tests[label]) == buildTargetFailed &&
+						!slices.ContainsFunc(file.Targets, func(target FailedTarget) bool { return target.Label == label }) {
+						out.evidence = FailedTargetEvidence{DecodeError: fmt.Errorf("the part's failed-target file does not account for %s", label)}
+						break
+					}
+				}
+			}
 		} else {
-			file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: "the part stored no failed-target file"}
+			const reason = "the part stored no failed-target file"
+			file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: reason, Infrastructure: reason}
 			for _, label := range out.failed {
 				status := "FAILED"
 				if results[label].result(tests[label]) == buildTargetBlocked {

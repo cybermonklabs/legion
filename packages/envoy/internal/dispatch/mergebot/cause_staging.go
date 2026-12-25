@@ -8,13 +8,16 @@ import (
 )
 
 type BaseRun struct {
-	Run     int64 `json:"run"`
-	Attempt int   `json:"attempt"`
+	Run     int64  `json:"run,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
+	Staging string `json:"staging,omitempty"`
+	Push    int    `json:"push,omitempty"`
 }
 
 type BaseFile struct {
 	Run     int64
 	Attempt int
+	Build   BuildRunRef
 	Job     string
 	File    *FailedTargetsFile
 }
@@ -28,7 +31,7 @@ type OmittedTarget struct {
 func validBaseFiles(base []BaseFile) []BaseFile {
 	var valid []BaseFile
 	for _, b := range base {
-		if b.Run <= 0 || b.Attempt <= 0 || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
+		if !b.validRun() || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
 			continue
 		}
 		if FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil).Unknown == "" {
@@ -36,6 +39,13 @@ func validBaseFiles(base []BaseFile) []BaseFile {
 		}
 	}
 	return valid
+}
+
+func (b BaseFile) validRun() bool {
+	if b.Build.valid() {
+		return b.Run == 0 && b.Attempt == 0
+	}
+	return b.Build == (BuildRunRef{}) && b.Run > 0 && b.Attempt > 0
 }
 
 type baseFailure struct {
@@ -50,13 +60,16 @@ func baseFailuresOf(job string, options []string, base []BaseFile) map[string][]
 	}
 	var failures map[string][]baseFailure
 	for _, b := range base {
-		if b.Job != job || !slices.Equal(b.File.BazelOptions, options) {
+		if (!b.Build.valid() && b.Job != job) || !slices.Equal(b.File.BazelOptions, options) {
 			continue
 		}
 		if failures == nil {
 			failures = make(map[string][]baseFailure)
 		}
 		ref := BaseRun{Run: b.Run, Attempt: b.Attempt}
+		if b.Build.valid() {
+			ref = BaseRun{Staging: b.Build.Staging.String(), Push: b.Build.Push}
+		}
 		for _, target := range b.File.Targets {
 			failures[target.Label] = append(failures[target.Label], baseFailure{ref, target.Status, target.Records})
 		}
@@ -99,7 +112,7 @@ func recordCounts(parts []string) map[string]int {
 
 func uniqueBaseRuns(refs []BaseRun) []BaseRun {
 	slices.SortFunc(refs, func(a, b BaseRun) int {
-		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Attempt, b.Attempt))
+		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Staging, b.Staging), cmp.Compare(a.Push, b.Push))
 	})
 	return slices.Compact(refs)
 }

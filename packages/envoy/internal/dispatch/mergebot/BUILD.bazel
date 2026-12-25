@@ -52,6 +52,7 @@ go_library(
     ],
     embedsrcs = [
         "build_command/common.sh",
+        "build_command/failed_targets.sh",
         "build_command/part.sh",
         "build_command/plan.sh",
     ],
@@ -92,6 +93,7 @@ go_test(
         "bot_view_takes_test.go",
         "bot_window_test.go",
         "build_command_test.go",
+        "build_failed_command_test.go",
         "build_owned_test.go",
         "build_rig_test.go",
         "build_run_test.go",
@@ -199,17 +201,25 @@ go_test(
         "tells_issue_test.go",
         "unexplained_job_test.go",
         "unknown_member_test.go",
+        "whole_tree_build_test.go",
         "whole_tree_test.go",
         "window_checks_parity_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
-    data = glob(["testdata/**"]),  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/merge-bot-check",
+    ],  # keep
     embed = [":mergebot"],
+    env = {
+        "MERGE_BOT_CHECK_TEST_RUNFILE": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+    },  # keep
     services = ["postgres"],  # keep
     shards = 2,  # keep
     tools = [
         "git",
+        "jq",
         "source_tree",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/checknames",

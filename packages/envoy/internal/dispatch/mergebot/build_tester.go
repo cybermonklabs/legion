@@ -16,6 +16,7 @@ import (
 // (spec R3, "Testing a group on the build service"). It takes a result only from Jobs that it
 // created for that staging, tied to the pods that it saw on the worker, and deletes only its own
 // Jobs (R18).
+// MainRunsAt supplies the full runs launched at the exact base commit on main, oldest first.
 type BuildTester struct {
 	Settings BuildSettings
 	Manager  BuildManager
@@ -23,6 +24,8 @@ type BuildTester struct {
 	Bucket   BuildBucket
 	Journal  BuildJournal
 	Log      *slog.Logger
+
+	MainRunsAt func(context.Context, string, string) ([]BuildRunRef, error)
 
 	mu       sync.Mutex
 	lastRead map[string]time.Time
@@ -56,6 +59,7 @@ type BuildRead struct {
 	Reason   string
 	Failures RunFailures
 	Evidence []BuildEvent
+	Cause    *Cause
 	Replayed bool
 }
 
@@ -76,6 +80,12 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 					evidence = FailedTargetEvidence{DecodeError: errors.New(part.DecodeError)}
 				}
 				read.Failures.Jobs = append(read.Failures.Jobs, FailedJob{Name: part.Job, Evidence: evidence})
+			}
+			for _, recorded := range events {
+				if recorded.Kind == BuildEvidence && recorded.Job == "" && recorded.Cause != nil {
+					read.Cause = recorded.Cause
+					break
+				}
 			}
 		default:
 			read.State = BuildNoResult
@@ -481,7 +491,11 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	case BuildPassed:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	case BuildFailed:
-		return b.endBuildFailure(ctx, s, push, read.Failures, dbNow, cache)
+		cause, err := t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache)
+		if err != nil {
+			return false, err
+		}
+		return b.endBuildFailure(ctx, s, push, cause, dbNow)
 	case BuildNoResult:
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
 		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, PushRunsAgain)
@@ -489,19 +503,30 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	return read.Moved, nil
 }
 
-func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, failures RunFailures, dbNow time.Time, cache *causeCache) (bool, error) {
+func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, dbNow time.Time, cache *causeCache) (Cause, error) {
+	if read.Cause != nil {
+		return *read.Cause, nil
+	}
 	members := make([]QueueEntry, len(s.Members))
 	for i, m := range s.Members {
 		members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 	}
 	var changes []MemberChange
-	if failures.usesMemberChanges() {
+	if read.Failures.usesMemberChanges() {
 		var err error
-		if changes, err = causeMemberChanges(ctx, b.StagingGitHub, s.Repo, members, cache); err != nil {
-			return false, err
+		if changes, err = causeMemberChanges(ctx, reads, s.Repo, members, cache); err != nil {
+			return Cause{}, err
 		}
 	}
-	cause := failures.StagingCause(changes, nil)
+	var base []BaseFile
+	if read.Failures.hasFailureRecords() {
+		base = t.buildBaseFiles(ctx, s)
+	}
+	cause := read.Failures.StagingCause(changes, base)
+	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow})
+}
+
+func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, cause Cause, dbNow time.Time) (bool, error) {
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: max(push.N, 1), GroupSHA: s.SHA, At: dbNow}, cause)
 	switch verdict {
 	case CauseLands:

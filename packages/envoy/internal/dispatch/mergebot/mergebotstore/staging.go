@@ -35,8 +35,12 @@ const stagingSelectSuffix = `) order by p.n)
  from merge_bot_stagings s `
 
 const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
-const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
- (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb)` + stagingSelectSuffix
+const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(case when s.tester='build' then
+ (select j.payload->'Cause'->'BaseRuns' from merge_bot_build_journal j
+   where j.repo=p.repo and j.staging=p.staging and j.push=p.n and j.kind='evidence' and j.job='' and j.payload ? 'Cause'
+   order by j.id limit 1)
+ else (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha)
+ end,'[]'::jsonb)` + stagingSelectSuffix
 
 type stagingRead struct {
 	staging mergebot.Staging

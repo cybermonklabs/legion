@@ -4,14 +4,16 @@
     "attempt": {
       "type": "integer"
     },
+    "push": {
+      "type": "integer"
+    },
     "run": {
       "format": "int64",
       "type": "integer"
+    },
+    "staging": {
+      "type": "string"
     }
   },
-  "required": [
-    "run",
-    "attempt"
-  ],
   "type": "object"
 }

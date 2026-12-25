@@ -119,6 +119,9 @@ var buildPlanScript string
 //go:embed build_command/part.sh
 var buildPartScript string
 
+//go:embed build_command/failed_targets.sh
+var buildFailedTargetsScript string
+
 type buildJobRequest struct {
 	Name, Token, Role, Arch string
 	Part, Parts             int
@@ -175,6 +178,7 @@ func (s BuildSettings) command(req buildJobRequest) string {
 	if req.Role == BuildRolePlan {
 		b.WriteString(buildPlanScript)
 	} else {
+		b.WriteString(buildFailedTargetsScript)
 		b.WriteString(buildPartScript)
 	}
 	return b.String()

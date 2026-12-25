@@ -474,6 +474,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
 		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache, func() []BaseFile {
+			if len(jobs) == 1 && jobs[0].Name == CICheck {
+				return nil
+			}
 			return b.baseFiles(ctx, s.Repo, s.BaseSHA, cache)
 		})
 		if err != nil {

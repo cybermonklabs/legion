@@ -55,6 +55,74 @@ func (b *Bot) baseFiles(ctx context.Context, repo, sha string, cache *causeCache
 	return files
 }
 
+func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile {
+	if s.BaseSHA == "" {
+		return nil
+	}
+	read := func(ref BuildRunRef) (BuildRead, error) {
+		if !ref.valid() || ref.Staging == s.ID {
+			return BuildRead{}, nil
+		}
+		events, err := t.Journal.BuildEvents(ctx, s.Repo, ref.Staging, ref.Push)
+		if err != nil {
+			t.log().Warn("cannot read the accepted base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
+			return BuildRead{}, err
+		}
+		result, _ := replayResult(events)
+		return result, nil
+	}
+	var files []BaseFile
+	ahead, err := t.Journal.AcceptedStagingBuildRunsAt(ctx, s.Repo, s.BaseSHA)
+	if err != nil {
+		t.log().Warn("cannot list accepted staging builds at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
+	}
+	for _, ref := range ahead {
+		run, err := read(ref)
+		if err == nil {
+			files = append(files, buildBaseFilesOf(ref, run)...)
+		}
+	}
+	if t.MainRunsAt == nil {
+		return files
+	}
+	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
+	if err != nil {
+		t.log().Warn("cannot list full builds on main at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
+		return files
+	}
+	var accepted BuildRunRef
+	var result BuildRead
+	for _, ref := range main {
+		run, err := read(ref)
+		if err != nil {
+			return files
+		}
+		if run.State != BuildPassed && run.State != BuildFailed {
+			continue
+		}
+		if accepted.valid() {
+			return files
+		}
+		accepted, result = ref, run
+	}
+	return append(files, buildBaseFilesOf(accepted, result)...)
+}
+
+func buildBaseFilesOf(ref BuildRunRef, run BuildRead) []BaseFile {
+	if !ref.valid() || run.State != BuildFailed || FindCause(run.Failures.Jobs, nil).Unknown != "" {
+		return nil
+	}
+	var files []BaseFile
+	for _, job := range run.Failures.Jobs {
+		file := job.Evidence.File
+		if job.SetupOnly || job.Name == "" || file.Version != FailedTargetsVersion || file.TargetsOnly || len(file.BazelOptions) == 0 {
+			return nil
+		}
+		files = append(files, BaseFile{Build: ref, Job: job.Name, File: file})
+	}
+	return files
+}
+
 func BaseFilesOf(run BaseRun, jobs []FailedJob) []BaseFile {
 	var files []BaseFile
 	for _, job := range jobs {

@@ -56,6 +56,14 @@ type BuildFailedPart struct {
 	DecodeError string             `json:"decode_error,omitempty"`
 }
 
+// BuildRunRef identifies one accepted launch in the build-service journal.
+type BuildRunRef struct {
+	Staging uuid.UUID
+	Push    int
+}
+
+func (r BuildRunRef) valid() bool { return r.Staging != uuid.Nil && r.Push > 0 }
+
 // Roles of a build-service Job.
 const (
 	BuildRolePlan = "plan"
@@ -84,6 +92,7 @@ type BuildEvent struct {
 	Objects     []BuildObjectRef  `json:",omitempty"`
 	GroupExit   string            `json:",omitempty"`
 	FailedParts []BuildFailedPart `json:",omitempty"`
+	Cause       *Cause            `json:",omitempty"`
 	At          time.Time
 	RecordedAt  time.Time `json:"-"`
 }
@@ -93,6 +102,8 @@ type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
 	BuildJobEvents(ctx context.Context, repo, job string) ([]BuildEvent, error)
+	AcceptedStagingBuildRunsAt(ctx context.Context, repo, commit string) ([]BuildRunRef, error)
+	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 }
 
 type buildJobState struct {

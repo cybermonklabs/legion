@@ -201,7 +201,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		}
 		if f.TargetsOnly {
 			c.Complete = false
-			if why := f.OOMKills.unknownCause(); why != "" {
+			if why := f.OOMKills.unknownCause(); why != "" && f.Infrastructure == "" {
 				c.Unknown = why
 			}
 			before := len(c.Targets)

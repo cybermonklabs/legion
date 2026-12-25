@@ -247,6 +247,23 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	return out, nil
 }
 
+func (j *memJournal) AcceptedStagingBuildRunsAt(context.Context, string, string) ([]BuildRunRef, error) {
+	return nil, nil
+}
+
+func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, recorded := range j.events {
+		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Cause != nil {
+			return *recorded.Cause, nil
+		}
+	}
+	e.Kind = BuildEvidence
+	j.events = append(j.events, e)
+	return *e.Cause, nil
+}
+
 func (j *memJournal) kinds(kind string) []BuildEvent {
 	j.mu.Lock()
 	defer j.mu.Unlock()

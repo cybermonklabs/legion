@@ -594,10 +594,13 @@ replays a reading.
 
 Each `legion-envoy-vX.Y.Z` release holds `merge-bot-check-amd64.tar.gz` and
 `merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
-`THIRD_PARTY_NOTICES`, and the release's `SHA256SUMS` lists its SHA-256. The archive is for
-Dispatch's build-service part Jobs to download by that digest and run the writer from, so that a
-staging commit that breaks the writer's own build still gets its failed-target file. To check an
-archive by hand:
+`THIRD_PARTY_NOTICES`. The release's `SHA256SUMS` lists each archive's digest.
+When the deployment pins an archive for a build-service part's architecture, the part checks its digest before running the writer over the staging checkout.
+The released writer can collect evidence even when the staging commit breaks its build.
+The manifest records the generation, size and SHA-256 of each `failed-targets.json` the part uploads.
+Dispatch reports an unknown cause when the part cannot produce usable evidence.
+
+To check an archive by hand:
 
 ```sh
 gh release download legion-envoy-vX.Y.Z --repo cybermonklabs/legion \
