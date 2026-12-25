@@ -6,8 +6,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/intake-receiver",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/metrics",

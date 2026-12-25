@@ -4,7 +4,7 @@ import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 import { sql } from "../psql";
 import { updateOf, type WireFrame } from "./doc-wire";
 
-const FRAGMENT = "prosemirror";
+export const FRAGMENT = "prosemirror";
 
 const hashedMarkName = /(.*)(--[a-zA-Z0-9+/=]{8})$/u;
 

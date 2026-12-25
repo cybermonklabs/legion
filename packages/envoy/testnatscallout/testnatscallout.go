@@ -1,21 +1,3 @@
-// Package testnatscallout is a test fixture: a hub that puts the real NATS auth service
-// (internal/cipher/natscallout, deciding with its own Decide and answering with its own grants) in
-// front of an in-process nats-server (internal/testnats), for a module outside
-// github.com/sjawhar/envoy (packages/daemon's tests of the connection its service token makes),
-// which Go's internal-package rule keeps from importing either. It is natscred's rig
-// (natscred/rig_test.go, startRig) made public: the hub is configured as the production hub renders
-// it (infra/core's nats_callout.go, AuthCallout: config mode, no accounts block, so the service
-// places every client it admits in the global account, $G, beside the static users), and a test
-// owns only the services the service lists, in BROKER_NATS_SERVICES' form, and the verifier of a
-// service's platform token. Everything else the service decides as the broker does.
-//
-// It is a package of its own rather than part of testnatsinprocess because of what it links. The
-// daemon's forced-order tests use testnatsinprocess through packages/daemon/internal/testnats,
-// and build it with the odatrace tag, while natscallout's import closure is the broker's
-// (authelia's oauth2 provider, the AWS SDK, GCP Secret Manager,
-// go-oidc): only the tests that need the auth service import this package, and with it that
-// closure. internal/testnats stays the one place the server is made, and natscallout the one place
-// a connection is decided.
 package testnatscallout
 
 import (
@@ -47,16 +29,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Verifier is the test's own verifier of a service's platform identity token, in the broker's
-// place (natscallout.Deps.ServiceToken): it answers the account the raw token names, whether that
-// is a Google account, and when the token was issued and expires, or the error that refuses the
-// token, which the service counts under service_token_not_verified (under budget instead when ctx,
-// which carries the decision's budget, ended first). The service holds the answer to its own rules
-// after it, as the broker's verifier's answer is held: a token that lives longer than an hour is
-// refused (token_too_long), one whose expiry has passed (token_not_live), and an account no listed
-// service names (service_not_listed). It is called on the service's goroutines, once per CONNECT
-// that presents a service's user and password, the keeper's probe dials among them, and may be
-// called by several at once.
 type Verifier func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
 
 const (
@@ -64,9 +36,6 @@ const (
 	googleAccountKind     identity.Kind = "google"
 )
 
-// Hub is a NATS server running in the test process with the real auth service in front of it
-// (Start): every client that is not one of the server's two static users is admitted, or refused,
-// by the service, as the deployed hub's clients are.
 type Hub struct {
 	url                  string
 	server               *testnats.Server
@@ -82,24 +51,6 @@ type Hub struct {
 	tokens  []string
 }
 
-// Start runs a hub in the test process: callout keys of its own (testnats.NewCalloutKeys), a
-// nats-server with JetStream configured with them (testnats.StartWithCalloutServer) that admits two
-// users by its own configuration, the auth service's and an admin granted every subject both ways
-// (Admin), and sends every other client to the service; and the service itself (natscallout.Start)
-// on the three seeds, each written 0600 under t.TempDir(), listing services, which takes
-// BROKER_NATS_SERVICES' form (config.ParseNATSServices: for example
-// "daemon/-/*=system:serviceaccount:example-ns:example-daemon"), and verifying each platform token
-// with verify, after it records the token (Tokens). The service's log and decision counter are the
-// hub's own (ServiceLog, Refused). Start returns once the service's subscription has reached the
-// server (natscallout.Service.Ready), waiting as long as the test may run (testnats.Context), and
-// the service and the server are closed when the test ends.
-//
-// The service's Decide and its grants are natscallout's own and cannot be replaced: what a client
-// is admitted to is what the deployed hub admits it to. The broker behind the service introspects
-// no token, so a test presents it no session's credential (a token beside a proof, with no user).
-// Without an option the service reads no writer hold's row (natscallout.Deps.Hold nil), as a broker
-// whose BROKER_NATS_HOLD_READ is false, and answers the operator entry with released's grant;
-// Held sets the hold.
 func Start(t testing.TB, services string, verify Verifier, options ...Option) *Hub {
 	t.Helper()
 	if verify == nil {
@@ -163,14 +114,8 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	return h
 }
 
-// Option changes the auth service Start runs.
 type Option func(testing.TB, *natscallout.Deps)
 
-// Held sets the NATS writer hold: the service reads the hold's row as holding held, a row signed
-// with an ed25519 key Start makes for the hub and verified against its public half, as the broker
-// reads and verifies its Postgres row (natscallout.NewHoldView). The operator entry is then
-// answered with natsgrant.Operator(OperatorPhaseHeld); every other client is decided as before,
-// since natscallout refuses no other client under a known hold.
 func Held() Option {
 	return func(t testing.TB, deps *natscallout.Deps) {
 		t.Helper()
@@ -190,14 +135,8 @@ func Held() Option {
 	}
 }
 
-// URL is the hub's client URL, the same across every StopServer and StartServer (testnats.Server.URL).
 func (h *Hub) URL() string { return h.url }
 
-// Admin connects to the hub as its admin, a user the server admits by its own configuration with
-// every subject granted both ways, for what a test does beside the client under test: making a
-// stream, publishing a fixture, reading what the client sent. The connection reconnects without
-// limit, so it is back once a StopServer's StartServer has run, and is closed when the test ends.
-// Each call makes another connection.
 func (h *Hub) Admin(t testing.TB) *nats.Conn {
 	t.Helper()
 	conn, err := nats.Connect(h.url, nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
@@ -216,27 +155,13 @@ const (
 	adminReconnectWait  = 100 * time.Millisecond
 )
 
-// StaticKeys is the public key of each user the server admits by its own configuration, without
-// asking the auth service: the admin (Admin) and the service's own user, which natscallout.Start
-// connects as. The monitoring endpoint's /connz?auth=true reports such a connection's
-// authorized_user as its key, and a connection the service admitted by the name its decision gave
-// (daemon/<account> for a daemon entry), so an inventory of the hub's connections skips the static
-// users' by these keys, and every other connection is one the service decided.
 func (h *Hub) StaticKeys() []string { return []string{h.adminKey, h.serviceKey} }
 
-// StopServer shuts the nats-server down, as stopping a server an operator restarts does
-// (testnats.Server.Stop): every client's connection drops, the auth service's among them, and the
-// URL's port refuses each new connection until StartServer. Stopping a stopped server does nothing.
 func (h *Hub) StopServer(t testing.TB) {
 	t.Helper()
 	h.server.Stop(t)
 }
 
-// StartServer runs the nats-server again on the store and the configuration it had
-// (testnats.Server.Start), at the same URL, and returns once it accepts connections and, while the
-// auth service runs, once the service has reconnected and its subscription has reached the server
-// again (natscallout.Service.Ready), so the next client the server sends it is decided rather than
-// left unanswered. It waits as long as the test may run.
 func (h *Hub) StartServer(t testing.TB) {
 	t.Helper()
 	h.server.Start(t)
@@ -248,26 +173,10 @@ func (h *Hub) StartServer(t testing.TB) {
 	}
 }
 
-// MonitorURL is the nats-server's monitoring endpoint (testnats.Server.MonitorURL), where
-// /connz?auth=true lists each open client connection with the user it was authorized as;
-// state=closed lists the closed ones instead, and state=all both. The listener is the server's own,
-// so a StopServer and a StartServer give it a new port, and a test reads this again after one; it
-// is "" while the server is stopped. The server moves a closing connection from its open list to its
-// closed one on a goroutine of its own, so a read just after a connection closed may find it on
-// neither list, or on both (testnats.Server.Connections): read the inventory once the test's own
-// connections are at rest.
 func (h *Hub) MonitorURL() string { return h.server.MonitorURL() }
 
-// ServerLog is everything the nats-server has logged so far (testnats.Server.Log), each line
-// "[<level>] <line>": a client's publish or subscribe its grant does not allow is logged at ERR as
-// a "Publish Violation" or a "Subscription Violation" naming the subject, as the client is sent
-// "Permissions Violation".
 func (h *Hub) ServerLog() string { return h.server.Log() }
 
-// StopService stops the auth service, so the server has nobody to ask about a client and admits
-// none but its two static users until StartService: each other client's CONNECT waits out the
-// server's authorization timeout (testnats.CalloutAuthTimeout) and is refused. Stopping a stopped
-// service does nothing.
 func (h *Hub) StopService() {
 	h.mu.Lock()
 	service := h.service
@@ -278,11 +187,6 @@ func (h *Hub) StopService() {
 	}
 }
 
-// StartService starts the auth service on the hub's keys, services and verifier, closed when the
-// test ends, and returns once its subscription has reached the server, so the next client the
-// server sends it is decided; it waits as long as the test may run. Start calls it; a test calls it
-// again after StopService. Its log and decision counter are the ones the earlier service wrote, so
-// ServiceLog and Refused read across the stop.
 func (h *Hub) StartService(t testing.TB) {
 	t.Helper()
 	h.mu.Lock()
@@ -309,26 +213,14 @@ func (h *Hub) awaitReady(t testing.TB, service *natscallout.Service) {
 	}
 }
 
-// ServiceLog is everything the auth service has logged so far: a line for each kind of refusal,
-// failed answer or drop at most once a minute, each with its first event's detail and never a
-// credential (natscallout.Deps.Log). A test prints it beside a refusal it did not expect.
 func (h *Hub) ServiceLog() string { return h.log.String() }
 
-// Tokens is each raw token the verifier was given, in the order the service asked it, across every
-// StopService and StartService: a copy, safe to read while the service runs.
 func (h *Hub) Tokens() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.tokens)
 }
 
-// Refused is how many connections the auth service has refused under label, of every credential
-// kind, read from its decision counter (broker_nats_callout_decisions_total): label is one of
-// natscallout's reasons, such as no_credential (a client that presented neither a service's user
-// and password nor a session's token), service_token_not_verified (the Verifier's error),
-// service_not_listed, token_not_live or token_too_long. The service counts a decision as it answers
-// it, so a test that has just seen a refusal waits for its count. It may run off the test's
-// goroutine, so a counter line it cannot read is reported with Errorf, never FailNow.
 func (h *Hub) Refused(t testing.TB, label string) int {
 	t.Helper()
 	total := 0

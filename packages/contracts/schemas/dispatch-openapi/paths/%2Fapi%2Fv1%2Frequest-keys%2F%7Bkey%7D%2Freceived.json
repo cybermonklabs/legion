@@ -1,0 +1,64 @@
+{
+  "get": {
+    "description": "How much of the body of the caller's own keyed request under {key} (its Idempotency-Key) this Dispatch process has read so far: {received, length}, length the request's Content-Length (-1 for none), of the newest active body under the key, since each attempt of a write sends its body again under the same key. A client that holds an upload's attempt to a silence bound asks it while it waits; a number that grew is the upload still arriving. The count is this process's own and no other's. EOF, a read error, Close, an answer given before the body was read whole, or the end of its request, whichever comes first, removes that body's count, even while a handler still runs. A key with no active body for this caller in this process answers 404 KEY_NOT_RECEIVING. A key that is not valid answers 400 KEY_INVALID.",
+    "operationId": "getApiV1RequestKeysByKeyReceived",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RequestKeyReceived"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}

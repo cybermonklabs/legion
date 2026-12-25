@@ -248,25 +248,30 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		return defaultTask
 	}
 	for n, issue := range issues {
-		stands, heldFrom := issue.at, any(nil)
+		at, heldFrom := issue.at, any(nil)
 		if issue.held {
-			stands, heldFrom = phase.Held, string(issue.at)
+			at, heldFrom = "held", string(issue.at)
 		}
-		legacyRoot(t, pool, issue.key, stands, heldFrom, PhaseStatus(issue.at))
+		legacyRoot(t, pool, issue.key, at, heldFrom, PhaseStatus(issue.at))
+		if issue.held {
+			execSQL(t, pool, `insert into phases (issue, role, step_task, step_place, claim, entry, entry_task, handoff_commit, rounds, verdict)
+				values ($1, $2, 'a', $3, $4, 7, 'Test the widget.', '', 0, '')`,
+				issue.key, string(issue.runs), issue.place.Position, treeRoleToken(t, issue.key, issue.runs))
+		}
 		execSQL(t, pool, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled,
 			fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
 			required_workflows, required_workflows_head, mergeability, merge_state, base)
 			values ($1, 'sjawhar/legion', $2, $3, $4, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE',
 			'clean', 'main')`, issue.key, 300+n, claim.IssueBranch(issue.key), "head-"+issue.key)
 		if issue.planned {
-			state := record.TaskRunning
+			state := "running"
 			if issue.held {
-				state = record.TaskHeld
+				state = "held"
 			}
 			execSQL(t, pool, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 				values ($1, 1, 2, 'owner', 'plan-artifact', $2, $3)`, issue.key, treeRoleToken(t, issue.key, claim.RoleArchitect), stepClock)
 			execSQL(t, pool, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
-				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, string(state), issue.place.Kind, issue.place.Position)
+				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, state, issue.place.Kind, issue.place.Position)
 			execSQL(t, pool, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 				select $1, 1, 'a', s.position, s.role, s.type, s.agent_key, '' from (values (1, 'planner', 'planning', ''),
 					(2, 'implementer', 'implementation', ''), (3, 'tester', 'testing', ''), (4, 'reviewer', 'review', ''),
@@ -338,11 +343,23 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 		before := runRows(t, pool, issue.key)
 		if issue.held {
-			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}); result.Refusal != nil {
+			if got := issueAt(t, pool, issue.key); got != issue.at {
+				t.Fatalf("%s stands in %s after migration, want %s before any retry", issue.key, got, issue.at)
+			}
+			token := claim.Token(backfilled.claim)
+			starts := roleStartsOf(t, pool, issue.key, issue.runs)
+			if len(starts) != 1 || starts[0].Entry != 7 || startClaim(t, issue.key, starts[0]) != token {
+				t.Fatalf("the migration queued %+v, want one start of backfilled entry 7 on %s", starts, token)
+			}
+			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RestartPhase{Issue: issue.key, Role: issue.runs, Claim: token}); result.Refusal != nil {
 				t.Fatalf("the retry of %s was refused: %+v", issue.key, result.Refusal)
 			}
 			if got := issueAt(t, pool, issue.key); got != issue.at {
-				t.Fatalf("%s stands in %s after the retry of its hold, want %s, the phase its hold was from", issue.key, got, issue.at)
+				t.Fatalf("%s stands in %s after retry, want it still in %s", issue.key, got, issue.at)
+			}
+			starts = roleStartsOf(t, pool, issue.key, issue.runs)
+			if len(starts) != 1 || starts[0].Entry != 7 || !starts[0].ResendEntry || startClaim(t, issue.key, starts[0]) != token {
+				t.Fatalf("the retry queued %+v, want one resend of backfilled entry 7 on %s", starts, token)
 			}
 			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, before) {
 				t.Fatalf("the retry of %s left the runs\n%+v\nwant them as they stood\n%+v\nthe retry relaunches its tester on the run its step holds",

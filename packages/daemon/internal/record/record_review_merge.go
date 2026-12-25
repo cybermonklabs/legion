@@ -8,17 +8,16 @@ import (
 )
 
 type ReviewDecision struct {
-	State          string               `json:"state"`
-	Body           string               `json:"body,omitempty"`
-	Head           string               `json:"head,omitempty"`
-	Refused        string               `json:"refused,omitempty"`
-	ToldStuckHead  string               `json:"toldStuckHead,omitempty"`
-	ToldStuckState MergeState           `json:"toldStuckState,omitempty"`
-	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
-	Person         bool                 `json:"person,omitempty"`
-	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
-	ReviewID       int64                `json:"reviewId,omitempty"`
-	PullRequest    *StepPullRequest     `json:"pullRequest,omitempty"`
+	State          string           `json:"state"`
+	Body           string           `json:"body,omitempty"`
+	Head           string           `json:"head,omitempty"`
+	Refused        string           `json:"refused,omitempty"`
+	ToldStuckHead  string           `json:"toldStuckHead,omitempty"`
+	ToldStuckState MergeState       `json:"toldStuckState,omitempty"`
+	ToldStuck      []StuckTold      `json:"toldStuck,omitempty"`
+	Person         bool             `json:"person,omitempty"`
+	ReviewID       int64            `json:"reviewId,omitempty"`
+	PullRequest    *StepPullRequest `json:"pullRequest,omitempty"`
 }
 
 func (d *ReviewDecision) CarryReviewSource(prior *ReviewDecision) {
@@ -33,14 +32,6 @@ func (d *ReviewDecision) PullRequestAt(head string) *StepPullRequest {
 		return nil
 	}
 	return d.PullRequest
-}
-
-type DeferredReviewStuck struct {
-	Repo           string `json:"repo"`
-	Number         int    `json:"number"`
-	Head           string `json:"head"`
-	HandoffRecord  string `json:"handoffRecord"`
-	HandoffVersion int    `json:"handoffVersion"`
 }
 
 type StuckTold struct {
@@ -79,33 +70,6 @@ type ConflictRead struct {
 	At   time.Time `json:"at"`
 }
 
-type MergeForward struct {
-	Head       string               `json:"head"`
-	Base       string               `json:"base"`
-	Role       claim.Role           `json:"role,omitempty"`
-	Phase      phase.Phase          `json:"phase"`
-	Own        bool                 `json:"own,omitempty"`
-	Why        ConflictWhy          `json:"why"`
-	Checks     []string             `json:"checks,omitempty"`
-	AskedAt    time.Time            `json:"askedAt"`
-	Landed     string               `json:"landed,omitempty"`
-	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
-	Withdrawn  bool                 `json:"withdrawn,omitempty"`
-	SentLaunch uint64               `json:"sentLaunch,omitempty"`
-}
-
-func (m MergeForward) Asked() claim.Role {
-	if m.Role == "" {
-		return claim.RoleImplementer
-	}
-	return m.Role
-}
-
-type LandedMergeForward struct {
-	Head   string `json:"head"`
-	Landed string `json:"landed"`
-}
-
 type ConflictNoticeState struct {
 	Head       string      `json:"head"`
 	Generation uint64      `json:"generation"`
@@ -113,19 +77,4 @@ type ConflictNoticeState struct {
 	Owner      claim.Token `json:"owner"`
 	Delivered  bool        `json:"delivered,omitempty"`
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
-}
-
-type ConflictWhy string
-
-const (
-	ConflictMergeNext       ConflictWhy = "merge-next"
-	ConflictRulesUnread     ConflictWhy = "base-rules-unread"
-	ConflictRequiresCurrent ConflictWhy = "base-requires-current"
-	ConflictCheckNotGreen   ConflictWhy = "required-check-not-green"
-)
-
-type BaseRules struct {
-	Required []string
-	Strict   bool
-	Unread   string
 }

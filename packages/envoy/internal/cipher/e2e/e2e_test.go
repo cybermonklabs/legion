@@ -17,6 +17,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -36,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -118,6 +118,11 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		t.Fatalf("policy.NewCurrentOn: %v", err)
 	}
 
+	federation := &secrets.AnthropicFederation{
+		Accounts:      o.serviceAccounts,
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
+		TokenURL:      o.anthropicURL, Now: o.now,
+	}
 	reqMachine := &requests.Machine{
 		Store: st, Policy: current, Secrets: local,
 		PendingTTL: 12 * time.Hour,
@@ -126,12 +131,8 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		Groups:          reader,
 		AirlockProxyURL: e2eProxyURL,
 		ProxyRoots:      func() string { return e2eCACertificate },
-		Minters: map[string]requests.Minter{
-			policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
-				Accounts:      o.serviceAccounts,
-				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
-				TokenURL:      o.anthropicURL, Now: o.now,
-			}).Mint,
+		Minters: map[string]requests.TypeMinter{
+			policy.TypeAnthropicFederation: {Mint: federation.Mint, Metadata: federation.Metadata},
 		},
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)

@@ -87,10 +87,13 @@ func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load 
 	t.Logf("wrote %d issues and %d events over %d sessions in %s", sessionTitlesScaleIssues, load, sessions, time.Since(started).Round(time.Millisecond))
 
 	started = time.Now()
-	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`, `checkpoint`} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if _, err := database.Pool.Exec(ctx, `checkpoint`); err != nil {
+		t.Fatalf("checkpoint: %v", err)
 	}
 	t.Logf("vacuumed, analyzed and checkpointed in %s", time.Since(started).Round(time.Millisecond))
 

@@ -21,11 +21,6 @@ func TestCIFilesThatCompare(t *testing.T) {
 	}, []string{".github/actions/report/action.yml:2", ".github/workflows/report.yaml:1", "scripts/report.sh:2"})
 }
 
-// The text of each file is read whole, not line by line: a backslash and the line break after it
-// go, so the command goes on in the next line, and the line named is the one that holds
-// spec-check. The word compare is named only as a whole word, a CRLF file is read as an LF file, a
-// line that holds the command twice is named once, and the hits are in path and line order, the
-// line as a number.
 func TestCIFilesThatCompareReadsEachFileAsText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -67,11 +62,6 @@ func TestCIFilesThatCompareReadsEachFileAsText(t *testing.T) {
 
 const scannerWorkflowSteps = "jobs:\n  spec:\n    steps:\n"
 
-// A quote character and each backslash are ignored, and so is a line break between the two words,
-// in any file: a quoted or an escaped subcommand, a plain, quoted or folded YAML value over two
-// lines, a literal block, an anchor that an alias reads, a comment, a file that YAML cannot read,
-// and a value under another key than run: are each named at the line that holds spec-check. A
-// line that ends in two backslashes is named too, though Bash ends the command there.
 func TestCIFilesThatCompareIgnoresQuotesBackslashesAndLineBreaks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -129,10 +119,6 @@ func TestCIFilesThatCompareIgnoresQuotesBackslashesAndLineBreaks(t *testing.T) {
 	}
 }
 
-// A $ right before a quote is ignored with the quote, so spec-check $'compare' and $"compare" are
-// named, as the plain form is, behind env -u too. A subcommand that an ANSI-C escape builds is not
-// found: the refusal of compare stops it in a step that keeps GITHUB_ACTIONS. A word that holds
-// more than compare is not the word compare.
 func TestCIFilesThatCompareIgnoresADollarBeforeAQuote(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -165,13 +151,6 @@ func TestCIFilesThatCompareIgnoresADollarBeforeAQuote(t *testing.T) {
 	}
 }
 
-// A backslash and the line break after it are ignored, with the indentation that starts the next
-// line: so a word that a run: | block splits is one word again, and so is a word that a script
-// splits. The text is also read with the indentation kept, which a shell reads as a break between
-// two words. A $ and its quote that they split are named, and a quoted word that they split is
-// named too, though Bash keeps the backslash and the line break inside '…' and $'…'. A subcommand
-// that an ANSI-C escape builds is not found. Each row is checked as a script and as a literal
-// block.
 func TestCIFilesThatCompareJoinsALineThatABackslashEnds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -200,7 +179,6 @@ func TestCIFilesThatCompareJoinsALineThatABackslashEnds(t *testing.T) {
 	}
 }
 
-// Earlier shell syntax forms still have to produce the command's line number.
 // If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareNamesTheInputsOfEarlierRounds(t *testing.T) {
 	t.Parallel()
@@ -217,9 +195,6 @@ func TestCIFilesThatCompareNamesTheInputsOfEarlierRounds(t *testing.T) {
 	}
 }
 
-// The rule names a comment or a quoted text that no shell runs, an escaped space before or after
-// compare, and a backslash at the end of the line after compare: Bash keeps the space in its word
-// and joins the next line onto compare, and the writer of such a line rewords it.
 func TestCIFilesThatCompareNamesACommentOrAQuotedTextThatNoShellRuns(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -241,13 +216,6 @@ func TestCIFilesThatCompareNamesACommentOrAQuotedTextThatNoShellRuns(t *testing.
 	}
 }
 
-// A script in another language runs the command with a list of its arguments, so a comma, ( or [
-// stands between the two words once the quotes go. Node's execFileSync and spawnSync, and a Python
-// list with no space after its comma, are named, as Bun's spawn, a Python list with spaces and Go's
-// exec.Command are. A builder that adds the argument by a method call is named too: the word of the
-// command's name runs on through ).arg, and the ( after it stands before compare. So is a Python
-// or a JavaScript text that split() makes the list, also behind sudo -n: the quote after compare
-// ends the word, and the . after the quote makes no other word of it.
 func TestCIFilesThatCompareNamesAListOfArguments(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, path, text string }{
@@ -280,14 +248,6 @@ var wordsThatOnlyHoldTheName = []string{
 	"spec-check-compare compare",
 }
 
-// The command's name is a word of its own: no letter, digit, _ or - stands right before spec-check
-// in the file, and a suffix right after it starts with another character, such as .exe, @v1 or
-// ).arg(. So no line of wordsThatOnlyHoldTheName is named: the ASCII apostrophe of spec-check's is a
-// quote character, which the rule ignores, so the s stands right after the name. A possessive with
-// U+2019 is a suffix that keeps the name, so that line is named. A path keeps the name, also under a
-// directory whose name holds it, where spec-checker is still another word, and so does a line that
-// a backslash and a line break join onto a here-document's delimiter, since the file has a line
-// break right before spec-check.
 func TestCIFilesThatCompareReadsTheCommandsNameAsAWordOfItsOwn(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -314,20 +274,6 @@ func TestCIFilesThatCompareReadsTheCommandsNameAsAWordOfItsOwn(t *testing.T) {
 	}
 }
 
-// A double-quoted YAML value, and a string of JavaScript or Python, turn \n, \t and \r into a line
-// break, a tab and a carriage return, and an escaped space or quote into that byte. The two bounds
-// read the file's own bytes. After a backslash, n, t and r stand for white space, so the comparison
-// right after \n, \t or \r is named, and so is compare right before one. After compare, the byte
-// after a backslash takes its place, so an escaped space or quote ends the word too. Bash reads a
-// line break and a tab as white space and a carriage return as a byte of its word, so for Bash a
-// \r beside the two words names a line that runs no comparison (spec-check gets compare\r--dir, and
-// set -e\rspec-check fails at set); PowerShell reads a lone carriage return as a line break (its
-// language specification, 2.2.2 Line terminators), so there the line compares. Any other letter,
-// digit, _ or - after a backslash is a byte of a word before the name, so a name right after \7,
-// \- or \_, or in a Windows directory such as C:\bin\2spec-check, is no command that a shell runs. A
-// backslash right before the name is no byte of a word, so a Windows path to the command is named.
-// The escapes outside the claim, \0 before the name among them, are in
-// TestCIFilesThatCompareLeavesAFormOutsideTheClaim.
 func TestCIFilesThatCompareReadsAnEscapeAsTheEndOfAWord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -379,10 +325,6 @@ var wordsThatOnlyHoldCompare = []string{
 	`spec-check compare\"d`,
 }
 
-// The word compare is a word of its own too: a letter, a digit, _, -, . or / right after it makes
-// it another word or a path, also right after a backslash, so no line of wordsThatOnlyHoldCompare
-// is named. Each other byte ends the word, so the comparison at the end of a line or of the file,
-// and before a space, a quote, ), ;, | or &, is named.
 func TestCIFilesThatCompareReadsCompareAsAWordOfItsOwn(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -413,10 +355,6 @@ func TestCIFilesThatCompareReadsCompareAsAWordOfItsOwn(t *testing.T) {
 	})
 }
 
-// A folded or a plain run: value turns a line break into a space before Bash reads it, so a
-// backslash at the end of the line escapes that space: Bash runs spec-check " compare", which is
-// no comparison. The rule ignores the backslash and the line break, and names the line that holds
-// spec-check. A literal block keeps its lines, and there Bash runs the comparison.
 func TestCIFilesThatCompareNamesAFoldedValueThatABackslashSplits(t *testing.T) {
 	t.Parallel()
 	steps := "on: pull_request\njobs:\n  spec:\n    runs-on: ubuntu-latest\n    steps:\n"
@@ -438,27 +376,6 @@ func TestCIFilesThatCompareNamesAFoldedValueThatABackslashSplits(t *testing.T) {
 	}
 }
 
-// The forms outside the claim, each a stated limit of the rule. The rule reads the file's bytes and
-// runs no shell expansion, so it does not find a command that an expansion, an escape or an alias
-// builds, one with another word between the two, such as a redirection, a here-document or an
-// image (docker run --entrypoint spec-check <image> compare), or a run: | block whose two line
-// continuations need the indentation after one kept and after the other removed. Before the name,
-// only \n, \t and \r of the escapes stand for white space; each other escape or expansion of one
-// language that builds the boundary is outside the claim (\x20, \x0a, \012, \u000a, PowerShell's
-// `n, a batch file's %~dp0, $1), and so are \0 right before the name or right after compare, a NUL
-// byte that Bash skips or stops at, \t between the two words, and a letter, a digit or _ right
-// after the quote that ends compare, which Bash reads as more of the word and another language can
-// read as its next token, such as Python's f or r prefix ("compare"f" --dir"). Each runs the
-// comparison in Bash, or in Python where its row says so, with x set to spec-check and sub to
-// compare, and the glob where a file named compare is.
-// The refusal of compare stops each in a step that keeps GITHUB_ACTIONS; a container that docker
-// run starts without -e GITHUB_ACTIONS, as the --entrypoint form and a block list of a command do,
-// passes both. A command substitution that writes spec-check right before ) is named, since the
-// text holds the two words. In a run: | block, a backslash and a line break right after the
-// command's name, with more indentation after them, and a second pair inside the subcommand are not
-// found: the first pair needs the blanks that start the next line, the second needs them gone, and
-// each reading of the rule keeps them all or removes them all. The same text in a script is named,
-// since there no indentation follows the second pair.
 func TestCIFilesThatCompareLeavesAFormOutsideTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -20,8 +20,6 @@ func jsAPI(kind string, names ...string) string {
 	return subject
 }
 
-// JetStreamReadingRefusals builds a context that returns a bus Client's recorded publish
-// refusals for JetStream requests rather than waiting for a reply the server will not send.
 func JetStreamReadingRefusals(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
 	js, err := JetStreamOn(conn, opts...)
 	if err != nil {
@@ -149,9 +147,6 @@ func natsServerMinVersion(version string, major, minor, patch int) bool {
 	return gotMajor >= major && (gotMajor != major || gotMinor >= minor) && (gotMajor != major || gotMinor != minor || gotPatch >= patch)
 }
 
-// UpdateConsumer's request goes to the consumer's create subject (consumerCreateSubject). A
-// consumer with no config or no name is sent as js sends it: nats.go refuses it before it sends
-// anything (nats.go@v1.55.0 jsm.go:474-486).
 func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
@@ -163,17 +158,6 @@ func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, op
 	})
 }
 
-// AddConsumer of a named consumer is nats.go's AddConsumer made one request at a time
-// (nats.go@v1.55.0 jsm.go:447-471), each under its own subject: the read of the consumer
-// (ConsumerInfo), and then, when the read answers that the consumer or its stream is not there,
-// the create, the request nats.go's AddConsumer sends then, on the create subject
-// (UpdateConsumer, consumerCreateSubject). So a refusal of the create does not answer the call
-// while its read is still in flight, nor once the read has found the consumer and no create is
-// sent. A found consumer is handed to js's own AddConsumer, under the read's subject alone: nats.go
-// compares the found configuration with cfg by a check it does not export, and that call reads the
-// consumer again first. A consumer deleted between the two reads is created by that call, and a
-// refusal of that create is then not named: the create ends at its own wait. An unnamed consumer,
-// an ephemeral one, is sent as js sends it: no start or repair makes one through this context.
 func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
@@ -193,7 +177,6 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 	})
 }
 
-// DeleteConsumer is one request, the consumer's delete (nats.go@v1.55.0 jsm.go:599-630).
 func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
 	_, err := refusalCall(r, requestContext(opts), func(r refusalReads) (struct{}, error) {
 		return refusedVia(r, []string{jsAPI("CONSUMER.DELETE", stream, consumer)}, func() (struct{}, error) {
@@ -253,8 +236,6 @@ func consumerActionAnswer(data []byte) (*nats.ConsumerInfo, error) {
 	return response.ConsumerInfo, nil
 }
 
-// KeyValue is the lookup of a bucket: one read of its stream (nats.go@v1.55.0 kv.go:397-418,
-// js.go:193-199).
 func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
 	return refusalCall(r, context.Background(), func(r refusalReads) (nats.KeyValue, error) {
 		return refusedVia(r, []string{bucketOpenSubject(bucket)}, func() (nats.KeyValue, error) {
@@ -263,8 +244,6 @@ func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
 	})
 }
 
-// AccountInfo is one request, the account's JetStream info (nats.go@v1.55.0 jsm.go:400-430): the
-// first request of a bucket's create (createBucketStream).
 func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.AccountInfo, error) {
 		return refusedVia(r, []string{jsAPI("INFO")}, func() (*nats.AccountInfo, error) {
@@ -290,7 +269,7 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
 //
 // The server's version is read once the client has a connection that can take the request
-// (ensureConnWithContext). A connection nats.go is reconnecting reports none, which reads as a
+// (connForRequest). A connection nats.go is reconnecting reports none, which reads as a
 // server older than 2.9.0, so a version read then would send the update, once the connection is
 // back, to an older server's create subject, which Dispatch's grant does not admit.
 func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
@@ -307,10 +286,22 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	subject := consumerCreateSubject(c.Connection().ConnectedServerVersion(), stream, &config)
+	conn := c.Connection()
+	beforeHeldStateRead(conn)
+	var version string
+	if c.lockHeld(ctx) {
+		read, answered := readHeldWithin(ctx, true, conn, conn.ConnectedServerVersion)
+		if !answered {
+			return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx, conn))
+		}
+		version = read
+	} else {
+		version = conn.ConnectedServerVersion()
+	}
+	subject := consumerCreateSubject(version, stream, &config)
 	reply, err := c.requestConfirmed(ctx, subject, data)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)

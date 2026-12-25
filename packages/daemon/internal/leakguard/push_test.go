@@ -636,6 +636,108 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 	}
 }
 
+func TestAForwardMergeSkipsTheMainHistoryBehindAnUnfetchedTip(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	remote, repo, writer := filepath.Join(root, "remote=history.git"), filepath.Join(root, "repo"), filepath.Join(root, "writer")
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(root, fixturegit.InitBare(remote, "main")...)
+	git.Run(remote, "git", "config", "uploadpack.allowFilter", "true")
+	git.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	commit := func(dir, message string) string {
+		git.Run(dir, "git", "commit", "--quiet", "--allow-empty", "-m", message)
+		return git.Run(dir, "git", "rev-parse", "HEAD")
+	}
+	base := commit(repo, "base")
+	git.Run(repo, "git", "checkout", "--quiet", "-b", "work")
+	oldWork := commit(repo, "the published work tip")
+	git.Run(repo, "git", "checkout", "--quiet", "-b", "previous", base)
+	oldForce := commit(repo, "the published tip of a different line of work")
+	git.Run(repo, "git", "checkout", "--quiet", "main")
+	commit(repo, "the runner answers at "+leakguardtest.RulesHost)
+	for range 4 {
+		commit(repo, "another change to main")
+	}
+	main := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(repo, "git", "remote", "add", "origin", remote)
+	git.Run(repo, "git", "push", "--quiet", "origin", "main", "work", "previous")
+	git.Run(repo, "git", "fetch", "--quiet", "origin")
+	git.Run(repo, "git", "checkout", "--quiet", "work")
+	own := commit(repo, "the new work commit")
+	git.Run(repo, "git", "merge", "--quiet", "--no-ff", "-m", "merge main into work", "origin/main")
+	merge := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(root, "git", "clone", "--quiet", "--no-local", remote, writer)
+	advanced := commit(writer, "main advances once more")
+	git.Run(writer, "git", "push", "--quiet", "origin", "main")
+	git.Run(writer, "git", "checkout", "--quiet", "-b", "unrelated")
+	unrelated := commit(writer, "a new commit on an unrelated branch")
+	git.Run(writer, "git", "push", "--quiet", "origin", "unrelated")
+	if tracking := git.Run(repo, "git", "rev-parse", "origin/main"); tracking != main {
+		t.Fatalf("origin/main = %s, want %s", tracking, main)
+	}
+	for _, id := range []string{advanced, unrelated} {
+		if _, err := git.Try(repo, "git", "cat-file", "-e", id); err == nil {
+			t.Fatalf("the client unexpectedly has advertised tip %s", id)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, ref, old string
+		want           []string
+	}{
+		{"forward update", "work", oldWork, []string{short(own), short(merge)}},
+		{"force update", "previous", oldForce, []string{short(own), short(merge)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			calls := filepath.Join(t.TempDir(), "calls")
+			recordingGit(t, bin, realGit(t), calls, onePackObjectDir(t))
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin))
+			guard.tipInventoryPacks = 1
+			guard.directTipReadBound = -1 // Exercise the inventory fallback without waiting.
+			req := PushRequest{
+				Dir: repo, Remote: "origin", URL: remote,
+				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: merge, RemoteRef: "refs/heads/" + tc.ref, RemoteSHA: tc.old}},
+			}
+			got := readCommits(t, guard, req)
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("scanned commits = %v, want %v", got, tc.want)
+			}
+			if err := guard.Push(bound(t), req); err != nil {
+				t.Errorf("the guard refused a commit message already on main: %v", err)
+			}
+			var fetched []string
+			var packReads, inventories int
+			for _, call := range gitCalls(t, calls) {
+				if slices.Contains(call.args, "fetch") {
+					fetched = append(fetched, strings.TrimSpace(call.stdin))
+				}
+				if slices.Contains(call.args, "objects") {
+					packReads++
+				}
+				if slices.Contains(call.args, "--batch-all-objects") {
+					inventories++
+				}
+				if slices.Contains(call.args, "--batch-check=%(objectname) %(objecttype) %(rest)") &&
+					slices.Contains(strings.Fields(call.stdin), unrelated) {
+					t.Errorf("the guard individually looked up missing advertised tip %s", unrelated)
+				}
+			}
+			if packReads != 2 || inventories != 2 {
+				t.Errorf("two reads of a many-pack clone ran %d pack path probes and %d inventories, want two of each", packReads, inventories)
+			}
+			if !slices.Equal(fetched, []string{advanced, advanced}) {
+				t.Errorf("both reads should fetch only the missing default tip %s; got %q", advanced, fetched)
+			}
+			if _, err := git.Try(repo, "git", "cat-file", "-e", advanced); err == nil {
+				t.Errorf("the guard wrote the advertised tip %s into the pushing clone", advanced)
+			}
+		})
+	}
+}
+
 func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 	t.Helper()
 	var commits []string
@@ -752,7 +854,7 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 				t.Fatalf("a read of the clone's remote-tracking refs answers %q too: the fixture does not tell the destination's tips from the clone's refs", every)
 			}
 
-			listings, walks := 0, 0
+			listings, packReads, inventories, walks := 0, 0, 0, 0
 			for _, call := range gitCalls(t, calls) {
 				if len(call.args) <= len(gitPins) || !slices.Equal(call.args[:len(gitPins)], gitPins) {
 					t.Errorf("git %q ran without the guard's pins in front of its subcommand", call.args)
@@ -768,6 +870,17 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 					listings++
 					if !slices.Contains(args, destination) {
 						t.Errorf("git ls-remote %q does not name the destination %s", args, destination)
+					}
+				case "rev-parse":
+					if slices.Contains(args, "objects") {
+						packReads++
+					}
+				case "cat-file":
+					if slices.Contains(args, "--batch-all-objects") {
+						inventories++
+						if !slices.Equal(args, []string{"--batch-all-objects", "--unordered", "--batch-check=%(objectname)"}) {
+							t.Errorf("git cat-file %q, want only the object IDs for the availability census", args)
+						}
 					}
 				case "rev-list":
 					walks++
@@ -801,6 +914,9 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 			if listings != 1 {
 				t.Errorf("the guard ran %d ls-remote, want one read of the destination for the push", listings)
 			}
+			if packReads != 1 || inventories != 0 {
+				t.Errorf("a small clone ran %d pack path probes and %d inventories, want one pack path probe and direct verification", packReads, inventories)
+			}
 			if walks != 1 {
 				t.Errorf("the guard ran %d rev-list, want one for the push's one update", walks)
 			}
@@ -812,11 +928,11 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 				}
 			}
 			if !slices.Contains(reached, "refs/heads/work") {
-				t.Errorf("GIT_TRACE_REFS logged no iteration that reached the destination's refs/heads/work: the trace did not reach the guard's read of the destination")
+				t.Error("the ref trace did not reach the destination's refs/heads/work")
 			}
 		})
 	}
-	want := []string{"cat-file", "diff-tree", "ls-remote", "rev-list", "show"}
+	want := []string{"cat-file", "diff-tree", "ls-remote", "rev-list", "rev-parse", "show"}
 	if got := slices.Sorted(maps.Keys(subcommands)); !slices.Equal(got, want) {
 		t.Errorf("the guard ran git %q, want %q: read what a new git reads of the repository's refs before it joins the list", got, want)
 	}
@@ -860,10 +976,27 @@ type gitCall struct {
 	stdin string
 }
 
-func recordingGit(t *testing.T, dir, real, log string) {
+func onePackObjectDir(t *testing.T) string {
 	t.Helper()
+	dir := t.TempDir()
+	pack := filepath.Join(dir, "pack")
+	if err := os.Mkdir(pack, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pack, "pack-test.idx"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func recordingGit(t *testing.T, dir, real, log string, objectDir ...string) {
+	t.Helper()
+	run := shQuote(real) + ` "$@"`
+	if len(objectDir) == 1 {
+		run = `{ case " $* " in *" --git-path objects "*) printf '%s\n' ` + shQuote(objectDir[0]) + ` ;; *) ` + run + ` ;; esac; }`
+	}
 	writeProgram(t, dir, "git", "in="+shQuote(log+".")+`$$
-tee -- "$in" | `+shQuote(real)+` "$@"
+tee -- "$in" | `+run+`
 status=$?
 { printf '%s\0' "$#" "$@" && printf '%s\0' "$(wc -c <"$in")" && cat "$in"; } >"$in.record" || exit 125
 cat "$in.record" >>`+shQuote(log)+` && rm -f -- "$in" "$in.record" || exit 125

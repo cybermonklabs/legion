@@ -68,8 +68,10 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		t.Parallel()
 		h := windowHarness(t, "900")
 		h.listHead()
+		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
+		run["check_suite"] = object{"id": 800}
 		h.github.setCheckRuns(gitHubRepository, headSHA,
-			checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z"),
+			run,
 			checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:01:01Z"),
 			checkRun(3, "deploy-preview", "completed", "success", 901, "2026-11-29T03:01:02Z"),
 		)
@@ -99,6 +101,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		h := windowHarness(t, "900")
 		h.listHead()
 		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
+		run["check_suite"] = object{"id": 800}
 		suite := checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:05Z")
 		window := checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:02:00Z")
 		windowSuite := checkSuite(900, "completed", "failure", 900, "2026-11-29T03:02:01Z")
