@@ -92,19 +92,20 @@ func admissionEvents(block AdmissionBlock) (json.RawMessage, []json.RawMessage, 
 	if err != nil || len(entries) == 0 {
 		return bare, []json.RawMessage{bare}, err
 	}
-	empty := stateevent.Carried(bare) + stateevent.Carried([]byte(`,"flowEntries":[]`))
+	blockAlone := stateevent.Carried(bare) + stateevent.Carried([]byte(`,"flowEntries":[]`))
 	var events []json.RawMessage
 	for len(entries) > 0 {
-		size, take := empty, 0
+		admission, take := blockAlone, 0
 		for ; take < len(entries); take++ {
 			entry, err := json.Marshal(entries[take])
 			if err != nil {
 				return nil, nil, err
 			}
-			size += stateevent.Carried(entry) + 1
-			if take > 0 && size > stateevent.AdmissionBound {
+			grown := admission + stateevent.Carried(entry) + min(take, 1)
+			if take > 0 && grown > stateevent.AdmissionBound {
 				break
 			}
+			admission = grown
 		}
 		block.FlowEntries = entries[:take]
 		event, err := json.Marshal(block)
