@@ -85,6 +85,66 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
 }
 
+func TestRestartWithHigherTargetAdmitsTheRootWhoseRecordAlreadyCaughtUp(t *testing.T) {
+	t.Parallel()
+	const (
+		current = "LEGION-751"
+		behind  = "LEGION-752"
+	)
+	pool := migratedPool(t)
+	for _, root := range []struct{ key, rank string }{{current, "A"}, {behind, "B"}} {
+		putIssue(t, pool, record.Issue{
+			Key: root.key, Tree: root.key, Project: testProject, Title: root.key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+			DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo",
+			Rank: root.rank, HandedOver: true, LastDispatchSeq: 1,
+		})
+		seedMirror(t, pool, root.key, "todo")
+	}
+	listing := []dispatch.IssueSummary{
+		{Key: current, ResolvedRepo: "acme/widgets", Title: current, Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+		{Key: behind, ResolvedRepo: "acme/widgets", Title: behind, Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 2},
+	}
+
+	before := quiet(t, 2)
+	reconcileWithPosition(t, pool, before, listing, 5, 2, false)
+	if before.Target() != 5 || !before.HoldsIssue(current) || !before.HoldsIssue(behind) {
+		t.Fatal("the first boot must hold both roots whose records lag their listings")
+	}
+	pwApplied(t, pool, before, "dispatch", "current-root-2", intake.DispatchIssue{
+		Key: current, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", Title: current, HandedOver: true,
+	})
+	if got, applied := issue(t, pool, current), appliedOf(t, pool, current); got.LastDispatchSeq != 2 || applied != 2 {
+		t.Fatalf("%s before restart = workflow sequence %d, applied %d, want both at 2", current, got.LastDispatchSeq, applied)
+	}
+	assertSlots(t, pool, nil)
+
+	after := quiet(t, 2)
+	reconcileWithPosition(t, pool, after, listing, 100, 3, false)
+	if target, currentHeld, behindHeld := after.Target(), after.HoldsIssue(current), after.HoldsIssue(behind); target != 100 || currentHeld || !behindHeld {
+		t.Fatalf("restart target %d, %s held %t, %s held %t, want target 100 and only the lagging record held", target, current, currentHeld, behind, behindHeld)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: current, Index: 0, AdmittedAt: fixedNow}})
+
+	pwApplied(t, pool, after, "dispatch", "behind-root-2", intake.DispatchIssue{
+		Key: behind, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "B", Title: behind, HandedOver: true,
+	})
+	assertSlots(t, pool, []record.Slot{{Issue: current, Index: 0, AdmittedAt: fixedNow}})
+	proof := caughtUpProof(t, pool, after)
+	if proof.Target != 100 || len(proof.Keys) != 1 || proof.Keys[behind].AppliedSeq != 2 {
+		t.Fatalf("restart proof = %+v, want only %s caught up to 2 at target 100", proof, behind)
+	}
+	pwApplied(t, pool, after, "dispatch", "restart-release-below-target", intake.DispatchConsumerPosition{
+		AckFloorStream: 4, HoldProof: &proof,
+	})
+	if after.HoldsIssue(behind) {
+		t.Fatalf("%s stayed held below the higher target after its own events applied", behind)
+	}
+	assertSlots(t, pool, []record.Slot{
+		{Issue: current, Index: 0, AdmittedAt: fixedNow},
+		{Issue: behind, Index: 1, AdmittedAt: fixedNow},
+	})
+}
+
 func TestAHeldRootWhoseOwnEventsCaughtUpIsAdmittedBelowTheStreamPosition(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
