@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `merge-bot-check staging --ref-prefix <prefix> --since <RFC 3339> --until <RFC 3339>` judges a
+  window of the merge bot's GitHub tester. It lists the pushes under `refs/heads/<prefix>` from
+  GitHub's repository activity, independently of the journal, and reads each push's runs, their
+  attempt-1 jobs and their `bazel-bep` artifact, and the bot's staging journal. The window fails
+  with no push, a push with no run of `ci.yaml` or with a run of another workflow, a run at another
+  commit, of another event or actor, or with any job but `ci`, an evidence run with no `bazel-bep`
+  artifact of that run and commit, a run whose `Build and test` step concluded with no artifact (a
+  lost run included) or a lost run whose job record does not show the loss, an ended run with no
+  journal staging, a staging that has not settled by the window's end, a journal verdict the run
+  does not give, or a Bazel invocation without the shared cache. An unread source, an activity read
+  that misses a journal push, or an unknown verdict gives UNKNOWN. `--record` writes a window
+  record that `--from-file` replays. The `--run` mode is unchanged.
+time: 2026-12-25T12:09:43Z
+custom:
+  Issue: INFRA-7964

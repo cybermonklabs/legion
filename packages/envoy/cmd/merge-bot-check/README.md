@@ -9,6 +9,7 @@ git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
+go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -106,6 +107,37 @@ Both help forms accept `-h` and exit successfully without reading an API.
   A recorded split workflow must have a `merge_group` trigger. The check resolves YAML aliases
   and verifies that the recorded file is `ci.yaml` at `main` and its text matches its Git blob
   hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
+- `staging --ref-prefix <prefix> --since <time> --until <time>` judges a window of the GitHub
+  tester instead of one run. It refuses `--run` and `--sha`, and needs `--since` before `--until`, each RFC 3339. It lists the
+  pushes from GitHub's repository activity (`GET /repos/{repo}/activity`, newest first, followed by
+  its `Link` cursor until an entry older than `--since`), independently of the journal: each
+  `push`, `force_push` or `branch_creation` of a ref under `refs/heads/<prefix>` timed inside the
+  window. For each push it reads the runs of every workflow on that branch at that commit
+  (`GET /repos/{repo}/actions/runs?branch=&head_sha=`), each run's attempt-1 jobs with their steps,
+  and the run's `bazel-bep` artifact. It reads the bot's journal
+  (`GET /api/v2/merge-bot/staging`) for each UTC day from the day before `--since` through the
+  day of `--until`. The window fails when it holds no push; when a push started no run of
+  `ci.yaml`, or a run of another workflow; when a run of `ci.yaml` tests a commit other than its
+  staging's, has an event other than `push`, an actor or triggering actor other than the bot
+  user, or lists any job but the one job `ci`; when a run ended and no journal staging pushed its
+  ref; and when a staging that pushed in the window has no verdict or pushed again after
+  `--until`, as a window that ends at the cutover does while a GitHub staging or its restart is in
+  flight.
+  The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
+  needs the `ci` job's success, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose
+  evidence names no member, or is incomplete) need its failure. The other verdicts,
+  `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
+  `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
+  run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose
+  `Build and test` step concluded `success` or `failure` with no such artifact, also where the
+  journal records it lost: a later push of the same staging has the reason `outside_cancel` or
+  `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
+  step before `Build and test` failed, a job was cancelled, or a job failed with no failed step,
+  the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
+  above. A read that fails, a record whose activity, runs, jobs or journal were not read, an
+  activity read that ended before `--since`, a journal push under the prefix sent inside the window
+  that the activity read does not list, or a verdict the check does not know gives UNKNOWN.
+  `--record` writes a window record with `ref_prefix`, which `--from-file` tells from a run record.
 - `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
   (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
   `--main-ref` (default `origin/main`) was fetched after the day's end. It reads that ref's whole
