@@ -30,12 +30,12 @@ deadline_test(
         "//:.github/ci-tools.yaml",
         "//:bazel_pins",
         "//packages/envoy/alertrules:all_files",
+        "//packages/envoy/alerts/check:all_files",
         "//packages/envoy/alerts/check:check_binary",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
         "//packages/envoy/internal/catchup:testdata/served-series.txt",
         "//packages/envoy/internal/cipher/natscallout:testdata/served-series.txt",
-        "//packages/envoy/listenerwire/native:alerts_srcs",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {

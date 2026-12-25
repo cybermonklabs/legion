@@ -124,14 +124,3 @@ filegroup(
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
-
-# The rules harness compiles the check module, which reads fan-out's series names here.
-# keep
-filegroup(
-    name = "alerts_srcs",
-    srcs = glob(
-        ["*.go"],
-        exclude = ["*_test.go"],
-    ),
-    visibility = ["//packages/envoy/alerts:__pkg__"],
-)
