@@ -59,6 +59,7 @@ go_test(
         "jj",
     ],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
