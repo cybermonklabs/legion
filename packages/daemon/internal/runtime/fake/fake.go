@@ -600,7 +600,14 @@ func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observa
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "Probe", Locator: loc})
+	// A locator this runtime stopped is gone: the daemon waits for the end of the process its own
+	// stop ended (daemon/task_launch.go, supervise/machine.go's "the runtime has not observed the
+	// task process end"), so answering alive leaves every such wait unfinished and the test that
+	// drives it passing for the wrong reason. A scripted probe still answers first.
 	next := ProbeResult{Kind: runtime.Alive}
+	if r.stopped[stoppedOf(loc)] {
+		next = ProbeResult{Kind: runtime.Gone}
+	}
 	if own := r.probesOf[loc.Claim]; len(own) > 0 {
 		next, r.probesOf[loc.Claim] = own[0], own[1:]
 	} else if len(r.probes) > 0 {
