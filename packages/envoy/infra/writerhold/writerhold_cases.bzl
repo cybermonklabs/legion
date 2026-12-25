@@ -260,6 +260,24 @@ PARTS = [
     [
         "TestHoldMeasureReadsMoreThanTheHubMayOweIt",
     ],
+    [
+        "TestHeldDeleteReplacesAConsumerUnlikeItsRow",
+    ],
+    [
+        "TestHeldDeleteDeletesOnlyWhereTheJobRunsAgain",
+    ],
+    [
+        "TestHeldDeleteLeavesTheApplyToItsCaller",
+    ],
+    [
+        "TestHeldDeleteDeletesAtLimitsRetentionAlone",
+    ],
+    [
+        "TestHeldDeleteARerunFinishesAKilledRun",
+    ],
+    [
+        "TestHeldDeleteARerunSetsAHoldThatItsKilledRunPrepared",
+    ],
 ]
 
 SUBTESTS = [
@@ -353,6 +371,15 @@ SUBTESTS = [
     ),
 ]
 
+_RUNS_GIT = [
+    "TestHeldDeleteReplacesAConsumerUnlikeItsRow",
+    "TestHeldDeleteDeletesOnlyWhereTheJobRunsAgain",
+    "TestHeldDeleteLeavesTheApplyToItsCaller",
+    "TestHeldDeleteDeletesAtLimitsRetentionAlone",
+    "TestHeldDeleteARerunFinishesAKilledRun",
+    "TestHeldDeleteARerunSetsAHoldThatItsKilledRunPrepared",
+]
+
 NAMED = [name for cases in PARTS for name in cases] + [test for test, _, _ in SUBTESTS]
 
 _METACHARACTERS = "\\.+*?()|[]{}^$"
@@ -411,4 +438,5 @@ def writerhold_test_parts():
             args = args,
             check = ":writerhold_parts_check",
             shared = True,
+            tools = ["git"] if any([case in _RUNS_GIT for case in REQUIRED[name]]) else [],
         )

@@ -257,16 +257,25 @@ func (w *heldWord) lowerRoute(ctx context.Context, stores StreamIDWriter) error 
 	if id == "" {
 		return failed
 	}
+	if err := w.endHold(ctx, stores, id, commands[at], failed); err != nil {
+		return errors.Join(failed, err)
+	}
+	return failed
+}
+
+// endHold ends hold id, which the word's own run began, though ctx has ended: by release after a run
+// that did not fail, whose last command completed the workflow, and by abort after c failed.
+func (w *heldWord) endHold(ctx context.Context, stores StreamIDWriter, id string, c HeldCommand, failed error) error {
 	ending, cancel := uninterrupted(ctx, holdEndWithin)
 	defer cancel()
 	end := options{holdID: id, reason: w.o.reason}
 	if failed == nil {
 		return release(ending, w.records, w.op, end, w.stdout)
 	}
-	if err := w.abortRoute(ending, stores, end, commands[at], failed); err != nil {
-		return errors.Join(failed, fmt.Errorf("hold %s is still set, since its abort failed: end it with envoy-infra hold abort --hold %s --reason R --nats URL...: %w", id, id, err))
+	if err := w.abortRoute(ending, stores, end, c, failed); err != nil {
+		return fmt.Errorf("hold %s is still set, since its abort failed: end it with envoy-infra hold abort --hold %s --reason R --nats URL...: %w", id, id, err)
 	}
-	return failed
+	return nil
 }
 
 // abortRoute aborts end's hold after c failed with cause. The table admits the abort of a set hold

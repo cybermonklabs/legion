@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `envoy-infra store held-delete` replaces ClickHouse's consumer `clickhouse-notifications` where it
+  differs from its topology row. In a writer hold of the new workflow `held-delete` it deletes the
+  consumer, once the run's `held-delete-key` differs from the live topology Job's label and a preview
+  replaces or creates that Job. Then it ends the hold, applies `envoy-cluster/` with
+  `ENVOY_RUN_HELD_DELETE=1` and reads the consumer back through the CronJob `envoy-topology-check`.
+  With `--apply-by-caller` it makes no apply and prints the one its caller owes. It takes `--inputs`
+  and `--list-inputs`. In this release every run is refused before its hold, since the build has no
+  inventory of the protected consumers.
+
+  Package `infra/writerhold` holds the reader of the auth services' denied-families records
+  (`AuthDenies`); no command calls it yet.
+time: 2026-12-25T16:35:00Z
+custom:
+  Issue: INFRA-7052

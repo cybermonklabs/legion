@@ -52,8 +52,12 @@ func (sel BrokerSelection) problems() []string {
 	return problems
 }
 
-// String names the selected Deployment: "Deployment <namespace>/<name> in cluster <cluster>".
+// String names the selected Deployment: "Deployment <namespace>/<name> in cluster <cluster>", with no
+// cluster where it names none.
 func (sel BrokerSelection) String() string {
+	if sel.Cluster == "" {
+		return fmt.Sprintf("Deployment %s/%s", sel.Namespace, sel.Deployment)
+	}
 	return fmt.Sprintf("Deployment %s/%s in cluster %s", sel.Namespace, sel.Deployment, sel.Cluster)
 }
 

@@ -1,7 +1,7 @@
 # writerhold: the NATS writer hold
 
-`writerhold` is `envoy-infra hold` and the held commands of `envoy-infra buckets` and
-`envoy-infra streams update|lower|census`. It works on the clustered hub only, the StatefulSet
+`writerhold` is `envoy-infra hold` and the held commands of `envoy-infra buckets`,
+`envoy-infra streams update|lower|census` and `envoy-infra store held-delete`. It works on the clustered hub only, the StatefulSet
 `envoy-nats` in namespace `envoy`.
 
 While a hold is set, three things are true:
@@ -86,8 +86,8 @@ also need:
 The channel servers of `@sjawhar/claude-envoy` and `@sjawhar/codex-envoy` from 4.7.0 to 4.15.2 exit
 when a hold refuses their first dial, and nothing restarts one. So every hold begins with a read of
 each entry of `envoy_sessions`, which names its session's plugin and version. The read runs in the
-one start that `hold prepare`, `hold set --workflow` and each `buckets` or `streams` command with no
-`--hold` share (`startHold`), under the operator's `released` grant and before the row's move to
+one start that `hold prepare`, `hold set --workflow` and each `buckets`, `streams` or `store` command
+with no `--hold` share (`startHold`), under the operator's `released` grant and before the row's move to
 `prepare`: a refusal leaves the row `released`, takes no hold id and needs no `hold abort`.
 
 - The hold is refused (exit 1), naming each session and its build, while an entry names either
@@ -324,6 +324,7 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `buckets-restore` | `buckets backup`, `buckets restore --from` |
 | `streams-update` | `streams update --barrier-capture` (repeatable), `streams lower`, which runs only after it, then `streams update`, which runs with or without the two |
 | `streams-census` | `streams census` |
+| `held-delete` | `store held-delete` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
 | `measure` | `hold measure`, which prepares the hold and aborts it. `hold set` is refused in it, so it never reaches `held`. |
 
@@ -405,6 +406,55 @@ missing or does not verify, the new hold records no limit of any store.
 server that has not applied the newest update gives from an older configuration. It refuses a run
 with a row below that, or with any finite limit of a store that has no confirmed one, before it
 writes any store. Only `streams lower` records a store for the first time on a hub that has it.
+
+## Replacing ClickHouse's consumer: `envoy-infra store held-delete`
+
+`clickhouse-notifications` on `ENVOY_NOTIFICATIONS` is made by the topology Job alone, which changes
+no consumer in place. So a change of its row reaches the hub in three steps, which one run of
+`store held-delete` makes in this order: it deletes the consumer in a `held-delete` hold of its own
+and ends the hold, the deployment's `envoy-cluster/` apply replaces the topology Job, which makes the
+consumer again, and the read-back checks it against its row.
+
+The run deletes the consumer only where all of this holds:
+
+- the consumer is on the hub and differs from its row;
+- the live Job's pod template label `envoy.theorem.dev/topology-job-key` is absent or is another
+  string than the run's key, `held-delete-key` of the `--inputs` file. The label is read from the Job,
+  never from a pod;
+- a preview of the program with `ENVOY_RUN_HELD_DELETE=1` replaces or creates the Job. A replace alone
+  is not enough: each rollout of the auth service replaces the Job too.
+
+Otherwise it deletes nothing and prints `KEPT` with the reason, or `MISSING` for a consumer that is
+owed to the Job. It then sets no hold, and goes on to the apply and the read-back.
+
+Before the delete it reads the stream's retention. At interest retention a deleted consumer takes the
+messages that it alone still wants, so the run first sets the stream to its row's limits retention.
+Where the hub refuses that, the run deletes nothing and exits 1. It prints the consumer's settings,
+floors and pending counts on a `BEFORE` line, and records them in the hold's done entry.
+
+Exactly one of two forms says who makes the apply. The run refuses neither and both before its hold.
+
+- `--program-dir D --stack S --applier-credentials C`: the command runs the pinned Pulumi CLI itself.
+  Where the consumer is to be made again, it applies the previewed plan, whose run input raises the
+  key. Where it was kept, it applies the program without the run input, so the key stays as last
+  rendered. Then it makes a Job from the CronJob `envoy-topology-check` and judges the lines of
+  `clickhouse-notifications` alone: a missing or differing consumer, or a check that did not complete,
+  exits 1, and another row's difference does not.
+- `--apply-by-caller --stack S --commit C --preview F --preview-commit C`: the command runs no Pulumi
+  and no read-back. It judges the caller's `pulumi preview --json` output, which names no commit, so
+  the caller states it. It prints `OWED apply commit=C stack=S`, with `ENVOY_RUN_HELD_DELETE=1` at the
+  end of the line only where the consumer is to be made again. The caller's apply sets the variable
+  exactly then.
+
+A run that was cut is run again:
+
+- while its hold stands, a run with no `--hold` is refused and names the hold. Run the command again
+  with `--hold ID`: it goes on from what that hold's journal records, and ends the hold;
+- after its hold has ended, run the command again as before. A consumer that is missing is owed to the
+  Job, so the apply still raises the key.
+
+This build has no inventory of the protected consumers (`Deps.HeldGrant`), by which the command knows
+that the hub takes its delete. So every run is refused before it opens the broker or the hub.
 
 ## Abort
 

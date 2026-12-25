@@ -2,7 +2,8 @@
 // but one operator process and the auth service is connected to any server of the clustered hub,
 // no other client can connect, and every declared server has restarted since the hold began. So no
 // work a client left inside a server can land after the hold's listings, and a held command
-// (envoy-infra streams, envoy-infra buckets) changes the hub's streams with no other writer.
+// (envoy-infra streams, envoy-infra store, envoy-infra buckets) changes the hub's streams with no
+// other writer.
 //
 // The census's readers and the daemon stores' stream-id writer are envoy-infra consumer-names',
 // which this build does not carry: cmd/envoy-infra sets no Deps.Readers on the RealDeps it passes,

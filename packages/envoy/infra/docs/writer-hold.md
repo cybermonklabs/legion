@@ -22,7 +22,7 @@ envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-
 envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
 ```
 
-Every command that begins a hold, `hold prepare`, `hold set --workflow` and a `buckets` or `streams` command with no `--hold`, first reads which plugin and version each live session runs.
+Every command that begins a hold, `hold prepare`, `hold set --workflow` and a `buckets`, `streams` or `store` command with no `--hold`, first reads which plugin and version each live session runs.
 It is refused, with the row still `released`, while a session runs a `claude-envoy` or `codex-envoy` channel server that a refused dial ends for good, but for the workflows that recover from a loss ([The live sessions' builds](../writerhold/README.md#the-live-sessions-builds)).
 Deploy the broker of the same release first: the read is a row of the operator's `released` grant, which the broker's auth service answers, and without that row each hold but a recovery is UNKNOWN.
 
@@ -133,6 +133,19 @@ In the same way no program that makes its own streams moves to a token beside th
 With the input unset a hub beside a callout renders every static user with the rules it holds, and with the broker's setting `false` the auth service answers every client its kind's grant whole, each as before the narrowing existed, so with both off a release that carries the narrowing changes no hub's users and no decision of the auth service.
 `gcp:ClusteredNatsHub` and `gcp:Dispatch` render `ENVOY_STREAMS_OPERATOR_MADE=1` with `streamsOperatorMade`, and only `gcp:ClusteredNatsHub`'s narrows a hub's static users.
 
+
+## `envoy-infra store`
+
+`envoy-infra store held-delete` is the writer hold's held command that replaces ClickHouse's consumer `clickhouse-notifications` where it differs from its topology row.
+[Replacing ClickHouse's consumer](../writerhold/README.md#replacing-clickhouses-consumer-envoy-infra-store-held-delete) says when it deletes, who makes the apply after it, and how a cut run is run again.
+
+```text
+envoy-infra store held-delete --inputs F --program-dir D --stack S --applier-credentials C [--hold ID]
+envoy-infra store held-delete --inputs F --apply-by-caller --stack S --commit C --preview F --preview-commit C [--hold ID]
+envoy-infra store held-delete --list-inputs
+```
+
+In this build every run is refused before its hold, since the build has no inventory of the protected consumers.
 
 ## The consumer-name mode and the writer hold's update rule
 

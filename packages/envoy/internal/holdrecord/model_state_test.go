@@ -32,6 +32,7 @@ const (
 	cmdRestoreKey
 	cmdRestorePrepare
 	cmdSnapRestore
+	cmdHeldDelete
 	cmdCensus
 	cmdStreamsLower
 	cmdStreamsUpdate
@@ -61,6 +62,7 @@ var cmdNames = [numCmds]string{
 	cmdRestoreKey:            "restore --key",
 	cmdRestorePrepare:        "restore --prepare",
 	cmdSnapRestore:           "snapshot restore",
+	cmdHeldDelete:            commandHeldDelete,
 	cmdCensus:                "streams census",
 	cmdStreamsLower:          "streams lower",
 	cmdStreamsUpdate:         "streams update",
@@ -267,6 +269,7 @@ func scenarios(r modelRules, fail, ownRunOnly bool) []modelScenario {
 		{Name: "buckets-restore", W: WorkflowBucketsRestore, Slots: slots, Init: []modelState{prep}, Ops: restore},
 		{Name: "streams-update", W: WorkflowStreamsUpdate, Slots: slots, Init: []modelState{prep}, Ops: update},
 		{Name: "streams-census", W: WorkflowStreamsCensus, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdCensus)},
+		{Name: "held-delete", W: WorkflowHeldDelete, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdHeldDelete)},
 	}
 	hub := modelScenario{Name: "hub-restore", W: WorkflowHubRestore, Hub: true, Slots: slots,
 		Ops: []modelOp{{cmdProve, 1}, {cmdProve, 2}, {cmdProve, 3}, {cmd: cmdCensus}, {cmd: cmdAbort}, {cmd: cmdRelease}}}
