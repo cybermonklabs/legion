@@ -54,6 +54,9 @@ const pages = await (async () => {
         {},
         iso(fixtureCut.to - 30 * hour)
       ),
+      hostGap: await flipped(() =>
+        f.flip.hostPartial("beta", fixtureCut.to - hour, "Example transcript gap.")
+      ),
     };
   } finally {
     f.close();
@@ -197,4 +200,13 @@ test("a host whose agent records stop between the checkpoint and the window star
   const lagging = container.querySelector("[data-lagging-hosts]");
   expect(lagging?.textContent).toContain("beta");
   expect(container.querySelector("[data-older-hosts]")).toBeNull();
+});
+
+test("a host read through the cutoff whose receipt is not complete is listed with the receipt's detail", () => {
+  const container = show(pages.hostGap);
+  expectClaimed(container, pages.hostGap);
+  expect(container.querySelector('[data-lagging-host="beta"]')?.textContent).toContain(
+    "Example transcript gap."
+  );
+  expect(container.querySelector('[data-lagging-host="alpha"]')).toBeNull();
 });

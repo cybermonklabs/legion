@@ -185,13 +185,18 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     sessions.state === "current"
       ? null
       : "The read model has no session periods for this generation.";
-  const lagging = hosts.flatMap(({ source, host, through: read }) =>
-    source !== "transcripts" || host === null || (read !== null && Date.parse(read) >= to)
+  const lagging = hosts.flatMap(({ source, host, through: read, state, detail }) =>
+    source !== "transcripts" || host === null || state === "complete"
       ? []
       : [
-          read === null
-            ? `Agent records from ${host} not read. Work on that host is not shown.`
-            : `Agent records from ${host} read through ${time(Date.parse(read))}. Work after that time is not shown yet.`,
+          [
+            read === null
+              ? `Agent records from ${host} not read. Work on that host is not shown.`
+              : `Agent records from ${host} read through ${time(Date.parse(read))}. Work after that time is not shown yet.`,
+            detail,
+          ]
+            .filter((text) => text !== null)
+            .join(" "),
         ]
   );
   const early =

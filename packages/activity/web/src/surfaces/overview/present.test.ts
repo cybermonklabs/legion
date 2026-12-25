@@ -97,36 +97,37 @@ test("a hold row takes its reason, source, time, age and link from one record, a
   });
 });
 
-test("a host whose agent records stop after the checkpoint comes first, one that stopped before the checkpoint is listed apart, and a host read to the cutoff is not listed", () => {
+test("a host whose receipt is not complete is listed with its read time and detail: one read at or after the checkpoint first, one that stopped before it apart, and a complete one not at all", () => {
   const from = "2026-12-24T09:00:00.000Z";
   const cutoff = "2026-12-25T09:00:00.000Z";
-  const row = (host: string | null, through: string | null, source = "transcripts") => ({
-    source,
-    host,
-    through,
-    state: "partial" as const,
-    detail: null,
-  });
+  const row = (
+    host: string | null,
+    through: string | null,
+    state: "complete" | "partial" | "unknown" = "partial",
+    source = "transcripts",
+    detail: string | null = null
+  ) => ({ source, host, through, state, detail });
   expect(
     laggingHosts(
       [
         row("devbox", "2026-12-24T23:55:00.000Z"),
-        row("unread", null),
+        row("unread", null, "unknown"),
         row("retired", "2026-11-25T03:00:00.000Z"),
-        row("current", cutoff),
-        row("later", "2026-12-25T09:05:00.000Z"),
+        row("current", cutoff, "complete"),
+        row("later", "2026-12-25T09:05:00.000Z", "complete"),
+        row("gapped", cutoff, "partial", "transcripts", "Example gap."),
         row(null, "2026-12-24T10:00:00.000Z"),
-        row("devbox", "2026-12-24T10:00:00.000Z", "dispatch"),
+        row("devbox", "2026-12-24T10:00:00.000Z", "partial", "dispatch"),
       ],
-      from,
-      cutoff
+      from
     )
   ).toEqual({
     recent: [
-      { host: "devbox", through: "2026-12-24T23:55:00.000Z" },
-      { host: "unread", through: null },
+      { host: "devbox", through: "2026-12-24T23:55:00.000Z", detail: null },
+      { host: "unread", through: null, detail: null },
+      { host: "gapped", through: cutoff, detail: "Example gap." },
     ],
-    older: [{ host: "retired", through: "2026-11-25T03:00:00.000Z" }],
+    older: [{ host: "retired", through: "2026-11-25T03:00:00.000Z", detail: null }],
   });
 });
 

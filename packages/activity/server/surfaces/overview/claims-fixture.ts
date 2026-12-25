@@ -382,6 +382,19 @@ export async function overviewFixture(path = ":memory:") {
           through,
           host
         ),
+      /** S7: `host`'s transcripts read through the cutoff but complete only through `completeThrough`, with `detail`. */
+      hostPartial: (host: string, completeThrough: number, detail: string) =>
+        changing(
+          db,
+          "coverage",
+          `source = 'transcripts' AND host = '${host}'`,
+          `UPDATE coverage SET through = ?1, complete_through = ?2, state = 'partial', detail = ?3
+            WHERE source = 'transcripts' AND host = ?4`,
+          to,
+          completeThrough,
+          detail,
+          host
+        ),
       /** S8: the latest refresh failed, and the last good generation is served. */
       refreshFailed: () =>
         changing(

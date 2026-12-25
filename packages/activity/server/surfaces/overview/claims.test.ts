@@ -393,6 +393,23 @@ test("S7 a host read through the cutoff is complete, and one read a millisecond 
     await recovers(f);
   }));
 
+test("S7 a host receipt read through the cutoff but not complete there: the session count and host receipts are partial, and the gap names the host, its read time and the receipt's detail", () =>
+  withFixture(async (f) => {
+    const detail = "Example transcript gap on farm-1.";
+    const restore = f.flip.hostPartial("beta", to - hour, detail);
+    const partial = await read(f);
+    expect(partial.states).toEqual({ ...complete, sessions: "partial", hosts: "partial" });
+    expect(partial.values.checkinHosts).toEqual([
+      ["alpha", iso(to)],
+      ["beta", iso(to)],
+    ]);
+    for (const text of ["beta", "21:00", detail])
+      expect([text, partial.claims.sessions.detail?.includes(text)]).toEqual([text, true]);
+    expect(partial.claims.sessions.detail).not.toContain("alpha");
+    restore();
+    await recovers(f);
+  }));
+
 test("S8 a failed latest refresh: the last good data is still served, every read-through line says the refresh failed, and no figure changes", () =>
   withFixture(async (f) => {
     const restore = f.flip.refreshFailed();
@@ -495,9 +512,10 @@ const hostRow = (host: string, through: number | null): Coverage => ({
 });
 const hostCases = {
   read: [hostRow("alpha", to)],
+  gapped: [{ ...hostRow("alpha", to), state: "partial", detail: "Example gap." }],
   lagging: [hostRow("alpha", to - hour)],
   unread: [hostRow("alpha", null)],
-};
+} satisfies Record<string, Coverage[]>;
 type Case = {
   sessions: "current" | "missing";
   overview: SourceState["state"];
@@ -510,7 +528,7 @@ const options = {
   sessions: ["current", "missing"],
   overview: ["current", "loading", "behind", "missing"],
   pulls: ["current", "loading", "behind", "missing"],
-  hosts: ["read", "lagging", "unread"],
+  hosts: ["read", "gapped", "lagging", "unread"],
   refresh: ["good", "failed"],
   checkpoint: ["inside", "early"],
 } as const;
@@ -523,7 +541,7 @@ const worse: { [K in keyof Case]: Partial<Record<Case[K], readonly Case[K][]>> }
   sessions: { current: ["missing"] },
   overview: sourceSteps,
   pulls: sourceSteps,
-  hosts: { read: ["lagging"], lagging: ["unread"] },
+  hosts: { read: ["gapped", "lagging"], gapped: ["unread"], lagging: ["unread"] },
   refresh: { good: ["failed"] },
   checkpoint: { inside: ["early"] },
 };

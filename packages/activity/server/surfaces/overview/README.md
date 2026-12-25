@@ -43,8 +43,8 @@ Each block states once the time its lists are read through.
 | Figure | Unknown when | Partial when |
 |---|---|---|
 | Issue count | Never | The Overview's own data is not current, so an issue created after the cut can be counted |
-| Session count | The session periods are not from this generation | A host of the selection's sessions is read only through a time before the cutoff |
-| Hosts that can hide work | The session periods are not from this generation | A host is read through a time before the cutoff |
+| Session count | The session periods are not from this generation | The agent records of a host of the selection's sessions are not complete through the cutoff |
+| Hosts that can hide work | The session periods are not from this generation | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
 | Merged pull requests | The pull request data is missing | The pull request data is older or still loading; the credit at merge shows only when the check-in data is current |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | The read-through line of each block | Every source of the block is missing | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |

@@ -14,7 +14,7 @@ import { LoadError } from "../../receipt";
 import { changeEffectHref } from "../change-effect/link";
 import { Card, CheckpointControl, Claimed, formatCount, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
-import { changeLabel, changeLink, holdView, laggingHosts } from "./present";
+import { changeLabel, changeLink, type HostRead, holdView, laggingHosts } from "./present";
 
 type CheckinPage = z.infer<typeof checkinPageSchema>;
 type SectionPage<S extends CheckinSection> = Extract<CheckinPage, { section: S }>["page"];
@@ -142,9 +142,9 @@ function OpenPullRow({
   );
 }
 
-function HostLine({ host, through }: { host: string; through: string | null }) {
+function HostLine({ host, through, detail }: HostRead) {
   return (
-    <li>
+    <li data-lagging-host={host}>
       Agent records from {host}{" "}
       {through ? (
         <>
@@ -153,6 +153,7 @@ function HostLine({ host, through }: { host: string; through: string | null }) {
       ) : (
         "not read. Work on that host is not shown."
       )}
+      {detail && ` ${detail}`}
     </li>
   );
 }
@@ -160,19 +161,17 @@ function HostLine({ host, through }: { host: string; through: string | null }) {
 function LaggingHosts({
   coverage,
   checkpoint,
-  cutoff,
 }: {
   coverage: readonly Coverage[];
   checkpoint: string;
-  cutoff: string;
 }) {
-  const { recent, older } = laggingHosts(coverage, checkpoint, cutoff);
+  const { recent, older } = laggingHosts(coverage, checkpoint);
   if (recent.length + older.length === 0) return null;
   return (
     <div className="overview-muted overview-lagging" data-lagging-hosts={recent.length}>
       <ul>
-        {recent.map(({ host, through }) => (
-          <HostLine key={host} host={host} through={through} />
+        {recent.map((read) => (
+          <HostLine key={read.host} {...read} />
         ))}
       </ul>
       {older.length > 0 && (
@@ -181,8 +180,8 @@ function LaggingHosts({
             {formatCount(older.length)} more hosts have no agent records since before the checkpoint
           </summary>
           <ul>
-            {older.map(({ host, through }) => (
-              <HostLine key={host} host={host} through={through} />
+            {older.map((read) => (
+              <HostLine key={read.host} {...read} />
             ))}
           </ul>
         </details>
@@ -232,7 +231,7 @@ export function CheckinCard({
   const hosts = (
     <Claimed block figure="hosts" claim={claims.hosts} value={checkin.coverage}>
       {(coverage) => (
-        <LaggingHosts coverage={coverage} checkpoint={checkpoint.at} cutoff={checkin.asOf} />
+        <LaggingHosts coverage={coverage} checkpoint={checkpoint.at} />
       )}
     </Claimed>
   );
