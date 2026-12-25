@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
 # keep
 exports_files(
     ["main.go"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 go_library(

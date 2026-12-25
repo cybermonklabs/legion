@@ -482,15 +482,16 @@ async function prepare(driving: Driving): Promise<void> {
       ...(prepared.trials === undefined ? {} : { trials: prepared.trials }),
     };
   }
-  const source = await sourceCommit();
+  const bazel = Boolean(process.env.TEST_SRCDIR);
+  const source = bazel ? null : await sourceCommit();
   const serving: WitnessRecord["commits"]["processes"] = {};
   for (const target of driving.processes) serving[target] = await servingBuild(target);
   record.commits = {
-    harness: process.env.DISPATCH_E2E_WITNESS_HARNESS_COMMIT || source,
+    harness: bazel ? null : process.env.DISPATCH_E2E_WITNESS_HARNESS_COMMIT || source,
     processes: serving,
     source,
   };
-  if (source === null) {
+  if (source === null && !bazel) {
     record.errors.push(
       "no source commit: set DISPATCH_E2E_WITNESS_SOURCE_COMMIT or run from a git checkout"
     );

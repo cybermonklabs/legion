@@ -159,7 +159,11 @@ var gitRemoteLine = regexp.MustCompile(`^([^\t]+)\t([^\t\n\f\r ]+) \((fetch|push
 var ghRemoteLine = regexp.MustCompile(`(.+)\s+(.+)\s+\((push|fetch)\)`)
 
 func ReadGitRemotes(ctx context.Context, env []string) ([]Remote, error) {
-	lines, err := gitLines(ctx, env, "remote", "-v")
+	return readGitRemotes(ctx, "", env)
+}
+
+func readGitRemotes(ctx context.Context, dir string, env []string) ([]Remote, error) {
+	lines, err := gitLines(ctx, dir, env, "remote", "-v")
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +184,7 @@ func ReadGitRemotes(ctx context.Context, env []string) ([]Remote, error) {
 	if lines == nil {
 		return nil, nil
 	}
-	resolved, err := gitLines(ctx, env, "config", "--get-regexp", `^remote\..*\.gh-resolved$`)
+	resolved, err := gitLines(ctx, dir, env, "config", "--get-regexp", `^remote\..*\.gh-resolved$`)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +195,7 @@ func ReadGitRemotes(ctx context.Context, env []string) ([]Remote, error) {
 }
 
 func ReadGitBranch(ctx context.Context, env []string) (string, error) {
-	lines, err := gitLines(ctx, env, "symbolic-ref", "--quiet", "HEAD")
+	lines, err := gitLines(ctx, "", env, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || len(lines) != 1 {
 		return "", errors.New("cannot read the current branch")
 	}
@@ -204,10 +208,11 @@ func init() {
 	programbound.Register(&GitReadBound)
 }
 
-func gitLines(ctx context.Context, env []string, args ...string) ([]string, error) {
+func gitLines(ctx context.Context, dir string, env []string, args ...string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&GitReadBound))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
 	procgroup.Configure(cmd)
 	cmd.Env = append(env[:len(env):len(env)], "LC_ALL=C")
 	var stdout, stderr bytes.Buffer

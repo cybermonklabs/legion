@@ -14,7 +14,7 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-const margin = 30 * time.Second
+const marginCeiling = 30 * time.Second
 
 const pace = 10 * time.Millisecond
 
@@ -220,7 +220,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -273,7 +273,7 @@ func InHelper(helper, what string, holds func() bool) error {
 	if asked(end, bounded, holds) {
 		return nil
 	}
-	return errors.New(announce(helper, what, beforeTheDeadline, nil))
+	return errors.New(announce(helper, what, beforeTheDeadline(), nil))
 }
 
 func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
@@ -281,7 +281,7 @@ func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		return value, errors.New(announce(helper, what, beforeTheDeadline, nil))
+		return value, errors.New(announce(helper, what, beforeTheDeadline(), nil))
 	}
 	return value, nil
 }
@@ -292,8 +292,8 @@ func ReceiveInCleanup[T any](t testing.TB, what string, ch <-chan T) {
 		Receive(t, what, ch)
 		return
 	}
-	if _, answered := Within(ch, CleanupShare); !answered {
-		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare)
+	if _, answered := Within(ch, CleanupShare()); !answered {
+		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare())
 	}
 }
 
@@ -381,38 +381,58 @@ func MainDeadline() (time.Time, bool) {
 }
 
 func DeadlineGivingUpAt(end time.Time) time.Time {
-	return end.Add(margin)
+	return end.Add(Margin())
 }
 
 func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-margin), true
+	return deadline.Add(-Margin()), true
+}
+
+// Margin is how long before the test binary's deadline a wait gives up, and so what its test keeps
+// for its cleanup to end and report: 30 s, or a quarter of the binary's -test.timeout where that is
+// shorter, so a 60-second test's binary keeps three quarters of its time for its waits.
+func Margin() time.Duration {
+	if span, ok := timeoutFlag(); ok && span/4 < marginCeiling {
+		return span / 4
+	}
+	return marginCeiling
 }
 
 func flagDeadline() (time.Time, bool) {
 	if at, set := shared.AlarmDeadline(); set {
 		return at, true
 	}
-	timeout := flag.Lookup("test.timeout")
-	if timeout == nil {
-		return time.Time{}, false
-	}
-	getter, ok := timeout.Value.(flag.Getter)
+	span, ok := timeoutFlag()
 	if !ok {
-		return time.Time{}, false
-	}
-	span, ok := getter.Get().(time.Duration)
-	if !ok || span <= 0 {
 		return time.Time{}, false
 	}
 	return started.Add(span), true
 }
 
+func timeoutFlag() (time.Duration, bool) {
+	timeout := flag.Lookup("test.timeout")
+	if timeout == nil {
+		return 0, false
+	}
+	getter, ok := timeout.Value.(flag.Getter)
+	if !ok {
+		return 0, false
+	}
+	span, ok := getter.Get().(time.Duration)
+	if !ok || span <= 0 {
+		return 0, false
+	}
+	return span, true
+}
+
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-var beforeTheDeadline = fmt.Sprintf("%s before the test binary's deadline", margin)
+func beforeTheDeadline() string {
+	return fmt.Sprintf("%s before the test binary's deadline", Margin())
+}
 
 const afterTheMinute = "after Eventually's one minute"
 
@@ -430,6 +450,6 @@ func announce(name, what, when string, reading func() string) string {
 
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
-	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(margin)})
+	text := announce(t.Name(), what, beforeTheDeadline(), reading)
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(Margin())})
 }

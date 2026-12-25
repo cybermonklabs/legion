@@ -173,21 +173,22 @@ go_import_skeleton = rule(
 )
 
 def _go_module_proxy_repository_impl(rctx):
+    # These inputs belong to the generated action, not repository setup. Bazel Diff treats a
+    # repository attribute naming a main-workspace target as an input of repositories that can
+    # resolve it, even when their actions never use that target.
     rctx.file("BUILD.bazel", """load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")
 
 go_module_proxy(
     name = "proxy",
     srcs = {srcs},
     graph = {graph},
-    skeleton = {skeleton},
-    worker_drops = {worker_drops},
+    skeleton = "@@//bazel/go:workspace_import_skeleton" if {graph} else None,
+    worker_drops = "@@//bazel/go:worker_workspace_drops" if {graph} else None,
     visibility = ["//visibility:public"],
 )
 """.format(
         srcs = json.encode(rctx.attr.srcs),
         graph = rctx.attr.graph,
-        skeleton = json.encode(rctx.attr.skeleton) if rctx.attr.skeleton else "None",
-        worker_drops = json.encode(rctx.attr.worker_drops) if rctx.attr.worker_drops else "None",
     ))
 
 go_module_proxy_repository = repository_rule(
@@ -195,8 +196,6 @@ go_module_proxy_repository = repository_rule(
     attrs = {
         "srcs": attr.string_list(mandatory = True, doc = "The labels of the main repository whose modules the tree holds, written canonical: @@//:go_work."),
         "graph": attr.bool(doc = "go_module_proxy's graph."),
-        "skeleton": attr.string(doc = "go_module_proxy's skeleton, written canonical: @@//bazel/go:workspace_import_skeleton."),
-        "worker_drops": attr.string(doc = "go_module_proxy's worker_drops, written canonical: @@//bazel/go:worker_workspace_drops."),
     },
     doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
 )

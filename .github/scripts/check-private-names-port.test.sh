@@ -58,7 +58,7 @@
 #
 # Run from anywhere: .github/scripts/check-private-names-port.test.sh, or with
 # PRIVATE_NAMES_PORT_LEGION=<a legion binary of this head> to take that binary rather than build one.
-# CI runs it as //.github/scripts:check_private_names_port_test, in a test leg of ci.yaml.
+# CI runs it as the Bazel test //:check_private_names_port_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -78,8 +78,8 @@ exec 3>&1 4>&2
 exec > >(tee "$self_log") 2>&1
 tee_pid=$!
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$repo_root/bazel/sh/test-lib.sh"
 
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 
@@ -128,9 +128,9 @@ git init --quiet --bare "$remote_url"
 export LEGION_PRIVATE_NAME_RULES_FILE="$rule_file"
 
 # The frozen script's fourth rule, the deployment's own term list (PRIVATE_NAME_TERMS, an Actions
-# secret), has no port: no rule file of a public repository can spell those terms, and the test
-# leg of ci.yaml that runs this suite holds no private-name terms and no release credential, and
-# receives only the four R2 cache secrets. So every case runs the frozen script with no list on a
+# secret), has no port: no rule file of a public repository can spell those terms, and ci.yaml's
+# ci job, which runs this suite, holds no private-name terms and no release credential. So every
+# case runs the frozen script with no list on a
 # pull request's event, where it runs the three rules it spells and warns that it did (a line
 # read_frozen does not read).
 # Whatever list or event the job's own environment holds is replaced, never read, and with no

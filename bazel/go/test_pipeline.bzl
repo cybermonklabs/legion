@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "deadline_test", "service_deadline_test", "test_tags
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 
 _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
-_TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
+_TAGGED_TESTS = "//tools/tagged-tests"
 _GO_WRAPPER = "//bazel/go:wrapper.sh"
 _CASE_CHECKER = "//bazel/casecap:check"
 _CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK"]

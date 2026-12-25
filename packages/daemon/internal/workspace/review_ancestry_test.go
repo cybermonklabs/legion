@@ -472,9 +472,8 @@ func reviewImportDenseHistory(stream *strings.Builder, bits, layers int, date fu
 	return 2 + (layers-1)*lanes
 }
 
-//nolint:paralleltest // sets the package's object limit.
 func TestReviewBoundsStaleReadsWithDistinctDates(t *testing.T) {
-	setReviewLimits(t, func(l *reviewBounds) { l.readObjects = 24_000 })
+	t.Parallel()
 	f := newReviewFixture(t)
 	const bits, layers, sideLength = 9, 32, 34
 	const lanes = 1 << bits
@@ -524,6 +523,7 @@ func TestReviewBoundsStaleReadsWithDistinctDates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			store.limits.readObjects = 24_000
 			t.Cleanup(store.close)
 			got, err := store.mergeBase(t.Context(), base, head)
 			if err != nil || got != want {

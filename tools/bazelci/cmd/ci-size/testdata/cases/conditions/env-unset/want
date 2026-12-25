@@ -1,2 +1,0 @@
-exit 1
-FAIL	ci.yaml:check/gated	(env.y == 'true')	cannot resolve an env value that no env: sets

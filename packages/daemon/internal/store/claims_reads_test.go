@@ -45,13 +45,11 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 			t.Fatalf("no embedded migration has the version %d", version)
 		}
 	}
-	for _, migration := range all {
-		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == claimsWithoutDeduplicationVersion {
-			continue
-		}
-		if _, err := st.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s as main's daemon did: %v", migration.Name, err)
-		}
+	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == claimsWithoutDeduplicationVersion
+	})
+	if _, err := st.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without the claims-read migrations: %v", err)
 	}
 	return dsn, st
 }
