@@ -251,3 +251,90 @@ func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 		t.Fatalf("a later check counted %+v again", counted)
 	}
 }
+
+// hubBelowTheReadFloor answers the oldest pending message the way the floored reader does: one
+// window behind the stream's clock, refreshed at every poll. Below the read floor that is the
+// floor's own store time, because no read reaches the owed message; above it, it is the message's
+// own store time.
+type hubBelowTheReadFloor struct {
+	now      time.Time
+	window   time.Duration
+	consumer bus.CIConsumerState
+}
+
+func (h *hubBelowTheReadFloor) NotificationStreamInfo(context.Context) (bus.NotificationStreamState, error) {
+	return bus.NotificationStreamState{FirstSeq: 1, LastSeq: 10, Epoch: 1, Now: h.now, MaxAge: time.Hour}, nil
+}
+
+func (h *hubBelowTheReadFloor) CIConsumerInfo(context.Context, string) (bus.CIConsumerState, error) {
+	return h.consumer, nil
+}
+
+func (h *hubBelowTheReadFloor) FirstStoredAfter(context.Context, uint64, []string) (time.Time, bool, error) {
+	return h.now.Add(-h.window), true, nil
+}
+
+// TestAnOwedMessageBelowTheReadFloorStillRecordsItsRetentionGap polls the position watch across
+// twice MaxAge with a durable that acknowledges nothing. Below the read floor every answer is the
+// floor's store time, which moves up with the clock; the stored behind_since must not move with
+// it, or the message the stream owes ages out and no gap is ever recorded.
+func TestAnOwedMessageBelowTheReadFloorStillRecordsItsRetentionGap(t *testing.T) {
+	t.Parallel()
+	const window, poll, maxAge = 20 * time.Minute, 5 * time.Minute, time.Hour
+	for _, row := range []struct {
+		name     string
+		below    bool
+		wantGaps int
+	}{
+		{"the owed message lies below the read floor", true, 1},
+		{"the owed message is read above the floor", false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			hub := &hubBelowTheReadFloor{window: window, consumer: bus.CIConsumerState{
+				Exists: true, Created: 7, NumPending: 2, AckFloorStreamSeq: 9, DeliveredStreamSeq: 9}}
+			behindSince := func() time.Time {
+				t.Helper()
+				var at time.Time
+				if err := pool.QueryRow(t.Context(), `select behind_since from ci_event_positions
+					where durable = $1 and worker = 0`, bus.DispatchCIDurable).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				return at.UTC()
+			}
+			var recorded []ciGap
+			var afterTheFirstPoll time.Time
+			for at := base; !at.After(base.Add(2 * maxAge)); at = at.Add(poll) {
+				hub.now = at
+				_, counted, err := watchCIPosition(t.Context(), pool, bus.DispatchCIDurable,
+					func(ctx context.Context) (ciStreamReading, error) {
+						reading, _, err := readCIStream(ctx, hub, bus.DispatchCIDurable, func() bool { return false })
+						return reading, err
+					}, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				recorded = append(recorded, counted...)
+				if at.Equal(base) {
+					afterTheFirstPoll = behindSince()
+				}
+			}
+			if len(recorded) != row.wantGaps {
+				t.Fatalf("the polls from %s to %s recorded gaps %+v, want %d", base, hub.now, recorded, row.wantGaps)
+			}
+			if row.wantGaps != 0 && (recorded[0].reason != ciGapOldestUncommitted || !recorded[0].from.Equal(base)) {
+				t.Fatalf("gap %+v, want one %s from the last measured oldest time %s", recorded[0], ciGapOldestUncommitted, base)
+			}
+			kept := behindSince()
+			if row.below && !kept.Equal(afterTheFirstPoll) {
+				t.Fatalf("the stored behind_since moved from %s to %s under answers bounded by the floor, want it kept",
+					afterTheFirstPoll, kept)
+			}
+			if !row.below && !kept.Equal(hub.now.Add(-window)) {
+				t.Fatalf("the stored behind_since is %s, want the measured store time %s", kept, hub.now.Add(-window))
+			}
+		})
+	}
+}
