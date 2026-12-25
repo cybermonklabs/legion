@@ -22,12 +22,9 @@ type BotFacts struct {
 	InFlight  []HeadRef
 	Excluded  []HeadRef
 	Revisions map[int]string
-	// Records is, by number, the revision of the listener's CI records that the bot's last read of
-	// each open pull request's issue results at its head folded: a write of one can change what the
-	// bot would take with no change of Revisions.
-	Records map[int]string
-	Unread  string
-	Takes   map[int]BotTake `json:"-"`
+	Records   map[int]string
+	Unread    string
+	Takes     map[int]BotTake `json:"-"`
 }
 
 type BotTake struct {

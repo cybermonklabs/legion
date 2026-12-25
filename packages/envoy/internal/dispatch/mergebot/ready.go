@@ -27,12 +27,8 @@ type IssueResults struct {
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
-	// The record's late facts can pass these with no change of the window's facts or of the issue's
-	// revision (record_undecided), so View.WouldTake keeps no answer that names one.
-	RecordUndecided []string
-	// A write of one of these CI records (cistore.RevisionKey) can change the answer with no change
-	// of the window's facts, so the bot's view folds their revisions (View.Facts).
-	RecordKeys []string
+	RecordUndecided    []string
+	RecordKeys         []string
 }
 
 type StaleHead struct {

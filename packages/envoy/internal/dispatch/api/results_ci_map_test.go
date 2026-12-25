@@ -498,7 +498,6 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", plain)
 	github.set("acme/widgets", ciEachHeadH2, completedRun(94, "go-checks", "success"))
 	headless := issueOfProject(t, handler, "RESMS", "A check CI proves with no head", ciEachHeadVerification)
-	// The first read mints the installation token, so each read counted below makes only what every read makes.
 	readResults(t, handler, issue.Key)
 
 	type readCost struct{ mapReads, asks, requests, widgetsPages, infraPages int }
