@@ -2,9 +2,11 @@ kind: Fixed
 body: |-
     Controller-p0's scored cases declare the pi-envoy manifest used during profile installation,
     and their input guard checks that computed read. T36 and T38 inherit the case command's
-    60-second timeout instead of declaring longer timeouts. RPC settlement reads turn and wake
-    evidence from one snapshot, and a failed evidence merge fails the run instead of reporting
-    a clean exit.
+    60-second timeout instead of declaring longer timeouts. RPC live reads validate every
+    newline-terminated record in one snapshot. Unfinished turn and activity records stay
+    pending; ready, held-card, woke and last-response matches can use the complete prefix.
+    Read errors propagate through startup, settlement, planning-part and bound callers.
+    A failed or unfinished final evidence merge fails the run without a clean exit marker.
 time: 2026-12-25T17:30:00Z
 custom:
     Issue: INFRA-8094
