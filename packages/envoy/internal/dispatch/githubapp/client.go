@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -1586,6 +1587,25 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
+// CoreWindow is installation id's REST core counter as the newest of GitHub's answers the client's
+// Counter took names it (githubrate.Counter.Windows), and the calls of callerKind the Counter
+// counted in that window (githubrate.Counter.Own): the answers and calls of every client that
+// counts on the Counter, which in Dispatch is the whole process's. ok is false where the Counter
+// holds no live core window of the installation, or the client has no Counter (WithRateCounter).
+func (c *Client) CoreWindow(installationID int64, callerKind string) (window githubrate.Window, own int, ok bool) {
+	if c == nil || c.rate == nil {
+		return githubrate.Window{}, 0, false
+	}
+	installation := strconv.FormatInt(installationID, 10)
+	for _, held := range c.rate.Windows(installation) {
+		if held.Resource == githubrate.Core {
+			core, _ := c.rate.Own(installation)
+			return held, core[callerKind], true
+		}
+	}
+	return githubrate.Window{}, 0, false
+}
+
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
 // caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
 // the whole process's. It is empty, never nil, for a client built without a Counter.
@@ -1637,11 +1657,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
 	}
-	if err := githubreads.Spend(ctx); err != nil {
-		return nil, 0, nil, err
-	}
 	const method = http.MethodPost
-	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	var admitted atomic.Bool
+	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), context.WithValue(ctx, admittedKey{}, &admitted), c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
@@ -1653,14 +1671,15 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
-	times.Sent = true
 	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
+	times.Sent = admitted.Load()
 	if err != nil {
 		times.GitHub = c.limitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, err)
+		if times.Sent {
+			noteFailure(ctx, err)
+		}
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()

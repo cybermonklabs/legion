@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -787,8 +788,9 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	got := r.paths()
 	slices.Sort(want)
 	slices.Sort(got)
-	if !slices.Equal(got, want) || peak.Load() != 1 {
-		t.Errorf("bounded recovery must resume durably and send each identity once, one at a time: reads %v, peak %d", got, peak.Load())
+	if !slices.Equal(got, want) || peak.Load() < 1 || peak.Load() > min(budget, cievents.CIRepairReadWorkers) {
+		t.Errorf("bounded recovery must resume durably and send each identity once, at most %d at a time: reads %v, peak %d",
+			min(budget, cievents.CIRepairReadWorkers), got, peak.Load())
 	}
 	var nonemptyBoundedScan bool
 	for _, line := range strings.Split(r.stepLogs.String(), "\n") {
@@ -799,8 +801,8 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 		if json.Unmarshal([]byte(line), &entry) != nil || entry.Message != "dispatch ci loss recovery: scan" {
 			continue
 		}
-		if entry.Scanned > 128 {
-			t.Errorf("receipt scan exceeded the 128-row cap: %d", entry.Scanned)
+		if entry.Scanned > 4*budget {
+			t.Errorf("receipt scan exceeded its cap of 4 rows a read of the %d-read budget: %d", budget, entry.Scanned)
 		}
 		nonemptyBoundedScan = nonemptyBoundedScan || entry.Scanned > 0 && entry.Scanned < len(receipts)
 	}

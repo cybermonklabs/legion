@@ -24,9 +24,43 @@ Elapsed time alone does not record a known loss or authorize a GitHub request.
 
 ## How it reads
 
-Each delivery reconcile pass scans at most 128 candidate receipt rows and sends at most 100 GitHub requests, including credentials and redirects.
-It sends object requests one at a time under the existing reconcile lease.
-The durable cursor resumes unfinished work; it stays open for late receipts during the coverage window.
+Each delivery reconcile pass reads each App installation's missed objects apart, under an allowance of that installation's own, so one installation's budget never pays for another's reads.
+The allowance is the GitHub requests the pass may send for the installation, token mints, redirects and the lookups of which installation covers a repository included.
+The scan mints a repository's token, when it must, before its first read, and reserves 11 requests from the allowance for each read it plans, more than the GitHub client's redirect limit lets one read send, so a later lookup or read cannot spend them and a read finishes however GitHub redirects it; the read gives back what it leaves.
+When fewer than 11 are left, the scan waits for the reads in flight to give back theirs, and reserves all that is left for one read once none is in flight, as the old one-at-a-time loop spent its last requests.
+A redirect's follow-up that the allowance refuses leaves the read's object unrequested, so the read counts as not sent.
+A receipt the scan finds covered by another receipt's claim is marked checked only when the pass is not reading that object itself; one covered by a claim this pass may still release waits for the range's next round.
+The allowance comes from the installation's REST core window as the newest GitHub answers the process saw name it: the limit (`X-RateLimit-Limit`) less the most it has seen used in the window (`X-RateLimit-Used`; GitHub reports `X-RateLimit-Remaining` as the limit less that count), less 30% of the limit rounded up, less what the other callers will spend before the reset (`X-RateLimit-Reset`) at the pace they spent the window so far, spread over the passes left until the reset at one pass every 5 minutes.
+A window with no used count counts as not seen.
+It is at most 1,000 requests a pass, and at least 100 where the window leaves 100 or more over the 30% kept: where it leaves fewer, the allowance is what it leaves, and 0 where the window is at or below the 30%.
+An installation whose window Dispatch has not seen, or whose window has passed its reset, gets 100.
+Reserving the other callers' pace keeps the 30% whole at the reset under a steady load whenever the allowance is above the floor; the remaining budget alone would let the last passes before the reset spend part of it.
+The reconcile waits 5 minutes after a pass ends, so passes are further apart than 5 minutes and the allowance spends less of the window than it could.
+
+The allowance is set once a pass, but each request checks the budget again just before it goes out.
+The repair reads the installation's REST core window again from the newest GitHub answer any caller in the process got, whose `X-RateLimit-Used` counts every caller of the installation, and sends nothing more for the installation in the pass once that window is at or below the 30% kept: another caller's burst, or headers newer than the pass's, stop it there.
+It also checks the recorded rate-limit holds again after the request's turn comes, so a hold another process recorded while the request waited refuses it.
+A read GitHub refuses with a rate limit stops the installation's reads for the pass and releases its claim, so its receipt stays owed.
+The repair reads REST endpoints only, so its allowance and checks are the installation's REST core budget; it spends none of the GraphQL budget.
+
+A pass scans each installation's candidate receipt rows apart, in receipt order.
+It scans at most 4 rows for each request of the installation's allowance over the whole pass, and no page larger than 4 rows for each request its budget has left when it fetches the page, waiting for reads in flight to give back what they leave when none is left; until the pass has named the installation the allowance counts as 100. The legacy scan inside the retained range takes at most half of them.
+A read's claim covers the object's later receipts, but receipts of one object that the scan meets before the read stay in its rows: GitHub sends up to three deliveries of one workflow job or run attempt (queued, in progress, completed) and two of a check run, and a commit status can have many more.
+Four rows a request is a ceiling on the scan, not a number of receipts each read needs: where one object's receipts or receipts the pass cannot read fill the rows, the pass reads fewer objects than its allowance allows.
+The pass names the installation with the first receipt it would read.
+A repository the App is not installed on does not set the allowance and costs it one lookup a pass and no reads.
+A lookup that fails another way costs one request a pass and leaves the repository's receipts unread until the range comes round again, as any receipt whose read failed.
+It scans, names and reads each installation's receipts on its own, every installation at once, and reads each installation's objects on 6 workers of its own that start each read as soon as the scan plans it, so one installation's slow lookup does not hold up another's reads, nor its own reads already planned.
+An installation's first 6 requests go at once, and each later one, token mints, lookups and redirects' follow-ups included, goes at least 100 ms after the one before: at most 600 a minute, and at most 6 at once.
+GitHub documents its secondary limits as no more than 900 points a minute for REST endpoints, where a read is 1 point, no more than 100 concurrent requests across REST and GraphQL, and no more than 90 seconds of CPU time per 60 seconds, which it says to estimate from total response time: 600 reads a minute stay under that last limit while GitHub answers them in under 150 ms on average.
+A request whose turn would pass the repair's deadline, one pass interval after it starts, is not sent.
+At 1,000 reads a pass, an installation's reads take about 100 seconds of the 5-minute pass.
+The durable cursor resumes unfinished work at the earliest receipt any installation left: the first whose read the pass did not start, or whose read its budget or deadline refused, stops it. A receipt whose read failed any other way counts as processed, as before, and waits until the range comes round again.
+A read whose object request never went out, its first request refused or a redirect's follow-up refused, releases its claim, so its receipt stays owed, and so does a read GitHub refused with a rate limit; a read whose object request may have reached GitHub otherwise keeps its claim, as before.
+The release takes the object's lock. A receipt that inherits an object's claim takes the same lock and copies the claim again from the object's other receipts, so a receipt that arrives during the release does not keep the released claim.
+It stays open for late receipts during the coverage window.
+A range the pass reaches while some installation has no allowance left keeps its turn, so the next pass, which takes ranges in the order they were last scanned, reaches it first.
+After the reads the pass counts and reports what each installation still owes, within 10 seconds.
 
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
@@ -44,7 +78,17 @@ Only a matching answer applied by the CI intake covers it.
 - `dispatch ci loss recovery: scan`: the proven range and the receipt rows scanned and processed in the pass.
   An empty scan is not proof that every sequence held a recoverable receipt.
 
-- `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
+- `dispatch ci loss recovery: owed`: after each pass, one line for each installation that unread receipts in a proven range still name: the installation and its account, the distinct objects owed, the pass's allowance, the reads it sent, the spacing of passes, the seconds the owed objects take to read at that allowance (one spacing for each allowance's worth; at an allowance of 0, from the window's reset at 100 a pass), and the window the allowance came from.
+  The spacing is the longer of the time between this process's last two passes and the pass interval plus the pass's own time.
+  A receipt stays owed until a read claims it or another receipt's claim covers it.
+
+- `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
+
+- `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer, or the lookup of its repository's installation failed.
+
+- `envoy_dispatch_ci_repair_owed_objects{account, installation}` and `envoy_dispatch_ci_repair_drain_seconds_estimate{account, installation}`: the owed objects and seconds of the line above, from the process's last pass.
+  An installation owed nothing has no series, an installation the pass has not named has an empty `installation` label, and a process whose last pass began two pass intervals ago reports none.
+  While the delivery reconcile's lease moves between processes, two processes can report; the newest pass is the one to read.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.

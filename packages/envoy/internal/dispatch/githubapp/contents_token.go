@@ -48,6 +48,16 @@ func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string)
 	return c.installationID(ctx, owner, repo)
 }
 
+// KnownRepositoryInstallation is RepositoryInstallation's answer while its cache holds one, read
+// without a request to GitHub; known is false where the cache holds none or the client has no App
+// key.
+func (c *Client) KnownRepositoryInstallation(owner, repo string) (id int64, known bool) {
+	if c == nil || c.key == nil {
+		return 0, false
+	}
+	return c.repositories.fresh(owner + "/" + repo)
+}
+
 // repositoryScopedToken mints a token restricted to owner/repo and permission at access, on the
 // installation that covers the repository.
 func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {

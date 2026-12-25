@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/go-github/v93/github"
 
@@ -82,7 +83,9 @@ func (e *restPermitRefusal) Unwrap() error { return e.error }
 type restRequestPermitKey struct{}
 
 // WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
-// including retries, redirects and token requests. A refused permit sends nothing.
+// including retries, redirects and token requests. A refused permit sends nothing, and an
+// attempt the permit admits checks the recorded rate-limit holds again just before it goes out,
+// so a hold recorded while the permit waited refuses it.
 func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
 }
@@ -91,6 +94,8 @@ func restRequestPermit(ctx context.Context) func(context.Context) error {
 	permit, _ := ctx.Value(restRequestPermitKey{}).(func(context.Context) error)
 	return permit
 }
+
+type admittedKey struct{}
 
 type restTransport func(*http.Request) (*http.Response, error)
 
@@ -137,26 +142,52 @@ func (c *Client) buildREST() error {
 				return nil, held
 			}
 		}
+		frameCtx := req.Context()
+		if call != nil {
+			frameCtx = call.caller
+		}
+		refuse := func(err error) (*http.Response, error) {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			githubreads.NoteRefused(frameCtx)
+			return nil, err
+		}
 		permitCtx := req.Context()
 		if call != nil && call.bounded != nil {
 			permitCtx = call.bounded
 		}
 		if permit := restRequestPermit(permitCtx); permit != nil {
 			if err := permit(permitCtx); err != nil {
-				if req.Body != nil {
-					_ = req.Body.Close()
+				return refuse(&restPermitRefusal{err})
+			}
+			if call != nil {
+				read := Limits.Wait
+				if call.pastHold {
+					read = Limits.SharedWait
 				}
-				return nil, &restPermitRefusal{err}
+				if held := c.heldLimit(call.caller, call.scope, read); held != nil {
+					c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"),
+						restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
+					return refuse(held)
+				}
 			}
 		}
+		if err := permitCtx.Err(); err != nil {
+			return refuse(err)
+		}
 		if call == nil {
+			if err := githubreads.Spend(req.Context()); err != nil {
+				return refuse(err)
+			}
+			githubreads.NoteSent(req.Context())
+			if admitted, ok := req.Context().Value(admittedKey{}).(*atomic.Bool); ok {
+				admitted.Store(true)
+			}
 			return counted.RoundTrip(req)
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
-			if req.Body != nil {
-				_ = req.Body.Close()
-			}
-			return nil, err
+			return refuse(err)
 		}
 		if call.bounded == nil {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
