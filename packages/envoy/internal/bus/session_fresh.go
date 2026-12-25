@@ -215,15 +215,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
-		s.pendingMu.Lock()
-		fault := s.createFault
-		s.pendingMu.Unlock()
-		if fault != nil {
-			if err := fault(name); err != nil {
-				return nil, err
-			}
-		}
-		info, err := s.upsert(ctx, name, config, "create")
+		info, err := s.createUnlessFaulted(ctx, name, config)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}

@@ -1049,31 +1049,31 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 				if kept(part) {
 					continue
 				}
-				pending, counted, err := s.pendingOutsideFilters(ctx, name, part, filters, from)
+				pending, err := s.pendingOutsideFilters(ctx, name, part, filters, from)
 				if err != nil {
 					return nil, err
 				}
-				if counted && pending > 0 {
+				if pending > 0 {
 					passedOver[part] = pending
 				}
 			}
 			continue
 		}
-		pending, counted, err := s.pendingOutsideFilters(ctx, name, subject, filters, from)
+		pending, err := s.pendingOutsideFilters(ctx, name, subject, filters, from)
 		if err != nil {
 			return nil, err
 		}
-		if counted && pending > 0 {
+		if pending > 0 {
 			passedOver[subject] = pending
 		}
 	}
 	return passedOver, nil
 }
 
-func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (pending uint64, counted bool, err error) {
-	pending, counted, err = s.pendingOn(ctx, name, []string{subject}, from)
-	if err != nil || !counted || pending == 0 {
-		return pending, counted, err
+func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
+	pending, _, err := s.pendingOn(ctx, name, []string{subject}, from)
+	if err != nil || pending == 0 {
+		return 0, err
 	}
 	var shared []string
 	for _, filter := range filters {
@@ -1082,10 +1082,13 @@ func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subj
 		}
 	}
 	if len(shared) == 0 {
-		return pending, true, nil
+		return pending, nil
 	}
 	retained, counted, err := s.pendingOn(ctx, name, withoutContained(shared), from)
-	return pending - min(pending, retained), counted, err
+	if err != nil || !counted {
+		return 0, err
+	}
+	return pending - min(pending, retained), nil
 }
 
 func withoutContained(subjects []string) []string {

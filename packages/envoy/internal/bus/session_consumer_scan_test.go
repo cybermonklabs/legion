@@ -1,9 +1,14 @@
 package bus
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -112,14 +117,16 @@ func TestTheListenerRefusesAServerItsSessionConsumersCannotRunOn(t *testing.T) {
 				t.Fatalf("broker announced %q, want %q", got, row.version)
 			}
 
-			lane, _, err := ConnectRoleLane([]string{uri}, "test-machine", func(*nats.Msg) {}, options...)
+			tapped, sent := tapClient(t, uri)
+			lane, _, err := ConnectRoleLane([]string{tapped}, "test-machine", func(*nats.Msg) {}, options...)
 			if lane != nil {
 				t.Cleanup(lane.Close)
 			}
-			if row.refused && (lane != nil || err == nil || !strings.Contains(err.Error(), natsversion.ListenerReleases)) {
-				t.Fatalf("the role lane on %s: connected %t, error %v; want a version refusal, before it takes a role message", row.version, lane != nil, err)
-			} else if !row.refused && (err != nil || lane == nil) {
-				t.Fatalf("the role lane on %s: connected %t, error %v; want a connection", row.version, lane != nil, err)
+			subscribed := strings.Contains(sent(), "SUB "+contracts.RoleTopicPrefix)
+			if row.refused && (lane != nil || subscribed || err == nil || !strings.Contains(err.Error(), natsversion.ListenerReleases)) {
+				t.Fatalf("the role lane on %s: connected %t, subscribed %t, error %v; want a version refusal, before it subscribes to a role message", row.version, lane != nil, subscribed, err)
+			} else if !row.refused && (err != nil || lane == nil || !subscribed) {
+				t.Fatalf("the role lane on %s: connected %t, subscribed %t, error %v; want a subscribed connection", row.version, lane != nil, subscribed, err)
 			}
 
 			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
@@ -139,3 +146,56 @@ func TestTheListenerRefusesAServerItsSessionConsumersCannotRunOn(t *testing.T) {
 		})
 	}
 }
+
+func tapClient(t *testing.T, target string) (tapped string, sent func() string) {
+	t.Helper()
+	server, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := server.Host
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	var (
+		mu   sync.Mutex
+		read bytes.Buffer
+	)
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			upstream, err := net.Dial("tcp", address)
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+			go func() {
+				defer func() { _ = client.Close() }()
+				_, _ = io.Copy(client, upstream)
+			}()
+			go func() {
+				defer func() { _ = upstream.Close() }()
+				_, _ = io.Copy(upstream, io.TeeReader(client, writerFunc(func(p []byte) (int, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					return read.Write(p)
+				})))
+			}()
+		}
+	}()
+	server.Host = listener.Addr().String()
+	return server.String(), func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return read.String()
+	}
+}
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
