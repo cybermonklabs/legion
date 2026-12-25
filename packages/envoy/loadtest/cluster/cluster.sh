@@ -18,7 +18,7 @@
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
 #                  [--worker-memory GI] [--worker-pools SETTING=N,...]]
-#       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
+#       Refuses, before it creates anything, a commit with no released or candidate image (naming
 #       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
 #       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
 #       digest, a stored-order checker it cannot build (below: a --dispatch-commit that this
@@ -1354,7 +1354,8 @@
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
-#       loadtest:<sha> by digest) carrying cluster.sh, kubectl, jq and a static loadgen and
+#       loadtest:<sha> or loadtest:test-<sha> by digest) carrying cluster.sh, kubectl, jq and a
+#       static loadgen and
 #       fixturebuckets, resources for cluster.sh alone, and the command cluster.sh <args...> in
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE. The
 #       output is plain YAML with no secret
@@ -1373,15 +1374,15 @@
 #
 # An image for a commit
 # Outside in-cluster mode, up resolves --dispatch-commit to
-# ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest. A push to main that changes the image's
-# inputs builds and publishes it. For a branch head, run:
-#   gh workflow run release-envoy-listener.yaml --ref <branch>
-# The release run builds and smoke-tests the images. After it succeeds,
-# .github/workflows/image-candidate.yaml publishes the candidate envoy image without attestation
-# and ghcr.io/cybermonklabs/legion/loadtest:<full sha>. The latter contains cluster.sh, its
+# ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>. Each
+# push to main builds and publishes envoy:<full sha> and ghcr.io/cybermonklabs/legion/loadtest:<full
+# sha>. For the head of a branch other than main, run:
+#   gh workflow run image-candidate-build.yaml --ref <branch>
+# After it succeeds, .github/workflows/image-candidate.yaml publishes envoy:test-<full sha> and
+# loadtest:test-<full sha> without attestation. The loadtest image contains cluster.sh, its
 # manifests, kubectl, jq and a static loadgen; pass its digest to `cluster.sh run-job --image`.
-# If the envoy image is unavailable, up refuses before creating anything and looks for the newest
-# first-parent ancestor with an image.
+# If neither envoy image is available, up refuses before creating anything and looks for the
+# newest first-parent ancestor with a production image.
 #
 # In-cluster mode (the run's Job in dispatch-scratch, LOADTEST_CLUSTER_IN_CLUSTER=1): cluster.sh
 # runs kubectl on the pod's own ServiceAccount token -- the in-cluster config kubectl reads from
@@ -2299,6 +2300,7 @@ registry_digest() {
     headers=$(printf 'Authorization: Bearer %s' "$token" | curl -sSI --max-time 30 -H @- -H "Accept: $MANIFEST_TYPES" "$url" | tr -d '\r') || return 1
     first=${headers%%$'\n'*}
   fi
+  [[ ! $first =~ ^HTTP/[0-9.]+\ 404 ]] || return 3
   [[ $first =~ ^HTTP/[0-9.]+\ 200 ]] || return 1
   sed -n 's/^docker-content-digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\).*$/\1/Ip' <<<"$headers" | grep -m1 .
 }
@@ -2309,7 +2311,7 @@ resolve_image() {
     note "image '$ref' is not registry/repository:tag or registry/repository@sha256:<digest>"
     return 1
   fi
-  local registry=${BASH_REMATCH[1]} repo=${BASH_REMATCH[3]} tag=${BASH_REMATCH[5]} digest=${BASH_REMATCH[7]} got
+  local registry=${BASH_REMATCH[1]} repo=${BASH_REMATCH[3]} tag=${BASH_REMATCH[5]} digest=${BASH_REMATCH[7]} got status=0
   if [ -z "$tag$digest" ]; then
     note "image '$ref' names neither a tag nor a digest"
     return 1
@@ -2322,10 +2324,12 @@ resolve_image() {
     printf '%s/%s@%s\n' "$registry" "$repo" "$digest"
     return 0
   fi
-  if ! got=$(registry_digest "$registry" "$repo" "${digest:-$tag}"); then
-    note "image '$ref' does not resolve: $registry answered no manifest for it, or could not be reached"
-    return 1
-  fi
+  got=$(registry_digest "$registry" "$repo" "${digest:-$tag}") || status=$?
+  case $status in
+    0) ;;
+    3) note "image '$ref' does not resolve: $registry holds no manifest for it"; return 3 ;;
+    *) note "image '$ref' does not resolve: could not read its manifest from $registry"; return 1 ;;
+  esac
   if [ -n "$digest" ] && [ "$got" != "$digest" ]; then
     note "image '$ref' resolves to $got, not to the digest it names"
     return 1
@@ -2334,14 +2338,23 @@ resolve_image() {
 }
 
 image_for_commit() {
-  local commit=$1 image c i
+  local commit=$1 image c i status=0
   if [ -n "${INCLUSTER_IMAGES[$commit]:-}" ]; then
     printf '%s\n' "${INCLUSTER_IMAGES[$commit]}"
     return 0
   fi
   [ -z "$IN_CLUSTER" ] ||
     die "in-cluster mode has no GitHub credential to walk to an image of $commit: pass its image by digest (--dispatch-image for up, --fleet-image $commit=<ref@sha256> for replay-mix --fleet, --to-image for a rollout)"
-  if image=$(resolve_image "$ENVOY_IMAGE_REPO:$commit" 2>/dev/null); then
+  image=$(resolve_image "$ENVOY_IMAGE_REPO:$commit") || status=$?
+  [ "$status" -eq 0 ] || [ "$status" -eq 3 ] ||
+    die "could not read the production image for $commit"
+  if [ "$status" -eq 3 ]; then
+    status=0
+    image=$(resolve_image "$ENVOY_IMAGE_REPO:test-$commit") || status=$?
+    [ "$status" -eq 0 ] || [ "$status" -eq 3 ] ||
+      die "could not read the candidate image for $commit"
+  fi
+  if [ "$status" -eq 0 ]; then
     printf '%s\n' "$image"
     return 0
   fi
@@ -2351,10 +2364,10 @@ image_for_commit() {
       die "no image $ENVOY_IMAGE_REPO:$commit, and gh api could not read commit $c of $LEGION_REPO"
     [[ $c =~ ^[0-9a-f]{40}$ ]] || die "no image $ENVOY_IMAGE_REPO:$commit, and no first-parent ancestor of it on $LEGION_REPO within $i commits has one"
     if resolve_image "$ENVOY_IMAGE_REPO:$c" >/dev/null 2>&1; then
-      die "no image $ENVOY_IMAGE_REPO:$commit (a main commit that touches packages/envoy gets one on push, and a branch head once a run of release-envoy-listener.yaml on its branch ends green, pushed by image-candidate.yaml); the newest first-parent ancestor on $LEGION_REPO main that has one is $c: pass --dispatch-commit $c, or publish an image of $commit"
+      die "no production or candidate image for $commit; the newest first-parent ancestor with a production image is $c: pass --dispatch-commit $c or publish an image of $commit"
     fi
   done
-  die "no image $ENVOY_IMAGE_REPO:$commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has one"
+  die "no production or candidate image for $commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has a production image"
 }
 
 incluster_arm_image() {
@@ -8489,7 +8502,7 @@ cmd_run_job() {
     die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
   [ -z "$own" ] || ((${#name} <= RUN_NAME_MAX)) ||
     die "run-job: --own-names takes a --name of at most $RUN_NAME_MAX characters, which each object of the run's copy takes ahead of its own name, so the longest stays a DNS label: '$name' is ${#name}"
-  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the loadtest image (ghcr.io/$LEGION_REPO/loadtest@sha256:<digest> for loadtest:<sha>, published beside envoy:<sha>) carrying cluster.sh, kubectl, jq and a static loadgen"
+  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the loadtest image (ghcr.io/$LEGION_REPO/loadtest@sha256:<digest> of loadtest:<sha> or loadtest:test-<sha>) carrying cluster.sh, kubectl, jq and a static loadgen"
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
   [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"

@@ -157,7 +157,8 @@ For replay in Kubernetes, prepare the same inputs with the cluster script after 
 Use a dedicated namespace where you may create, inspect and delete the copy's workloads, Jobs, Services, Secrets and volumes.
 Check that the namespace quota fits the totals in `cluster/cluster.sh --help` and that the storage class can provision the volumes.
 From the worker, provide `kubectl`, `gh`, and read access to the deployment repository. The script's help lists the remaining tools and prebuilt-binary options.
-Supply the Dispatch commit whose image is available, and use the deployment's Postgres major version.
+Supply a Dispatch commit with a production image (`envoy:<full sha>`) or a candidate image (`envoy:test-<full sha>`), and use the deployment's Postgres major version.
+To publish a branch's candidate images, `envoy:test-<full sha>` and the Job's `loadtest:test-<full sha>`, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
 If the commit lacks the stored-order checker, provide its source commit as described in help.
 
 Run the quick profile first:

@@ -26,16 +26,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const copyFixtureScale = "0.001"
+const copyFixtureScale = "0.0005"
 
-const copyFixtureTemplateKey = "loadtest-copy-fixture-scale-0.001"
+const copyFixtureTemplateKey = "loadtest-copy-fixture-scale-" + copyFixtureScale
 
 var copyFixturePlannedRE = regexp.MustCompile(`(?m)^planned (\d+) issues`)
 
-func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
-	ctx := context.Background()
+func copyFixtureBuilt(seedBin string) *storetest.Built {
+	return &storetest.Built{Key: copyFixtureTemplateKey, Build: func(ctx context.Context, databaseURL string) error {
+		return populateCopyFixtureTemplate(ctx, seedBin, databaseURL)
+	}}
+}
 
-	cmd := exec.CommandContext(ctx, seedBin, "--database-url", databaseURL, "--scale", copyFixtureScale)
+func populateCopyFixtureTemplate(ctx context.Context, seedBin, databaseURL string) error {
+	cmd := exec.CommandContext(ctx, seedBin, "--database-url", databaseURL, "--scale", copyFixtureScale, "--no-migrate")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -210,7 +214,7 @@ var copyTestKinds = []string{
 	copyKindAsks, copyKindResults, copyKindSessionTitles, copyKindSessionOwners,
 }
 
-const copiedFixtureTemplateKey = "loadtest-copy-fixture-scale-0.001-copied-m3"
+const copiedFixtureTemplateKey = copyFixtureTemplateKey + "-copied-m3"
 
 type copyIssueFacts struct {
 	Project   string
@@ -273,9 +277,7 @@ func readCopyIssueFacts(ctx context.Context, pool *store.Pool) (map[string]copyI
 func openCopiedFixture(t *testing.T) (*store.Store, *copiedFixtureFacts) {
 	t.Helper()
 	seedBin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Target: "../cmd/dispatch-seed"})
-	seed := func(databaseURL string) error { return populateCopyFixtureTemplate(seedBin, databaseURL) }
-	database := storetest.OpenFromBase(t, copiedFixtureTemplateKey, copyFixtureTemplateKey, seed, func(databaseURL string) error {
-		ctx := context.Background()
+	database := storetest.OpenBuilt(t, storetest.Built{Key: copiedFixtureTemplateKey, From: copyFixtureBuilt(seedBin), Build: func(ctx context.Context, databaseURL string) error {
 		source, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return err
@@ -330,7 +332,7 @@ func openCopiedFixture(t *testing.T) (*store.Store, *copiedFixtureFacts) {
 		copiedFixture.facts = facts
 		copiedFixture.Unlock()
 		return nil
-	})
+	}})
 	copiedFixture.Lock()
 	defer copiedFixture.Unlock()
 	if copiedFixture.facts == nil {
