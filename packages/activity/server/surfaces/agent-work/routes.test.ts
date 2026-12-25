@@ -4,66 +4,78 @@ import { type Model, openModel } from "../../model";
 import { withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { MembershipRecord, Sources } from "../../sources/types";
-import { loadSurfaceModules } from "../../surface-modules";
-import { registerSurfaces } from "../../surface-registry";
 import * as timeline from "../timeline";
+import type { WorkEvent, WorkSummary } from "./contract";
 import * as agentWork from "./index";
-import { AgentWorkRead, type EventPoint } from "./read";
+import { AgentWorkRead } from "./read";
+import { publishSummaries } from "./summary-snapshot";
+import { quarterHourMs } from "./window";
 
 const start = Date.UTC(2026, 0, 2);
 const minute = 60_000;
-const end = start + 60 * minute;
-const at = (n: number) => start + n * minute;
-const stamp = (n: number) => new Date(at(n)).toISOString();
-const keys = ["DEMO-1", "DEMO-2", "OTHER-1"];
+const q = (n: number) => start + n * quarterHourMs;
+const from = start + minute;
+const to = q(4) + minute;
+const claimFrom = q(1) + 4 * minute;
+const claimTo = q(3) + 2 * minute;
+const stamp = (ms: number) => new Date(ms).toISOString();
 const host = "fixture-host";
-const senderSession = "ses_sender";
+const remote = "fixture-remote";
+const project = { kind: "project", project: "DEMO" } as const;
+const focus = { issue: null, experimentId: null, host: null, session: null };
+const store: StoreReader = () => {
+  throw new Error("The summary and metadata routes must not read transcript text.");
+};
+
 const sources: Sources = {
   async *issues() {
-    for (const key of keys) {
-      yield { key, project: key.split("-")[0] ?? "", title: key, status: null, ancestors: [] };
+    for (const [key, project] of [
+      ["DEMO-1", "DEMO"],
+      ["DEMO-2", "DEMO"],
+      ["OTHER-1", "OTHER"],
+    ] as const) {
+      yield { key, project, title: key, status: null, ancestors: [] };
     }
   },
   async *memberships() {
-    const link = (
-      issueKey: string,
-      sessionId: string,
-      evidence: MembershipRecord["evidence"],
-      machine = host
-    ): MembershipRecord => ({
+    const link = (issueKey: string, sessionId: string, machine: string): MembershipRecord => ({
       issueKey,
       host: machine,
       sessionId,
       title: sessionId,
       role: null,
-      startedAt: start,
-      endedAt: end,
-      evidence,
-      ...(evidence.includes("claim") ? { claimPeriods: [{ from: at(20), to: at(40) }] } : {}),
+      startedAt: from,
+      endedAt: to,
+      evidence: ["title"],
     });
-    yield link("DEMO-1", "receiver", ["claim"]);
-    yield link("DEMO-2", "shared", ["title"]);
-    yield link("DEMO-1", "shared", ["parent"]);
-    yield link("OTHER-1", senderSession, ["title"]);
-    yield link("OTHER-1", "receiver", ["title"], "other-host");
+    yield {
+      ...link("DEMO-1", "receiver", host),
+      evidence: ["claim"],
+      claimPeriods: [{ from: claimFrom, to: claimTo }],
+    };
+    yield link("DEMO-1", "shared", host);
+    yield link("DEMO-2", "shared", host);
+    yield link("OTHER-1", "sender", remote);
+    yield link("OTHER-1", "recipient", remote);
+  },
+  async *transcriptSpans() {
+    for (const [machine, sessionId] of [
+      [host, "receiver"],
+      [host, "shared"],
+      [remote, "sender"],
+      [remote, "recipient"],
+    ] as const) {
+      yield { host: machine, sessionId, from, to: to - 1 };
+    }
   },
   async *activity() {},
   async *intervals() {},
   async *markers() {},
-  async *transcriptSpans() {
-    for await (const row of sources.memberships(
-      { from: start, to: end, previous: null },
-      new AbortController().signal
-    )) {
-      if (row.issueKey === "DEMO-1" && row.sessionId === "shared") continue;
-      yield { host: row.host, sessionId: row.sessionId, from: start, to: end - 1 };
-    }
-  },
   async coverage() {
-    return [host, "other-host"].map((machine) => ({
+    return [host, remote].map((machine) => ({
       source: "transcripts",
       host: machine,
-      through: end,
+      through: to,
       state: "complete" as const,
       detail: null,
     }));
@@ -73,642 +85,378 @@ const sources: Sources = {
   },
 };
 
-const store: StoreReader = async function* () {};
+type Get = (path: string, query?: Record<string, string>) => Promise<Response>;
 
-async function fixture(
-  run: (
-    get: (path: string, query?: Record<string, string>) => Promise<Response>,
-    generation: string,
-    model: Model
-  ) => Promise<void>
-) {
-  const registry = registerSurfaces(await loadSurfaceModules(), store);
-  const model = registry.openWriter(":memory:");
+async function fixture(run: (get: Get, model: Model, generation: string) => Promise<void>) {
+  const model = openModel(":memory:", [...agentWork.migrations, ...timeline.migrations]);
   try {
     const generation = await model.refresh(
       sources,
-      { from: start, to: end, observedAt: end },
-      new AbortController().signal
+      { from, to, observedAt: to },
+      new AbortController().signal,
+      timeline.refresh()
     );
-    const routes = registry.routes({ model, sources });
-    if (routes.some(({ path }) => path === "/api/agent-work")) {
-      model.db.run("INSERT OR IGNORE INTO agent_work_generation(id) VALUES (?)", [generation.id]);
-      const put = model.db.query(`INSERT INTO agent_work_events
-        (host, session_id, at, id, kind, name, duration_ms, peer_host, peer_session, channel)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-      put.run(host, "receiver", at(19), "outside", "command", "git", 800, null, null, null);
-      put.run(host, "receiver", at(20), "edge", "command", "git", 100, null, null, null);
-      put.run(host, "receiver", at(40), "end", "command", "git", 800, null, null, null);
-      put.run(host, "shared", at(21), "shared", "command", "git", null, null, null, null);
-      put.run("other-host", "receiver", at(25), "peer", "command", "git", 900, null, null, null);
-      put.run(
-        host,
-        "receiver",
-        at(22),
-        "first",
-        "message",
-        "Sender",
-        null,
-        host,
-        senderSession,
-        "envoy-agent"
-      );
-      put.run(
-        host,
-        "receiver",
-        at(25),
-        "second",
-        "message",
-        "Sender",
-        null,
-        host,
-        senderSession,
-        "codex-agent"
-      );
-      put.run(
-        host,
-        "shared",
-        at(26),
-        "third",
-        "message",
-        "Sender",
-        null,
-        host,
-        senderSession,
-        "envoy-agent"
-      );
-      put.run(
-        host,
-        senderSession,
-        at(27),
-        "outgoing",
-        "message",
-        "Receiver",
-        null,
-        host,
-        "receiver",
-        "envoy-agent"
-      );
-      put.run(
-        host,
-        "receiver",
-        at(28),
-        "relayed",
-        "message",
-        "Dispatch",
-        null,
-        host,
-        senderSession,
-        "dispatch-relay"
-      );
-      put.run(
-        host,
-        "receiver",
-        at(23),
-        "mark",
-        "compaction",
-        "Context compacted",
-        null,
-        null,
-        null,
-        null
-      );
-      model.db.run(
-        `UPDATE agent_work_events SET detail = 'Fixture detail', result = 'Fixture result',
-        before_at = ?, before_text = 'Read the plan',
-        after_at = ?, after_text = 'Run the tests' WHERE id = 'mark'`,
-        [at(21), at(24)]
-      );
-      for (let index = 0; index < 51; index++) {
-        put.run(
-          host,
-          "receiver",
-          at(30),
-          `usage-${100 + index}`,
-          "model",
-          "Fixture model",
-          null,
-          null,
-          null,
-          null
-        );
-      }
-      model.db.run("DELETE FROM agent_work_summaries");
-      model.db.run("UPDATE agent_work_generation SET buckets_id = NULL");
-    }
-    const handler = createHandler(routes);
+    const { db } = model;
+    db.run(
+      "INSERT INTO agent_work_generation(id, buckets_id, complete_from, complete_to) VALUES (?1, ?1, ?2, ?3)",
+      [generation.id, q(1), q(4)]
+    );
+    const activity = db.query(
+      "INSERT INTO agent_work_activity VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    activity.run(
+      host,
+      "receiver",
+      q(1),
+      "command",
+      "partial",
+      8,
+      8,
+      800,
+      null,
+      claimFrom - 1,
+      claimFrom + 1
+    );
+    activity.run(
+      host,
+      "receiver",
+      q(1),
+      "command",
+      "git",
+      2,
+      1,
+      100,
+      null,
+      claimFrom,
+      claimFrom + 1
+    );
+    activity.run(host, "shared", q(2), "command", "git", 3, 0, null, null, q(2) + 1, q(2) + 4);
+    activity.run(
+      host,
+      "receiver",
+      q(3),
+      "command",
+      "outside",
+      9,
+      0,
+      null,
+      null,
+      claimTo,
+      claimTo + 1
+    );
+    activity.run(
+      host,
+      "receiver",
+      q(2),
+      "model",
+      "Fixture model",
+      4,
+      0,
+      null,
+      12,
+      q(2) + 9,
+      q(2) + 40
+    );
+    activity.run(
+      host,
+      "receiver",
+      q(2),
+      "compaction",
+      "Context compacted",
+      1,
+      0,
+      null,
+      null,
+      q(2) + 5,
+      q(2) + 5
+    );
+
+    const delivery = db.query(
+      "INSERT INTO agent_work_deliveries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    delivery.run(
+      host,
+      "receiver",
+      q(2),
+      "Sender",
+      "envoy-agent",
+      3,
+      "sender",
+      remote,
+      "OTHER-1",
+      "DEMO-1",
+      q(2) + 10,
+      q(2) + 20
+    );
+    delivery.run(
+      host,
+      "shared",
+      q(2),
+      "Sender",
+      "envoy-agent",
+      2,
+      "sender",
+      remote,
+      "OTHER-1",
+      null,
+      q(2) + 11,
+      q(2) + 21
+    );
+    delivery.run(
+      host,
+      "receiver",
+      q(1),
+      "Sender",
+      "envoy-agent",
+      4,
+      "sender",
+      remote,
+      "OTHER-1",
+      null,
+      claimFrom - 1,
+      claimFrom + 1
+    );
+    delivery.run(
+      remote,
+      "recipient",
+      q(2),
+      "Receiver",
+      "codex-agent",
+      2,
+      "receiver",
+      host,
+      "DEMO-1",
+      "OTHER-1",
+      q(2) + 12,
+      q(2) + 22
+    );
+    delivery.run(
+      host,
+      "receiver",
+      q(2),
+      "Dispatch",
+      "dispatch-relay",
+      1,
+      "sender",
+      remote,
+      null,
+      "DEMO-1",
+      q(2),
+      q(2)
+    );
+
+    const launch = db.query("INSERT INTO agent_work_launches VALUES (?, ?, ?, ?, ?, ?)");
+    launch.run(host, "receiver", "child", claimFrom, claimFrom + 8000, "Worker");
+    launch.run(host, "receiver", "outside-child", claimTo, null, "Outside");
+
+    const handle = createHandler(agentWork.routes({ model, sources, store }));
     await run(
       (path, query = {}) => {
         const url = new URL(path, "http://localhost");
-        url.search = new URLSearchParams({
-          ...(query.root === undefined ? { project: "DEMO" } : {}),
-          from: stamp(0),
-          to: stamp(60),
-          ...query,
-        }).toString();
-        return handler(new Request(url, { headers: { "Tailscale-User-Login": "test" } }));
+        const scope: Record<string, string> =
+          query.root === undefined && query.scope === undefined ? { project: "DEMO" } : {};
+        const window: Record<string, string> =
+          query.hours === undefined ? { from: stamp(from), to: stamp(to) } : {};
+        url.search = new URLSearchParams({ ...scope, ...window, ...query }).toString();
+        return handle(new Request(url, { headers: { "Tailscale-User-Login": "test" } }));
       },
-      generation.id,
-      model
+      model,
+      generation.id
     );
   } finally {
     model.close();
   }
 }
 
-test("counts only events inside claim periods and counts a shared session once", async () => {
+async function summary(get: Get, query?: Record<string, string>): Promise<WorkSummary> {
+  const response = await get("/api/agent-work", query);
+  expect(response.status).toBe(200);
+  return response.json();
+}
+
+async function metadata(get: Get, generation: string, query: Record<string, string>) {
+  const response = await get("/api/agent-work/detail", { ...query, generation });
+  expect(response.status).toBe(200);
+  return (await response.json()).events as { rows: WorkEvent[]; next: string | null };
+}
+
+test("rounds outward to complete quarters and reports partially covered groups by measure", async () => {
   await fixture(async (get) => {
-    const response = await get("/api/agent-work");
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      totals: { commands: 2, messages: 4, compactions: 1, betweenIssues: 3 },
-      commands: [{ name: "git", count: 2, timed: 1, durationMs: 100 }],
-      peak: { sender: "Sender", count: 3, recipients: 2 },
+    const result = await summary(get, { from: stamp(q(1) + 1), to: stamp(q(2) + 1) });
+    expect(result.receipt.window).toEqual({ from: stamp(q(1)), to: stamp(q(3)) });
+    expect(result.totals).toEqual({
+      commands: 5,
+      modelRecords: 4,
+      subagents: 1,
+      messages: 6,
+      compactions: 1,
+      betweenIssues: 5,
     });
-    const wrongHost = await get("/api/agent-work", { host: "other-host", session: "receiver" });
-    expect(wrongHost.status).toBe(404);
-  });
-});
-
-test("places verified Envoy and Codex deliveries between issues with one tie at each endpoint", async () => {
-  await fixture(async (get, generation) => {
-    const response = await get("/api/agent-work/detail", { section: "between", generation });
-    expect(response.status).toBe(200);
-    const { events } = await response.json();
-    expect(
-      events.rows.map((row: { id: string; sourceIssue: string; targetIssue: string }) => [
-        row.id,
-        row.sourceIssue,
-        row.targetIssue,
-      ])
-    ).toEqual([
-      ["outgoing", "DEMO-1", "OTHER-1"],
-      ["second", "OTHER-1", "DEMO-1"],
-      ["first", "OTHER-1", "DEMO-1"],
-    ]);
-  });
-});
-
-test("filters project evidence by sender and command name inside the selection", async () => {
-  await fixture(async (get, generation) => {
-    const sender = await get("/api/agent-work/detail", {
-      section: "message",
-      generation,
+    expect(result.commands).toEqual([{ name: "git", count: 5, timed: 1, durationMs: 100 }]);
+    expect(result.models).toEqual([{ name: "Fixture model", count: 4, outputTokens: 12 }]);
+    expect(result.peak).toEqual({
+      from: stamp(q(2)),
+      to: stamp(q(3)),
       sender: "Sender",
-      bucketFrom: stamp(23),
-      bucketTo: stamp(26),
+      count: 5,
+      recipients: 2,
     });
-    expect(sender.status).toBe(200);
-    expect((await sender.json()).events.rows.map((row: { id: string }) => row.id)).toEqual([
-      "second",
-    ]);
-
-    const command = await get("/api/agent-work/detail", {
-      section: "command",
-      generation,
-      name: "git",
-    });
-    expect(command.status).toBe(200);
-    expect((await command.json()).events.rows.map((row: { id: string }) => row.id)).toEqual([
-      "shared",
-      "edge",
-    ]);
-
-    const wrongProject = await get("/api/agent-work/detail", {
-      section: "command",
-      generation,
-      name: "git",
-      project: "MISSING",
-    });
-    expect(wrongProject.status).toBe(200);
-    expect((await wrongProject.json()).events.rows).toEqual([]);
+    const claims = result.receipt.coverage.find(({ source }) => source === "issue claims");
+    expect(claims).toMatchObject({ state: "partial" });
+    expect(claims?.detail).toContain("commands");
+    expect(claims?.detail).toContain("messages received");
+    expect(claims?.detail).toContain("messages between issues");
+    expect((await summary(get, { root: "DEMO-1", related: "DEMO-2" })).totals).toEqual(
+      result.totals
+    );
   });
 });
 
-test("preserves the compaction mark and withholds stored transcript text from evidence pages", async () => {
-  await fixture(async (get, generation) => {
-    const response = await get("/api/agent-work/detail", { section: "compaction", generation });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      events: {
-        rows: [
-          { id: "mark", at: stamp(23), detail: null, result: null, before: null, after: null },
-        ],
-      },
-    });
+test("keeps rolling bounds on the published quarters and labels an empty complete window", async () => {
+  await fixture(async (get) => {
+    const rolling = await summary(get, { hours: "24" });
+    expect(rolling.receipt.window).toEqual({ from: stamp(q(1)), to: stamp(q(4)) });
+    const empty = await summary(get, { from: stamp(from), to: stamp(from + 1) });
+    expect(empty.totals.commands).toBe(0);
+    expect(empty.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "agent work window", state: "unknown" })
+    );
+    expect((await summary(get, { project: "MISSING" })).totals).toEqual(empty.totals);
   });
 });
 
-test("verifies an exact event key before a text read, including either side of a direct delivery", async () => {
-  await fixture(async (_get, _generation, model) => {
-    const focus = { host: null, session: null, issue: null, experimentId: null };
-    const scope = { kind: "project", project: "DEMO" } as const;
-    withSelection(model, { scope, window: { from: stamp(20), to: stamp(40) } }, (read) => {
-      const reader = new AgentWorkRead(model.db, read, focus);
-      expect(typeof reader.eventInScope).toBe("function");
-      const command: EventPoint = {
-        host,
-        session: "receiver",
-        at: at(20),
-        id: "edge",
-        section: "command",
-      };
-      const inbound: EventPoint = {
-        host,
-        session: "receiver",
-        at: at(25),
-        id: "second",
-        section: "between",
-      };
-      const outbound: EventPoint = {
-        host,
-        session: senderSession,
-        at: at(27),
-        id: "outgoing",
-        section: "between",
-      };
-      expect(reader.eventInScope(command)).toBe(true);
-      expect(reader.eventInScope(inbound)).toBe(true);
-      expect(reader.eventInScope(outbound)).toBe(true);
-      expect(reader.eventInScope({ ...outbound, section: "message" })).toBe(false);
-      expect(reader.eventInScope({ ...inbound, at: at(28), id: "relayed" })).toBe(false);
-      expect(reader.eventInScope({ ...inbound, session: "shared", at: at(26), id: "third" })).toBe(
-        false
-      );
-      expect(reader.eventInScope({ ...command, host: "other-host", at: at(25), id: "peer" })).toBe(
-        false
-      );
-      expect(reader.eventInScope({ ...command, at: at(40), id: "end" })).toBe(false);
-      expect(reader.eventInScope({ ...command, at: at(20) + 1 })).toBe(false);
-      expect(reader.eventInScope({ ...command, id: "absent" })).toBe(false);
+test("lists aggregate metadata with stable IDs across message and issue-pair pages", async () => {
+  await fixture(async (get, _model, generation) => {
+    const { rows: inbound } = await metadata(get, generation, {
+      section: "message",
+      sender: "Sender",
     });
-    withSelection(
-      model,
+    expect(inbound.map(({ session, count }) => [session, count])).toEqual([
+      ["shared", 2],
+      ["receiver", 3],
+    ]);
+    const { rows: between } = await metadata(get, generation, { section: "between" });
+    expect(
+      between.map(({ sourceIssue, targetIssue, count }) => [sourceIssue, targetIssue, count])
+    ).toEqual([
+      ["DEMO-1", "OTHER-1", 2],
+      ["OTHER-1", "DEMO-1", 3],
+    ]);
+    expect(between[1]?.id).toBe(inbound[1]?.id);
+    const { rows: compactions } = await metadata(get, generation, { section: "compaction" });
+    expect(compactions).toMatchObject([
       {
-        scope: { kind: "roots", roots: ["DEMO-1", "DEMO-2"] },
-        window: { from: stamp(0), to: stamp(60) },
+        at: stamp(q(2)),
+        bucketFrom: stamp(q(2)),
+        bucketTo: stamp(q(3)),
+        count: 1,
+        detail: null,
+        result: null,
+        before: null,
+        after: null,
       },
-      (read) => {
-        const reader = new AgentWorkRead(model.db, read, focus);
-        expect(
-          reader.eventInScope({
-            host,
-            session: senderSession,
-            at: at(27),
-            id: "outgoing",
-            section: "between",
-          })
-        ).toBe(true);
-        expect(
-          reader.eventInScope({
-            host,
-            session: "receiver",
-            at: at(40),
-            id: "end",
-            section: "command",
-          })
-        ).toBe(false);
-      }
-    );
+    ]);
+    const { rows: launches } = await metadata(get, generation, { section: "subagent" });
+    expect(launches).toMatchObject([
+      {
+        id: "subagent-child",
+        at: stamp(claimFrom),
+        count: 1,
+        endedAt: stamp(claimFrom + 8000),
+        bucketFrom: null,
+        bucketTo: null,
+      },
+    ]);
   });
 });
 
-test("reports the displayed recipient's coverage without widening delivery eligibility", async () => {
-  await fixture(async (_get, _generation, model) => {
-    model.db.run(
-      `INSERT INTO agent_work_events
-      (host, session_id, at, id, kind, name, peer_host, peer_session, channel)
-      VALUES ('other-host', 'receiver', ?, 'outside-recipient', 'message', 'Sender', ?, 'receiver', 'envoy-agent')`,
-      [at(25), host]
-    );
-    const focus = { host: null, session: null, issue: null, experimentId: null };
-    const scope = { kind: "project", project: "DEMO" } as const;
-    withSelection(model, { scope, window: { from: stamp(20), to: stamp(40) } }, (read) => {
-      const recipient = { host: "other-host", session: "receiver" };
-      const reader = new AgentWorkRead(model.db, read, focus, recipient);
-      const transcripts = reader.receipt.coverage.filter(({ source }) => source === "transcripts");
-      expect(transcripts.map(({ host }) => host)).toEqual(["other-host"]);
-      const point = { ...recipient, at: at(25), id: "outside-recipient" };
-      expect(reader.eventInScope({ ...point, section: "between" })).toBe(true);
-      expect(reader.eventInScope({ ...point, section: "message" })).toBe(false);
-    });
-  });
-});
-
-test("continues past equal timestamps and refuses a cursor used for another focus or generation", async () => {
-  await fixture(async (get, generation) => {
-    const query = { section: "model", generation };
-    const first = await get("/api/agent-work/detail", query);
-    expect(first.status).toBe(200);
-    const {
-      events: { rows, next },
-    } = await first.json();
-    expect(rows).toHaveLength(50);
-    expect(rows[0].id).toBe("usage-150");
-    expect(typeof next).toBe("string");
-    const second = await get("/api/agent-work/detail", { ...query, cursor: next });
-    expect(await second.json()).toMatchObject({
-      events: { rows: [{ id: "usage-100" }], next: null },
-    });
-    const wrongFocus = await get("/api/agent-work/detail", {
-      ...query,
-      cursor: next,
-      host,
-      session: "receiver",
-    });
-    expect(wrongFocus.status).toBe(400);
-    const wrongGeneration = await get("/api/agent-work/detail", { ...query, generation: "older" });
-    expect(wrongGeneration.status).toBe(409);
-  });
-});
-
-test("publishes exact day and week summaries before Timeline and agrees with the fallback", async () => {
-  const weekStart = end - 168 * 60 * minute;
-  const dayStart = end - 24 * 60 * minute;
-  const source: Sources = {
-    ...sources,
-    async *transcriptSpans(cut, signal) {
-      for await (const span of sources.transcriptSpans?.(cut, signal) ?? []) {
-        yield span.sessionId === "shared" ? { ...span, from: weekStart } : span;
-      }
-    },
-  };
-  const reader: StoreReader = async function* (sql, params, decode) {
-    if (!sql.includes("entryId AS id")) return;
-    const sessions = params.sessions as readonly string[];
-    const metadata = {
-      durationMs: null,
-      outputTokens: null,
-      peerSession: null,
-      peerHost: null,
-      channel: null,
+test("admits only the exact listed group and uses the displayed recipient for the evidence receipt", async () => {
+  await fixture(async (get, model, generation) => {
+    const { rows } = await metadata(get, generation, { section: "between" });
+    const row = rows.find((row) => row.host === remote);
+    expect(row).toBeDefined();
+    if (!row) return;
+    const key = {
+      host: row.host,
+      session: row.session,
+      at: Date.parse(row.at),
+      id: row.id,
+      section: "between" as const,
     };
-    if (sessions.includes("shared")) {
-      for (const [id, time] of [
-        ["week-left", weekStart],
-        ["day-left", dayStart],
-        ["last", end - 1],
-      ] as const) {
-        yield decode({
-          ...metadata,
-          host,
-          sessionId: "shared",
-          at: time,
-          id: `command-${id}`,
-          kind: "command",
-          name: "git",
-          durationMs: "100",
-        });
-      }
-    }
-    if (sessions.includes("receiver")) {
-      yield decode({
-        ...metadata,
-        host,
-        sessionId: "receiver",
-        at: at(22),
-        id: "message-delivery",
+    withSelection(model, { scope: project, window: { hours: 24 } }, (selection) => {
+      const reader = new AgentWorkRead(model.db, selection, focus, key);
+      const admitted = reader.admitEvidence(key);
+      expect(admitted).toMatchObject({
+        host: remote,
+        sessionId: "recipient",
+        bucketAt: q(2),
         kind: "message",
-        name: senderSession,
-        peerSession: senderSession,
+        name: "Receiver",
         channel: "codex-agent",
+        firstAt: q(2) + 12,
+        lastAt: q(2) + 22,
+        sourceIssue: "DEMO-1",
+        targetIssue: "OTHER-1",
+        peerHost: host,
+        peerSession: "receiver",
       });
-    }
-  };
-  const model = openModel(":memory:", [...agentWork.migrations, ...timeline.migrations]);
-  try {
-    const [step] = agentWork.refresh(reader);
-    const signal = new AbortController().signal;
-    const generation = await model.refresh(
-      source,
-      { from: weekStart, to: end, observedAt: end },
-      signal,
-      [
-        {
-          prepare: (cut, signal) =>
-            step.prepare(cut, signal, {
-              allSessions: [
-                [host, "shared"],
-                [host, "receiver"],
-                [host, senderSession],
-              ],
-              changedSessions: [],
-            }),
-        },
-        ...timeline.refresh(),
-      ]
-    );
-    const handle = createHandler(agentWork.routes({ model, sources: source, store: reader }));
-    const get = async (params: Record<string, string>) => {
-      const response = await handle(
-        new Request(`http://localhost/api/agent-work?${new URLSearchParams(params)}`, {
-          headers: { "Tailscale-User-Login": "test" },
-        })
-      );
-      expect(response.status).toBe(200);
-      return response.json();
-    };
+      expect(
+        admitted?.receipt.coverage
+          .filter(({ source }) => source === "transcripts")
+          .map(({ host }) => host)
+      ).toEqual([remote]);
+      expect(reader.admitEvidence({ ...key, section: "message" })).toBeNull();
+      expect(reader.admitEvidence({ ...key, at: key.at + 1 })).toBeNull();
+      expect(reader.admitEvidence({ ...key, id: `${key.id}x` })).toBeNull();
+      expect(reader.admitEvidence({ ...key, host })).toBeNull();
+    });
+  });
+});
+
+test("pages tied groups and rejects a cursor for a different selection or generation", async () => {
+  await fixture(async (get, model, generation) => {
+    const insert = model.db.query(`INSERT INTO agent_work_activity
+      VALUES (?, 'receiver', ?, 'model', ?, 1, 0, NULL, 1, ?, ?)`);
+    for (let i = 100; i < 151; i++) insert.run(host, q(2), `usage-${i}`, q(2), q(2));
+    const first = await metadata(get, generation, { section: "model" });
+    expect(first.rows).toHaveLength(50);
+    expect(first.rows[0]?.name).toBe("usage-150");
+    expect(first.next).toBeString();
+    if (first.next === null) return;
+    const second = await metadata(get, generation, { section: "model", cursor: first.next });
+    expect(second.rows.map(({ name }) => name)).toEqual(["usage-100", "Fixture model"]);
+    expect(second.next).toBeNull();
     expect(
-      model.db.query("SELECT name FROM sqlite_schema WHERE name = 'agent_work_summaries'").get()
-    ).toEqual({ name: "agent_work_summaries" });
+      (
+        await get("/api/agent-work/detail", {
+          section: "model",
+          generation,
+          cursor: first.next,
+          issue: "DEMO-1",
+        })
+      ).status
+    ).toBe(400);
+    expect(
+      (
+        await get("/api/agent-work/detail", {
+          section: "model",
+          generation: "stale",
+          cursor: first.next,
+        })
+      ).status
+    ).toBe(409);
+  });
+});
+
+test("prepared and computed summaries agree for exact bounds and partial claims", async () => {
+  await fixture(async (get, { db }, generation) => {
     const queries: Record<string, string>[] = [
-      { project: "DEMO", hours: "168" },
-      { project: "DEMO", hours: "24" },
-      { hours: "168" },
-      { project: "OTHER", hours: "168" },
-      { project: "MISSING", hours: "168" },
-      { root: "DEMO-1", related: "DEMO-2", hours: "168" },
-      { project: "DEMO", from: new Date(weekStart + 1).toISOString(), to: stamp(60) },
+      { hours: "24" },
+      { scope: "all", hours: "168" },
+      { project: "MISSING", hours: "24" },
     ];
-    const readAll = () => Promise.all(queries.map((params) => get(params)));
-    const prepared = await readAll();
-    expect(prepared.map((result) => result.totals.commands)).toEqual([3, 2, 3, 0, 0, 3, 2]);
-    expect(prepared.map((result) => result.totals.betweenIssues)).toEqual([1, 1, 1, 1, 0, 1, 1]);
-    expect(
-      model.db
-        .query("SELECT count(*) AS n FROM agent_work_summaries WHERE generation_id = ?")
-        .get(generation.id)
-    ).toEqual({ n: 6 });
-
-    model.db.run("CREATE TEMP TABLE saved_summaries AS SELECT * FROM agent_work_summaries");
-    model.db.run("DELETE FROM agent_work_summaries");
-    expect(await readAll()).toEqual(prepared);
-    model.db.run("UPDATE agent_work_generation SET buckets_id = NULL");
-    expect(await readAll()).toEqual(prepared);
-
-    model.db.run("INSERT INTO agent_work_summaries SELECT * FROM saved_summaries");
-    model.db.run("DELETE FROM agent_work_events WHERE at = ?", [weekStart]);
-    const exactWeek = { project: "DEMO", hours: "168" };
-    expect(await get(exactWeek)).toEqual(prepared[0]);
-    model.db.run("UPDATE agent_work_summaries SET generation_id = 'stale'");
-    expect((await get(exactWeek)).totals.commands).toBe(2);
-  } finally {
-    model.close();
-  }
-});
-
-test("counts complete minutes and exact fragments at request and claim boundaries", async () => {
-  await fixture(async (get, generation, model) => {
-    const { db } = model;
-    db.run(
-      `UPDATE membership_claims SET from_at = ?, to_at = ?
-      WHERE issue_key = 'DEMO-1' AND host = ? AND session_id = 'receiver'`,
-      [at(20) + 10, at(23) + 35, host]
-    );
-    const insert = db.query(`INSERT INTO agent_work_events
-      (host, session_id, at, id, kind, name, duration_ms, output_tokens)
-      VALUES (?, 'receiver', ?, ?, ?, ?, ?, ?)`);
-    for (const [when, duration] of [
-      [at(20) + 9, 999],
-      [at(20) + 10, 10],
-      [at(20) + 12, null],
-      [at(21) + 13, 20],
-      [at(23) + 24, 30],
-      [at(23) + 25, 40],
-      [at(23) + 35, 999],
-    ] as const) {
-      insert.run(host, when, `slice-${when}`, "command", "slice", duration, null);
-    }
-    for (const [when, tokens] of [
-      [at(20) + 10, 12],
-      [at(21) + 13, null],
-      [at(23) + 24, 0],
-      [at(23) + 25, 50],
-    ] as const) {
-      insert.run(host, when, `model-${when}`, "model", "slice-model", null, tokens);
-    }
-    const params = [
-      {
-        root: "DEMO-1",
-        from: new Date(at(20) + 5).toISOString(),
-        to: new Date(at(23) + 25).toISOString(),
-      },
-      {
-        root: "DEMO-1",
-        from: new Date(at(20) + 11).toISOString(),
-        to: new Date(at(20) + 18).toISOString(),
-      },
-      { root: "DEMO-1", from: new Date(at(20) + 5).toISOString(), to: stamp(24) },
-      { root: "MISSING-1", from: stamp(20), to: stamp(24) },
-    ];
-    const summaries = async () =>
-      Promise.all(
-        params.map(async (query) => {
-          const response = await get("/api/agent-work", query);
-          expect(response.status).toBe(200);
-          return response.json();
-        })
-      );
-    const raw = await summaries();
-    expect(raw[0].commands).toContainEqual({ name: "slice", count: 4, timed: 3, durationMs: 60 });
-    expect(raw[0].models).toEqual([{ name: "slice-model", count: 3, outputTokens: 12 }]);
-    expect(raw[1].commands).toEqual([{ name: "slice", count: 1, timed: 0, durationMs: null }]);
-    expect(raw[2].commands).toContainEqual({ name: "slice", count: 5, timed: 4, durationMs: 100 });
-    expect(raw[3].totals.commands).toBe(0);
-
-    db.run("DELETE FROM agent_work_buckets");
-    db.run(`INSERT INTO agent_work_buckets
-      SELECT host, session_id, at / 60000 * 60000, kind, name, count(*), count(duration_ms),
-        sum(duration_ms), sum(output_tokens)
-      FROM agent_work_events GROUP BY host, session_id, 3, kind, name`);
-    db.run("UPDATE agent_work_generation SET buckets_id = ?", [generation]);
-    expect(await summaries()).toEqual(raw);
-
-    db.run("DELETE FROM agent_work_events WHERE id = ?", [`slice-${at(21) + 13}`]);
-    expect(await summaries()).toEqual(raw);
-    db.run("UPDATE agent_work_generation SET buckets_id = 'stale'");
-    const changed = await summaries();
-    expect(changed[0].commands).toContainEqual({
-      name: "slice",
-      count: 3,
-      timed: 2,
-      durationMs: 40,
-    });
+    const expected = await Promise.all(queries.map((query) => summary(get, query)));
+    db.transaction(() => publishSummaries(db, generation, from, to))();
+    expect(await Promise.all(queries.map((query) => summary(get, query)))).toEqual(expected);
   });
-});
-
-test("counts the strongest UTC quarter and clips its recipients to the selection", async () => {
-  await fixture(async (get, _generation, { db }) => {
-    const add = db.query(`INSERT INTO agent_work_events (host, session_id, at, id, kind, name)
-      VALUES (?, ?, ?, ?, 'message', 'Burst')`);
-    add.run(host, "shared", at(30) - 1, "previous-quarter");
-    add.run(host, "receiver", at(30), "new-quarter");
-    add.run(host, "receiver", at(30) + 1, "same-recipient");
-    add.run(host, "shared", at(30) + 2, "other-recipient");
-    add.run(host, "shared", at(30) + 3, "excluded-end");
-
-    const response = await get("/api/agent-work", {
-      from: new Date(at(30) - 1).toISOString(),
-      to: new Date(at(30) + 3).toISOString(),
-    });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      totals: { messages: 4 },
-      senders: [{ name: "Burst", count: 4 }],
-      peak: {
-        from: stamp(30),
-        to: new Date(at(30) + 3).toISOString(),
-        sender: "Burst",
-        count: 3,
-        recipients: 2,
-      },
-    });
-  });
-});
-
-test("recomputes the UTC-quarter peak on a persisted pre-bucket model", async () => {
-  await fixture(async (get, generation, { db }) => {
-    const path = "/api/agent-work";
-    const current = await (await get(path)).json();
-    const { receipt: _receipt, focus: _focus, modelClock: _clock, ...legacy } = current;
-    legacy.peak = { ...legacy.peak, from: stamp(11), to: stamp(26) };
-    db.run("ALTER TABLE agent_work_generation DROP COLUMN buckets_id");
-    db.run("INSERT INTO agent_work_summaries VALUES (?, 'DEMO', ?, ?, ?)", [
-      generation,
-      start,
-      end,
-      JSON.stringify(legacy),
-    ]);
-    const response = await get(path);
-    expect(response.status).toBe(200);
-    expect((await response.json()).peak).toEqual(current.peak);
-  });
-});
-
-test("reads filtered evidence before the next writer migration", async () => {
-  const model = openModel(":memory:", [
-    ...agentWork.migrations.filter(({ id }) => id === "agent-work.001"),
-    ...timeline.migrations,
-  ]);
-  try {
-    const generation = await model.refresh(
-      sources,
-      { from: start, to: end, observedAt: end },
-      new AbortController().signal,
-      timeline.refresh()
-    );
-    model.db.run("INSERT INTO agent_work_generation(id) VALUES (?)", [generation.id]);
-    model.db.run(
-      `INSERT INTO agent_work_events (host, session_id, at, id, kind, name)
-      VALUES (?, 'receiver', ?, 'in-claim', 'command', 'git')`,
-      [host, at(22)]
-    );
-    const handle = createHandler(agentWork.routes({ model, sources, store }));
-    const url = `http://localhost/api/agent-work/detail?${new URLSearchParams({
-      project: "DEMO",
-      hours: "24",
-      section: "command",
-      name: "git",
-      generation: generation.id,
-    })}`;
-    const response = await handle(
-      new Request(url, { headers: { "Tailscale-User-Login": "test" } })
-    );
-    expect(response.status).toBe(200);
-    expect((await response.json()).events.rows.map((row: { id: string }) => row.id)).toEqual([
-      "in-claim",
-    ]);
-  } finally {
-    model.close();
-  }
 });

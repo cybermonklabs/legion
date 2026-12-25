@@ -290,6 +290,20 @@
   font-weight: 400;
 }
 
+.agent-work-excerpts {
+  margin-top: 6px;
+}
+
+.agent-work-excerpt-list {
+  margin-bottom: 6px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.agent-work-excerpt-list > li {
+  padding-block: 5px;
+}
+
 .agent-work-transcript {
   padding: 5px 8px;
   margin-bottom: 2px;

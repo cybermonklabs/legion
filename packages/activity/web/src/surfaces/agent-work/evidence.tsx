@@ -1,20 +1,19 @@
 import { EmptyState } from "@legion/design/compositions";
 import { Button } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
   detailSchema,
   evidenceSchema,
   type Section,
   type WorkEvent,
-  type WorkEvidence,
+  type WorkEvidenceRow,
 } from "../../../../server/surfaces/agent-work/contract";
 import type { Selection } from "../../../../shared/contract";
-import { isStaleGeneration, readActivity } from "../../api";
+import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
 import { readFocus } from "./focus";
-import { duration, number, stamp } from "./format";
+import { countLabel, duration, number, period, stamp } from "./format";
 
 export const evidenceId = (section: Section) => `agent-work-${section}-evidence`;
 
@@ -26,7 +25,7 @@ const deliveryChannels: Record<string, string> = {
   irc: "Agent relay",
 };
 
-function Action({ label, action }: { label: string; action: WorkEvidence["before"] }) {
+function Action({ label, action }: { label: string; action: WorkEvidenceRow["before"] }) {
   return (
     <div>
       <dt>
@@ -38,7 +37,7 @@ function Action({ label, action }: { label: string; action: WorkEvidence["before
   );
 }
 
-function RecordedText({ kind, evidence }: { kind: Section; evidence: WorkEvidence }) {
+function RecordedText({ kind, evidence }: { kind: Section; evidence: WorkEvidenceRow }) {
   if (kind === "compaction") {
     return (
       <dl className="agent-work-compaction">
@@ -71,47 +70,87 @@ function RecordedText({ kind, evidence }: { kind: Section; evidence: WorkEvidenc
 type TranscriptRequest = {
   event: WorkEvent;
   selection: Selection;
-  query: Record<string, string>;
+  query: Record<string, string> & { generation: string };
   reloadSummary: () => void;
 };
 
 function TranscriptText({ event, selection, query, reloadSummary }: TranscriptRequest) {
   const params = {
     ...readFocus(new URLSearchParams(query)),
-    generation: query.generation ?? "",
+    generation: query.generation,
     section: event.kind,
     entryHost: event.host,
     entrySession: event.session,
     entryAt: event.at,
     entryId: event.id,
   };
-  const path = "/api/agent-work/evidence";
-  const read = useQuery({
-    queryKey: [path, selection, params],
-    queryFn: ({ signal }) => readActivity(path, evidenceSchema, selection, signal, params),
-  });
-  if (read.isPending) return <p role="status">Loading transcript evidence…</p>;
-  if (read.error) {
-    const stale = isStaleGeneration(read.error);
-    return (
-      <LoadError
-        error={read.error}
-        action={stale ? "Reload agent work" : "Retry"}
-        reload={stale ? reloadSummary : () => void read.refetch()}
-      />
-    );
-  }
-  return <RecordedText kind={event.kind} evidence={read.data} />;
+  const read = useActivityPages(
+    "/api/agent-work/evidence",
+    evidenceSchema,
+    selection,
+    params,
+    (page) => page.events
+  );
+  const stale = isStaleGeneration(read.error);
+  const rows = read.data?.pages.flatMap((page) => page.events.rows) ?? [];
+  return (
+    <div className="agent-work-excerpts">
+      {read.isPending && <p role="status">Loading transcript evidence…</p>}
+      {read.error && (
+        <LoadError
+          error={read.error}
+          action={stale ? "Reload agent work" : "Retry"}
+          reload={
+            stale
+              ? reloadSummary
+              : () => void (read.isFetchNextPageError ? read.fetchNextPage() : read.refetch())
+          }
+        />
+      )}
+      {!stale && rows.length > 0 && (
+        <ol className="agent-work-excerpt-list" aria-label="Transcript entries">
+          {rows.map((row) => (
+            <li key={JSON.stringify([row.at, row.id])}>
+              <time className="agent-work-muted" dateTime={row.at}>
+                {stamp(row.at, true)} UTC
+              </time>
+              <RecordedText kind={event.kind} evidence={row} />
+            </li>
+          ))}
+        </ol>
+      )}
+      {read.isSuccess && rows.length === 0 && (
+        <p className="agent-work-muted">No transcript entries available for this selection.</p>
+      )}
+      {!read.error && read.hasNextPage && (
+        <Button
+          variant="secondary-compact"
+          pending={read.isFetchingNextPage}
+          onClick={() => void read.fetchNextPage()}
+        >
+          Load more transcript entries
+        </Button>
+      )}
+    </div>
+  );
 }
 
 const transcriptLabels: Record<Section, string> = {
-  command: "Recorded command",
-  model: "Model record",
+  command: "Recorded commands",
+  model: "Recorded model entries",
   subagent: "Prompt and result",
   message: "Message text",
   compaction: "Actions before and after",
   between: "Message text",
 };
+
+const rowNouns = {
+  command: "command start",
+  model: "model record",
+  message: "delivery",
+  compaction: "compaction",
+  between: "delivery",
+} as const;
 
 function Transcript(request: TranscriptRequest) {
   const [open, setOpen] = useState(false);
@@ -151,35 +190,55 @@ function EventRow({
           <strong>{delivered ? `From ${event.name}` : event.name}</strong>
           {channel && <span className="agent-work-muted"> · {channel}</span>}
         </div>
-        <time dateTime={event.at}>{stamp(event.at, true)} UTC</time>
+        {event.bucketFrom !== null && event.bucketTo !== null ? (
+          <span className="agent-work-muted">{period(event.bucketFrom, event.bucketTo)}</span>
+        ) : (
+          <span className="agent-work-muted">
+            {event.kind === "subagent" && "Started "}
+            <time dateTime={event.at}>{stamp(event.at, true)} UTC</time>
+          </span>
+        )}
       </div>
       <p className="agent-work-event-session">
         {delivered && "Received by "}
         {event.title ? `${event.title} · ` : ""}
         {sessionLabel}
       </p>
-      {event.kind === "command" && (
+      {event.kind === "subagent" ? (
         <p className="agent-work-muted">
-          {event.durationMs === null
-            ? "Duration unavailable"
-            : `${duration(event.durationMs)} recorded`}
+          {event.endedAt ? (
+            <>
+              Ended <time dateTime={event.endedAt}>{stamp(event.endedAt, true)} UTC</time>
+            </>
+          ) : (
+            "End unavailable"
+          )}
+        </p>
+      ) : (
+        <p className="agent-work-muted">
+          {countLabel(event.count, rowNouns[event.kind], delivered ? "deliveries" : undefined)}
+          {event.kind === "command" && (
+            <>
+              {" · "}
+              {event.durationMs === null
+                ? "Duration unavailable"
+                : `${duration(event.durationMs)} total recorded duration`}
+              {event.timed !== null &&
+                event.timed < event.count &&
+                ` · ${number(event.timed)} timed`}
+            </>
+          )}
+          {event.kind === "model" && (
+            <>
+              {" · "}
+              {event.outputTokens === null
+                ? "Output tokens unavailable"
+                : `${number(event.outputTokens)} total recorded output tokens`}
+            </>
+          )}
         </p>
       )}
-      {event.kind === "model" && (
-        <p className="agent-work-muted">
-          {event.outputTokens === null
-            ? "Output tokens unavailable"
-            : `${number(event.outputTokens)} output tokens`}
-        </p>
-      )}
-      {event.kind !== "model" && (
-        <Transcript
-          event={event}
-          selection={selection}
-          query={query}
-          reloadSummary={reloadSummary}
-        />
-      )}
+      <Transcript event={event} selection={selection} query={query} reloadSummary={reloadSummary} />
       {onFocus && (
         <button
           className="text-link agent-work-inline-action"
@@ -205,7 +264,7 @@ export function Evidence({
 }: {
   selection: Selection;
   section: Section;
-  query: Record<string, string>;
+  query: TranscriptRequest["query"];
   label: string;
   reloadSummary: () => void;
   reloading: boolean;

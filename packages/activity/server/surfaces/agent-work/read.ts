@@ -12,10 +12,13 @@ import {
 } from "../../selection";
 import { preparedTargets, type TargetKind, targetWork } from "../timeline/target-work";
 import type { Section, WorkEvent, WorkSummary } from "./contract";
+import { quarterHourMs, snapAgentWorkRead } from "./window";
 
 export type Focus = Omit<WorkSummary["focus"], "label">;
-export type EventSummary = Omit<WorkSummary, "receipt" | "focus" | "modelClock">;
-export type EventPosition = [number, string, string, string];
+export type EventSummary = Omit<WorkSummary, "receipt" | "focus" | "modelClock"> & {
+  partialClaims: string[];
+};
+export type EventPosition = [number, string, string, string, string];
 export type EventPoint = {
   host: string;
   session: string;
@@ -30,13 +33,56 @@ export type EventFilter = {
   name: string | null;
 };
 
+type GroupKind = Exclude<Section, "between" | "subagent">;
+type EvidenceDimensions =
+  | { kind: GroupKind; childSession: null; channel: string | null }
+  | { kind: "subagent"; childSession: string; channel: null };
+export type EvidenceGroup = EvidenceDimensions & {
+  host: string;
+  sessionId: string;
+  at: number;
+  id: string;
+  bucketAt: number;
+  name: string;
+  firstAt: number;
+  lastAt: number;
+  peerHost: string | null;
+  peerSession: string | null;
+  sourceIssue: string | null;
+  targetIssue: string | null;
+  receipt: Receipt;
+};
+
 type Sql = { sql: string; bindings: Bindings };
 type Window = { from: number; to: number };
-type IssuePeriods = "raw" | "timeline" | "publish";
 type BroadTarget = ["project" | "all", string];
-type EventRow = Omit<WorkEvent, "at" | "detail" | "result" | "before" | "after"> & { at: number };
-const minute = 60_000;
-const quarterHour = 15 * minute;
+type GroupRow = Omit<
+  WorkEvent,
+  | "id"
+  | "at"
+  | "kind"
+  | "bucketFrom"
+  | "bucketTo"
+  | "endedAt"
+  | "detail"
+  | "result"
+  | "before"
+  | "after"
+> & {
+  at: number;
+  kind: GroupKind | "subagent";
+  section: Section;
+  firstAt: number;
+  lastAt: number;
+  endedAt: number | null;
+};
+
+const noFocus = { issue: null, experimentId: null, host: null, session: null };
+const measures = {
+  command: "commands",
+  model: "model records",
+  compaction: "compactions",
+} as const;
 const mergedPeriods = `ordered AS (
   SELECT host, session_id, from_at, to_at,
     max(to_at) OVER (PARTITION BY host, session_id ORDER BY from_at, to_at
@@ -49,6 +95,23 @@ const mergedPeriods = `ordered AS (
   SELECT host, session_id, min(from_at) AS from_at, max(to_at) AS to_at
   FROM islands GROUP BY host, session_id, island
 )`;
+
+/** Returns the published range of complete quarters for this generation. */
+export function publishedAgentWorkWindow(db: Database, generation: string): Window | null {
+  if (
+    !db
+      .query(
+        "SELECT 1 FROM pragma_table_info('agent_work_generation') WHERE name = 'complete_from'"
+      )
+      .get()
+  )
+    return null;
+  return db
+    .query<Window, [string]>(`SELECT complete_from AS "from", complete_to AS "to"
+    FROM agent_work_generation WHERE id = ?1 AND buckets_id = ?1
+      AND complete_from IS NOT NULL AND complete_to IS NOT NULL`)
+    .get(generation);
+}
 
 function memberScope(scope: Scope, { from, to }: Window, focus: Focus): Sql {
   const filters: string[] = [];
@@ -87,182 +150,72 @@ function memberScope(scope: Scope, { from, to }: Window, focus: Focus): Sql {
   };
 }
 
-function onlyIssue(host: string, session: string, at: string, source: IssuePeriods) {
-  let periods: string;
-  if (source === "publish") {
-    periods = `SELECT issue_key, from_at, to_at FROM temp.agent_work_publish_issues
-      WHERE host = ${host} AND session_id = ${session}`;
-  } else if (source === "timeline") {
-    periods = `SELECT target AS issue_key, from_at, to_at FROM timeline_ties INDEXED BY timeline_ties_session
-      WHERE kind = 'issue' AND host = ${host} AND session_id = ${session}`;
-  } else {
-    periods = belongingPeriods(
-      `SELECT * FROM memberships WHERE host = ${host} AND session_id = ${session}`,
-      "issue"
-    );
-  }
-  return `(SELECT CASE WHEN count(DISTINCT issue_key) = 1 THEN min(issue_key) END
-    FROM (${periods}) WHERE from_at <= ${at} AND ${at} < to_at)`;
-}
+const containsGroup = "p.from_at <= e.first_at AND p.to_at > e.last_at";
+const directDelivery = `e.channel IN ('envoy-agent', 'codex-agent') AND e.peer_host IS NOT NULL
+  AND e.peer_session IS NOT NULL`;
+const distinctIssues = "e.source_issue <> e.target_issue";
+const directPair = `${directDelivery} AND ${distinctIssues}`;
+const possiblePair = `${directDelivery} AND (${distinctIssues} OR e.source_issue IS NULL OR e.target_issue IS NULL)`;
 
-const eventsBySession = "agent_work_events e INDEXED BY sqlite_autoindex_agent_work_events_1";
-const directDelivery =
-  "e.channel IN ('envoy-agent', 'codex-agent') AND e.peer_host IS NOT NULL AND e.peer_session IS NOT NULL";
-
-function eventJoinColumns(peer = false) {
+function bucketJoin(peer = false) {
   const host = peer ? "peer_host" : "host";
   const session = peer ? "peer_session" : "session_id";
   return `e.${host} = p.host AND e.${session} = p.session_id
-    AND e.at >= max(p.from_at, $from) AND e.at < min(p.to_at, $to)`;
+    AND e.bucket_at >= max($from, p.from_at - ((p.from_at % ${quarterHourMs} + ${quarterHourMs}) % ${quarterHourMs}))
+    AND e.bucket_at < min($to, p.to_at + ((${quarterHourMs} - p.to_at % ${quarterHourMs}) % ${quarterHourMs}))
+    AND e.first_at < p.to_at AND e.last_at >= p.from_at`;
 }
 
-function eventMeasures(
-  bucketed: boolean,
-  messages: boolean,
-  eventTable = eventsBySession,
-  bucketTable = "agent_work_buckets b"
-) {
-  const point =
-    "SELECT e.host, e.session_id, e.at, e.kind, e.name, 1 AS n, " +
-    "e.duration_ms IS NOT NULL AS timed, e.duration_ms, e.output_tokens";
-  const op = messages ? "=" : "<>";
-  if (!bucketed) {
-    return `event_measures AS (
-      ${point} FROM periods p CROSS JOIN ${eventTable} ON ${eventJoinColumns()}
-      WHERE e.kind ${op} 'message'
-    )`;
-  }
-  const exact = `${point} FROM minute_bounds p CROSS JOIN ${eventTable}
-    ON e.host = p.host AND e.session_id = p.session_id WHERE e.kind ${op} 'message'`;
-  return `clipped_periods AS (
-    SELECT host, session_id, max(from_at, $from) AS lo, min(to_at, $to) AS hi FROM periods
-  ), minute_bounds AS MATERIALIZED (
-    SELECT *, lo + ((${minute} - lo % ${minute}) % ${minute}) AS first_minute,
-      hi - ((hi % ${minute} + ${minute}) % ${minute}) AS end_minute
-    FROM clipped_periods
-  ), event_measures AS (
-    SELECT b.host, b.session_id, b.bucket_at AS at, b.kind, b.name, b.count AS n,
-      b.timed, b.duration_ms, b.output_tokens
-    FROM minute_bounds p CROSS JOIN ${bucketTable}
-      ON b.host = p.host AND b.session_id = p.session_id
-      AND b.bucket_at >= p.first_minute AND b.bucket_at < p.end_minute
-    WHERE b.kind ${op} 'message'
-    UNION ALL
-    ${exact} AND e.at >= p.lo AND e.at < min(p.hi, p.first_minute)
-    UNION ALL
-    ${exact} AND e.at >= max(p.first_minute, p.end_minute) AND e.at < p.hi
-  )`;
-}
-
-function messageEventTable(db: Database) {
-  const index = db
-    .query(`SELECT 1 FROM pragma_index_list('agent_work_events')
-    WHERE name = 'agent_work_messages_session_at'`)
-    .get();
-  return index ? "agent_work_events e INDEXED BY agent_work_messages_session_at" : eventsBySession;
-}
-
-function betweenIssues(issuePeriods: IssuePeriods, messageEvents: string) {
-  return `delivery_keys AS (
-    SELECT e.host, e.session_id, e.at, e.id FROM periods p CROSS JOIN ${messageEvents}
-      ON ${eventJoinColumns()} WHERE e.kind = 'message' AND ${directDelivery}
-    UNION
-    SELECT e.host, e.session_id, e.at, e.id FROM periods p
-      CROSS JOIN agent_work_events e INDEXED BY agent_work_messages_peer ON ${eventJoinColumns(true)}
-      WHERE e.kind = 'message' AND ${directDelivery}
-  ), attributed AS MATERIALIZED (
-    SELECT e.host, e.session_id, e.at, e.id,
-      ${onlyIssue("e.peer_host", "e.peer_session", "e.at", issuePeriods)} AS sourceIssue,
-      ${onlyIssue("e.host", "e.session_id", "e.at", issuePeriods)} AS targetIssue
-    FROM delivery_keys k CROSS JOIN agent_work_events e USING (host, session_id, at, id)
-  ), edges AS (
-    SELECT * FROM attributed WHERE sourceIssue IS NOT NULL AND targetIssue IS NOT NULL
-      AND sourceIssue <> targetIssue
-  )`;
-}
-
-function messageActivity(
-  db: Database,
-  { from, to }: Window,
-  prefix: string,
-  bindings: Bindings,
-  bucketed: boolean,
-  messageEvents: string
-) {
-  const bucketMs = Math.max(
-    quarterHour,
-    Math.ceil((to - from) / (168 * quarterHour)) * quarterHour
+function messageActivity(db: Database, { from, to }: Window, prefix: string, bindings: Bindings) {
+  const step = Math.max(
+    quarterHourMs,
+    Math.ceil((to - from) / (168 * quarterHourMs)) * quarterHourMs
   );
-  const messageIndex =
-    bucketed &&
-    db
-      .query(`SELECT 1 FROM pragma_index_list('agent_work_buckets')
-      WHERE name = 'agent_work_buckets_messages_session_at'`)
-      .get();
-  const messageBuckets = messageIndex
-    ? "agent_work_buckets b INDEXED BY agent_work_buckets_messages_session_at"
-    : "agent_work_buckets b";
-  const chartRows =
-    bucketed && from % minute !== 0
-      ? `SELECT e.at, 1 AS n FROM periods p CROSS JOIN ${messageEvents}
-        ON ${eventJoinColumns()} WHERE e.kind = 'message'`
-      : "SELECT at, n FROM event_measures";
   const row = db
     .query<
-      {
-        total: number;
-        counts: string;
-        senders: string;
-        peak: string | null;
-      },
+      { total: number; partial: number; counts: string; senders: string; peak: string | null },
       Bindings
     >(`${prefix},
-    ${eventMeasures(bucketed, true, messageEvents, messageBuckets)},
-    received AS MATERIALIZED (
-      SELECT at, name, host, session_id, n FROM event_measures
+    deliveries AS MATERIALIZED (
+      SELECT e.bucket_at, e.name, e.host, e.session_id, e.count, ${containsGroup} AS contained
+      FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin()}
+    ), known AS MATERIALIZED (
+      SELECT bucket_at, name, host, session_id, sum(count) AS count
+      FROM deliveries WHERE contained GROUP BY bucket_at, name, host, session_id
     ), chart AS (
-      SELECT (at - $from) / $bucket AS bucket, sum(n) AS count FROM (${chartRows}) GROUP BY 1
+      SELECT (bucket_at - $from) / $step AS bucket, sum(count) AS count FROM known GROUP BY 1
     ), sender_counts AS MATERIALIZED (
-      SELECT name, sum(n) AS count FROM received GROUP BY name
-    ), top_senders AS (
+      SELECT name, sum(count) AS count FROM known GROUP BY name
+    ), senders AS (
       SELECT * FROM sender_counts ORDER BY count DESC, name LIMIT 12
-    ), quarter_recipients AS (
-      SELECT at - ((at % ${quarterHour} + ${quarterHour}) % ${quarterHour}) AS quarter,
-        name, host, session_id, sum(n) AS count
-      FROM received WHERE name <> 'Unknown sender' GROUP BY 1, name, host, session_id
     ), peak AS (
-      SELECT quarter, name, sum(count) AS count, count(*) AS recipients
-      FROM quarter_recipients GROUP BY quarter, name ORDER BY count DESC, quarter, name LIMIT 1
-    )
-    SELECT (SELECT coalesce(sum(count), 0) FROM sender_counts) AS total,
+      SELECT bucket_at, name, sum(count) AS count, count(*) AS recipients FROM known
+      WHERE name <> 'Unknown sender' GROUP BY bucket_at, name ORDER BY count DESC, bucket_at, name LIMIT 1
+    ) SELECT (SELECT coalesce(sum(count), 0) FROM sender_counts) AS total,
+      (SELECT coalesce(max(NOT contained), 0) FROM deliveries) AS partial,
       (SELECT json_group_object(bucket, count) FROM chart) AS counts,
-      (SELECT json_group_array(json_object('name', name, 'count', count)) FROM top_senders) AS senders,
-      (SELECT json_object('quarter', quarter, 'sender', name, 'count', count, 'recipients', recipients)
-        FROM peak) AS peak
+      (SELECT json_group_array(json_object('name', name, 'count', count)) FROM senders) AS senders,
+      (SELECT json_object('at', bucket_at, 'sender', name, 'count', count, 'recipients', recipients) FROM peak) AS peak
   `)
-    .get({ ...bindings, bucket: bucketMs });
-  if (row === null) throw new Error("The Agent work message aggregate returned no row.");
+    .get({ ...bindings, step });
+  if (!row) throw new Error("The Agent work delivery aggregate returned no row.");
   const counts = JSON.parse(row.counts) as Record<number, number>;
   const peak =
     row.peak === null
       ? null
-      : (JSON.parse(row.peak) as {
-          quarter: number;
-          sender: string;
-          count: number;
-          recipients: number;
-        });
+      : (JSON.parse(row.peak) as { at: number; sender: string; count: number; recipients: number });
   return {
-    messages: row.total,
-    messageBuckets: Array.from({ length: Math.ceil((to - from) / bucketMs) }, (_, i) => ({
-      from: iso(from + i * bucketMs),
-      to: iso(Math.min(to, from + (i + 1) * bucketMs)),
+    total: row.total,
+    partial: row.partial === 1,
+    senders: JSON.parse(row.senders) as EventSummary["senders"],
+    messageBuckets: Array.from({ length: Math.ceil((to - from) / step) }, (_, i) => ({
+      from: iso(from + i * step),
+      to: iso(Math.min(to, from + (i + 1) * step)),
       count: counts[i] ?? 0,
     })),
-    senders: JSON.parse(row.senders) as EventSummary["senders"],
     peak: peak && {
-      from: iso(Math.max(from, peak.quarter)),
-      to: iso(Math.min(to, peak.quarter + quarterHour)),
+      from: iso(peak.at),
+      to: iso(peak.at + quarterHourMs),
       sender: peak.sender,
       count: peak.count,
       recipients: peak.recipients,
@@ -274,180 +227,192 @@ function summarizeEvents(
   db: Database,
   window: Window,
   prefix: string,
-  bindings: Bindings,
-  issuePeriods: IssuePeriods,
-  generation: string
+  bindings: Bindings
 ): EventSummary {
-  const bucketed =
-    db
-      .query("SELECT 1 FROM pragma_table_info('agent_work_generation') WHERE name = 'buckets_id'")
-      .get() !== null &&
-    db
-      .query("SELECT 1 FROM agent_work_generation WHERE id = ?1 AND buckets_id = ?1")
-      .get(generation) !== null;
-  const messageEvents = messageEventTable(db);
-  const groups = db
+  const rows = db
     .query<
       {
-        kind: Exclude<Section, "between" | "message">;
+        kind: keyof typeof measures;
         name: string;
         count: number;
         timed: number;
         durationMs: number | null;
         outputTokens: number | null;
+        partial: number;
       },
       Bindings
-    >(`${prefix}, ${eventMeasures(bucketed, false)}
-    SELECT kind, CASE WHEN kind IN ('command', 'model') THEN name ELSE '' END AS name,
-      sum(n) AS count, sum(timed) AS timed, sum(duration_ms) AS durationMs,
-      sum(output_tokens) AS outputTokens
-    FROM event_measures
-    GROUP BY kind, 2
-    ORDER BY durationMs DESC, count DESC, 2
+    >(`${prefix}
+    SELECT e.kind, CASE WHEN e.kind IN ('command', 'model') THEN e.name ELSE '' END AS name,
+      coalesce(sum(e.count) FILTER (WHERE ${containsGroup}), 0) AS count,
+      coalesce(sum(e.timed) FILTER (WHERE ${containsGroup}), 0) AS timed,
+      sum(e.duration_ms) FILTER (WHERE ${containsGroup}) AS durationMs,
+      sum(e.output_tokens) FILTER (WHERE ${containsGroup}) AS outputTokens,
+      max(NOT (${containsGroup})) AS partial
+    FROM periods p CROSS JOIN agent_work_activity e ON ${bucketJoin()}
+    GROUP BY e.kind, 2 ORDER BY durationMs DESC, count DESC, 2
   `)
     .all(bindings);
+  const launches = db
+    .query<{ count: number }, Bindings>(`${prefix}
+    SELECT count(*) AS count FROM periods p CROSS JOIN agent_work_launches e
+      ON e.host = p.host AND e.session_id = p.session_id
+      AND e.started_at >= max(p.from_at, $from) AND e.started_at < min(p.to_at, $to)
+  `)
+    .get(bindings);
+  const between = db
+    .query<{ count: number; partial: number }, Bindings>(`${prefix}, candidates AS (
+    SELECT e.host, e.session_id, e.bucket_at, e.name, e.channel, e.count,
+      ${containsGroup} AS contained, ${distinctIssues} AS verified
+    FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin()} WHERE ${possiblePair}
+    UNION ALL
+    SELECT e.host, e.session_id, e.bucket_at, e.name, e.channel, e.count,
+      ${containsGroup} AS contained, ${distinctIssues} AS verified
+    FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin(true)} WHERE ${possiblePair}
+  ), pairs AS (
+    SELECT max(count) AS count, max(contained) AS contained, max(verified) AS verified,
+      max(NOT contained) AS overlaps_part FROM candidates
+    GROUP BY host, session_id, bucket_at, name, channel
+  ) SELECT coalesce(sum(count) FILTER (WHERE contained AND verified), 0) AS count,
+    coalesce(max(NOT contained OR (verified IS NULL AND overlaps_part)), 0) AS partial FROM pairs
+  `)
+    .get(bindings);
+  const { total: received, partial, ...activity } = messageActivity(db, window, prefix, bindings);
   const totals = {
     commands: 0,
     modelRecords: 0,
-    subagents: 0,
-    messages: 0,
     compactions: 0,
-    betweenIssues: 0,
+    messages: received,
+    subagents: launches?.count ?? 0,
+    betweenIssues: between?.count ?? 0,
   };
-  const fields = {
-    command: "commands",
-    model: "modelRecords",
-    subagent: "subagents",
-    compaction: "compactions",
-  } as const;
-  for (const group of groups) totals[fields[group.kind]] += group.count;
-  totals.betweenIssues =
-    db
-      .query<{ n: number }, Bindings>(
-        `${prefix}, ${betweenIssues(issuePeriods, messageEvents)} SELECT count(*) AS n FROM edges`
-      )
-      .get(bindings)?.n ?? 0;
-  const { messages, ...activity } = messageActivity(
-    db,
-    window,
-    prefix,
-    bindings,
-    bucketed,
-    messageEvents
-  );
-  totals.messages = messages;
+  const partialClaims = new Set<string>();
+  const fields = { command: "commands", model: "modelRecords", compaction: "compactions" } as const;
+  for (const row of rows) {
+    totals[fields[row.kind]] += row.count;
+    if (row.partial) partialClaims.add(measures[row.kind]);
+  }
+  if (partial) partialClaims.add("messages received");
+  if (between?.partial) partialClaims.add("messages between issues");
   return {
     totals,
-    commands: groups
-      .filter(({ kind }) => kind === "command")
+    commands: rows
+      .filter(({ kind, count }) => kind === "command" && count > 0)
       .map(({ name, count, timed, durationMs }) => ({ name, count, timed, durationMs }))
       .slice(0, 12),
-    models: groups
-      .filter(({ kind }) => kind === "model")
+    models: rows
+      .filter(({ kind, count }) => kind === "model" && count > 0)
       .map(({ name, count, outputTokens }) => ({ name, count, outputTokens }))
       .slice(0, 12),
+    partialClaims: [...partialClaims].sort(),
     ...activity,
   };
 }
 
-/** Summarizes events using the current writer transaction's issue periods. */
+/** Summarizes the new quarter rows from the current writer transaction's core membership. */
 export function summarizePublishedEvents(
   db: Database,
   window: Window,
-  project: string,
-  generation: string
+  project: string
 ): EventSummary {
-  const bindings: Bindings = { ...window };
-  if (project) bindings.project = project;
-  const prefix = `WITH member_periods AS (
-    SELECT host, session_id, from_at, to_at FROM temp.agent_work_publish_issues
-    WHERE from_at < $to AND to_at > $from ${project ? "AND project = $project" : ""}
-  ), ${mergedPeriods}`;
-  return summarizeEvents(db, window, prefix, bindings, "publish", generation);
+  const scope: Scope = project ? { kind: "project", project } : { kind: "all" };
+  const { sql, bindings } = memberScope(scope, window, noFocus);
+  return summarizeEvents(db, window, `WITH ${sql}, ${mergedPeriods}`, bindings);
+}
+
+function groupId({ kind, session, at, host, name, channel, peerSession }: GroupRow): string {
+  return kind === "subagent"
+    ? `subagent-${peerSession}`
+    : `bucket-${JSON.stringify([host, session, at, kind, name, channel])}`;
+}
+
+/** Orders metadata by its native SQLite group key. */
+export function eventPosition(row: GroupRow): EventPosition {
+  return [
+    row.at,
+    row.host,
+    row.session,
+    row.kind === "subagent" ? (row.peerSession ?? "") : row.name,
+    row.channel ?? "",
+  ];
 }
 
 export class AgentWorkRead {
   readonly receipt: Receipt;
   readonly focus: WorkSummary["focus"];
+  readonly snapshot: SelectionRead;
   private readonly members: Sql;
   private readonly prefix: string;
-  private readonly issuePeriods: IssuePeriods;
   private readonly target: BroadTarget | null;
   private readonly hasMembers: boolean;
+  private readonly evidenceSession: Pick<EventPoint, "host" | "session"> | undefined;
 
   constructor(
     private readonly db: Database,
-    private readonly snapshot: SelectionRead,
+    snapshot: SelectionRead,
     focus: Focus,
     evidenceSession?: Pick<EventPoint, "host" | "session">
   ) {
-    const { receipt } = snapshot;
-    const hasTables = db
-      .query("SELECT 1 FROM sqlite_schema WHERE name = 'agent_work_generation'")
-      .get();
-    if (
-      !hasTables ||
-      !db.query("SELECT 1 FROM agent_work_generation WHERE id = ?").get(receipt.generation) ||
-      !hasSessionSpans(db, receipt.generation)
-    ) {
+    const generation = snapshot.receipt.generation;
+    const published = publishedAgentWorkWindow(db, generation);
+    if (!published || !hasSessionSpans(db, generation)) {
       throw new HttpError(503, "unavailable", "Agent work needs the next data refresh.", 5);
     }
-    this.issuePeriods = preparedTargets(db, receipt.generation) ? "timeline" : "raw";
+    this.snapshot = snapAgentWorkRead(snapshot, published);
+    this.evidenceSession = evidenceSession;
+    const { receipt, from, to } = this.snapshot;
     this.target = null;
-    if (this.issuePeriods === "timeline" && focus.issue === null && focus.session === null) {
+    if (preparedTargets(db, generation) && focus.issue === null && focus.session === null) {
       if (receipt.scope.kind === "project") this.target = ["project", receipt.scope.project];
       else if (receipt.scope.kind === "all") this.target = ["all", ""];
     }
     this.members =
       this.target === null
-        ? memberScope(receipt.scope, snapshot, focus)
+        ? memberScope(receipt.scope, this.snapshot, focus)
         : {
             sql: `member_periods AS (
         SELECT host, session_id, from_at, to_at FROM timeline_ties
         WHERE kind = $targetKind AND target = $target AND from_at < $to AND to_at > $from
       )`,
-            bindings: {
-              from: snapshot.from,
-              to: snapshot.to,
-              targetKind: this.target[0],
-              target: this.target[1],
-            },
+            bindings: { from, to, targetKind: this.target[0], target: this.target[1] },
           };
-    this.prefix = `WITH ${this.members.sql}, ${
-      this.target === null ? mergedPeriods : "periods AS (SELECT * FROM member_periods)"
-    }`;
-    const label = this.checkFocus(focus);
-    this.focus = { ...focus, label };
-    const coverageMembers =
-      evidenceSession === undefined
+    this.prefix = `WITH ${this.members.sql}, ${this.target === null ? mergedPeriods : "periods AS (SELECT * FROM member_periods)"}`;
+    this.focus = { ...focus, label: this.checkFocus(focus) };
+    const hosts = from >= to ? [] : this.hostCoverage(evidenceSession);
+    this.hasMembers = hosts.length > 0;
+    this.receipt = { ...receipt, coverage: [...receipt.coverage, ...hosts] };
+  }
+
+  private hostCoverage(session?: Pick<EventPoint, "host" | "session">) {
+    return readHostCoverage(
+      this.db,
+      this.snapshot,
+      session === undefined
         ? {
             sql: `WITH ${this.members.sql} SELECT host, session_id FROM member_periods`,
             bindings: this.members.bindings,
           }
         : {
             sql: "SELECT $host AS host, $session AS session_id WHERE $from < $to",
-            bindings: evidenceSession,
-          };
-    const hosts = readHostCoverage(db, snapshot, coverageMembers);
-    this.hasMembers = hosts.length > 0;
-    this.receipt = {
-      ...receipt,
-      coverage: [...receipt.coverage, ...hosts],
-    };
+            bindings: session,
+          }
+    );
   }
 
   private checkFocus({ issue, experimentId, session }: Focus): string | null {
-    const { scope } = this.snapshot.receipt;
+    const {
+      receipt: { scope },
+      from,
+      to,
+    } = this.snapshot;
     if (issue !== null && scope.kind !== "experiments") {
-      const values = { ...this.snapshot.bindings, focusIssue: issue };
       const row = this.db
         .query<{ title: string | null }, Bindings>(
           `WITH ${this.snapshot.scoped} SELECT title FROM scoped WHERE issue_key = $focusIssue`
         )
-        .get(values);
+        .get({ ...this.snapshot.bindings, focusIssue: issue });
       if (!row)
         throw new HttpError(404, "issue_not_in_scope", "This issue is outside the selection.");
-      if (session === null) return row.title;
+      if (session === null || from >= to) return row.title;
     }
     if (
       experimentId !== null &&
@@ -459,10 +424,10 @@ export class AgentWorkRead {
         "This experiment is outside the selection."
       );
     }
-    if (session === null) return null;
+    if (session === null || from >= to) return null;
     const row = this.db
       .query<{ title: string | null }, Bindings>(
-        `${this.prefix} SELECT max(title) AS title FROM member_periods HAVING count(*) > 0`
+        `WITH ${this.members.sql} SELECT max(title) AS title FROM member_periods HAVING count(*) > 0`
       )
       .get(this.members.bindings);
     if (!row)
@@ -475,24 +440,32 @@ export class AgentWorkRead {
   }
 
   summary(prepared?: EventSummary): WorkSummary {
+    const { partialClaims, ...summary } =
+      prepared ?? summarizeEvents(this.db, this.snapshot, this.prefix, this.members.bindings);
+    const coverage =
+      partialClaims.length === 0
+        ? this.receipt.coverage
+        : [
+            ...this.receipt.coverage,
+            {
+              source: "issue claims",
+              host: null,
+              through: iso(this.snapshot.to),
+              state: "partial" as const,
+              detail: `Some groups overlap an issue claim boundary. Their contributions are unknown for ${partialClaims.join(", ")}.`,
+            },
+          ];
     return {
-      receipt: this.receipt,
+      receipt: { ...this.receipt, coverage },
       focus: this.focus,
-      ...(prepared ??
-        summarizeEvents(
-          this.db,
-          this.snapshot,
-          this.prefix,
-          this.members.bindings,
-          this.issuePeriods,
-          this.snapshot.receipt.generation
-        )),
+      ...summary,
       modelClock: this.modelClock(),
     };
   }
 
   private modelClock(): NonNullable<WorkSummary["modelClock"]> {
     const { receipt, from, to } = this.snapshot;
+    if (from >= to) return { durationMs: null, partialSessions: 0 };
     const { scope, generation } = receipt;
     const bindings = this.members.bindings;
     const coverage = this.db
@@ -522,131 +495,219 @@ export class AgentWorkRead {
     return { durationMs: measured === 0 && partialSessions > 0 ? null : measured, partialSessions };
   }
 
-  private eventEndpoint(peer = false) {
+  private endpoint(launch: boolean, peer = false) {
     const host = peer ? "peer_host" : "host";
     const session = peer ? "peer_session" : "session_id";
-    const target = this.target === null ? "member_periods" : "timeline_ties";
-    const selectTarget =
-      this.target === null ? "" : "AND p.kind = $targetKind AND p.target = $target";
-    return `EXISTS (
-      SELECT 1 FROM ${target} p WHERE p.host = e.${host} AND p.session_id = e.${session}
-        AND p.from_at <= e.at AND p.to_at > e.at ${selectTarget}
-    )`;
+    const table = this.target === null ? "periods" : "timeline_ties";
+    const target = this.target === null ? "" : "AND p.kind = $targetKind AND p.target = $target";
+    const contains = launch
+      ? "p.from_at <= e.started_at AND p.to_at > e.started_at"
+      : containsGroup;
+    return `EXISTS (SELECT 1 FROM ${table} p WHERE p.host = e.${host} AND p.session_id = e.${session}
+      AND ${contains} ${target})`;
   }
 
-  /** Checks an exact evidence key inside the reader's selection transaction. */
-  eventInScope({ host, session, at, id, section }: EventPoint): boolean {
-    if (!this.hasMembers) return false;
-    const cross = section === "between";
-    const inbound = this.eventEndpoint();
-    const endpoint = cross
-      ? `(${inbound} OR ${this.eventEndpoint(true)}) AND ${directDelivery}
-        AND ${onlyIssue("e.peer_host", "e.peer_session", "e.at", this.issuePeriods)}
-          <> ${onlyIssue("e.host", "e.session_id", "e.at", this.issuePeriods)}`
-      : inbound;
-    const match = this.db
-      .query<{ found: number }, Bindings>(`${this.prefix}
-      SELECT 1 AS found FROM agent_work_events e
-      WHERE e.host = $eventHost AND e.session_id = $eventSession AND e.at = $eventAt AND e.id = $eventId
-        AND e.kind = $kind AND e.at >= $from AND e.at < $to AND ${endpoint}
-    `)
-      .get({
-        ...this.members.bindings,
-        eventHost: host,
-        eventSession: session,
-        eventAt: at,
-        eventId: id,
-        kind: cross ? "message" : section,
-      });
-    return match !== null;
-  }
-
-  events(
-    { section, bucket, sender, name }: EventFilter,
+  private readGroups(
+    filter: EventFilter,
     after: EventPosition | null,
-    limit: number
-  ): EventRow[] {
+    limit: number,
+    point?: EventPoint
+  ) {
     if (!this.hasMembers) return [];
+    const { section, bucket, sender, name } = filter;
     const cross = section === "between";
-    const bindings: Bindings = {
-      ...this.members.bindings,
-      limit,
-      kind: cross ? "message" : section,
-    };
-    const ordered = this.target !== null;
-    const filters = ["e.kind = $kind"];
-    const sourceIssue = cross
-      ? onlyIssue("e.peer_host", "e.peer_session", "e.at", this.issuePeriods)
-      : "NULL";
-    const targetIssue = onlyIssue("e.host", "e.session_id", "e.at", this.issuePeriods);
-    if (ordered) {
-      filters.push("e.at >= $from AND e.at < $to");
-      const incoming = this.eventEndpoint();
-      if (cross) {
-        filters.push(directDelivery);
-        filters.push(`(${incoming} OR ${this.eventEndpoint(true)})`);
-        filters.push(`${sourceIssue} <> ${targetIssue}`);
-      } else {
-        filters.push(incoming);
-      }
+    const delivery = cross || section === "message";
+    const launch = section === "subagent";
+    const table = launch
+      ? "agent_work_launches"
+      : delivery
+        ? "agent_work_deliveries"
+        : "agent_work_activity";
+    const at = launch ? "e.started_at" : "e.bucket_at";
+    const keys = [
+      at,
+      "e.host",
+      "e.session_id",
+      launch ? "e.child_session" : "e.name",
+      ...(delivery ? ["e.channel"] : []),
+    ];
+    const order = keys.map((key) => `${key} DESC`).join(", ");
+    const bindings: Bindings = { ...this.members.bindings, limit };
+    const conditions = [`${at} >= $from AND ${at} < $to`];
+    const inbound = this.endpoint(launch);
+    conditions.push(
+      cross ? `${directPair} AND (${inbound} OR ${this.endpoint(false, true)})` : inbound
+    );
+    if (!delivery && !launch) {
+      conditions.push("e.kind = $kind");
+      bindings.kind = section;
     }
-    if (bucket) {
-      filters.push("e.at >= $lower AND e.at < $upper");
+    if (bucket !== null) {
+      conditions.push(`${at} >= $lower AND ${at} < $upper`);
       [bindings.lower, bindings.upper] = bucket;
     }
     if (sender !== null || name !== null) {
-      filters.push("e.name = $name");
+      conditions.push("e.name = $name");
       bindings.name = sender ?? name;
     }
     if (after) {
-      filters.push(
-        "(e.at, e.host, e.session_id, e.id) < ($afterAt, $afterHost, $afterSession, $afterId)"
+      const parameters = [
+        "afterAt",
+        "afterHost",
+        "afterSession",
+        "afterName",
+        "afterChannel",
+      ].slice(0, keys.length);
+      for (const [index, parameter] of parameters.entries())
+        bindings[parameter] = after[index] ?? null;
+      conditions.push(
+        `(${keys.join(", ")}) < (${parameters.map((name) => `$${name}`).join(", ")})`
       );
-      [bindings.afterAt, bindings.afterHost, bindings.afterSession, bindings.afterId] = after;
     }
-    const where = `WHERE ${filters.join(" AND ")}`;
-    const attributed = cross && !ordered;
-    const evidenceIndex =
-      ordered &&
-      bindings.name !== undefined &&
-      this.db
-        .query("SELECT 1 FROM sqlite_schema WHERE name = 'agent_work_events_kind_name_at'")
-        .get()
-        ? "agent_work_events_kind_name_at"
-        : "agent_work_events_kind_at";
-    const selected = ordered
-      ? `FROM agent_work_events e INDEXED BY ${evidenceIndex}`
-      : cross
-        ? "FROM edges a CROSS JOIN agent_work_events e USING (host, session_id, at, id)"
-        : `FROM periods p CROSS JOIN ${eventsBySession} ON ${eventJoinColumns()}`;
-    const memberTable =
+    if (point) {
+      conditions.push(`${at} = $entryAt AND e.host = $entryHost AND e.session_id = $entrySession`);
+      Object.assign(bindings, {
+        entryAt: point.at,
+        entryHost: point.host,
+        entrySession: point.session,
+      });
+      if (launch) {
+        if (!point.id.startsWith("subagent-")) return [];
+        conditions.push("e.child_session = $childSession");
+        bindings.childSession = point.id.slice("subagent-".length);
+      } else {
+        if (!point.id.startsWith("bucket-")) return [];
+        let key: unknown;
+        try {
+          key = JSON.parse(point.id.slice("bucket-".length));
+        } catch {
+          return [];
+        }
+        if (
+          !Array.isArray(key) ||
+          key.length !== 6 ||
+          key[0] !== point.host ||
+          key[1] !== point.session ||
+          key[2] !== point.at ||
+          key[3] !== (delivery ? "message" : section) ||
+          typeof key[4] !== "string"
+        )
+          return [];
+        conditions.push("e.name = $entryName");
+        bindings.entryName = key[4];
+        if (delivery) {
+          if (typeof key[5] !== "string") return [];
+          conditions.push("e.channel = $entryChannel");
+          bindings.entryChannel = key[5];
+        }
+      }
+    }
+    const where = conditions.join(" AND ");
+    const members =
       this.snapshot.receipt.scope.kind === "experiments" ? "experiment_memberships" : "memberships";
+    const aggregates = delivery
+      ? "e.count, NULL AS timed, NULL AS durationMs, NULL AS outputTokens"
+      : launch
+        ? "1 AS count, NULL AS timed, NULL AS durationMs, NULL AS outputTokens"
+        : "e.count, e.timed, e.duration_ms AS durationMs, e.output_tokens AS outputTokens";
+    const peer = delivery
+      ? "e.peer_host AS peerHost, e.peer_session AS peerSession, e.source_issue AS sourceIssue, e.target_issue AS targetIssue"
+      : `${launch ? "e.host AS peerHost, e.child_session AS peerSession" : "NULL AS peerHost, NULL AS peerSession"}, NULL AS sourceIssue, NULL AS targetIssue`;
+    const nativeBounds = launch
+      ? "e.started_at AS firstAt, e.started_at AS lastAt, e.ended_at AS endedAt"
+      : "e.first_at AS firstAt, e.last_at AS lastAt, NULL AS endedAt";
+    const rawKind = cross ? "message" : section;
+    const projection = `SELECT ${at} AS at, e.host, e.session_id AS session, e.name,
+      '${rawKind}' AS kind, '${section}' AS section, ${delivery ? "e.channel" : "NULL AS channel"},
+      ${aggregates}, ${peer}, ${nativeBounds} FROM ${table} e WHERE ${where} ORDER BY ${order} LIMIT $limit`;
+    if (point)
+      return this.db
+        .query<GroupRow, Bindings>(
+          `${this.prefix}, page AS (${projection}) SELECT *, NULL AS title FROM page`
+        )
+        .all(bindings);
+    const pageSort = `p.at DESC, p.host DESC, p.session DESC, ${launch ? "p.peerSession" : "p.name"} DESC${delivery ? ", p.channel DESC" : ""}`;
     return this.db
-      .query<
-        EventRow,
-        Bindings
-      >(`${this.prefix}${attributed ? `, ${betweenIssues(this.issuePeriods, messageEventTable(this.db))}` : ""}, page AS MATERIALIZED (
-      SELECT e.id, e.at, e.kind, e.name, e.duration_ms, e.output_tokens, e.channel,
-        e.host, e.session_id, e.peer_host, e.peer_session,
-        ${attributed ? "a.sourceIssue, a.targetIssue" : `${sourceIssue} AS sourceIssue, ${cross ? targetIssue : "NULL"} AS targetIssue`}
-      ${selected} ${where} ORDER BY e.at DESC, e.host DESC, e.session_id DESC, e.id DESC LIMIT $limit
-    ), page_sessions AS MATERIALIZED (
-      SELECT DISTINCT host, session_id FROM page
-    ), titles AS MATERIALIZED (
-      SELECT m.host, m.session_id, max(m.title) AS title
-      FROM ${memberTable} m CROSS JOIN page_sessions USING (host, session_id)
-      GROUP BY m.host, m.session_id
-    ) SELECT id, at, ${cross ? "'between'" : "kind"} AS kind, name,
-      duration_ms AS durationMs, output_tokens AS outputTokens, e.channel, e.host, e.session_id AS session,
-      titles.title,
-      peer_host AS peerHost, peer_session AS peerSession, sourceIssue,
-      ${cross ? "targetIssue" : targetIssue} AS targetIssue
-    FROM page e LEFT JOIN titles USING (host, session_id)
-    ORDER BY e.at DESC, e.host DESC, e.session_id DESC, e.id DESC`)
+      .query<GroupRow, Bindings>(`${this.prefix}, page AS MATERIALIZED (${projection}),
+      page_sessions AS MATERIALIZED (SELECT DISTINCT host, session AS session_id FROM page),
+      titles AS MATERIALIZED (
+        SELECT m.host, m.session_id, max(m.title) AS title FROM ${members} m
+          CROSS JOIN page_sessions USING (host, session_id) GROUP BY m.host, m.session_id
+      ) SELECT p.*, t.title FROM page p LEFT JOIN titles t ON t.host = p.host AND t.session_id = p.session
+        ORDER BY ${pageSort}
+    `)
       .all(bindings);
+  }
+
+  events(filter: EventFilter, after: EventPosition | null, limit: number): GroupRow[] {
+    return this.readGroups(filter, after, limit);
+  }
+
+  /** Checks the exact metadata key in the selection transaction before a live transcript read. */
+  admitEvidence(point: EventPoint): EvidenceGroup | null {
+    const [row] = this.readGroups(
+      { section: point.section, sender: null, name: null, bucket: null },
+      null,
+      1,
+      point
+    );
+    if (!row || groupId(row) !== point.id) return null;
+    const session = { host: row.host, session: row.session };
+    const receipt =
+      this.evidenceSession?.host === row.host && this.evidenceSession.session === row.session
+        ? this.receipt
+        : {
+            ...this.snapshot.receipt,
+            coverage: [...this.snapshot.receipt.coverage, ...this.hostCoverage(session)],
+          };
+    const dimensions = {
+      host: row.host,
+      sessionId: row.session,
+      at: row.at,
+      id: point.id,
+      bucketAt: row.at,
+      name: row.name,
+      firstAt: row.firstAt,
+      lastAt: row.lastAt,
+      peerHost: row.peerHost,
+      peerSession: row.peerSession,
+      sourceIssue: row.sourceIssue,
+      targetIssue: row.targetIssue,
+      receipt,
+    };
+    if (row.kind === "subagent") {
+      return row.peerSession === null
+        ? null
+        : { ...dimensions, kind: row.kind, childSession: row.peerSession, channel: null };
+    }
+    return { ...dimensions, kind: row.kind, childSession: null, channel: row.channel };
   }
 }
 
-export function presentEvent({ at, ...row }: EventRow): WorkEvent {
-  return { ...row, at: iso(at), detail: null, result: null, before: null, after: null };
+export function presentEvent(row: GroupRow): WorkEvent {
+  return {
+    id: groupId(row),
+    at: iso(row.at),
+    kind: row.section,
+    name: row.name,
+    count: row.count,
+    timed: row.timed,
+    durationMs: row.durationMs,
+    outputTokens: row.outputTokens,
+    bucketFrom: row.kind === "subagent" ? null : iso(row.at),
+    bucketTo: row.kind === "subagent" ? null : iso(row.at + quarterHourMs),
+    endedAt: row.endedAt === null ? null : iso(row.endedAt),
+    channel: row.channel,
+    host: row.host,
+    session: row.session,
+    title: row.title,
+    peerHost: row.peerHost,
+    peerSession: row.peerSession,
+    sourceIssue: row.sourceIssue,
+    targetIssue: row.targetIssue,
+    detail: null,
+    result: null,
+    before: null,
+    after: null,
+  };
 }

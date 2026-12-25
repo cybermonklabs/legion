@@ -238,7 +238,7 @@ function Messages({
   controls: EvidenceControls;
   bucket?: Bucket;
 }) {
-  const { messageBuckets, peak, receipt, totals } = summary;
+  const { messageBuckets, peak, totals } = summary;
   const peakChoice = { section: "message", burst: "peak" } as const;
   const selectBucket = ({ from, to }: Bucket) =>
     controls.toggle({ section: "message", burst: { from, to } });
@@ -250,9 +250,9 @@ function Messages({
           <div className="agent-work-peak-copy">
             <p>
               <strong>{peak.sender}</strong> delivered {countLabel(peak.count, "message")} to{" "}
-              {countLabel(peak.recipients, "session")} in the busiest span of up to 15 minutes.
+              {countLabel(peak.recipients, "session")} in the busiest UTC quarter hour.
             </p>
-            <p className="agent-work-muted">{period(peak.from, peak.to, true)}</p>
+            <p className="agent-work-muted">{period(peak.from, peak.to)}</p>
           </div>
           <EvidenceButton controls={controls} choice={peakChoice} label="View busiest interval" />
         </div>
@@ -276,12 +276,11 @@ function Messages({
             />
           </Suspense>
           <figcaption className="agent-work-muted">
-            Bars count delivered messages from all senders in transcript records for{" "}
-            {period(receipt.window.from, receipt.window.to)}.
+            Bars count delivered messages from all senders during the displayed window.
             {bucket
               ? " Blue marks the selected interval."
               : peak
-                ? " Blue marks intervals that overlap the busiest interval."
+                ? " Blue marks the chart interval that contains the busiest quarter hour."
                 : ""}
           </figcaption>
           <details className="agent-work-intervals">
@@ -396,12 +395,17 @@ function Summary({
     active: effectiveChoice,
     toggle: (choice: EvidenceChoice) => setActive(chosen(effectiveChoice, choice) ? null : choice),
   };
+  const uncertainClaims = receipt.coverage.filter(
+    ({ source, state }) => source === "issue claims" && state !== "complete"
+  );
   const transcriptIncomplete = receipt.coverage.some(
     ({ source, state }) =>
-      state !== "complete" && !["intervals", "pull_requests", "stage_visits"].includes(source)
+      state !== "complete" &&
+      !["intervals", "issue claims", "pull_requests", "stage_visits"].includes(source)
   );
   const coverageIncomplete =
     transcriptIncomplete ||
+    uncertainClaims.length > 0 ||
     receipt.coverage.some(({ source, state }) => source === "intervals" && state !== "complete");
   const empty = Object.values(totals).every((count) => count === 0);
   const sessionLabel = focus.host === null ? null : `${focus.host} / ${focus.session}`;
@@ -464,9 +468,20 @@ function Summary({
           <p className="agent-work-muted">
             {receipt.label} · {period(receipt.window.from, receipt.window.to)}
           </p>
+          <p className="agent-work-muted">
+            Counts use published UTC quarter hours. The service rounds the window outward and clips
+            it to published data.
+          </p>
         </div>
         <CoverageNotice receipt={receipt} selectionIncomplete={coverageIncomplete} />
       </div>
+      {uncertainClaims.map(({ host, detail }) => (
+        <p className="agent-work-partial" key={host ?? "scope"}>
+          <strong>Uncertain claim contributions.</strong>{" "}
+          {detail ??
+            "The contribution from activity groups that a claim covers only in part is unknown."}
+        </p>
+      ))}
       {transcriptIncomplete && (
         <p className="agent-work-partial" role="status">
           Some sources have incomplete coverage. Counts show records from the available data.

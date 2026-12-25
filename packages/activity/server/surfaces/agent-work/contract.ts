@@ -57,6 +57,11 @@ export const eventSchema = z.strictObject({
   name: z.string(),
   detail: z.null(),
   durationMs: count.nullable(),
+  count: z.int().positive(),
+  timed: count.nullable(),
+  bucketFrom: timestampSchema.nullable(),
+  bucketTo: timestampSchema.nullable(),
+  endedAt: timestampSchema.nullable(),
   outputTokens: count.nullable(),
   channel: text,
   host: z.string(),
@@ -75,14 +80,22 @@ export const detailSchema = z.strictObject({
   receipt: receiptSchema,
   events: pageSchema(eventSchema),
 });
-export const evidenceSchema = z.strictObject({
-  receipt: receiptSchema,
+
+const evidenceRowSchema = z.strictObject({
+  id: z.string(),
+  at: timestampSchema,
   detail: text,
   result: text,
   before: action,
   after: action,
 });
 
+export const evidenceSchema = z.strictObject({
+  receipt: receiptSchema,
+  events: pageSchema(evidenceRowSchema),
+});
+
 export type WorkSummary = z.infer<typeof summarySchema>;
 export type WorkEvent = z.infer<typeof eventSchema>;
 export type WorkEvidence = z.infer<typeof evidenceSchema>;
+export type WorkEvidenceRow = z.infer<typeof evidenceRowSchema>;

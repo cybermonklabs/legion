@@ -13,12 +13,19 @@ import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { detailSchema, evidenceSchema, sections, summarySchema } from "./contract";
-import { AgentWorkRead, type EventFilter, type Focus, presentEvent } from "./read";
-import { type AgentWorkKeys, readAgentWorkEvidence } from "./source";
+import { AgentWorkRead, type EventFilter, eventPosition, type Focus, presentEvent } from "./read";
+import {
+  type AgentWorkEvidence,
+  type AgentWorkKeys,
+  readAgentWorkBucketEvidence,
+  readAgentWorkEvidence,
+} from "./source";
 import { refresh as refreshSource, migrations as sourceMigrations } from "./storage";
 import { publishSummaries, readPreparedSummary, summaryMigration } from "./summary-snapshot";
 
-export const migrations = [...sourceMigrations, summaryMigration];
+export const migrations = [...sourceMigrations, summaryMigration].sort((a, b) =>
+  a.id.localeCompare(b.id)
+);
 
 /** Publishes prepared summaries in the same transaction as their evidence. */
 export function refresh(store: StoreReader) {
@@ -74,8 +81,10 @@ const evidenceParameters = [
   { name: "entrySession", required: true, description: "The event's session ID." },
   { name: "entryAt", required: true, description: "The event time in UTC." },
   { name: "entryId", required: true, description: "The ID from the event page." },
+  cursorParameter,
 ];
-const position = z.tuple([z.int(), identifier, identifier, identifier]);
+const position = z.tuple([z.int(), identifier, identifier, identifier, z.string()]);
+const evidencePosition = z.tuple([z.int(), identifier]);
 
 function readFocus({ url, selection: { scope } }: RouteContext): Focus {
   const issue = param(url, "issue", issueKeySchema) ?? null;
@@ -122,6 +131,24 @@ function readFilter(url: URL): EventFilter {
   return { section, bucket, sender, name };
 }
 
+function presentEvidence({
+  id,
+  at,
+  detail,
+  result,
+  before,
+  after,
+}: AgentWorkEvidence & { id: string; at: number }) {
+  return {
+    id,
+    at: iso(at),
+    detail,
+    result,
+    before: before && { at: iso(before.at), text: before.text },
+    after: after && { at: iso(after.at), text: after.text },
+  };
+}
+
 export function routes({ model, store }: SurfaceDependencies): Route[] {
   return [
     defineRoute({
@@ -132,11 +159,10 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
       summary: "Read tool calls, model activity, subagents, received messages, and compactions.",
       handle(context) {
         const focus = readFocus(context);
-        return withSelection(model, context.selection, (read) =>
-          new AgentWorkRead(model.db, read, focus).summary(
-            readPreparedSummary(model.db, read, focus)
-          )
-        );
+        return withSelection(model, context.selection, (read) => {
+          const reader = new AgentWorkRead(model.db, read, focus);
+          return reader.summary(readPreparedSummary(model.db, reader.snapshot, focus));
+        });
       },
     }),
     defineRoute({
@@ -144,7 +170,7 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
       experiments: true,
       schema: detailSchema,
       parameters: detailParameters,
-      summary: "Read evidence for an agent activity measure, with a cursor for the next page.",
+      summary: "Read quarter-hour counts and subagent launches in the selected generation.",
       handle(context) {
         const focus = readFocus(context);
         const filter = readFilter(context.url);
@@ -158,11 +184,7 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
             const reader = new AgentWorkRead(model.db, read, focus);
             return {
               receipt: reader.receipt,
-              events: page(
-                reader.events(filter, after, pageSize + 1),
-                ({ at, host, session, id }) => [at, host, session, id],
-                presentEvent
-              ),
+              events: page(reader.events(filter, after, pageSize + 1), eventPosition, presentEvent),
             };
           },
           generation
@@ -175,9 +197,9 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
       readsStore: true,
       schema: evidenceSchema,
       parameters: evidenceParameters,
-      summary: "Read transcript evidence for one event in the selected generation.",
+      summary: "Read transcript entries for one selected session and quarter hour or launch.",
       async handle(context) {
-        const { url, signal, selection } = context;
+        const { url, signal } = context;
         const key = {
           host: param(url, "entryHost", identifier, true),
           session: param(url, "entrySession", identifier, true),
@@ -185,20 +207,24 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
           id: param(url, "entryId", identifier, true),
           section: sections.parse(param(url, "section", sections, true)),
         };
+        const focus = readFocus(context);
         const expectedGeneration = param(url, "generation", identifier, true);
-        const verified = withSelection(
+        const verified = withPage(
           model,
-          selection,
-          (read) => {
-            const reader = new AgentWorkRead(model.db, read, readFocus(context), {
+          context,
+          evidencePosition,
+          [JSON.stringify(focus), JSON.stringify(key)],
+          ({ read, after, page }) => {
+            const reader = new AgentWorkRead(model.db, read, focus, {
               host: key.host,
               session: key.session,
             });
-            if (!reader.eventInScope(key))
+            const group = reader.admitEvidence(key);
+            if (!group)
               throw new HttpError(
                 404,
                 "evidence_not_in_scope",
-                "This event is outside the selection or window."
+                "This entry is outside the selection or window."
               );
             const generation = model.current();
             if (!generation) throw staleGeneration();
@@ -208,29 +234,46 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
               observedAt: generation.observedAt,
               previous: null,
             };
-            return { receipt: reader.receipt, cut };
+            return { group, cut, after, page };
           },
           expectedGeneration
         );
-        const evidence = await readAgentWorkEvidence(
-          store,
-          verified.cut,
-          {
-            host: key.host,
-            sessionId: key.session,
-            at: key.at,
-            id: key.id,
-            kind: key.section === "between" ? "message" : key.section,
-          },
-          signal
-        );
-        const { detail, result, before, after } = evidence;
+        const { group, cut, after, page } = verified;
+        const session = { host: group.host, sessionId: group.sessionId };
+        let rows: (AgentWorkEvidence & { at: number; id: string })[];
+        if (group.kind === "subagent") {
+          const entry = { ...session, at: group.at, id: group.id, kind: group.kind };
+          rows =
+            after === null
+              ? [
+                  {
+                    ...(await readAgentWorkEvidence(store, cut, entry, signal)),
+                    at: group.at,
+                    id: group.id,
+                  },
+                ]
+              : [];
+        } else {
+          rows = (
+            await readAgentWorkBucketEvidence(
+              store,
+              cut,
+              {
+                ...session,
+                bucketAt: group.bucketAt,
+                kind: group.kind,
+                name: group.name,
+                channel: group.channel,
+                after: after && { at: after[0], id: after[1] },
+                limit: pageSize + 1,
+              },
+              signal
+            )
+          ).rows;
+        }
         return {
-          receipt: verified.receipt,
-          detail,
-          result,
-          before: before && { at: iso(before.at), text: before.text },
-          after: after && { at: iso(after.at), text: after.text },
+          receipt: group.receipt,
+          events: page(rows, ({ at, id }) => [at, id], presentEvidence),
         };
       },
     }),

@@ -4,10 +4,12 @@ import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { loadSurfaceModules } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
+import { detailSchema } from "./contract";
+import { quarterHourMs } from "./window";
 
 const from = Date.UTC(2026, 0, 2);
 const at = from + 10;
-const to = from + 100;
+const to = from + quarterHourMs;
 const sources: Sources = {
   async *issues() {
     yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
@@ -57,11 +59,11 @@ test("only a focused evidence request for an event in scope reads session text",
   try {
     const { id } = await model.refresh(sources, { from, to }, signal);
     reads.length = 0;
-    const event = model.db.query(`INSERT INTO agent_work_events
-      (host, session_id, at, id, kind, name, detail)
-      VALUES ('fixture-host', ?, ?, 'command-example', 'command', 'git', 'fixture excerpt')`);
-    event.run("selected", at);
-    event.run("foreign", at);
+    const bucket = model.db.query(`INSERT INTO agent_work_activity
+      (host, session_id, bucket_at, kind, name, count, timed, duration_ms, first_at, last_at)
+      VALUES ('fixture-host', ?, ?, 'command', 'git', 2, 2, 500, ?, ?)`);
+    bucket.run("selected", from, at, at + 10);
+    bucket.run("foreign", from, at, at + 10);
     const handle = createHandler(registry.routes({ model, sources }));
     const request = (path: string, extra: Record<string, string>, authorized = true) => {
       const params = new URLSearchParams({
@@ -78,22 +80,29 @@ test("only a focused evidence request for an event in scope reads session text",
     };
     const list = await request("detail", {});
     expect(list.status).toBe(200);
-    expect(await list.json()).toMatchObject({
-      events: {
-        rows: [{ id: "command-example", session: "selected", detail: null }],
-      },
-    });
+    const [selectedBucket] = detailSchema.parse(await list.json()).events.rows;
+    expect(selectedBucket).toMatchObject({ session: "selected", detail: null, count: 2 });
+    if (!selectedBucket) throw new Error("The selected command bucket is missing.");
+    const foreignList = await request("detail", { root: "OTHER-1" });
+    const [foreignBucket] = detailSchema.parse(await foreignList.json()).events.rows;
+    expect(foreignBucket).toMatchObject({ session: "foreign", detail: null, count: 2 });
+    if (!foreignBucket) throw new Error("The foreign command bucket is missing.");
     expect(reads).toHaveLength(0);
     const selected = {
       entryHost: "fixture-host",
       entrySession: "selected",
-      entryAt: new Date(at).toISOString(),
-      entryId: "command-example",
+      entryAt: selectedBucket.at,
+      entryId: selectedBucket.id,
     };
     const denied = await request("evidence", selected, false);
     expect(denied.status).toBe(401);
     expect(reads).toHaveLength(0);
-    const outside = await request("evidence", { ...selected, entrySession: "foreign" });
+    const outside = await request("evidence", {
+      ...selected,
+      entrySession: "foreign",
+      entryId: foreignBucket.id,
+      entryAt: foreignBucket.at,
+    });
     expect(outside.status).toBe(404);
     expect(await outside.json()).toMatchObject({ error: { code: "evidence_not_in_scope" } });
     expect(reads).toHaveLength(0);
@@ -102,7 +111,10 @@ test("only a focused evidence request for an event in scope reads session text",
     expect(reads).toHaveLength(0);
     const allowed = await request("evidence", selected);
     expect(allowed.status).toBe(200);
-    expect(await allowed.json()).toMatchObject({ receipt: { generation: id }, detail: null });
+    expect(await allowed.json()).toMatchObject({
+      receipt: { generation: id },
+      events: { rows: [], next: null },
+    });
     expect(reads.length).toBeGreaterThan(0);
     for (const params of reads) {
       const value = JSON.stringify(params);

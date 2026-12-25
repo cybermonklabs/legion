@@ -1,8 +1,13 @@
 import type { Database } from "bun:sqlite";
 import type { Migration } from "../../model";
-import { belongingPeriods } from "../../model/session-spans";
 import type { SelectionRead } from "../../selection";
-import { type EventSummary, type Focus, summarizePublishedEvents } from "./read";
+import {
+  type EventSummary,
+  type Focus,
+  publishedAgentWorkWindow,
+  summarizePublishedEvents,
+} from "./read";
+import { ceilQuarterHour, floorQuarterHour } from "./window";
 
 export const summaryMigration: Migration = {
   id: "agent-work.002",
@@ -17,36 +22,27 @@ export const summaryMigration: Migration = {
   `,
 };
 
-/** Writes the event aggregates for the rolling windows resolved against this generation. */
+/** Writes the day and week summaries for the complete quarters in the new generation. */
 export function publishSummaries(db: Database, generation: string, from: number, to: number) {
   db.run("DELETE FROM agent_work_summaries");
-  db.run(`CREATE TEMP TABLE IF NOT EXISTS agent_work_publish_issues (
-    host TEXT NOT NULL, session_id TEXT NOT NULL, from_at INTEGER NOT NULL, to_at INTEGER NOT NULL,
-    issue_key TEXT NOT NULL, project TEXT NOT NULL,
-    PRIMARY KEY (host, session_id, from_at, issue_key)
-  ) WITHOUT ROWID, STRICT`);
-  const membership = belongingPeriods(
-    "SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key)",
-    "issue"
-  );
-  db.run(`INSERT INTO agent_work_publish_issues
-    SELECT host, session_id, from_at, to_at, issue_key, project FROM (${membership})`);
-  db.run(
-    "CREATE INDEX IF NOT EXISTS temp.agent_work_publish_project ON agent_work_publish_issues (project, host, session_id)"
-  );
+  const complete = publishedAgentWorkWindow(db, generation);
+  if (!complete) return;
+  const start = Math.max(ceilQuarterHour(from), complete.from);
+  const end = Math.min(floorQuarterHour(to), complete.to);
+  if (start >= end) return;
   const projects = db
-    .query<{ project: string }, []>(`SELECT DISTINCT project FROM temp.agent_work_publish_issues
-    UNION SELECT ''`)
+    .query<{ project: string }, []>(`
+    SELECT DISTINCT i.project FROM memberships m JOIN issues i USING (issue_key) UNION SELECT ''
+  `)
     .all();
-  const starts = new Set([24, 168].map((hours) => Math.max(from, to - hours * 3_600_000)));
+  const starts = new Set([24, 168].map((hours) => Math.max(start, end - hours * 3_600_000)));
   const insert = db.query("INSERT INTO agent_work_summaries VALUES (?, ?, ?, ?, ?)");
   for (const { project } of projects) {
-    for (const start of starts) {
-      const summary = summarizePublishedEvents(db, { from: start, to }, project, generation);
-      insert.run(generation, project, start, to, JSON.stringify(summary));
+    for (const from of starts) {
+      const summary = summarizePublishedEvents(db, { from, to: end }, project);
+      insert.run(generation, project, from, end, JSON.stringify(summary));
     }
   }
-  db.run("DELETE FROM temp.agent_work_publish_issues");
 }
 
 /** Reads a prepared summary only for its exact generation, selection and bounds. */
@@ -58,14 +54,11 @@ export function readPreparedSummary(
   if (focus.issue !== null || focus.session !== null) return;
   const { scope, generation } = read.receipt;
   if (scope.kind !== "all" && scope.kind !== "project") return;
-  const currentSchema = db
-    .query(`SELECT 1 FROM sqlite_schema WHERE name = 'agent_work_summaries'
-    AND EXISTS (SELECT 1 FROM pragma_table_info('agent_work_generation') WHERE name = 'buckets_id')`)
-    .get();
-  if (!currentSchema) return;
+  if (read.from >= read.to) return;
   const row = db
     .query<{ summary: string }, [string, string, number, number]>(`SELECT summary
-    FROM agent_work_summaries WHERE generation_id = ? AND project = ? AND from_at = ? AND to_at = ?`)
+    FROM agent_work_summaries WHERE generation_id = ? AND project = ? AND from_at = ? AND to_at = ?
+      AND json_type(summary, '$.partialClaims') = 'array'`)
     .get(generation, scope.kind === "all" ? "" : scope.project, read.from, read.to);
   return row ? (JSON.parse(row.summary) as EventSummary) : undefined;
 }
