@@ -253,6 +253,23 @@ test("stopping the host cancels a registration waiting for the daemon", async ()
   expect(refused.capabilities).toEqual([]);
 });
 
+test("a registration the daemon keeps refusing gives up at the host's register budget, logs it and stops", async () => {
+  const { host, steps, lines } = claimHost({
+    register: () => {
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    },
+    overrides: { registerRetryBudgetMs: 50 },
+  });
+
+  await bootLegionClaim(host);
+
+  expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`, "stop"]);
+  expect(lines).toEqual([
+    "claims/register could not reach the daemon; waiting for it to answer",
+    "claims/register did not answer within 50 ms; exiting so the daemon launches it again",
+  ]);
+});
+
 for (const status of [403, 503]) {
   test(`a ${status} at claims/register after the host's signal aborted writes nothing on the host's log`, async () => {
     const stopping = new AbortController();

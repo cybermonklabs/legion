@@ -328,7 +328,7 @@ test.skipIf(skip)(
         [{ type: "text", text: "A turn that should never start." }],
       ],
       {
-        env: { LEGION_STALL_REMINDER_MS: "20000" },
+        env: { LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: {
           what: "the card's turn naming its delivery to the daemon as carried",
           done: () => carried.length >= 1,
