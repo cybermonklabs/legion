@@ -1,0 +1,156 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrateevents"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+var dispatchGitHubCallers = []string{
+	api.GitHubCaller,
+	api.GitHubProxyCaller,
+	api.ResultsCaller,
+	string(githubreads.ArchitectureImport),
+	string(githubreads.DeliveryReconcile),
+	string(githubreads.CIReconcile),
+	string(githubreads.WebhookRedelivery),
+	cireconcile.VerifyCaller,
+	delivery.ParentPullRequestsCaller,
+	delivery.IntakeCaller,
+	mergewindow.GitHubCaller,
+	mergebot.GitHubCaller,
+	mergecancel.GitHubCaller,
+	rateReadingCaller,
+	mergeStateCaller,
+	githubrate.Other,
+}
+
+const githubRatePublicationsMetric = "envoy_dispatch_github_rate_publications_total"
+
+func newGitHubRatePublications(met *metrics.Registry) *metrics.Counter {
+	counter := met.NewCounter(githubRatePublicationsMetric,
+		"github_rate messages this Dispatch process published, by result: stored (the notification stream took it), duplicate (the stream held a message under its id already) or failed (no stream confirmed a copy)")
+	for _, result := range []string{"stored", "duplicate", "failed"} {
+		counter.Declare([2]string{"result", result})
+	}
+	return counter
+}
+
+const githubRateSeenWindow = 7 * 24 * time.Hour
+
+type githubRateScopes struct {
+	apps []int64
+	now  func() time.Time
+
+	mu            sync.Mutex
+	installations []githubrateevents.Scope
+	seen          map[int64]seenInstallation
+}
+
+type seenInstallation struct {
+	scope githubrateevents.Scope
+	at    time.Time
+}
+
+func newGitHubRateScopes(apps ...int64) *githubRateScopes {
+	held := []int64{}
+	for _, app := range apps {
+		if app > 0 && !slices.Contains(held, app) {
+			held = append(held, app)
+		}
+	}
+	return &githubRateScopes{apps: held, now: time.Now, seen: map[int64]seenInstallation{}}
+}
+
+func (s *githubRateScopes) listed(installations []githubapp.Installation, app int64) {
+	if s == nil {
+		return
+	}
+	scopes := []githubrateevents.Scope{}
+	for _, installation := range installations {
+		if !installation.Live() {
+			continue
+		}
+		scopes = append(scopes, githubrateevents.InstallationScope(cmp.Or(installation.AppID, app), installation.ID, installation.AccountLogin))
+	}
+	slices.SortFunc(scopes, func(a, b githubrateevents.Scope) int { return cmp.Compare(a.InstallationID, b.InstallationID) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.installations = scopes
+}
+
+func (s *githubRateScopes) see(app, installation, account string) {
+	id, err := strconv.ParseInt(installation, 10, 64)
+	if err != nil || id <= 0 || account == "" {
+		return
+	}
+	appID, _ := strconv.ParseInt(app, 10, 64)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seen[id] = seenInstallation{scope: githubrateevents.InstallationScope(appID, id, account), at: s.now()}
+}
+
+func (s *githubRateScopes) scopes() []githubrateevents.Scope {
+	s.mu.Lock()
+	scopes := slices.Clone(s.installations)
+	now := s.now()
+	var seen []githubrateevents.Scope
+	for id, installation := range s.seen {
+		switch {
+		case now.Sub(installation.at) > githubRateSeenWindow:
+			delete(s.seen, id)
+		case !slices.ContainsFunc(scopes, func(listed githubrateevents.Scope) bool { return listed.InstallationID == id }):
+			seen = append(seen, installation.scope)
+		}
+	}
+	s.mu.Unlock()
+	slices.SortFunc(seen, func(a, b githubrateevents.Scope) int { return cmp.Compare(a.InstallationID, b.InstallationID) })
+	scopes = append(scopes, seen...)
+	for _, app := range s.apps {
+		scopes = append(scopes, githubrateevents.AppScope(app))
+	}
+	return append(scopes, githubrateevents.NoneScope(githubrateevents.ProgramDispatch))
+}
+
+type githubRateStore func(ctx context.Context, envelope listenerwire.Envelope) (duplicate bool, err error)
+
+func githubRatePublish(store githubRateStore, publications *metrics.Counter) githubrateevents.Publish {
+	return func(ctx context.Context, envelope listenerwire.Envelope) error {
+		duplicate, err := store(ctx, envelope)
+		result := "stored"
+		switch {
+		case err != nil:
+			result = "failed"
+		case duplicate:
+			result = "duplicate"
+		}
+		publications.Inc([2]string{"result", result})
+		return err
+	}
+}
+
+func githubRatePass(store githubRateStore, ready githubrateevents.Ready, counter *githubrate.Counter, scopes *githubRateScopes,
+	identity githubrateevents.Identity, publications *metrics.Counter, clk clock.Clock, stopBy func() time.Time, log *slog.Logger) *githubrateevents.Pass {
+	return githubrateevents.NewPass(githubrateevents.Config{
+		Identity: identity, Counter: counter, Accumulator: counter.Accumulator(), Scopes: scopes.scopes,
+		Publish: githubRatePublish(store, publications), Ready: ready, Log: log, Clock: clk, StopBy: stopBy,
+	})
+}

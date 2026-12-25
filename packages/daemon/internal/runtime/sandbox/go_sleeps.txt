@@ -1,0 +1,6 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+live_lifecycle_test.go 2 pending
+live_pod_update_test.go 1 pending
+live_test.go 1 pending
+observe_test.go 1 convertible INFRA-7828: TestAFailingWatchMakesTheStoreUncertainUntilItRecovers (until): waitFor is a hand-rolled 10 s poll of g.r.Probe at 20 ms over in-process fake clientsets, a fact the test reads.
+rig_test.go 1 convertible INFRA-7828: withLaggingSandboxInformer (receive): In-process fake informer watch proxy; an explicit release channel makes sandbox-behind-pod lag deterministic and removes up to 2 s per watch event.

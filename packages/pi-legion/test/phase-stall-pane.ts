@@ -1,0 +1,549 @@
+import { afterEach, expect } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { symlink, writeFile } from "node:fs/promises";
+import * as path from "node:path";
+import { roleTopic } from "@legion/contracts";
+import { LEGION_PHASES, type LegionOwed, type LegionPhase } from "@legion/contracts/legion-api";
+import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
+import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
+import {
+  type Block,
+  type Cleanup,
+  deleteRelayCapturingStreams,
+  type LegionPane,
+  type LegionPaneOptions,
+  type LegionPaneProgress,
+  ompNatsGuard,
+  type PaneStep,
+  type RelayConnection,
+  type Reply,
+  type Request,
+  roleLaneEnvelope,
+  runLegionPane,
+  sendRelayFrame,
+} from "@legion/pi-shared/test/omp-harness";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { span } from "@legion/test-fixtures/wait";
+import { connect, headers, StringCodec } from "nats";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
+
+export const QUICK_LIMITS = {
+  LEGION_STALL_REMINDER_MS: "500",
+  LEGION_STALL_ARCHITECT_AFTER: "2",
+};
+
+export const NEVER: Reply = [{ type: "text", text: "A turn that should never start." }];
+
+interface StallPane extends Omit<LegionPane, "resume"> {
+  readonly completions: () => unknown[];
+  readonly publishes: () => Record<string, unknown>[];
+  readonly phaseEntries: () => Promise<unknown[]>;
+  readonly pushedTip: string;
+  readonly roundReport: string;
+  readonly owedAnswers: () => LegionOwed[];
+  readonly recordReads: () => number;
+  readonly askReads: () => AskReadKind[];
+  readonly resume: (
+    replies: readonly Reply[],
+    prompt: string | readonly (string | StallStep)[]
+  ) => Promise<void>;
+}
+
+export function daemonRoutes(pane: Pick<LegionPane, "requests">): string[] {
+  return pane.requests
+    .map((request) => request.path)
+    .filter((requested) => requested.startsWith("/legion/") && requested !== ACTIVITY_ROUTE);
+}
+
+export function calls(pane: LegionPaneProgress, route: string): number {
+  return pane.requests.filter((request) => request.path === route).length;
+}
+
+export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
+export const OWED_ROUTE = "/legion/v1/claims/owed";
+export const ASKS_ROUTE = "/api/v1/asks/open";
+
+type AskReadKind = "arming" | "turn-end" | "self-check";
+
+function askReadKinds(
+  requests: readonly Request[],
+  turns: readonly Request[],
+  queries: readonly URLSearchParams[]
+): AskReadKind[] {
+  const conversation = new Set(turns);
+  let turnsBefore = 0;
+  const kinds: AskReadKind[] = [];
+  for (const request of requests) {
+    if (conversation.has(request)) turnsBefore += 1;
+    if (request.path !== ASKS_ROUTE) continue;
+    const query = queries[kinds.length];
+    if (query === undefined) {
+      throw new Error(`the stand-in kept no query of open-ask read ${kinds.length + 1}`);
+    }
+    if (query.has("since")) kinds.push("self-check");
+    else kinds.push(turnsBefore === 0 ? "arming" : "turn-end");
+  }
+  return kinds;
+}
+
+export function stallCounts(entries: readonly unknown[]): number[] {
+  const counts = entries.map((entry) =>
+    typeof entry === "object" && entry !== null && "count" in entry
+      ? Number(entry.count)
+      : Number.NaN
+  );
+  return counts.filter((count, index) => index === 0 || count !== counts[index - 1]);
+}
+
+export function wakesAfter(pane: LegionPaneProgress, turn: number): number[] {
+  return wakeReportsAfter(pane, turn).filter((wake): wake is number => wake !== null);
+}
+
+export function wakeClearedAfter(pane: LegionPaneProgress, turn: number): boolean {
+  const reports = wakeReportsAfter(pane, turn);
+  const armed = reports.findIndex((wake) => wake !== null);
+  return armed >= 0 && reports.slice(armed + 1).includes(null);
+}
+
+export function noWakeAfterNewestTurn(pane: LegionPaneProgress): boolean {
+  return wakeReportsAfter(pane, pane.turns().length).at(-1) === null;
+}
+
+export const SETTLED_WITH_NO_WAKE: NonNullable<LegionPaneOptions["settledWhen"]> = {
+  what: "the newest turn's settle, and an activity report after that turn that names no reminder wake",
+  done: noWakeAfterNewestTurn,
+};
+
+function published(body: Record<string, unknown>): Response {
+  const key = String(body.idempotency_key ?? "");
+  return Response.json({
+    event_id: `evt-${key}`,
+    source: "agent",
+    source_event_id: key,
+    topic: String(body.topic ?? ""),
+    dedupe_key: `publish.${key}`,
+    issued_at: 1,
+    payload_summary: "a worker has let its phase reminders go unanswered",
+    trace_id: `trace-${key}`,
+  });
+}
+
+export const PANE_IDENTITY = { JJ_USER: "Legion Test", JJ_EMAIL: "legion-test@example.invalid" };
+
+const ROUND_REPORT = "<the round's report>";
+
+export const COMPLETE: Reply = [
+  {
+    type: "tool_use",
+    name: "legion",
+    input: { op: "handoff_complete", summary: "Stall proof done.", report: ROUND_REPORT },
+  },
+];
+
+export const STALL_WORK = "the implementing phase of STALL-2";
+
+export const OWES_NOTHING = { owes: false, work: "" };
+
+const STALL_STATE = {
+  daemon: {
+    project: "STALL",
+    schemaVersion: 1,
+    boots: 1,
+    firstBootAt: "2026-09-18T14:03:27Z",
+    startedAt: "2026-09-22T09:15:02Z",
+  },
+  admission: { cap: 1, active: ["STALL-1"], waiting: [], trees: ["STALL-1"], blocked: [] },
+  issues: {
+    "STALL-2": {
+      key: "STALL-2",
+      generation: 1,
+      phase: "implementing",
+      status: "in_progress",
+      repo: "acme/widgets",
+      defaultBranch: "main",
+      workers: {},
+    },
+  },
+  pendingStatusWrites: [],
+  heldOutboxRows: [],
+  strandedClaims: [],
+  wakesWaiting: [],
+  capabilities: [],
+  repositories: {
+    live: [{ repo: "acme/widgets", apps: { implement: true, review: true } }],
+    withoutWebhookApp: [],
+    caches: [],
+  },
+  settings: { review_round_cap: 3, worker_boot_timeout_seconds: 120 },
+  consumers: [],
+};
+
+const ROLE_PHASE = {
+  planner: { phase: "planning", word: "plan" },
+  implementer: { phase: "implementing", word: "implement" },
+  tester: { phase: "testing", word: "test" },
+  reviewer: { phase: "reviewing", word: "review" },
+} as const satisfies Readonly<
+  Record<string, { readonly phase: LegionPhase; readonly word: string }>
+>;
+
+type StallRole = keyof typeof ROLE_PHASE;
+
+const NEXT_PHASE: Partial<Record<LegionPhase, LegionPhase>> = {
+  planning: "implementing",
+  implementing: "testing",
+  testing: "reviewing",
+  reviewing: "accepting",
+};
+
+export interface StallRecord {
+  phase: LegionPhase;
+  completionPhase: LegionPhase;
+}
+
+function owedOf(role: StallRole, record: StallRecord): LegionOwed {
+  return record.phase === ROLE_PHASE[role].phase
+    ? { owes: true, work: `the ${record.phase} phase of STALL-2` }
+    : OWES_NOTHING;
+}
+
+function takeCompletion(record: StallRecord): Response {
+  record.phase = NEXT_PHASE[record.phase] ?? record.phase;
+  return Response.json({});
+}
+
+export function refuseNotCurrentPhase(record: StallRecord): Response {
+  return Response.json(
+    {
+      error: `STALL-2 stands in ${record.phase}, a phase this claim's role does not work`,
+      code: "HANDOFF_NOT_CURRENT_PHASE",
+    },
+    { status: 409 }
+  );
+}
+
+const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 1_000;
+
+interface StallScene {
+  readonly record: StallRecord;
+  readonly origin: string;
+  readonly roleMessage: (summary: string) => Promise<void>;
+}
+
+type StallStep = (scene: StallScene) => Promise<void>;
+
+function sessionOf(requests: readonly Request[]): string {
+  const named = requests
+    .filter((request) => request.path === "/v1/interests/subscribe")
+    .map((request) => request.body.session_id)
+    .filter((id): id is string => typeof id === "string" && id !== "")
+    .at(-1);
+  if (named === undefined) throw new Error("the pane has not registered with the listener");
+  return named;
+}
+
+export const COLD_PANE_GUARD_MS = 300_000;
+
+export function usePhaseStallPane() {
+  const { skip, setup } = ompNatsGuard();
+  const cleanup: Cleanup = [];
+  afterEach(async () => {
+    for (const step of cleanup.splice(0).reverse()) await step();
+  }, COLD_PANE_GUARD_MS);
+  return { skip, setup, stallPane: stallPane.bind(undefined, cleanup) };
+}
+
+export function userText(request: Request): string {
+  const messages = Array.isArray(request.body.messages) ? request.body.messages : [];
+  return JSON.stringify(
+    messages.filter(
+      (message: unknown) =>
+        typeof message === "object" &&
+        message !== null &&
+        "role" in message &&
+        message.role === "user"
+    )
+  );
+}
+
+export function toolNames(request: Request): string[] {
+  const tools = Array.isArray(request.body.tools) ? request.body.tools : [];
+  return tools.map((tool: unknown) =>
+    typeof tool === "object" && tool !== null && "name" in tool ? String(tool.name) : ""
+  );
+}
+
+export function legionToolDescription(request: Request): string {
+  const tools = Array.isArray(request.body.tools) ? request.body.tools : [];
+  const tool = tools.find(
+    (candidate: unknown) =>
+      typeof candidate === "object" &&
+      candidate !== null &&
+      "name" in candidate &&
+      candidate.name === "legion"
+  );
+  return String(tool?.description ?? "");
+}
+
+interface PaneOptions
+  extends Pick<
+    LegionPaneOptions,
+    "legion" | "settledWhen" | "selfCheck" | "onFrame" | "env" | "answer"
+  > {
+  readonly openAsks?: number;
+  readonly openAskQuestions?: readonly string[];
+  readonly role?: StallRole;
+  readonly record?: StallRecord;
+  readonly complete?: (record: StallRecord) => Response;
+  readonly slowRecord?: boolean;
+  readonly prompt?: string | readonly (string | StallStep)[];
+}
+
+async function stallPane(
+  cleanup: Cleanup,
+  run: { readonly binary: string; readonly nats: string },
+  replies: readonly Reply[],
+  options: PaneOptions = {}
+): Promise<StallPane> {
+  const role = options.role ?? "implementer";
+  const record: StallRecord = options.record ?? {
+    phase: ROLE_PHASE[role].phase,
+    completionPhase: ROLE_PHASE[role].phase,
+  };
+  const complete = options.complete ?? takeCompletion;
+  let pushedTip = "";
+  let origin = "";
+  const owedAnswers: LegionOwed[] = [];
+  const askQueries: URLSearchParams[] = [];
+  let explained = 0;
+  let reads = 0;
+  const roundReport = (): string =>
+    JSON.stringify({
+      schemaVersion: 1,
+      phase: ROLE_PHASE[role].word,
+      issue: "STALL-2",
+      head: pushedTip,
+    });
+  const counted =
+    (reply: Reply): Reply =>
+    (request) => {
+      const blocks = (typeof reply === "function" ? reply(request) : reply).map(
+        (block): Block =>
+          block.type === "tool_use" &&
+          block.name === "legion" &&
+          block.input.report === ROUND_REPORT
+            ? { ...block, input: { ...block.input, report: roundReport() } }
+            : block
+      );
+      explained += recordReadsOf(blocks);
+      return blocks;
+    };
+  let connection: RelayConnection | undefined;
+  let relayed = 0;
+  const topic = roleTopic(`legion-stall-stall-2-${role}`);
+  const roleMessage = async (requests: readonly Request[], summary: string): Promise<void> => {
+    if (connection === undefined) {
+      const opened = await connect({ servers: run.nats });
+      cleanup.push(() => opened.close());
+      await deleteRelayCapturingStreams(opened);
+      connection = opened;
+    }
+    relayed += 1;
+    const sessionID = sessionOf(requests);
+    await sendRelayFrame({
+      connection,
+      newHeaders: headers,
+      sessionID,
+      subject: `notifications.agent.${sessionID}`,
+      seq: relayed,
+      payload: StringCodec().encode(
+        roleLaneEnvelope(topic, summary, `stall-${relayed}-${randomUUID()}`)
+      ),
+    });
+  };
+  const stepsOf = (
+    prompt: string | readonly (string | StallStep)[]
+  ): string | readonly (string | PaneStep)[] =>
+    typeof prompt === "string"
+      ? prompt
+      : prompt.map((step) =>
+          typeof step === "string"
+            ? step
+            : (requests) =>
+                step({ record, origin, roleMessage: (summary) => roleMessage(requests, summary) })
+        );
+  const pane = await runLegionPane(
+    run.binary,
+    replies.map(counted),
+    {
+      name: "stall",
+      nats: run.nats,
+      role,
+      tree: "STALL-1",
+      issue: "STALL-2",
+      prompt: stepsOf(options.prompt ?? "Implement STALL-2."),
+      dispatch: true,
+      legion: options.legion,
+      settledWhen: options.settledWhen,
+      selfCheck: options.selfCheck,
+      onFrame: options.onFrame,
+      env: {
+        ...PANE_IDENTITY,
+        ...(options.legion === false ? {} : { LEGION_PROJECT: "stall" }),
+        ...options.env,
+      },
+      prepare: async ({ workspace, bin }) => {
+        const scratch = path.dirname(workspace);
+        const jj = await jjBinary(scratch);
+        const git = await gitBinary(scratch);
+        await symlink(jj, path.join(bin, "jj"));
+        await symlink(git, path.join(bin, "git"));
+        const env = {
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          ...versionControlEnvironment(path.join(scratch, "fixture-home")),
+          ...PANE_IDENTITY,
+        };
+        origin = path.join(scratch, "origin.git");
+        await runTool(git, scratch, env, ["init", "--bare", "--quiet", origin]);
+        await runTool(jj, scratch, env, ["git", "init", workspace]);
+        const jjIn = (...args: string[]) => runTool(jj, workspace, env, args);
+        await jjIn("git", "remote", "add", "origin", origin);
+        await writeFile(path.join(workspace, "main.py"), 'print("stall")\n');
+        await jjIn("describe", "-m", "implement: the change");
+        await jjIn("new");
+        await jjIn("bookmark", "set", "legion/STALL-2", "-r", "@-");
+        await jjIn("git", "push", "--bookmark", "legion/STALL-2");
+        pushedTip = await jjIn("log", "-r", "@-", "--no-graph", "-T", "commit_id");
+      },
+      answer: (url, body) => {
+        if (url.pathname === ASKS_ROUTE) askQueries.push(url.searchParams);
+        const own = options.answer?.(url, body);
+        if (own !== undefined) return own;
+        if (url.pathname === "/legion/v1/issues/STALL-2/record") {
+          reads += 1;
+          const issue = {
+            ...STALL_STATE.issues["STALL-2"],
+            phase: record.phase,
+            completionPhase: record.completionPhase,
+            completionRetroReport: false,
+          };
+          if (options.slowRecord !== true && reads <= explained) return Response.json(issue);
+          return span(
+            RECORD_ANSWER_MS,
+            "the real child must receive the issue record after its owed-read bound"
+          ).then(() => Response.json(issue));
+        }
+        if (url.pathname === "/legion/v1/claims/owed") {
+          const owed = owedOf(role, record);
+          owedAnswers.push(owed);
+          return Response.json(owed);
+        }
+        if (url.pathname === "/legion/v1/handoff/complete") return complete(record);
+        if (url.pathname === "/legion/v1/phase/backward") {
+          const to = LEGION_PHASES.find((phase) => phase === body.to);
+          if (to === undefined) {
+            return Response.json({ error: `no phase ${String(body.to)}` }, { status: 400 });
+          }
+          record.phase = to;
+          return Response.json({});
+        }
+        if (url.pathname === "/legion/v1/claims/ready-for-update") {
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === "/v1/messages/publish") return published(body);
+        if (url.pathname !== "/api/v1/asks/open") return undefined;
+        const questions = options.openAskQuestions ?? [];
+        return Response.json({
+          session_id: "",
+          as_of: new Date().toISOString(),
+          opened_since: false,
+          count: options.openAsks ?? questions.length,
+          waiting_on_human: 0,
+          waiting_on_agent: 0,
+          asks: questions.map((question, index) => ({
+            id: `ask-${index}`,
+            ref: `/issues/LEGION-${index}#ask-${index}`,
+            question,
+            kind: "question",
+            urgency: "normal",
+            created_at: "2026-09-13T00:00:00Z",
+            age_seconds: 0,
+            priority: null,
+            owner: { issue: { key: `LEGION-${index}`, title: "Test" } },
+            human_replied: false,
+            last_reply: null,
+            waiting_on: "human",
+          })),
+        });
+      },
+    },
+    cleanup
+  );
+  return {
+    ...pane,
+    completions: () =>
+      pane.requests
+        .filter((request) => request.path === "/legion/v1/handoff/complete")
+        .map((request) => request.body),
+    publishes: () =>
+      pane.requests
+        .filter((request) => request.path === "/v1/messages/publish")
+        .map((request) => request.body),
+    phaseEntries: () => pane.transcriptEntries(PHASE_STALL_ENTRY),
+    pushedTip,
+    roundReport: roundReport(),
+    owedAnswers: () => [...owedAnswers],
+    askReads: () => askReadKinds(pane.requests, pane.turns(), askQueries),
+    recordReads: () =>
+      pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
+    resume: (more, prompt) => pane.resume(more.map(counted), stepsOf(prompt)),
+  };
+}
+
+const RECORD_READING_OPS: readonly unknown[] = [
+  "handoff_complete",
+  "read_record",
+  "ready_for_update",
+];
+
+function recordReadingCalls(pane: StallPane): number {
+  const calls = new Set<string>();
+  for (const turn of pane.turns()) {
+    const messages: unknown[] = Array.isArray(turn.body.messages) ? turn.body.messages : [];
+    for (const message of messages) {
+      if (typeof message !== "object" || message === null || !("content" in message)) continue;
+      if (!Array.isArray(message.content)) continue;
+      for (const block of message.content as unknown[]) {
+        if (typeof block !== "object" || block === null) continue;
+        if (!("type" in block) || block.type !== "tool_use") continue;
+        if (!("name" in block) || block.name !== "legion" || !("id" in block)) continue;
+        const input = "input" in block ? block.input : undefined;
+        const op = typeof input === "object" && input !== null && "op" in input ? input.op : "";
+        if (RECORD_READING_OPS.includes(op)) calls.add(String(block.id));
+      }
+    }
+  }
+  return calls.size;
+}
+
+function recordReadsOf(blocks: readonly Block[]): number {
+  return blocks.filter(
+    (block) =>
+      block.type === "tool_use" &&
+      block.name === "legion" &&
+      RECORD_READING_OPS.includes(block.input.op)
+  ).length;
+}
+
+export async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
+  for (const turn of pane.turns()) {
+    expect(JSON.stringify(turn.body.messages ?? null)).not.toContain(
+      "repeats at the end of every turn"
+    );
+  }
+  expect(await pane.transcriptEntries("legion-phase-reminder")).toEqual([]);
+  expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([]);
+  expect(pane.publishes()).toEqual([]);
+  expect(pane.recordReads()).toBe(recordReadingCalls(pane));
+}
