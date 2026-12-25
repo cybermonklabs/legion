@@ -74,7 +74,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
 		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+		return r.locatorForPod(launch{name: name, spec: runtime.SpawnSpec{Claim: token, Role: claim.Role(slot), Generation: generation}}, pod.UID), true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
