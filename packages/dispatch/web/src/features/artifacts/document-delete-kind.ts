@@ -1,14 +1,23 @@
 import { shape } from "../writes/tab-storage";
-import { defineWriteKind } from "../writes/write-store";
-import {
-  DOCUMENT_DELETE_KIND,
-  type DocumentDeleteDecision,
-  deleteConfirmedDocument,
-  documentDeleteId,
-} from "./document-delete-write";
+import type { KeptRequest, KeptWrite } from "../writes/write-storage";
+import { defineWriteKind, plainWrite } from "../writes/write-store";
+import { type DocumentDeleteDecision, deleteConfirmedDocument } from "./document-delete-write";
+
+function documentDeleteId(request: Pick<KeptRequest, "method" | "path">): string | undefined {
+  const encoded =
+    request.method === "DELETE"
+      ? /^\/api\/v1\/artifacts\/([^/?#]+)$/u.exec(request.path)?.[1]
+      : undefined;
+  if (encoded === undefined) return undefined;
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return undefined;
+  }
+}
 
 export const documentDeleteWrite = defineWriteKind<DocumentDeleteDecision>({
-  name: DOCUMENT_DELETE_KIND,
+  name: "document-delete",
   kept: shape.record({
     id: shape.string,
     recoverable: shape.boolean,
@@ -20,3 +29,11 @@ export const documentDeleteWrite = defineWriteKind<DocumentDeleteDecision>({
     return (bounds) => deleteConfirmedDocument(decision, bounds, attempt);
   },
 });
+
+export function normalizeSavedDocumentDelete(saved: KeptWrite): KeptWrite {
+  if (saved.kind !== plainWrite.name || saved.request === null) return saved;
+  const id = documentDeleteId(saved.request);
+  return id === undefined
+    ? saved
+    : { ...saved, kind: documentDeleteWrite.name, detail: { id, recoverable: false } };
+}

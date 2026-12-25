@@ -1733,12 +1733,19 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
   });
 });
 
-test("a resent DELETE answered 404 lands", async () => {
+test.each([
+  {
+    resource: "architecture source",
+    path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+    code: "SOURCE_NOT_FOUND",
+  },
+  { resource: "session group", path: "/api/v1/delivery/session-groups/group-1", code: "NOT_FOUND" },
+])("a resent $resource DELETE accepts its typed absence", async ({ path, code }) => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
       method: "DELETE",
-      path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+      path,
     };
     let attempts = 0;
     const landed = writes.run({
@@ -1749,13 +1756,12 @@ test("a resent DELETE answered 404 lands", async () => {
       presentation: "indicator",
       write: attemptOf(remove, () => {
         attempts += 1;
-        return Promise.reject(
-          attempts === 1 ? dropped() : new ApiError(404, { code: "SOURCE_NOT_FOUND" })
-        );
+        return Promise.reject(attempts === 1 ? dropped() : new ApiError(404, { code }));
       }),
     });
     await tick(1_500);
     expect(await landed).toBeNull();
+    expect(attempts).toBe(2);
     expect(writes.rows()).toEqual([]);
   });
 });

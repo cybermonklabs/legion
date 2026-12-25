@@ -59,6 +59,13 @@ export class SendStoppedError extends Error {
   }
 }
 
+export class WriteConfirmationRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WriteConfirmationRequiredError";
+  }
+}
+
 export function unkeyedStoppedError(): SendStoppedError {
   return new SendStoppedError(
     `${notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made)} ${UNKEYED_RETRY_NOTE}`
@@ -289,9 +296,15 @@ export async function writeUnderKey<T>(
         if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
           throw stoppedErrorFor(first?.method ?? underKey);
         }
-        const gone =
-          error instanceof ApiError && error.status === 404 && error.code?.endsWith("_NOT_FOUND");
-        if (gone && unanswered && first?.method === "DELETE") return null;
+        if (
+          unanswered &&
+          first?.method === "DELETE" &&
+          error instanceof ApiError &&
+          error.status === 404 &&
+          error.code
+        ) {
+          return null;
+        }
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;

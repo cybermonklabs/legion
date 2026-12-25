@@ -13,6 +13,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
   stoppedErrorFor,
+  WriteConfirmationRequiredError,
 } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
@@ -34,6 +35,7 @@ export type Presentation = (typeof PRESENTATIONS)[number];
 export type KeptRefusal =
   | { readonly kind: "interrupted" }
   | { readonly kind: "stopped" }
+  | { readonly kind: "confirmation-required"; readonly message: string }
   | {
       readonly kind: "api";
       readonly status: number;
@@ -76,6 +78,7 @@ export interface KeptWrite {
 
 const keptRefusalShape = shape.either(
   shape.record({ kind: shape.oneOf("interrupted", "stopped") }),
+  shape.record({ kind: shape.oneOf("confirmation-required"), message: shape.string }),
   shape.record({
     code: shape.nullable(shape.string),
     kind: shape.oneOf("api"),
@@ -136,6 +139,9 @@ const keptEntryShape = shape.record({
 }) satisfies Shape<KeptEntry>;
 
 export function keptRefusal(error: Error): KeptRefusal {
+  if (error instanceof WriteConfirmationRequiredError) {
+    return { kind: "confirmation-required", message: error.message };
+  }
   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
   if (error instanceof ApiError) {
@@ -157,6 +163,8 @@ export function refusalFrom(
       return carried === null ? new SendInterruptedError() : stoppedErrorFor(carried);
     case "stopped":
       return spent ? new SendExpiredError() : stoppedErrorFor(carried);
+    case "confirmation-required":
+      return new WriteConfirmationRequiredError(kept.message);
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
     case "error":

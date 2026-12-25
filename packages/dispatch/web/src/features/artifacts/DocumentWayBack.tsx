@@ -19,6 +19,7 @@ import {
   DeleteModeRefused,
   type DocumentDeleteAttempt,
   type DocumentDeleteDecision,
+  DocumentDeleteUnconfirmed,
   deleteConfirmedDocument,
 } from "./document-delete-write";
 import { TitleForm } from "./TitleForm";
@@ -207,19 +208,26 @@ export function RemoveDocument({
       return pressOfWrite();
     },
     onError: (error, press) => {
-      if (!(error instanceof DeleteModeRefused) || press.check.signal.aborted) return;
+      const changed = error instanceof DeleteModeRefused;
+      if (
+        (!changed && !(error instanceof DocumentDeleteUnconfirmed)) ||
+        press.check.signal.aborted
+      ) {
+        return;
+      }
+      const problem = changed ? error.problem : error.message;
       const prior = press.attempt.attempted ? " The first request may have reached Dispatch." : "";
       setPrompt((current) => {
         const next =
           current?.kind === "confirm"
-            ? confirmationFor(error.recoverable ?? current.recoverable)
+            ? confirmationFor(changed ? error.recoverable : current.recoverable)
             : undefined;
         if (next?.kind === "confirm") {
-          const again = error.recoverable === undefined ? "" : " Confirm again.";
-          return { ...next, problem: `${error.message}${again}${prior}` };
+          const again = changed ? " Confirm again." : "";
+          return { ...next, problem: `${problem}${again}${prior}` };
         }
-        const problem = next?.kind === "refused" ? next.problem : error.message;
-        return { kind: "refused", problem: `${problem}${prior}` };
+        const message = next?.kind === "refused" ? next.problem : problem;
+        return { kind: "refused", problem: `${message}${prior}` };
       });
     },
     onSettled: (_data, _error, press) => {
@@ -271,7 +279,7 @@ export function RemoveDocument({
       if (
         remove.isError &&
         previous?.decision.recoverable === recoverable &&
-        !(remove.error instanceof DeleteModeRefused && remove.error.recoverable !== undefined) &&
+        !(remove.error instanceof DeleteModeRefused) &&
         !previous.check.signal.aborted
       ) {
         modeRead.current = previous.check;
@@ -308,7 +316,10 @@ export function RemoveDocument({
   }
   const unsettled = unsettledOf(artifact.id);
   const problem =
-    remove.isError && !(remove.error instanceof DeleteModeRefused)
+    remove.isError &&
+    !(
+      remove.error instanceof DeleteModeRefused || remove.error instanceof DocumentDeleteUnconfirmed
+    )
       ? endedStopped(remove)
         ? stoppedWriteNote(
             `the delete of “${(remove.variables?.artifact ?? artifact).name}”`,

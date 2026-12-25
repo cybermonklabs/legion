@@ -46,6 +46,7 @@ import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
+import { normalizeSavedDocumentDelete } from "./features/artifacts/document-delete-kind";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -1136,7 +1137,7 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {
-    writesOf(queryClient).resume(login);
+    writesOf(queryClient).resume(login, normalizeSavedDocumentDelete);
   }, [login, queryClient]);
   const githubAccount = useQuery(githubAccountQuery(user.principal_key));
   useGitHubAccountSharing(user.principal_key, githubAccount.data);

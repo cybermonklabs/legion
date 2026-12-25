@@ -4,17 +4,18 @@ import {
   api,
   apiErrorMessage,
   isArtifactDeleted,
-  isArtifactNotFound,
   isDocumentRemoved,
-  removedEvenIfGone,
   type WriteBounds,
-  type WriteRequest,
   WriteRetryCheckError,
 } from "../../api/client";
-import { SendInterruptedError, SendStoppedError, stoppedErrorFor } from "../writes/keyed-write";
+import {
+  SendInterruptedError,
+  SendStoppedError,
+  stoppedErrorFor,
+  WriteConfirmationRequiredError,
+} from "../writes/keyed-write";
 
 export const DELETE_MODE_UNAVAILABLE = "Could not check whether the document can be deleted.";
-export const DOCUMENT_DELETE_KIND = "document-delete";
 
 export interface DocumentDeleteDecision {
   readonly id: string;
@@ -29,28 +30,21 @@ export interface DocumentDeleteAttempt {
 
 class DeleteAlreadyFinished extends Error {}
 
-export class DeleteModeRefused extends SendStoppedError {
-  constructor(
-    problem: string,
-    readonly recoverable?: boolean
-  ) {
-    super(problem);
-    this.name = "DeleteModeRefused";
+export class DocumentDeleteUnconfirmed extends SendStoppedError {
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = "DocumentDeleteUnconfirmed";
+    if (cause !== undefined) this.cause = cause;
   }
 }
 
-export function documentDeleteId(
-  request: Pick<WriteRequest, "method" | "path">
-): string | undefined {
-  const encoded =
-    request.method === "DELETE"
-      ? /^\/api\/v1\/artifacts\/([^/?#]+)$/u.exec(request.path)?.[1]
-      : undefined;
-  if (encoded === undefined) return undefined;
-  try {
-    return decodeURIComponent(encoded);
-  } catch {
-    return undefined;
+export class DeleteModeRefused extends WriteConfirmationRequiredError {
+  constructor(
+    readonly problem: string,
+    readonly recoverable: boolean
+  ) {
+    super(`${problem} Open the document and confirm Delete again.`);
+    this.name = "DeleteModeRefused";
   }
 }
 
@@ -89,9 +83,9 @@ export async function deleteConfirmedDocument(
     } catch (error) {
       ensureStillTrying();
       if (finishedByRead(error, signal)) return false;
-      throw new DeleteModeRefused(apiErrorMessage(error, DELETE_MODE_UNAVAILABLE));
+      throw new DocumentDeleteUnconfirmed(apiErrorMessage(error, DELETE_MODE_UNAVAILABLE));
     }
-    if (mode === undefined) throw new DeleteModeRefused(DELETE_MODE_UNAVAILABLE);
+    if (mode === undefined) throw new DocumentDeleteUnconfirmed(DELETE_MODE_UNAVAILABLE);
     if (decision.deleteCount !== undefined && mode.deleteCount !== decision.deleteCount) {
       if (attempt.attempted && mode.deleteCount > decision.deleteCount) return false;
       throw new DeleteModeRefused("The document's delete count changed.", mode.recoverable);
@@ -111,21 +105,20 @@ export async function deleteConfirmedDocument(
   attempt.attempted = true;
   beforeSend?.();
   try {
-    await removedEvenIfGone(
-      api.deleteArtifact(id, {
-        ...bounds,
-        beforeRetry: async (signal) => {
-          if (!(await checkMode(signal))) throw new DeleteAlreadyFinished();
-          ensureStillTrying();
-        },
-      }),
-      isArtifactNotFound
-    );
+    await api.deleteArtifact(id, {
+      ...bounds,
+      beforeRetry: async (signal) => {
+        if (!(await checkMode(signal))) throw new DeleteAlreadyFinished();
+        ensureStillTrying();
+      },
+    });
   } catch (error) {
     if (error instanceof WriteRetryCheckError) {
       if (error.cause instanceof DeleteAlreadyFinished) return;
-      if (error.cause instanceof SendStoppedError) throw error.cause;
-      throw new DeleteModeRefused(DELETE_MODE_UNAVAILABLE);
+      if (error.cause instanceof SendStoppedError || error.cause instanceof DeleteModeRefused) {
+        throw error.cause;
+      }
+      throw new DocumentDeleteUnconfirmed(DELETE_MODE_UNAVAILABLE);
     }
     if (error instanceof ApiError && error.status === 404) {
       ensureStillTrying();
@@ -136,6 +129,10 @@ export async function deleteConfirmedDocument(
         if (finishedByRead(readError, presendSignal)) return;
       }
       ensureStillTrying();
+      throw new DocumentDeleteUnconfirmed(
+        apiErrorMessage(error, "Could not confirm the document was deleted."),
+        error
+      );
     }
     throw error;
   }

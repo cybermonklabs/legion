@@ -78,14 +78,36 @@ test.each(cases)("a missing-route retry reads the document again and sees $label
 });
 
 test.each([
-  { label: "a delete committed then restored", committed: true },
-  { label: "a gateway 404 while the document is still live", committed: false },
-])("a retry distinguishes $label from a new delete", async ({ committed }) => {
+  { label: "a delete committed then restored", committed: true, code: undefined },
+  { label: "a gateway 404 while the document is still live", committed: false, code: undefined },
+  {
+    label: "an unrelated typed 404 while the document is live",
+    committed: false,
+    code: "SOURCE_NOT_FOUND",
+  },
+  {
+    label: "a typed artifact 404 while the document is live",
+    committed: false,
+    code: "ARTIFACT_NOT_FOUND",
+  },
+  {
+    label: "a typed artifact 404 and an absent text read",
+    committed: false,
+    code: "ARTIFACT_NOT_FOUND",
+    textIsGone: true,
+  },
+])("a retry distinguishes $label from a new delete", async (row) => {
+  const { code, committed } = row;
+  const textIsGone = "textIsGone" in row && row.textIsGone;
   const trace: string[] = [];
   let count = 0;
   let writes = 0;
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (input === byId) {
+      if (textIsGone && writes === 2) {
+        trace.push("GET absent");
+        return Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });
+      }
       trace.push(`GET ${count}`);
       return Response.json({ ...text, document_delete: true, delete_count: count });
     }
@@ -99,9 +121,10 @@ test.each([
       }
       throw new TypeError("The connection dropped");
     }
-    return committed
-      ? new Response(null, { status: 204 })
-      : new Response("Not found", { status: 404 });
+    if (committed) return new Response(null, { status: 204 });
+    return code === undefined
+      ? new Response("Not found", { status: 404 })
+      : Response.json({ code }, { status: 404 });
   };
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
@@ -120,8 +143,11 @@ test.each([
     if (committed) {
       expect(result).toEqual({ done: true });
       expect(trace).toEqual(["GET 0", "DELETE", "other tab restored", "GET 1"]);
+    } else if (textIsGone) {
+      expect(result).toEqual({ done: true });
+      expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "DELETE", "GET absent"]);
     } else {
-      expect(result).toMatchObject({ done: false, error: { status: 404 } });
+      expect(result).toMatchObject({ done: false, error: { cause: { status: 404 } } });
       expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "DELETE", "GET 0"]);
     }
   } finally {

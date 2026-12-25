@@ -23,6 +23,7 @@ import { listed } from "../refs/agent-name-fixture";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ArtifactHeader } from "./ArtifactHeader";
+import { normalizeSavedDocumentDelete } from "./document-delete-kind";
 
 afterEach(cleanup);
 
@@ -509,32 +510,48 @@ test.each([
 });
 
 test.each([
-  { label: "recoverable", mode: true, stopping: false, trace: ["GET"] },
-  { label: "permanent", mode: false, stopping: false, trace: ["GET", "DELETE"] },
-  { label: "stopping", mode: false, stopping: true, trace: [] },
+  { label: "recoverable", mode: true, count: 0, stopping: false, trace: ["GET"] },
+  { label: "permanent", mode: false, count: 0, stopping: false, trace: ["GET", "DELETE"] },
+  { label: "previously deleted", mode: false, count: 1, stopping: false, trace: ["GET"] },
+  { label: "stopping", mode: false, count: 0, stopping: true, trace: [] },
 ])("a legacy saved delete replays with a $label answer", async (row) => {
   const key = "legacy-delete";
   const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: notes.id });
-  window.sessionStorage.setItem(
-    `dispatch.write:${key}`,
-    JSON.stringify({
-      version: 1,
-      key,
-      kind: "write",
-      detail: null,
-      login: "alice",
-      label: "Delete Notes",
-      presentation: "indicator",
-      target: null,
-      pressedAt: Date.now(),
-      sent: true,
-      carried: "DELETE",
-      request,
-      state: row.stopping ? { status: "late", stopping: true } : { status: "sending" },
-    })
-  );
+  const stored = {
+    version: 1,
+    key,
+    kind: "write",
+    detail: null,
+    login: "alice",
+    label: "Delete Notes",
+    presentation: "indicator",
+    target: null,
+    pressedAt: Date.now(),
+    sent: true,
+    carried: "DELETE",
+    request,
+    state: row.stopping ? { status: "late", stopping: true } : { status: "sending" },
+  };
+  window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(stored));
+  const other = writeRequest("delete", "/api/v1/delivery/session-groups/{id}", { id: "group-1" });
+  if (row.stopping) {
+    window.sessionStorage.setItem(
+      "dispatch.write:other-delete",
+      JSON.stringify({
+        ...stored,
+        key: "other-delete",
+        request: other,
+        state: { status: "sending" },
+      })
+    );
+  }
+  const otherTrace: string[] = [];
   const trace: string[] = [];
   const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (path === other.path) {
+      otherTrace.push(init?.method ?? "GET");
+      return new Response(null, { status: 204 });
+    }
     if (path === `${request.path}/text`) {
       trace.push("GET");
       return Response.json({
@@ -543,7 +560,7 @@ test.each([
         unsettled: false,
         token: "sha256:empty",
         document_delete: row.mode,
-        delete_count: 0,
+        delete_count: row.count,
       });
     }
     expect(path).toBe(request.path);
@@ -562,16 +579,45 @@ test.each([
     </QueryClientProvider>
   );
   try {
-    act(() => writes.resume("alice"));
-    const refused = row.stopping || row.mode;
+    act(() => writes.resume("alice", normalizeSavedDocumentDelete));
+    const needsConfirmation = row.mode || row.count > 0;
+    const refused = row.stopping || needsConfirmation;
     await waitFor(() => {
       expect(trace).toEqual([...row.trace]);
+      expect(otherTrace).toEqual(row.stopping ? ["DELETE"] : []);
       if (refused) expect(writes.rows()[0]).toMatchObject({ status: "refused" });
       else expect(writes.rows()).toEqual([]);
     });
-    if (row.mode) {
+    if (needsConfirmation) {
       expect(await screen.findByText(/open the document and confirm delete again/i)).toBeVisible();
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+      const saved = keptWriteOf(key);
+      const next = signedInClient();
+      const reloaded = writesOf(next);
+      view.unmount();
+      writes.clear();
+      window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(saved));
+      const reopened = render(
+        <QueryClientProvider client={next}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      );
+      try {
+        act(() => reloaded.resume("alice", normalizeSavedDocumentDelete));
+        const refusal = await screen.findByText(/open the document and confirm delete again/i);
+        expect(refusal).toBeVisible();
+        expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+        const write = reloaded.rows()[0];
+        expect(write).toMatchObject({ status: "refused" });
+        if (write === undefined) throw new Error("The refused delete did not reload");
+        act(() => reloaded.retry(write.id));
+        expect(reloaded.rows()[0]).toMatchObject({ status: "refused" });
+        expect(trace).toEqual(["GET"]);
+      } finally {
+        reopened.unmount();
+        reloaded.clear();
+      }
     }
   } finally {
     view.unmount();

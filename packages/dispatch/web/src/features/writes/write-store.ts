@@ -22,7 +22,6 @@ import {
 } from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
-import { DOCUMENT_DELETE_KIND, documentDeleteId } from "../artifacts/document-delete-write";
 import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
@@ -33,6 +32,7 @@ import {
   SEND_DEADLINE_MS,
   SendStoppedError,
   WriteBoundError,
+  WriteConfirmationRequiredError,
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
@@ -161,6 +161,10 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
+}
+
+export function canRetryWrite(refusal: Error): boolean {
+  return !(refusal instanceof WriteConfirmationRequiredError) && !isConflict(refusal);
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
@@ -551,7 +555,7 @@ export class Writes {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
-    if (isConflict(entry.write.refusal)) return;
+    if (!canRetryWrite(entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
@@ -850,20 +854,13 @@ export class Writes {
     for (const kind of kinds.values()) kind.reset?.();
   }
 
-  resume(login: string): void {
+  resume(login: string, normalize?: (saved: KeptWrite) => KeptWrite): void {
     if (this.#resumed) return;
     this.#resumed = true;
     const now = Date.now();
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
     for (const saved of this.#kept.load(login)) {
-      const id =
-        saved.kind === plainWrite.name && saved.request !== null
-          ? documentDeleteId(saved.request)
-          : undefined;
-      const kept: KeptWrite =
-        id === undefined
-          ? saved
-          : { ...saved, kind: DOCUMENT_DELETE_KIND, detail: { id, recoverable: false } };
+      const kept = normalize?.(saved) ?? saved;
       if (held.has(kept.key)) continue;
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
