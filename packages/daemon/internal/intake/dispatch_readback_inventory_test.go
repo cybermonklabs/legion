@@ -128,6 +128,11 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
 				object(t, event, "payload")["head"] = "3333333333333333333333333333333333333333"
 			})},
+		{name: "workflow report wake", eventType: "workflow.report.accepted", want: "DispatchReport", pair: agentReportPair,
+			fields: []string{"Receipt"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["receipt"] = "00000000-0000-4000-8000-0000000000d1"
+			})},
 		{name: "result.recorded", eventType: "result.recorded", want: "DispatchResultChanged", variant: "result-recorded",
 			fields: []string{"Seq", "Verdict"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {

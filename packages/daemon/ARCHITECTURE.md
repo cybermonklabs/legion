@@ -94,8 +94,11 @@ The daemon is one pipeline, and each stage has one home:
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox.
 
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
-  A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
-  a retry after a lost answer advances nothing twice, and a retry with another report of a completion the workflow took is refused (`HANDOFF_RETRY_CHANGED`).
+  A task message with a Dispatch binding gives its worker the exact run and launch to report, even while the daemon is down.
+  The legacy completion route remains for unbound tasks; a bound legacy completion and a direct report use one Dispatch receipt and one workflow transition.
+  For unbound completions, the daemon writes the handoff using the completion's key and refuses a retry that changes the report (`HANDOFF_RETRY_CHANGED`).
+  A first delivery does not wait on Dispatch, but a bound replacement waits until Dispatch can retire the old launch or provide its report.
+  A temporary evidence outage leaves the report accepted, and a refusal the worker can address returns it to that same session.
 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.

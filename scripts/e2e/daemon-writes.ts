@@ -359,6 +359,8 @@ export const knownReadKinds = [
   "pull_request_branch_read",
   "pull_request_link_read",
   "reparent_seed",
+  "report_read",
+  "report_return",
   "retro_bound",
   "role_holders_publish",
   "role_message",

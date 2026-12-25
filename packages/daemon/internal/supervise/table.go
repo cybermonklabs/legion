@@ -141,6 +141,23 @@ type RecordedDeath struct {
 	Place      *wakepace.Place
 }
 
+type ReportWait struct {
+	Run        string
+	Receipt    string
+	Generation uint64
+}
+
+type ReportRetirement struct {
+	Waiting  ReportWait
+	WasBound bool
+}
+
+type ReportSettled struct {
+	Claim claim.Token
+	ReportWait
+	Retired bool
+}
+
 type StallBackstop struct {
 	Claim    claim.Token
 	Bound    time.Duration
@@ -421,6 +438,7 @@ func (PromptRefused) isEvent()         {}
 func (Timer) isEvent()                 {}
 func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
+func (ReportSettled) isEvent()         {}
 func (StallBackstop) isEvent()         {}
 func (ReviewHeadMoved) isEvent()       {}
 func (TurnPastBound) isEvent()         {}
@@ -504,6 +522,7 @@ const (
 
 	onStalePlugin   eventKind = "stale_plugin"
 	onRecordedDeath eventKind = "recorded_death"
+	onReportSettled eventKind = "report_settled"
 	onStallBackstop eventKind = "stall_backstop"
 	onReviewHead    eventKind = "review_head_moved"
 	onTurnPastBound eventKind = "turn_past_bound"
@@ -554,6 +573,8 @@ func kindOf(ev Event) eventKind {
 		return onStalePlugin
 	case RecordedDeath:
 		return onRecordedDeath
+	case ReportSettled:
+		return onReportSettled
 	case StallBackstop:
 		return onStallBackstop
 	case ReviewHeadMoved:
@@ -850,6 +871,9 @@ func fillTable(t *builder) {
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed, StateRetired}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
+
+	t.row(onReportSettled, "a report settled: reconsider the launch that waited for it", relaunchAfterReport,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, slices.Concat(live, processless)...)
 
 	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateWorking)

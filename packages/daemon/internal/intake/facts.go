@@ -28,6 +28,14 @@ import (
 
 type Fact interface{ namedIssue() (string, bool) }
 
+type DispatchReport struct {
+	Issue   string
+	Run     string
+	Receipt string
+}
+
+func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
