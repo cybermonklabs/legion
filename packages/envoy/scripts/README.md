@@ -2284,9 +2284,11 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from.
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback,
+rank-first and earlier-page commits, and the floor release's (`FLOOR_COMMIT`), which every fetched
+pin must descend from. The earlier-page commit (`EARLIER_PAGE_COMMIT`) is `legion-envoy-v44.1.0`,
+the last release whose page does not name the document-delete capability; the browser targets that
+test this tree's answers to such a page run beside it (`packages/dispatch/e2e/README.md`).
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
@@ -2298,7 +2300,7 @@ the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+`:dispatch_rollback_floor_release`, `:dispatch_earlier_page_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
