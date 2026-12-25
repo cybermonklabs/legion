@@ -10,20 +10,22 @@ export type Control =
   | "delete_count_fence_off"
   | "capability_check_off"
   | "generation_check_off";
+interface SocketEvidence {
+  status: number;
+  scope?: "read-write" | "readonly";
+  sent: boolean;
+  code?: string;
+  receipt?: number;
+  closeCode?: number;
+}
 export interface ScenarioDocument {
   path: "page" | "cli";
   artifactId: string;
   issueKey: string;
   texts: Record<Marker, string>;
   checks: { name: string; passed: boolean; observed: string }[];
-  rawSocket: {
-    status: number;
-    scope?: "read-write" | "readonly";
-    sent: boolean;
-    code?: string;
-    receipt?: number;
-    closeCode?: number;
-  };
+  rawSocket: SocketEvidence;
+  bReplay?: SocketEvidence;
   storage: "PENDING";
 }
 export interface Scenario {
@@ -110,7 +112,6 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
       matches(value.issueKey, issueKey) &&
       value.storage === "PENDING" &&
       record(value.texts) &&
-      record(value.rawSocket) &&
       Array.isArray(value.checks),
     `the ${path} document record is invalid`
   );
@@ -142,7 +143,23 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
     named.size === observations.length && checks.every((name) => named.has(name)),
     `the ${path} document does not contain each required observation once`
   );
-  const { status, scope, sent, code, receipt, closeCode } = value.rawSocket;
+  return {
+    path,
+    artifactId: value.artifactId,
+    issueKey: value.issueKey,
+    texts,
+    checks: observations,
+    rawSocket: readSocket(value.rawSocket, `the ${path} raw socket observation is invalid`),
+    ...(value.bReplay === undefined
+      ? {}
+      : { bReplay: readSocket(value.bReplay, `the ${path} B replay observation is invalid`) }),
+    storage: "PENDING",
+  };
+}
+
+function readSocket(value: unknown, reason: string): SocketEvidence {
+  requireEvidence(record(value), reason);
+  const { status, scope, sent, code, receipt, closeCode } = value;
   requireEvidence(
     typeof status === "number" &&
       Number.isInteger(status) &&
@@ -157,27 +174,19 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
           Number.isInteger(closeCode) &&
           closeCode >= 1000 &&
           closeCode <= 4999)),
-    `the ${path} raw socket observation is invalid`
+    reason
   );
   return {
-    path,
-    artifactId: value.artifactId,
-    issueKey: value.issueKey,
-    texts,
-    checks: observations,
-    rawSocket: {
-      status,
-      sent,
-      ...(scope === undefined ? {} : { scope }),
-      ...(code === undefined ? {} : { code }),
-      ...(receipt === undefined ? {} : { receipt }),
-      ...(closeCode === undefined ? {} : { closeCode }),
-    },
-    storage: "PENDING",
+    status,
+    sent,
+    ...(scope === undefined ? {} : { scope }),
+    ...(code === undefined ? {} : { code }),
+    ...(receipt === undefined ? {} : { receipt }),
+    ...(closeCode === undefined ? {} : { closeCode }),
   };
 }
 
-function deploymentEvidence(value: Record<string, unknown>, project: string) {
+export function deploymentEvidence(value: Record<string, unknown>, project: string) {
   const { health, releases, kubernetes } = value;
   function release(entry: unknown) {
     return (
@@ -328,17 +337,45 @@ export function requestFor(
   };
 }
 
-export function requireRequest(value: unknown, expected: Request) {
+export async function requestIn(
+  directory: string,
+  scenario: Scenario,
+  scenarioSha256: string,
+  slug?: string
+) {
+  const value: unknown = JSON.parse(
+    (await readPrivateFile(join(directory, "read-request.json"))).toString("utf8")
+  );
   requireEvidence(
-    record(value) &&
-      value.schema === expected.schema &&
-      value.runId === expected.runId &&
-      value.scenarioSha256 === expected.scenarioSha256 &&
-      value.sqlSha256 === expected.sqlSha256 &&
-      value.readOrigin === expected.readOrigin &&
-      value.issue === expected.issue,
+    record(value) && (value.issue === null || typeof value.issue === "string"),
+    "the read request has no coordination issue metadata"
+  );
+  const request = requestFor(scenario, scenarioSha256, value.issue);
+  requireEvidence(
+    value.schema === request.schema &&
+      value.runId === request.runId &&
+      value.scenarioSha256 === request.scenarioSha256 &&
+      value.sqlSha256 === request.sqlSha256 &&
+      value.readOrigin === request.readOrigin,
     "the read request does not match this scenario, query and origin"
   );
+  const coordinationOrigin =
+    scenario.mode === "deployment" ? readOrigin(value.coordinationOrigin, "deployment") : null;
+  requireEvidence(
+    value.coordinationOrigin === coordinationOrigin,
+    "the coordination origin was not recorded"
+  );
+  const { outputSlug } = namesFor(request, 1);
+  requireEvidence(
+    slug === undefined || slug === outputSlug,
+    "the output slug does not belong to this scenario"
+  );
+  const sql = sqlFor(scenario);
+  requireEvidence(
+    (await readPrivateFile(join(directory, "doc-updates-read.sql"))).equals(Buffer.from(sql)),
+    "the SQL file differs from the approved query"
+  );
+  return { request, coordinationOrigin, outputSlug, sql };
 }
 
 export function namesFor(request: Request, attempt: number) {
