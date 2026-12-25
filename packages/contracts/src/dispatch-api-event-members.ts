@@ -1,19 +1,7 @@
 import type { EventType } from "./dispatch-api-events";
 
-/**
- * What an event does to the text Dispatch's keyword search keeps versions of: an issue's title and
- * primary document, and the body of a comment, a message or an ask. `"changes_text"`: an event of
- * the type can change that text, so the keyword fill has a rule that reads it. `"no_text"`: it
- * changes none of it, also where another event carries the change it leads to, as an accepted
- * suggestion's `artifact.version` or an applied rewrite's `ask.edited` does.
- */
 export type EventTextEffect = "changes_text" | "no_text";
 
-/**
- * Each member of the `DispatchEvent` union with its text effect: the compiler refuses a member with
- * no entry here, so each new event type names its effect. `scripts/gen-go.ts` writes the types that
- * change text into envoy's `internal/contracts` as `DispatchTextEventTypes`.
- */
 export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "access_group.changed": "no_text",
   "architecture.sync_failed": "no_text",
