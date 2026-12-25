@@ -320,40 +320,18 @@ func answerOn(route apiRoute, code apicode.Code) (int, string) {
 // The /api/v2 document lists THREAD_FORBIDDEN on each operation of /api/v2 that refuses it. No row
 // of the database but the proofs and the token use a credential's check records differs once every
 // refused request has answered, a delivery attempt or intent the relay no longer works included
-// with its claim and its tries, and request_keys holds no row under a key sent. A whole id no row
-// has and a short id only the post or the reply holds are each answered the 404 the route's table
-// entry names, where the first 8 characters of a comment on an issue are answered as its whole id.
-// The id of a direct message that no comment holds is answered on every route exactly as an id no
-// row has, under a person's credential, a restricted member's and, on a write that sends a body, a
-// person's with a malformed body, which the decoder of /api/v2 answers 400 INVALID_JSON; on a
-// write, under the route's own credential naming in Dispatch-Going-Run a run no one recorded,
-// without a key and, where its route is keyed, under a key of its own, both 404
-// GOING_REQUEST_NOT_FOUND, and the sight gate's 404 once a project is private; on a keyed write, a
-// person's two sends of it under one key are answered as two sends of an id no row has under a key
-// of its own, the second from the stored answer with Idempotency-Replayed, and neither once a
-// project is private. Each write of the walk under such an id, its body announced with Expect:
-// 100-continue and held until the later build's copy of the message commits, reads its body before
-// it answers and is refused 403 THREAD_FORBIDDEN without a key and, where its route is keyed, under
-// a key of its own, which it never claims and under which request_keys then holds no row; the same
-// write of another message's id, held and released with no copy, is answered exactly as an id no
-// row holds. The state write under the project-naming token is refused 403 PROJECT_SCOPE before it
-// reads its body. A write the walk sends with no body sends an empty object under a person's token,
-// which its route reads. The thread routes whose {id} names a thread of no kind, PUT
-// /api/v1/me/threads/{id}/read and the read and write of a thread's mark, answer each control and
-// answer the ownerless thread as they answer the control on the issue; the answers of the session
-// the post mentions list each control, which mentions it too, and neither the post nor the reply;
-// and every route whose table entry does not name its {id} a comment, sent either ownerless id,
-// answers no text of the thread. The refusals and the message's answers hold again once a project
-// is private. After every send of the walk, each row of the post's tables that names the post or
-// the reply reads as before, and no event the walk appended names either, but for the read marks
-// the thread routes write, as they write them for the control. Before the walk's refusals, while no
-// project is private, a key sent twice with the post is refused twice rather than replayed, and a
-// write of a comment on an issue under that key is answered as a new one and claims the key. With
-// the later build's copy of a message committed just after the first run's read, a read of the
-// message's id is refused 403 THREAD_FORBIDDEN by the read just around the handler; a keyed write
-// held at its body until the copy commits claims no key before its 403; and a keyed write whose
-// copy commits just after the second run's read is refused with no Idempotency-Key named on it and
-// no row in request_keys.
+// with its claim and its tries, and request_keys holds no row under a key sent. The thread routes
+// whose {id} names a thread of no kind, PUT /api/v1/me/threads/{id}/read and the read and write of
+// a thread's mark, answer each control and answer the ownerless thread as they answer the control
+// on the issue; the answers of the session the post mentions list each control, which mentions it
+// too, and neither the post nor the reply; and every route whose table entry does not name its
+// {id} a comment, sent either ownerless id, answers no text of the thread. The refusals hold again
+// once a project is private. After every send of the walk, each row of the post's tables that
+// names the post or the reply reads as before, and no event the walk appended names either, but
+// for the read marks the thread routes write, as they write them for the control. Before the
+// walk's refusals, while no project is private, a key sent twice with the post is refused twice
+// rather than replayed, and a write of a comment on an issue under that key is answered as a new
+// one and claims the key.
 //
 // The writes of /api/v1 that take a body answer a comment on an issue and, on the follower writes
 // and PATCH /api/v1/comments/{id}, one on a project document as follows: a body one byte past the
@@ -369,6 +347,64 @@ func answerOn(route apiRoute, code apicode.Code) (int, string) {
 // row nor the comment.
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
+	thread := newOwnerlessThread(t)
+	walk := newOwnerlessWalk(t, thread)
+	walk.readEach(t)
+	requireBodyPolicy(t, thread, walk.steps)
+	walk.refuseRepeat(t)
+
+	ownerlessBefore, walkFrom := thread.walkStart(t)
+	walk.refuseEach(t, false)
+	walk.requireDocumented(t)
+	marksFrom := lastEventID(t, walk.tour.database)
+	walk.markThreads(t)
+	marksTo := lastEventID(t, walk.tour.database)
+	walk.listAnswers(t)
+	walk.sendOtherRoutes(t)
+	madePrivateUntilHeld(t, walk.tour, walk.tour.project(t))
+	walk.refuseEach(t, true)
+	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
+}
+
+// On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, every route of a
+// comment answers a whole id no row has, and a short id only the post or the reply holds, with the
+// 404 the route's table entry names, where the first 8 characters of a comment on an issue are
+// answered as its whole id. After those sends, each row of the post's tables that names the post
+// or the reply reads as before, and no event they appended names either.
+func TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing(t *testing.T) {
+	t.Parallel()
+	thread := newOwnerlessThread(t)
+	walk := newOwnerlessWalk(t, thread)
+	ownerlessBefore, walkFrom := thread.walkStart(t)
+	walk.answerShortIDs(t)
+	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, walkFrom, walkFrom)
+}
+
+// On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, the id of a
+// direct message that no comment holds is answered on every route exactly as an id no row has,
+// under a person's credential, a restricted member's and, on a write that sends a body, a person's
+// with a malformed body, which the decoder of /api/v2 answers 400 INVALID_JSON; on a write, under
+// the route's own credential naming in Dispatch-Going-Run a run no one recorded, without a key
+// and, where its route is keyed, under a key of its own, both 404 GOING_REQUEST_NOT_FOUND, and the
+// sight gate's 404 once a project is private; on a keyed write, a person's two sends of it under
+// one key are answered as two sends of an id no row has under a key of its own, the second from
+// the stored answer with Idempotency-Replayed, and neither once a project is private. Each write
+// of the walk under such an id, its body announced with Expect: 100-continue and held until the
+// later build's copy of the message commits, reads its body before it answers and is refused 403
+// THREAD_FORBIDDEN without a key and, where its route is keyed, under a key of its own, which it
+// never claims and under which request_keys then holds no row; the same write of another
+// message's id, held and released with no copy, is answered exactly as an id no row holds. The
+// state write under the project-naming token is refused 403 PROJECT_SCOPE before it reads its
+// body. A write the walk sends with no body sends an empty object under a person's token, which
+// its route reads. After every send of the walk, each row of the post's tables that names the post
+// or the reply reads as before, and no event the walk appended names either. With the later
+// build's copy of a message committed just after the first run's read, a read of the message's id
+// is refused 403 THREAD_FORBIDDEN by the read just around the handler; a keyed write held at its
+// body until the copy commits claims no key before its 403; and a keyed write whose copy commits
+// just after the second run's read is refused with no Idempotency-Key named on it and no row in
+// request_keys.
+func TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]func(*testing.T){
 		"a read whose copy commits after the first run":         readOfAMessagesIDWhoseCopyCommitsAfterTheFirstRun,
 		"a keyed write held at its body":                        keyedWriteHeldAtItsBody,
@@ -381,26 +417,17 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	}
 	thread := newOwnerlessThread(t)
 	walk := newOwnerlessWalk(t, thread)
-	walk.readEach(t)
-	requireBodyPolicy(t, thread, walk.steps)
-	walk.refuseRepeat(t)
-
-	awaitBackgroundWrites(t, walk.tour.served)
-	ownerlessBefore, walkFrom := thread.ownerlessRows(t), lastEventID(t, walk.tour.database)
-	walk.refuseEach(t, false)
-	walk.answerShortIDs(t)
+	ownerlessBefore, walkFrom := thread.walkStart(t)
 	walk.answerAsMissing(t, false)
 	walk.holdWrites(t)
-	walk.requireDocumented(t)
-	marksFrom := lastEventID(t, walk.tour.database)
-	walk.markThreads(t)
-	marksTo := lastEventID(t, walk.tour.database)
-	walk.listAnswers(t)
-	walk.sendOtherRoutes(t)
 	madePrivateUntilHeld(t, walk.tour, walk.tour.project(t))
-	walk.refuseEach(t, true)
 	walk.answerAsMissing(t, true)
-	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
+	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, walkFrom, walkFrom)
+}
+
+func (thread ownerlessThread) walkStart(t *testing.T) (map[string]string, int64) {
+	awaitBackgroundWrites(t, thread.tour.served)
+	return thread.ownerlessRows(t), lastEventID(t, thread.database)
 }
 
 func (thread ownerlessThread) requireUnchangedSince(t *testing.T, before map[string]string, walkFrom, marksFrom, marksTo int64) {
