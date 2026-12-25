@@ -21,10 +21,11 @@ const largestFileStoreSequence = 1<<62 - 1
 // Each mark bucket, created on a server from its fixed settings, reads back discard new, one version
 // of each key, no age limit, file storage, deletes allowed, direct gets, and purges, roll-ups,
 // atomic batches and per-message TTLs refused, and a maximum message size of its largest value,
-// its writes' largest header block and the longest Nats-Request-Info line an import adds. Its stream starts so that its last write lands on 2^62 - 1,
-// the largest sequence nats-server's file store keeps, since it holds flags in a sequence's two top
-// bits: each compare-and-set then names a sequence of 19 digits, the widest header a stored
-// compare-and-set carries. envoy_session_marks takes each of its keys at its largest value, under
+// the canonical writers' unpadded header block and the longest Nats-Request-Info line an import
+// adds. Its stream starts so that its last write lands on 2^62 - 1, the largest sequence
+// nats-server's file store keeps, since it holds flags in a sequence's two top bits: each
+// compare-and-set then names a sequence of 19 digits. envoy_session_marks takes each of its keys
+// at its largest value, under
 // the longest session id where the key holds one, by a compare-and-set that also names the stream;
 // envoy_session_ends takes the operator's end.<owner>.<sid>.op by compare-and-set and the owner's
 // end.<owner>.<sid> under its 32-hex Nats-Msg-Id, each at MarkEndMaxBytes under the longest owner

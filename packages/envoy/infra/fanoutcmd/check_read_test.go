@@ -38,19 +38,20 @@ const (
 )
 
 type standIns struct {
-	cluster          int
-	lacks            string
-	deployment       int
-	absent           int
-	absentBody       []byte
-	ownerServes      string
-	unlabelled       bool
-	labelKey         string
-	foreignCA        bool
-	redirectPath     string
-	redirectStatus   int
-	redirectLocation string
-	redirectRecorder http.Handler
+	cluster           int
+	lacks             string
+	deployment        int
+	absent            int
+	absentBody        []byte
+	ownerServes       string
+	unlabelled        bool
+	labelKey          string
+	foreignCA         bool
+	redirectPath      string
+	redirectStatus    int
+	redirectLocation  string
+	redirectTruncated bool
+	redirectRecorder  http.Handler
 }
 
 type checkReadVector struct {
@@ -133,6 +134,11 @@ func (s standIns) start(t *testing.T) (string, *atomic.Int64) {
 		}
 		if r.URL.Path == s.redirectPath {
 			w.Header().Set("Location", s.redirectLocation)
+			if s.redirectTruncated {
+				w.Header().Set("Content-Length", "100")
+				answer(w, s.redirectStatus, []byte("short"))
+				return
+			}
 			answer(w, s.redirectStatus, nil)
 			return
 		}
@@ -506,8 +512,20 @@ func TestCheckReadRefusesKubernetesRedirects(t *testing.T) {
 	t.Parallel()
 	forbidden := readCaptured(t, "deployment-forbidden.json")
 	owner := readCaptured(t, "deployment.json")
-	for _, status := range []int{301, 302, 303, 307, 308} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
+	for _, response := range []struct {
+		name      string
+		status    int
+		truncated bool
+	}{
+		{name: "301", status: 301},
+		{name: "302", status: 302},
+		{name: "303", status: 303},
+		{name: "307", status: 307},
+		{name: "308", status: 308},
+		{name: "302_truncated_body", status: 302, truncated: true},
+	} {
+		status := response.status
+		t.Run(response.name, func(t *testing.T) {
 			for _, step := range []struct {
 				name string
 				path string
@@ -550,13 +568,14 @@ func TestCheckReadRefusesKubernetesRedirects(t *testing.T) {
 								location = server.URL + location
 							}
 							gke, requests := standIns{
-								cluster:          http.StatusOK,
-								deployment:       http.StatusOK,
-								absent:           http.StatusForbidden,
-								redirectPath:     step.path,
-								redirectStatus:   status,
-								redirectLocation: location,
-								redirectRecorder: recorder,
+								cluster:           http.StatusOK,
+								deployment:        http.StatusOK,
+								absent:            http.StatusForbidden,
+								redirectPath:      step.path,
+								redirectStatus:    status,
+								redirectLocation:  location,
+								redirectTruncated: response.truncated,
+								redirectRecorder:  recorder,
 							}.start(t)
 							code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 							report := decodeReport(t, stdout)
