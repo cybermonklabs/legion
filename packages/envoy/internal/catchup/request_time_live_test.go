@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,13 +42,19 @@ func TestChangesOfOneContextOnOneReplicaRunOneAtATime(t *testing.T) {
 	var enabled atomic.Bool
 	var active atomic.Int64
 	var overlap atomic.Bool
-	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+	var held atomic.Bool
+	first, gate := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
 		ChangeStarted: func(context.Context, string, string) {
 			if enabled.Load() {
 				if active.Add(1) != 1 {
 					overlap.Store(true)
 				}
-				time.Sleep(20 * time.Millisecond)
+				if held.CompareAndSwap(false, true) {
+					close(first)
+					<-gate
+				}
 			}
 		},
 		ChangeEnded: func(context.Context, string, string) {
@@ -56,6 +63,7 @@ func TestChangesOfOneContextOnOneReplicaRunOneAtATime(t *testing.T) {
 			}
 		},
 	}})
+	t.Cleanup(release)
 	b := r.start("b", 1, replicaConfig{})
 	catchup.StopContextEndpointsForTest(b.service)
 	c := r.contextOf(1, rigSession, 0)
@@ -72,6 +80,12 @@ func TestChangesOfOneContextOnOneReplicaRunOneAtATime(t *testing.T) {
 		}()
 	}
 	close(begin)
+	testwait.Receive(t, "the first change's step 1", first)
+	testwait.Until(t, "the 20 changes at the replica, or a second change in step 1", func() (int64, bool) {
+		n := counter(t, a.service, inFlightSeries)
+		return n, n >= 20 || overlap.Load()
+	})
+	release()
 	for range 20 {
 		answer := testwait.Receive(t, "each serialized change's answer", done)
 		if answer.err != nil {
@@ -180,7 +194,6 @@ func TestASecondChangeOfAContextWaitsForItsTurnOnOneReplica(t *testing.T) {
 	}, ChangeStarted: func(_ context.Context, _, cid string) {
 		if armed.Load() {
 			started.add(cid)
-			time.Sleep(100 * time.Millisecond)
 		}
 	}}})
 	c, other := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
