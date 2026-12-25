@@ -292,7 +292,8 @@ func documentMarkEvents(t *testing.T, database *store.Store, eventType, artifact
 
 func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
+	flag := documentDeleteOn(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{documentDeleteFile: flag})
 	open := createInteractionIssue(t, rig.handler, brokerTestProject, "Documents every writer deletes", "The spec.\n").Key
 	closed := issueIn(t, rig.handler, brokerTestProject, "A closed issue's documents")
 	caller := newBrokerCaller(t)
@@ -364,6 +365,23 @@ func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 				requireLive(t, rig.database, row.id)
 			}
 		}
+	}
+	if err := os.WriteFile(flag, []byte("project:"+brokerTestProject+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		outside := "/api/" + version + "/artifacts/" + privateDoc.ID
+		response := rig.serve(caller.presenting(t, http.MethodDelete, outside, sessionToken, nil))
+		expectRefusal(t, "delete outside the selected project", response, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+		requireLive(t, rig.database, privateDoc.ID)
+
+		document := uploadDocument(t, rig.handler, "/api/v1/issues/"+open, version+"-selected.md", "# Selected\n\nWritten in.\n").Artifact
+		inside := "/api/" + version + "/artifacts/" + document.ID[:24]
+		response = rig.serve(caller.presenting(t, http.MethodDelete, inside, sessionToken, nil))
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("delete a written document by prefix in the selected project: status=%d body=%s, want 204", response.Code, response.Body.String())
+		}
+		requireDeletedBy(t, rig.database, document.ID, "session", brokerTestSession)
 	}
 }
 
