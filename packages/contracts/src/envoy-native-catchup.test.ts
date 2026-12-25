@@ -168,12 +168,13 @@ const role = read<{
   }[];
   request_refusals: RefusalVector[];
   frames: FrameVector[];
-  answers: { name: string; encoded: string; answer: unknown }[];
+  answers: { name: string; request?: RoleRequestVector; encoded: string; answer: unknown }[];
   answer_refusals: RefusalVector[];
   page_bounds: {
     requests: { name: string; request: RoleRequestVector; encoded: string }[];
     request_refusals: RefusalVector[];
     answers: { name: string; request: RoleRequestVector; encoded: string; answer: unknown }[];
+    answer_refusals: RefusalVector[];
   };
 }>("role-catchup");
 const restored = read<{
@@ -444,7 +445,7 @@ describe("TestRoleCatchupVectors", () => {
       expect(asVector(decodeRoleCatchupRequest(textBytes(vector.encoded)))).toEqual(vector.request);
     });
   }
-  test("the frames of the request keep one catch-up chain and the answer names its last frame", () => {
+  test("the frames of the request keep one catch-up chain and the answer counts them all", () => {
     const first = role.requests[0];
     if (first === undefined) throw new Error("no role request");
     let previous = BigInt(first.request.position);
@@ -458,15 +459,14 @@ describe("TestRoleCatchupVectors", () => {
     }
     const last = role.answers[0];
     if (last === undefined) throw new Error("no role answer");
-    expect(decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request)).last_seq).toBe(
-      previous
-    );
+    const { frames, last_seq } = decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request));
+    expect({ frames, last_seq }).toEqual({ frames: role.frames.length, last_seq: previous });
   });
   for (const vector of role.answers) {
     test(vector.name, () => {
       const first = role.requests[0];
       if (first === undefined) throw new Error("no role request");
-      const req = roleRequest(first.request);
+      const req = roleRequest(vector.request ?? first.request);
       const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
       expect(asVector(decoded)).toEqual(vector.answer);
       expect(asVector(decodeRoleCatchupAnswer(textBytes(vector.encoded), req))).toEqual(
@@ -517,11 +517,13 @@ describe("TestRoleCatchupPageBoundVectors", () => {
       bytes: bounds.requests.map((vector) => vector.request.max_bytes).sort((a, b) => a - b),
       refusals: bounds.request_refusals.length,
       answers: bounds.answers.length,
+      answerRefusals: bounds.answer_refusals.length,
     }).toEqual({
       frames: [1, STORED_READ_PAGE_MAX_ITEMS],
       bytes: [ROLE_SERVICE_FRAME_MAX_BYTES, JSON_SEQUENCE_MAX],
       refusals: 6,
       answers: 1,
+      answerRefusals: 7,
     });
   });
   for (const vector of bounds.requests) {
@@ -554,6 +556,7 @@ describe("TestRoleCatchupPageBoundVectors", () => {
       if (tail === undefined) throw new Error("no role frame");
       expect({
         framesOfTheRequest: page.every((frame) => frame.input.request_id === req.request),
+        framesCounted: decoded.frames,
         lastFrame: page[page.length - 1]?.input.stored.sequence,
         belowTheTail: decoded.last_seq < BigInt(tail.input.stored.sequence),
         gapsAboveIt: decoded.gaps
@@ -561,10 +564,26 @@ describe("TestRoleCatchupPageBoundVectors", () => {
           .filter((seq) => seq === undefined || seq > decoded.last_seq),
       }).toEqual({
         framesOfTheRequest: true,
+        framesCounted: page.length,
         lastFrame: decoded.last_seq.toString(),
         belowTheTail: true,
         gapsAboveIt: [],
       });
+    });
+  }
+  for (const vector of bounds.answer_refusals) {
+    test(`refuses ${vector.name}`, () => {
+      const answered = bounds.answers[0];
+      if (answered === undefined) throw new Error("no answer to a bounded request");
+      const req = roleRequest(answered.request);
+      const body = vectorBody(vector.encoded, vector.splice);
+      expect(refusalOf(() => decodeRoleCatchupAnswer(body, req))).toEndWith(vector.reason ?? "");
+      const fields = JSON.parse(vector.encoded);
+      if (typeof fields.frames === "number") {
+        expect(() =>
+          encodeRoleCatchupAnswer({ ...fields, last_seq: BigInt(fields.last_seq) }, req)
+        ).toThrow();
+      }
     });
   }
 });

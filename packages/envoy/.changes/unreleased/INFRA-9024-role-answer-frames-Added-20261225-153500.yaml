@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `native.RoleCatchupAnswer` gains `Frames`, the answer's required field `frames`: the number of
+  frames, of any kind, that the role service sent for the request, from 0 to
+  `StoredReadPageMaxItems` (100), so that a reader can tell a page of loss notices alone from a page
+  whose frames were lost on the way. Both codecs refuse an answer whose `Frames` is above its
+  `LastSeq`, and `DecodeRoleCatchupAnswer` refuses an answer without the field. A decoder without
+  this change refuses an answer that holds it, so the role service and the client libraries take
+  this release together.
+time: 2026-12-25T15:35:00Z
+custom:
+    Issue: INFRA-9024
