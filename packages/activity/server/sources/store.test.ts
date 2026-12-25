@@ -5,6 +5,8 @@ import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
 import {
   createReader,
+  isRecoveryReadFailure,
+  recoveryFailureSummary,
   StoreIncompleteError,
   type StoreReader,
   StoreUnavailableError,
@@ -587,4 +589,12 @@ test("an answer whose connection closes before its last chunk fails, after the r
   } finally {
     raw.stop(true);
   }
+});
+
+test("a recovery read that ended early defers its sessions, as other transport failures do", () => {
+  const short = new StoreIncompleteError(2, 1);
+  expect(isRecoveryReadFailure(short)).toBe(true);
+  expect(recoveryFailureSummary(short)).toBe("answer ended early");
+  // Invalid SQL is still no recovery failure.
+  expect(isRecoveryReadFailure(new Error("The activity store returned invalid JSON."))).toBe(false);
 });
