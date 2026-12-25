@@ -170,6 +170,8 @@ func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state su
 	})
 }
 
+var plantRunsAgainWritten = make(chan struct{}, 2)
+
 func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
 	t.Helper()
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -178,6 +180,15 @@ func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue, chec
 			State: record.PullRequestMerged, MergedAt: check.OpenedAt.Add(-time.Minute)})
 	}); err != nil {
 		t.Fatalf("record the merge of %s: %v", issue.key, err)
+	}
+	plantRunsAgainWritten <- struct{}{}
+	idleRigEventually(t, "plant-279: both running-again cases to record their merges", func() bool { return len(plantRunsAgainWritten) == 2 })
+	var keptIssue, keptBranch string
+	if err := r.pool.QueryRow(t.Context(), `select issue, branch from pull_requests where lower(repo) = lower($1) and number = $2`,
+		check.Repo, check.Number).Scan(&keptIssue, &keptBranch); err != nil {
+		t.Logf("plant-279: %s (%s) read no pull request %d of %s before its todo: %v", issue.name, issue.key, check.Number, check.Repo, err)
+	} else {
+		t.Logf("plant-279: %s (%s) wrote pull request %d of %s; before its todo the row names issue %s, branch %s", issue.name, issue.key, check.Number, check.Repo, keptIssue, keptBranch)
 	}
 	r.person(issue, "todo")
 	idleRigEventually(t, "the new run to own the issue again", func() bool {
