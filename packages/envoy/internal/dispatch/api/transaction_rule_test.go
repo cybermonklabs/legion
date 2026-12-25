@@ -585,9 +585,6 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 	underWay := context.WithValue(running, transactionBoundKey{}, struct{}{})
 	other, endOther := context.WithDeadline(context.Background(), past)
 	defer endOther()
-	commit := func(ctx context.Context, err error) error {
-		return commitUnderBound(ctx, committerFunc(func(context.Context) error { return err }))
-	}
 	for _, row := range []struct {
 		name   string
 		ctx    context.Context
@@ -603,16 +600,16 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT whose answer the bound cut off", bound, commit(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
+		{"a COMMIT whose answer the bound cut off", bound, boundedCommitError(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
-		{"a COMMIT the bound ended before it was sent", bound, commit(bound, unsentStatement{context.DeadlineExceeded}),
+		{"a COMMIT the bound ended before it was sent", bound, boundedCommitError(bound, unsentStatement{context.DeadlineExceeded}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a commit step the bound ended before the COMMIT was sent", bound,
-			commit(bound, &store.BeforeCommitError{Err: fmt.Errorf("mark an idempotency key committed: %w", context.DeadlineExceeded)}),
+			boundedCommitError(bound, &store.BeforeCommitError{Err: fmt.Errorf("mark an idempotency key committed: %w", context.DeadlineExceeded)}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres refused at its statement_timeout", underWay, commit(underWay, &pgconn.PgError{Code: "57014"}),
+		{"a COMMIT Postgres refused at its statement_timeout", underWay, boundedCommitError(underWay, &pgconn.PgError{Code: "57014"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres ended at its transaction_timeout", underWay, commit(underWay, &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
+		{"a COMMIT Postgres ended at its transaction_timeout", underWay, boundedCommitError(underWay, &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a deadline of another's", other, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusInternalServerError, "INTERNAL"},
@@ -642,10 +639,6 @@ func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 		t.Fatalf("limits under a context with the bound's mark and no deadline: %v, want none set", err)
 	}
 }
-
-type committerFunc func(context.Context) error
-
-func (commit committerFunc) Commit(ctx context.Context) error { return commit(ctx) }
 
 type unsentStatement struct{ err error }
 

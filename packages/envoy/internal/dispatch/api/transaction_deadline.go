@@ -45,10 +45,6 @@ func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-type committer interface {
-	Commit(ctx context.Context) error
-}
-
 type commitPastBoundError struct {
 	err error
 }
@@ -59,8 +55,11 @@ func (e *commitPastBoundError) Error() string {
 
 func (e *commitPastBoundError) Unwrap() error { return e.err }
 
-func commitUnderBound(ctx context.Context, tx committer) error {
-	err := tx.Commit(ctx)
+func commitUnderBound(ctx context.Context, tx pgx.Tx) error {
+	return boundedCommitError(ctx, tx.Commit(ctx))
+}
+
+func boundedCommitError(ctx context.Context, err error) error {
 	var stepFailed *store.BeforeCommitError
 	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) || !endedAtBound(ctx, err) {
 		return err
