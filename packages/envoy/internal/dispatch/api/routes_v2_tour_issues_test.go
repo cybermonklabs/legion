@@ -302,7 +302,7 @@ func issuesTourSteps() []tourStep {
 					resultBody("k1", "pass", headCommit, map[string]any{"observed": "The replay also passed."}))
 				return tourRequest{
 					Path: map[string]string{"id": later.ID},
-					Body: map[string]any{"supersedes": earlier, "reason": "A clean environment confirmed the outcome."},
+					Body: supersessionBody(earlier, "A clean environment confirmed the outcome."),
 					As:   alice,
 				}
 			},

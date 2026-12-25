@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  The newest measurement decides a branch check of code when two results share a commit. If the newest recorded times tie, the answer is unknown.
-  Dispatch records each result's time at insertion, after acquiring the check's lock.
-  Dispatch can record why the later result supersedes an earlier one and keeps both measurements readable.
+  Conflicting results at a branch code check's deciding commit remain unresolved until an independent reviewer records an explicit supersession.
+  Dispatch keeps both measurements readable and records the branch, environments, and reason for the supersession.
+  Result records and their events share a historical timestamp. Dispatch orders results by insertion time.
 time: 2026-12-25T21:28:14Z
 custom:
   Issue: INFRA-3570

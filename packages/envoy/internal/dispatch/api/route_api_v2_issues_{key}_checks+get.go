@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
-			"newest first by recorded time. Dispatch stamps new results when it inserts them under the check's owner lock. " +
+			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
 			"Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
 			"for the check's issue on a branch the check applies to, with merged true " +
@@ -65,9 +65,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository counts only that repository's merges and failed discoveries. " +
 			"With a known merge, only results of a repository whose discovery failed become unknown for " +
 			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
-			"their answers. For a branch check that does not read a live deploy, the newest counting result decides " +
-			"pass_stands. A newest unplaced result gives unknown for not_placed. Equally recent candidates give unknown " +
-			"for same_recorded_time. A result left unknown for read_failed by a failed discovery names a linked " +
+			"their answers. For a branch check that does not read a live deploy, a pass and a fail at the newest eligible " +
+			"commit give unknown for pass_and_fail. A supersession replaces the earlier result it names while the later result " +
+			"counts on that branch. A newest unplaced result gives unknown for not_placed. Equally recent candidates without a " +
+			"conflicting verdict give unknown for same_recorded_time. A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +
 			"Each result carries commit_stands " +

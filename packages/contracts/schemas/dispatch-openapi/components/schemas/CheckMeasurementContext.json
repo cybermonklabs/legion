@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "environment": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "branch",
+    "environment"
+  ],
+  "type": "object"
+}

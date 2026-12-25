@@ -55,7 +55,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			rig.record(t, issue, "k5", "tester", "fail", afterMergeC2)
 			return issue
 		}},
-		{name: "code-pass-and-fail", check: "k5", answer: "no", reason: "fail", build: func(t *testing.T, rig *afterMergeRig) string {
+		{name: "code-pass-and-fail", check: "k5", answer: "unknown", reason: "pass_and_fail", build: func(t *testing.T, rig *afterMergeRig) string {
 			issue := merged(t, rig)
 			rig.record(t, issue, "k5", "tester", "pass", afterMergeC1)
 			rig.record(t, issue, "k5", "reviewer", "fail", afterMergeC1)
@@ -63,8 +63,9 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		}},
 		{name: "code-fail-then-recovery", check: "k5", answer: "yes", build: func(t *testing.T, rig *afterMergeRig) string {
 			issue := merged(t, rig)
-			rig.record(t, issue, "k5", "tester", "fail", afterMergeC1)
-			rig.record(t, issue, "k5", "reviewer", "pass", afterMergeC1)
+			fail := rig.record(t, issue, "k5", "tester", "fail", afterMergeC1)
+			pass := rig.record(t, issue, "k5", "reviewer", "pass", afterMergeC1)
+			annotateTestResult(t, rig.handler, pass, fail)
 			return issue
 		}},
 		{name: "code-no-result", check: "k5", answer: "no", reason: "no_result", build: merged},

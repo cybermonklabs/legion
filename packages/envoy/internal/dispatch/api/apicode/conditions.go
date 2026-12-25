@@ -611,8 +611,8 @@ var (
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank            = Condition{"retraction reason blank"}
-	ResultSupersessionInvalid        = Condition{"supersession reason or earlier result invalid"}
-	ResultSupersessionByOther        = Condition{"supersession by a caller who did not record the later result"}
+	ResultSupersessionInvalid        = Condition{"supersession input or pair invalid"}
+	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
 	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 	StepInputInvalid                 = Condition{"step input invalid"}
 	StepOfAnotherIssue               = Condition{"step of another issue"}

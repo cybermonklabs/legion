@@ -31,9 +31,9 @@ import (
 // With no matching head (not_derived_at), or no head to read at all (no_head), Dispatch reads no
 // run at the named commit and answers from the results recorded at that commit alone.
 //
-// A code check with `after_merge` or `default_branch` is decided by its newest result that counts.
-// Equally recent candidates give unknown for same_recorded_time. Results names the deciding result
-// or tied candidates, and Commit is set when they share one commit.
+// A code check with `after_merge` or `default_branch` counts both verdicts at its deciding commit
+// until an explicit supersession replaces one result for that branch. Both results remain readable.
+// Equally recent candidates with no conflicting verdict give unknown for same_recorded_time.
 type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`
@@ -81,6 +81,7 @@ type CheckResult struct {
 	Session         string                      `json:"session"`
 	Actor           model.Actor                 `json:"actor"`
 	CreatedAt       time.Time                   `json:"created_at"`
+	RecordedAt      time.Time                   `json:"-"`
 	EventSeq        *int64                      `json:"event_seq,omitempty"`
 	NotCounted      string                      `json:"not_counted,omitempty"`
 	CommitRepo      *string                     `json:"-"`
@@ -94,11 +95,26 @@ type CheckResult struct {
 	Currency        string                      `json:"currency,omitempty" enum:"current,older" description:"A compatibility field answered only by GET /api/v1/issues/{key}/results with no ?at=, for dispatch clients older than pi-envoy 17.1.0, which print it beside each result and read none of commit_stands, check_words_moved and retracted; read those instead. current: commit_stands is at_basis, check_words_moved is false and no retraction stands. older: commit_stands is other_commit, or it is at_basis and check_words_moved is true. Left out otherwise (commit_stands unknown, a retracted result at its basis under the check's words now). It is removed once no client older than pi-envoy 17.1.0 is in use."`
 }
 
+// OrderTime is the insertion time. Historical visibility uses CreatedAt, shared with the event.
+func (r CheckResult) OrderTime() time.Time {
+	if r.RecordedAt.IsZero() {
+		return r.CreatedAt
+	}
+	return r.RecordedAt
+}
+
+type CheckMeasurementContext struct {
+	Branch      string `json:"branch" required:"true"`
+	Environment string `json:"environment" required:"true"`
+}
+
 type CheckResultSupersession struct {
-	Supersedes string      `json:"supersedes"`
-	Reason     string      `json:"reason"`
-	Actor      model.Actor `json:"actor"`
-	CreatedAt  time.Time   `json:"created_at"`
+	Supersedes     string                  `json:"supersedes"`
+	Reason         string                  `json:"reason"`
+	EarlierContext CheckMeasurementContext `json:"earlier_context"`
+	LaterContext   CheckMeasurementContext `json:"later_context"`
+	Actor          model.Actor             `json:"actor"`
+	CreatedAt      time.Time               `json:"created_at"`
 }
 
 // CheckBlock is one `check` block of a Verification document as a result read shows it: where it

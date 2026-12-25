@@ -13,11 +13,12 @@
       "issue_key": "ACME-1",
       "negative_control": "",
       "pass_stands": {
-        "answer": "no",
+        "answer": "unknown",
         "commit": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
-        "reason": "fail",
+        "reason": "pass_and_fail",
         "results": [
-          "00000000-0000-4000-8000-000000000002"
+          "00000000-0000-4000-8000-000000000002",
+          "00000000-0000-4000-8000-000000000003"
         ]
       },
       "ref": "dispatch://ACME-1/artifact/verification-md#b-k5",
@@ -48,7 +49,7 @@
           "event_seq": 6,
           "excluded": 0,
           "failed": 1,
-          "id": "00000000-0000-4000-8000-000000000002",
+          "id": "00000000-0000-4000-8000-000000000003",
           "issue_key": "ACME-1",
           "negative_control": "Broke what the check proves and the run failed.",
           "observed": "",
@@ -85,7 +86,7 @@
           "event_seq": 4,
           "excluded": 0,
           "failed": 0,
-          "id": "00000000-0000-4000-8000-000000000003",
+          "id": "00000000-0000-4000-8000-000000000002",
           "issue_key": "ACME-1",
           "negative_control": "Broke what the check proves and the run failed.",
           "observed": "",

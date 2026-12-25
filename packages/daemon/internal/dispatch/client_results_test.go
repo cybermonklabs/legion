@@ -34,6 +34,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
 		document    = "00000000-0000-4000-8000-000000000001"
 		first       = "00000000-0000-4000-8000-000000000002"
+		second      = "00000000-0000-4000-8000-000000000003"
 		merge       = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
 		c0          = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 		c1          = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
@@ -68,7 +69,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		{fixture: "code-pass-then-newer-fail", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{first}, Commit: c2}}}},
 		{fixture: "code-pass-and-fail", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
-			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{first}, Commit: c1}}}},
+			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonPassAndFail, Results: []string{first, second}, Commit: c1}}}},
 		{fixture: "code-fail-then-recovery", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: c1}}}},
 		{fixture: "code-no-result", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,

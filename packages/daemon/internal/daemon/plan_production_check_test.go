@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -885,7 +886,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			}
 			result = checks.record("pass", doneByChecksMergeCommit)
 			at = checks.awaitResultFact(result)
-			checks.awaitCloseRead(r.key, "the later pass supersedes the concurrent failure", at, eachPasses(doneByChecksCheck))
+			checks.awaitCloseRead(r.key, "the ordinary pass leaves the failure in conflict", at, stillConflicted(doneByChecksCheck))
 			recovered, recoveryID, _ := checks.lookOf(tester, nextLook, stepRecordsWait)
 			at = supersedeProductionResult(t, checks, concurrent, result)
 			checks.awaitCloseRead(r.key, "the supersession requests another close read", at, eachPasses(doneByChecksCheck))
@@ -1070,8 +1071,10 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 func supersedeProductionResult(t *testing.T, checks *doneByChecksRig, earlier, later string) time.Time {
 	t.Helper()
 	before := productionResultEvent(t, checks, earlier)
-	checks.person(http.MethodPut, "/api/v2/results/"+later+"/supersession", map[string]string{
+	checks.person(http.MethodPut, "/api/v2/results/"+later+"/supersession", map[string]any{
 		"supersedes": earlier, "reason": "The later run repeated the check after recovery.",
+		"earlier_context": map[string]string{"branch": "main", "environment": "Before gateway recovery"},
+		"later_context":   map[string]string{"branch": "main", "environment": "After gateway recovery"},
 	}, http.StatusOK, nil)
 	at := checks.awaitApplied("the supersession of result "+earlier, checks.key, func(event doneByChecksEvent) bool {
 		var payload struct {
@@ -1085,6 +1088,16 @@ func supersedeProductionResult(t *testing.T, checks *doneByChecksRig, earlier, l
 		t.Fatalf("superseding result %s changed its original event: before %+v, after %+v", earlier, before, after)
 	}
 	return at
+}
+
+func stillConflicted(check string) func(doneByChecksRead) error {
+	return func(read doneByChecksRead) error {
+		block, held := read.check(check)
+		if !held || block.PassStands.Answer != dispatch.PassStandsUnknown || block.PassStands.Reason != dispatch.PassStandsReasonPassAndFail {
+			return fmt.Errorf("check %s = %+v, want unknown/pass_and_fail", check, block.PassStands)
+		}
+		return nil
+	}
 }
 
 func retractProductionResults(t *testing.T, checks *doneByChecksRig, results ...string) time.Time {
@@ -1214,8 +1227,12 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	opened, id, _ = checks.lookOf(tester, 2, stepRecordsWait)
 	recovery := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
 	recoveredAt := checks.awaitResultFact(recovery)
-	checks.awaitCloseRead(r.key, "the later pass supersedes the legacy failures", recoveredAt, eachPasses(doneByChecksCheck, "c-sibling"))
+	checks.awaitCloseRead(r.key, "the ordinary pass leaves both legacy failures in conflict", recoveredAt, stillConflicted("c-sibling"))
 	annotatedAt := supersedeProductionResult(t, checks, ownResult, recovery)
+	checks.awaitCloseRead(r.key, "one annotation preserves the other failure's hold", annotatedAt, stillConflicted("c-sibling"))
+	secondRecovery := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
+	checks.awaitResultFact(secondRecovery)
+	annotatedAt = supersedeProductionResult(t, checks, legacyResult, secondRecovery)
 	checks.awaitCloseRead(r.key, "the supersession requests another close read", annotatedAt, eachPasses(doneByChecksCheck, "c-sibling"))
 	checks.reportLook(tester, opened, 2, id, "pass", nil)
 	tester.endTurn()

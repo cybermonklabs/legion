@@ -255,10 +255,9 @@ func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *te
 }
 
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
-// `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
-// newest that counts decides; a `default_branch` check of an issue with no merged pull request
-// counts any commit of the default branch. Case 1 records at C1 a fail and then a later pass, and
-// at C2, another commit of main that holds the merge, a pass and then a later fail.
+// `after_merge` check counts results only at a commit of the branch that holds the merge.
+// Conflicting verdicts at the newest eligible commit need an explicit supersession.
+// A `default_branch` check of an issue with no merged pull request counts any commit of that branch.
 func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
@@ -287,13 +286,13 @@ func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	failAtC1 := rig.record(t, issue, "k5", "tester", "fail", afterMergeC1)
 	wantStands(t, "a later fail at C1", k5().PassStands, "no", "fail", []string{failAtC1}, afterMergeC1)
 	passAtC1 := rig.record(t, issue, "k5", "tester", "pass", afterMergeC1)
-	wantStands(t, "a pass at C1 after that fail", k5().PassStands, "yes", "", []string{passAtC1}, afterMergeC1)
+	wantStands(t, "a pass at C1 after that fail", k5().PassStands, "unknown", "pass_and_fail", []string{passAtC1, failAtC1}, afterMergeC1)
 	secondAtC1 := rig.record(t, issue, "k5", "reviewer", "pass", afterMergeC1)
-	wantStands(t, "a second pass at C1", k5().PassStands, "yes", "", []string{secondAtC1}, afterMergeC1)
+	wantStands(t, "a second pass at C1", k5().PassStands, "unknown", "pass_and_fail", []string{secondAtC1, failAtC1}, afterMergeC1)
 	passAtC2 := rig.record(t, issue, "k5", "tester", "pass", afterMergeC2)
 	wantStands(t, "a pass at C2, another commit of main that holds the merge", k5().PassStands, "yes", "", []string{passAtC2}, afterMergeC2)
 	failAtC2 := rig.record(t, issue, "k5", "tester", "fail", afterMergeC2)
-	wantStands(t, "a later fail at C2 after that pass", k5().PassStands, "no", "fail", []string{failAtC2}, afterMergeC2)
+	wantStands(t, "a later fail at C2 after that pass", k5().PassStands, "unknown", "pass_and_fail", []string{passAtC2, failAtC2}, afterMergeC2)
 
 	liveIssue := rig.issue(t, "A live observation after its deploy", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
 	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 71, afterMergeH1, liveIssue, "main", afterMergeM)

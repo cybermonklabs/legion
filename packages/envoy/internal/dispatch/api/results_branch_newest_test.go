@@ -55,28 +55,56 @@ func (r branchNewestRig) stands(t *testing.T, check string) branchNewestStands {
 	return read.PassStands
 }
 
+func supersessionBody(earlier, reason string) map[string]any {
+	return map[string]any{
+		"supersedes": earlier, "reason": reason,
+		"earlier_context": map[string]string{"branch": "main", "environment": "Original gateway"},
+		"later_context":   map[string]string{"branch": "main", "environment": "Repaired gateway"},
+	}
+}
+
+func annotateTestResult(t *testing.T, handler http.Handler, later, earlier string) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPut, "/api/v2/results/"+later+"/supersession",
+		supersessionBody(earlier, "The second measurement repeats the check after a change to its environment."), "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("annotate the result: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Parallel()
 	t.Run("a pass then two fails", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		rig.record(t, "c9", "tester", "pass", branchNewestC)
+		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
 		rig.record(t, "c9", "tester", "fail", branchNewestC)
 		newer := rig.record(t, "c9", "tester", "fail", branchNewestC)
+		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
+			t.Fatalf("the later fail alone leaves the pair unresolved: %+v", got)
+		}
+		annotateTestResult(t, rig.rig.handler, newer, pass)
 		if got := rig.stands(t, "c9"); got.Answer != "no" || got.Reason != "fail" ||
 			!slices.Equal(got.Results, []string{newer}) || got.Commit != branchNewestC {
 			t.Fatalf("c9 answers %+v, want no for the newest failure %s at %s", got, newer, branchNewestC)
 		}
 	})
-	t.Run("a fail then a pass", func(t *testing.T) {
+	t.Run("the same lane cannot clear its failure by recording a later pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
-		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
-		if got := rig.stands(t, "c9"); got.Answer != "yes" || got.Reason != "" ||
-			!slices.Equal(got.Results, []string{pass}) || got.Commit != branchNewestC {
-			t.Fatalf("pass_stands=%s reason=%s results=%v, want yes from recovery %s after failure %s at %s",
-				got.Answer, got.Reason, got.Results, pass, fail, branchNewestC)
+		const lane = "ses-same-lane"
+		fail := recordResultAsSession(t, rig.rig.handler, rig.issue, lane,
+			resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "Run against the original gateway."}))
+		if got := rig.stands(t, "c9"); got.Answer != "no" || got.Reason != "fail" {
+			t.Fatalf("before the second POST, pass_stands=%s reason=%s, want no/fail", got.Answer, got.Reason)
+		}
+		pass := recordResultAsSession(t, rig.rig.handler, rig.issue, lane,
+			resultBody("c9", "pass", branchNewestC, map[string]any{"run": "A different run at the same commit."}))
+		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
+			len(got.Results) != 2 || !slices.Contains(got.Results, pass.ID) || !slices.Contains(got.Results, fail.ID) ||
+			got.Commit != branchNewestC {
+			t.Fatalf("after the second POST, pass_stands=%s reason=%s results=%v, want unknown/pass_and_fail naming %s and %s at %s",
+				got.Answer, got.Reason, got.Results, fail.ID, pass.ID, branchNewestC)
 		}
 	})
 	t.Run("same recorded time", func(t *testing.T) {
@@ -85,7 +113,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
 		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
 		_, err := rig.rig.database.Pool.Exec(t.Context(), `
-			update check_results set created_at = (select created_at from check_results where id = $1)
+			update check_results set recorded_at = (select recorded_at from check_results where id = $1)
 			where id = $2`, fail, pass)
 		if err != nil {
 			t.Fatal(err)
@@ -94,12 +122,12 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		slices.Sort(want)
 		got := rig.stands(t, "c9")
 		slices.Sort(got.Results)
-		if got.Answer != "unknown" || got.Reason != "same_recorded_time" ||
+		if got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
 			!slices.Equal(got.Results, want) || got.Commit != branchNewestC {
 			t.Fatalf("c9 answers %+v, want unknown and both tied results %v", got, want)
 		}
 		annotation := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass+"/supersession",
-			map[string]any{"supersedes": fail, "reason": "Same-time records cannot supersede each other."}, "alice")
+			supersessionBody(fail, "Same-time records cannot supersede each other."), "alice")
 		if annotation.Code != http.StatusBadRequest {
 			t.Fatalf("annotate a tied result: status=%d body=%s", annotation.Code, annotation.Body.String())
 		}
@@ -114,35 +142,44 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 			resultBody("c9", "pass", branchNewestC, map[string]any{"observed": "Gateway returned 429 with Retry-After."}))
 		before := settledResultsCut(t, rig.rig.database, rig.rig.served)
 		invalidID := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/not-a-result/supersession",
-			map[string]any{"supersedes": fail.ID, "reason": "A valid explanation for a missing result."}, "alice")
+			supersessionBody(fail.ID, "A valid explanation for a missing result."), "alice")
 		if invalidID.Code != http.StatusNotFound {
 			t.Errorf("supersede a malformed result ID: status=%d body=%s, want 404", invalidID.Code, invalidID.Body.String())
 		}
 		const reason = "The gateway was fixed before the isolated replay."
 		path := "/api/v2/results/" + pass.ID + "/supersession"
-		annotate := func(session, earlier, why string) int {
+		annotate := func(earlier, why string) int {
 			t.Helper()
-			response := bearerRequest(t, rig.rig.handler, http.MethodPut, path, map[string]any{
-				"actor": map[string]any{"kind": "session", "id": session}, "supersedes": earlier, "reason": why,
-			})
-			t.Logf("annotate as %s: %d %s", session, response.Code, response.Body.String())
+			response := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, supersessionBody(earlier, why), "alice")
+			t.Logf("annotate as independent person: %d %s", response.Code, response.Body.String())
 			return response.Code
 		}
-		if got := annotate("ses-failed-run", fail.ID, reason); got != http.StatusForbidden {
-			t.Fatalf("another lane annotates the recovery: status=%d, want 403", got)
+		for _, session := range []string{"ses-recovery-run", "ses-asserted-independent-reviewer"} {
+			body := supersessionBody(fail.ID, reason)
+			body["actor"] = map[string]any{"kind": "session", "id": session, "proven": true}
+			if rejected := bearerRequest(t, rig.rig.handler, http.MethodPut, path, body); rejected.Code != http.StatusForbidden {
+				t.Fatalf("an unbound bearer acting as %s annotates the recovery: %d %s, want 403", session, rejected.Code, rejected.Body.String())
+			}
 		}
-		if got := annotate("ses-recovery-run", fail.ID, " "); got != http.StatusBadRequest {
-			t.Fatalf("blank supersession reason: status=%d, want 400", got)
+		for _, why := range []string{" ", "x"} {
+			if got := annotate(fail.ID, why); got != http.StatusBadRequest {
+				t.Fatalf("inadequate supersession reason %q: status=%d, want 400", why, got)
+			}
 		}
-		if got := annotate("ses-recovery-run", other, reason); got != http.StatusBadRequest {
+		if got := annotate(other, reason); got != http.StatusBadRequest {
 			t.Fatalf("another check is accepted as a predecessor: status=%d, want 400", got)
+		}
+		crossBranch := supersessionBody(fail.ID, reason)
+		crossBranch["earlier_context"] = map[string]string{"branch": "release", "environment": "Original gateway"}
+		if rejected := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, crossBranch, "alice"); rejected.Code != http.StatusBadRequest {
+			t.Fatalf("a run on a different branch is accepted: %d %s, want 400", rejected.Code, rejected.Body.String())
 		}
 		_, err := rig.rig.database.Pool.Exec(t.Context(), `
 			update check_results set check_subject = 'production', check_program = 'gateway' where id = $1`, fail.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := annotate("ses-recovery-run", fail.ID, reason); got != http.StatusBadRequest {
+		if got := annotate(fail.ID, reason); got != http.StatusBadRequest {
 			t.Fatalf("a different measured subject is accepted as a predecessor: status=%d, want 400", got)
 		}
 		_, err = rig.rig.database.Pool.Exec(t.Context(), `
@@ -150,12 +187,15 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
+			t.Fatalf("before independent supersession the gateway measurements disagree: %+v", got)
+		}
 		for range 2 {
-			if got := annotate("ses-recovery-run", fail.ID, reason); got != http.StatusOK {
+			if got := annotate(fail.ID, reason); got != http.StatusOK {
 				t.Fatalf("record or retry the supersession: status=%d, want 200", got)
 			}
 		}
-		if got := annotate("ses-recovery-run", fail.ID, "A different reason."); got != http.StatusConflict {
+		if got := annotate(fail.ID, "A different reason."); got != http.StatusConflict {
 			t.Fatalf("replace the recorded reason: status=%d, want 409", got)
 		}
 		var events int
@@ -173,7 +213,11 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		recovery, original := check.Results[0], check.Results[1]
 		if recovery.Retracted != nil || original.Retracted != nil || original.Verdict != "fail" ||
 			recovery.Verdict != "pass" || original.Supersession != nil || recovery.Supersession == nil ||
-			recovery.Supersession.Supersedes != fail.ID || recovery.Supersession.Reason != reason {
+			recovery.Supersession.Supersedes != fail.ID || recovery.Supersession.Reason != reason ||
+			recovery.Supersession.Actor.ID != "alice" ||
+			recovery.Supersession.EarlierContext.Branch != "main" || recovery.Supersession.LaterContext.Branch != "main" ||
+			recovery.Supersession.EarlierContext.Environment != "Original gateway" ||
+			recovery.Supersession.LaterContext.Environment != "Repaired gateway" {
 			t.Fatalf("the recorded measurements are %+v, want two intact measurements and the reason on the recovery", check.Results)
 		}
 		if got := rig.stands(t, "c9"); got.Answer != "yes" || !slices.Equal(got.Results, []string{pass.ID}) {
@@ -195,6 +239,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		rig := newBranchNewestRig(t)
 		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
 		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
+		annotateTestResult(t, rig.rig.handler, pass, fail)
 		response := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass+"/state",
 			map[string]any{"state": "retracted", "reason": "The replay used the wrong input."}, "alice")
 		if response.Code != http.StatusOK {
@@ -237,4 +282,51 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 			t.Fatalf("c9 answers %+v, want unknown for not_placed, as Dispatch could not place the newest result %s", got, atW)
 		}
 	})
+}
+
+func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Independent result review", "A spec.\n")
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", branchNewestChecks)
+	earlier := recordResultAsSession(t, rig.handler, issue.Key, "ses-earlier",
+		resultBody("c9", "fail", headCommit, map[string]any{"failed": 1}))
+
+	writer := newBrokerCaller(t)
+	const writerToken = "result-writer"
+	rig.broker.Says(writerToken, liveNamedToken(writer.jkt))
+	recording := rig.serve(writer.presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", writerToken,
+		resultBody("c9", "pass", headCommit, nil)))
+	if recording.Code != http.StatusCreated {
+		t.Fatalf("record the writer's result: %d %s", recording.Code, recording.Body.String())
+	}
+	later := decodeBody[recordedResult](t, recording).Result
+	requireSessionProven(t, "the later result's actor", later.Actor, true)
+
+	const explanation = "The replay used the same branch after the gateway recovered."
+	path := "/api/v2/results/" + later.ID + "/supersession"
+	response := rig.serve(writer.presenting(t, http.MethodPut, path, writerToken, supersessionBody(earlier.ID, explanation)))
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("a proved writer reviewed its own measurement: %d %s, want 403", response.Code, response.Body.String())
+	}
+	claimed := supersessionBody(earlier.ID, explanation)
+	claimed["actor"] = map[string]string{"kind": "session", "id": "ses-false-reviewer"}
+	response = rig.serve(writer.presenting(t, http.MethodPut, path, writerToken, claimed))
+	if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != "ACTOR_SESSION_MISMATCH" {
+		t.Fatalf("a proved writer asserted another session: %d %s, want 403 ACTOR_SESSION_MISMATCH", response.Code, response.Body.String())
+	}
+	response = dispatchRequest(t, rig.handler, http.MethodPut, path, supersessionBody(earlier.ID, explanation), brokerTestPerson)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("the writer's authenticated owner reviewed its own measurement: %d %s, want 403", response.Code, response.Body.String())
+	}
+
+	reviewer := newBrokerCaller(t)
+	const reviewerToken = "independent-result-reviewer"
+	reviewerIdentity := liveNamedToken(reviewer.jkt)
+	reviewerIdentity.Session, reviewerIdentity.Person = "ses_0000000000bb", "bob"
+	rig.broker.Says(reviewerToken, reviewerIdentity)
+	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, supersessionBody(earlier.ID, explanation)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("the distinct proved reviewer was refused: %d %s", response.Code, response.Body.String())
+	}
 }

@@ -28,7 +28,7 @@ var _ = declareRoute(routeDecl{
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
 		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
-		"Results come newest first by created_at, then by id descending. Dispatch stamps new results when it inserts them under the check's owner lock. " +
+		"Results come newest first by insertion time, or created_at for older rows, then by id descending. Their created_at is the historical timestamp shared with result.recorded. " +
 		"Each check carries compared_with, the commits and branches it compares with, in the order Dispatch asks about them. " +
 		"For before_merge, the available bases are stored open and merged pull request heads attributed to the issue or named in its external links (https://github.com/<owner>/<repo>/pull/<n>). " +
 		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}. " +
@@ -171,12 +171,12 @@ var _ = declareRoute(routeDecl{
 		"pass_and_fail until one no longer counts. An unreadable head or CI read leaves the answer unknown if " +
 		"it could still change the verdict. If compared_nothing is no_pull_request_or_branch, the check reads " +
 		"no.\n\n" +
-		"For a branch check that does not read a live deploy, the newest result that counts decides pass_stands. " +
-		"A fail gives no with reason fail. A pass gives yes and identifies its role, if it has one. " +
-		"Two or more candidates with the same newest recorded time give unknown with reason same_recorded_time and name those results. " +
-		"A newest result that Dispatch cannot place gives unknown with reason not_placed. Dispatch skips results known to be at " +
-		"another commit. If none remains, it gives no with reason no_result. A later measurement can carry a supersession " +
-		"with the earlier result ID and reason. Both measurements remain readable.\n\n" +
+		"For a branch check that does not read a live deploy, results at the newest eligible commit decide pass_stands. " +
+		"A pass and a fail at that commit give unknown with reason pass_and_fail. A later result's explicit supersession can " +
+		"replace the earlier result it names while the later result counts on that branch. Both measurements remain readable. " +
+		"A fail alone gives no for fail. A pass without a conflicting fail gives yes and names the roles whose passes count. " +
+		"Equally recent candidates without a conflicting verdict give unknown for same_recorded_time. " +
+		"A newest unplaced result gives unknown for not_placed. If no result counts, the check gives no for no_result.\n\n" +
 		"A production or graph check with when set to after_merge or default_branch reads its program's " +
 		"current deploy in its declared repository, or the issue's repository when unscoped. Only results " +
 		"for that build recorded at or after its deploy time count. A named " +

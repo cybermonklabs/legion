@@ -705,7 +705,7 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 		{fixture: "code-fail", answer: dispatch.PassStandsNo, state: CheckStateFail, result: deciding, commit: atMerge},
 		{fixture: "code-pass-then-newer-fail", answer: dispatch.PassStandsNo, state: CheckStateFail, result: deciding, commit: laterMain,
 			olderPass: true},
-		{fixture: "code-pass-and-fail", answer: dispatch.PassStandsNo, state: CheckStateFail, result: deciding, commit: atMerge, olderPass: true},
+		{fixture: "code-pass-and-fail", answer: dispatch.PassStandsUnknown, state: CheckStateUnknown},
 		{fixture: "code-fail-then-recovery", answer: dispatch.PassStandsYes, state: CheckStatePass},
 		{fixture: "code-no-result", answer: dispatch.PassStandsNo, state: CheckStateNoResult},
 		{fixture: "code-no-merge", answer: dispatch.PassStandsNo, state: CheckStateNoResult},

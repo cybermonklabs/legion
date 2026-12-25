@@ -254,8 +254,9 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		($1, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'fail', $5, $6),
 		($2, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'pass', $5, $7)`,
 		earlier, later, spec, strings.Repeat("a", 40), w.encode(alice), made, made.Add(time.Minute))
-	w.exec(`insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, created_at)
-		values ($1, $2, 'the replay ran in a repaired environment', $3, $4)`,
+	w.exec(`insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, created_at, earlier_context, later_context)
+		values ($1, $2, 'the replay ran in a repaired environment', $3, $4,
+		'{"branch":"main","environment":"Original gateway"}', '{"branch":"main","environment":"Repaired gateway"}')`,
 		earlier, later, w.encode(alice), made.Add(2*time.Minute))
 
 	askID := "00000000-0000-4000-8000-0000000000a1"

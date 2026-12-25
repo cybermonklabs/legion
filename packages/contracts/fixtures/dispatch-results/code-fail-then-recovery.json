@@ -59,6 +59,24 @@
           "screenshots": [],
           "session": "ses-reviewer",
           "skipped": 0,
+          "supersession": {
+            "actor": {
+              "id": "alice",
+              "kind": "user",
+              "proven": true
+            },
+            "created_at": "2026-01-01T00:00:02Z",
+            "earlier_context": {
+              "branch": "main",
+              "environment": "Original gateway"
+            },
+            "later_context": {
+              "branch": "main",
+              "environment": "Repaired gateway"
+            },
+            "reason": "The second measurement repeats the check after a change to its environment.",
+            "supersedes": "00000000-0000-4000-8000-000000000003"
+          },
           "surface": "",
           "verdict": "pass"
         },

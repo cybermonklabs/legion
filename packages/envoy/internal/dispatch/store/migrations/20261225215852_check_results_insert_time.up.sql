@@ -1,3 +1,4 @@
--- Record the time at insertion, after the writer takes the check's owner lock.
--- A transaction that waits for the lock can begin before another measurement is inserted.
-alter table check_results alter column created_at set default clock_timestamp();
+-- Keep created_at on the event clock. Use recorded_at to order measurements after the owner lock.
+-- Add the nullable column before setting its volatile default so no existing result is rewritten.
+alter table check_results add column recorded_at timestamptz;
+alter table check_results alter column recorded_at set default clock_timestamp();

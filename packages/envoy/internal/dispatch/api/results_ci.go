@@ -498,7 +498,7 @@ func newestResultsFirst(results []displaymodel.CheckResult) []displaymodel.Check
 }
 
 func newerResultFirst(a, b displaymodel.CheckResult) int {
-	if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
+	if order := b.OrderTime().Compare(a.OrderTime()); order != 0 {
 		return order
 	}
 	return strings.Compare(b.ID, a.ID)

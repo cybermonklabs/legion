@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,33 +21,55 @@ import (
 )
 
 type checkResultSupersessionInput struct {
-	Actor      *model.Actor `json:"actor"`
-	Supersedes string       `json:"supersedes" required:"true"`
-	Reason     string       `json:"reason" required:"true"`
+	Actor          *model.Actor                         `json:"actor"`
+	Supersedes     string                               `json:"supersedes" required:"true"`
+	Reason         string                               `json:"reason" required:"true"`
+	EarlierContext displaymodel.CheckMeasurementContext `json:"earlier_context" required:"true"`
+	LaterContext   displaymodel.CheckMeasurementContext `json:"later_context" required:"true"`
 }
 
 func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	id := r.PathValue("id")
 	if !s.requireResultV2(w, r, id) {
 		return
 	}
+	if !human && (!credentialProvesSession(caller) || !caller.Proven) {
+		writeError(w, r, apicode.ResultSupersessionForbidden, "a signed-in person or a credential that proves its session must record the explanation")
+		return
+	}
 	input := v2Body[checkResultSupersessionInput](r)
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
+	actor, err := recordedActor(r, caller, human, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	earlier, err := uuid.Parse(input.Supersedes)
 	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
-	if err != nil || reason == "" {
-		writeError(w, r, apicode.ResultSupersessionInput, "supersedes must name an earlier result by id and reason must explain the new measurement")
+	if err != nil {
+		writeError(w, r, apicode.ResultSupersessionInput, "supersedes must name the earlier result by id")
 		return
 	}
-	annotation := displaymodel.CheckResultSupersession{Supersedes: earlier.String(), Reason: reason, Actor: actor}
+	if !explainsSupersession(reason) {
+		writeError(w, r, apicode.ResultSupersessionInput, "reason must explain the repeated measurement in at least three words and twelve letters or digits")
+		return
+	}
+	earlierContext, laterContext := measurementContext(input.EarlierContext), measurementContext(input.LaterContext)
+	if earlierContext.Branch == "" || laterContext.Branch != earlierContext.Branch ||
+		earlierContext.Environment == "" || laterContext.Environment == "" {
+		writeError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
+		return
+	}
+	annotation := displaymodel.CheckResultSupersession{
+		Supersedes: earlier.String(), Reason: reason, Actor: actor,
+		EarlierContext: earlierContext, LaterContext: laterContext,
+	}
 	callerProject, _ := s.callerProject(r)
-	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject, s.callerHoldsScope(r, model.ScopePerson))
+	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -54,7 +77,7 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, annotation)
 }
 
-func (s *server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string, person bool) (displaymodel.CheckResultSupersession, error) {
+func (s *server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResultSupersession, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -64,9 +87,6 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	result, err := readRetractedResult(ctx, tx, id)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
-	}
-	if !person && (result.Session == "" || sessionOf(annotation.Actor) != result.Session) {
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionForbidden, "only a person or the session that recorded the later result can explain the supersession")
 	}
 	if err := refuseRetractionOfUncoveredCheck(ctx, tx, callerProject, result.CheckIssueKey); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -79,11 +99,8 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	if present := later.Supersession; present != nil {
-		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason && actorIdentity(present.Actor) == actorIdentity(annotation.Actor) {
-			return *present, nil
-		}
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
+	if !independentSupersessionActor(annotation.Actor, later.Actor) {
+		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
 	}
 	earlier, err := scanCheckResult(tx.QueryRow(ctx, checkResultSelect+`
 		where id = $1 and check_artifact_id = $2 and check_block_id = $3`,
@@ -103,8 +120,16 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 			return displaymodel.CheckResultSupersession{}, outsideProjectScopeError(callerProject)
 		}
 	}
-	if !sameMeasurementSubject(earlier, later) || !earlier.CreatedAt.Before(later.CreatedAt) {
+	if !sameMeasurementSubject(earlier, later) || !earlier.OrderTime().Before(later.OrderTime()) {
 		return displaymodel.CheckResultSupersession{}, invalidSupersessionPair()
+	}
+	if present := later.Supersession; present != nil {
+		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
+			present.EarlierContext == annotation.EarlierContext && present.LaterContext == annotation.LaterContext &&
+			actorIdentity(present.Actor) == actorIdentity(annotation.Actor) {
+			return *present, nil
+		}
+		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
 	}
 	var retracted bool
 	err = tx.QueryRow(ctx, `select exists (select 1 from check_result_retractions where result_id in ($1, $2))`, id, earlier.ID).Scan(&retracted)
@@ -115,8 +140,9 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
 	}
 	if err := tx.QueryRow(ctx, `
-		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, recorded_by)
-		values ($1, $2, $3, $4) returning created_at`, id, earlier.ID, annotation.Reason, annotation.Actor).Scan(&annotation.CreatedAt); err != nil {
+		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
+		values ($1, $2, $3, $4, $5, $6) returning created_at`,
+		id, earlier.ID, annotation.Reason, annotation.EarlierContext, annotation.LaterContext, annotation.Actor).Scan(&annotation.CreatedAt); err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(later.CheckIssueKey).event("result.superseded", annotation.Actor, map[string]string{
@@ -130,6 +156,60 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	}
 	s.publish(ctx, event)
 	return annotation, nil
+}
+
+func measurementContext(context displaymodel.CheckMeasurementContext) displaymodel.CheckMeasurementContext {
+	context.Branch = strings.TrimSpace(context.Branch)
+	context.Environment = strings.TrimSpace(pmdoc.LineFeeds(context.Environment))
+	return context
+}
+
+func explainsSupersession(reason string) bool {
+	words, letters := 0, 0
+	for _, field := range strings.Fields(reason) {
+		before := letters
+		for _, character := range field {
+			if unicode.IsLetter(character) || unicode.IsDigit(character) {
+				letters++
+			}
+		}
+		if letters > before {
+			words++
+		}
+	}
+	return words >= 3 && letters >= 12
+}
+
+func independentSupersessionActor(reviewer, recorder model.Actor) bool {
+	if actorIdentity(reviewer) == actorIdentity(recorder) ||
+		sameSupersessionSession(reviewer, recorder) || sameSupersessionSession(recorder, reviewer) {
+		return false
+	}
+	person := supersessionPerson(recorder)
+	if person != "" && person == supersessionPerson(reviewer) {
+		return false
+	}
+	if recorder.Service != nil && reviewer.Service != nil && *recorder.Service == *reviewer.Service {
+		return false
+	}
+	// A legacy bearer can name a session without proving it. A person must review a result
+	// whose recording credential left no proved session, person, or service in the record.
+	return reviewer.Kind == "user" || recorder.Proven || person != "" || recorder.Service != nil
+}
+
+func sameSupersessionSession(subject, delegate model.Actor) bool {
+	return subject.Kind == "session" && delegate.Act != nil && delegate.Act.SessionProven &&
+		subject.ID == delegate.Act.Session
+}
+
+func supersessionPerson(actor model.Actor) string {
+	if actor.Kind == "user" {
+		return model.CanonicalLogin(actor.ID)
+	}
+	if actor.Owner != nil {
+		return model.CanonicalLogin(*actor.Owner)
+	}
+	return ""
 }
 
 func invalidSupersessionPair() error {

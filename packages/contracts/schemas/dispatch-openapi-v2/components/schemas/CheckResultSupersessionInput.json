@@ -10,6 +10,12 @@
         }
       ]
     },
+    "earlier_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
+    "later_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
     "reason": {
       "type": "string"
     },
@@ -19,7 +25,9 @@
   },
   "required": [
     "supersedes",
-    "reason"
+    "reason",
+    "earlier_context",
+    "later_context"
   ],
   "type": "object"
 }

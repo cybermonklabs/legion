@@ -7,6 +7,12 @@
       "format": "date-time",
       "type": "string"
     },
+    "earlier_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
+    "later_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
     "reason": {
       "type": "string"
     },
@@ -17,6 +23,8 @@
   "required": [
     "supersedes",
     "reason",
+    "earlier_context",
+    "later_context",
     "actor",
     "created_at"
   ],
