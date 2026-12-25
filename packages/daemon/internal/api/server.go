@@ -427,7 +427,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/resume", s.projectResume},
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
-		{"POST " + ProjectFlowHoldsRoute, s.projectFlowHolds},
 		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
 		{"GET /legion/v1/issues/pod-release-records", s.stateReader(s.podReleaseRecords)},
 

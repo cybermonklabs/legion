@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -53,38 +52,15 @@ func init() {
 		return state
 	}
 	registerEntryTestRows(entryTestRows{
-		entry:    flowLimitContract,
-		states:   func(*testing.T) []State { return []State{withRestart(carry(State{}))} },
-		carry:    carry,
-		requests: map[string]reflect.Type{"POST " + ProjectFlowHoldsRoute: reflect.TypeFor[ProjectFlowHoldsRequest]()},
+		entry:  flowLimitContract,
+		states: func(*testing.T) []State { return []State{withRestart(carry(State{}))} },
+		carry:  carry,
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
-				AnswerState:     {bodies: []any{map[string]any{"admission": record.AdmissionBlock{FlowEntries: entries()}}}},
-				AnswerFlowHolds: {roots: typesOf(FlowHoldsAnswer{}), bodies: []any{FlowHoldsAnswer{Holds: true}}},
+				AnswerState: {bodies: []any{map[string]any{"admission": record.AdmissionBlock{FlowEntries: entries()}}}},
 			}
 		},
 	})
-}
-
-func TestFlowHoldsControllerRouteHasAContract(t *testing.T) {
-	t.Parallel()
-	const route = "POST " + ProjectFlowHoldsRoute
-	recorded := buildRecords(t)
-	if len(recorded) == 0 {
-		t.Fatal("no daemon contract records")
-	}
-	current := recorded[len(recorded)-1]
-	index := slices.IndexFunc(current.Requests, func(row requestShape) bool { return row.Route == route })
-	if index < 0 {
-		t.Errorf("%s: no recorded request at the current contract", route)
-	} else if got := current.Requests[index].FieldPaths; !slices.Equal(got, []string{"grantId", "holds", "reason"}) {
-		t.Errorf("%s: request fields %v, want grantId, holds, and reason", route, got)
-	}
-	if !slices.ContainsFunc(current.Answers, func(answer Answer) bool {
-		return answer.ID == "flow-holds" && slices.Contains(answer.Routes, route)
-	}) {
-		t.Errorf("%s: no recorded flow-holds answer at the current contract", route)
-	}
 }
 
 func TestFlowLimitIsExactInTheStateResponse(t *testing.T) {

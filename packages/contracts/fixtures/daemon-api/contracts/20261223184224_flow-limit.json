@@ -1,14 +1,6 @@
 {
   "answers": [
     {
-      "answer": "flow-holds",
-      "change": "add",
-      "noBody": false,
-      "addKeyPaths": [
-        "holds"
-      ]
-    },
-    {
       "answer": "issue-record",
       "addValues": {
         "waitingLine.kind": [
@@ -58,26 +50,8 @@
       }
     }
   ],
-  "routes": [
-    {
-      "route": "POST /legion/v1/project/flow-holds",
-      "change": "add",
-      "addFieldPaths": [
-        "grantId",
-        "holds",
-        "reason"
-      ]
-    }
-  ],
-  "answerRows": [
-    {
-      "id": "flow-holds",
-      "routes": [
-        "POST /legion/v1/project/flow-holds"
-      ],
-      "noBody": false
-    }
-  ],
+  "routes": [],
+  "answerRows": [],
   "enumeratedRows": [
     {
       "answer": "state",
