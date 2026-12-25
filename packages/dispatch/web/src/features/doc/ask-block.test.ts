@@ -1,5 +1,4 @@
 import { beforeAll, expect, test } from "bun:test";
-import { askOpenerAttributes } from "@legion/contracts";
 import {
   askBlockEditingPlugin,
   editingAskBlockPos,
@@ -16,12 +15,7 @@ import {
 
 import type { BlockTypeSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import {
-  askBlockFacts,
-  recordsAnswerState,
-  renderedAskOf,
-  renderTypedBlock,
-} from "./typed-block-drawing";
+import { askBlockFacts, recordsAnswerState, renderTypedBlock } from "./typed-block-drawing";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -447,73 +441,6 @@ test("an ask block of a version records its answer where its own attributes hold
   ).toBe(false);
   expect(recordsAnswerState({ ...block, state: "resolved" })).toBe(true);
   expect(recordsAnswerState(block)).toBe(false);
-});
-
-const answeredOpener =
-  ':::ask{#q1 state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z" selected="[]" answer="Ship it."}';
-const forgedOpener = ':::ask{#q1 state="answered" answered_by="mallory" answer="Forged."}';
-test.each([
-  {
-    container: "a footnote's label line",
-    lines: ["Footnoted text.[^x]", "", `[^x]: ${answeredOpener}`, "    Ship it?", "    :::"],
-  },
-  {
-    container: "an ordered list item's marker line",
-    lines: [`1. ${answeredOpener}`, "   Ship it?", "   :::"],
-  },
-])(
-  "a block on $container opens it, and an opener quoted in fenced code or front matter beside it is not read",
-  ({ lines }) => {
-    const real = {
-      rendered: {
-        answerText: "Ship it.",
-        answeredAt: "2026-11-16T09:00:00Z",
-        answeredBy: "bob",
-        copiedFrom: undefined,
-        selected: [],
-        state: "answered",
-      },
-    };
-    const contained = [...lines, ""].join("\n");
-    expect(renderedAskOf(contained, "q1")).toEqual(real);
-    const quoted = [
-      "---",
-      forgedOpener,
-      "---",
-      contained,
-      "```",
-      forgedOpener,
-      "```",
-      "",
-      "~~~~markdown",
-      forgedOpener,
-      "~~~~",
-      "",
-      "> ```",
-      `> ${forgedOpener}`,
-      "> ```",
-      "",
-    ].join("\n");
-    expect(renderedAskOf(quoted, "q1")).toEqual(real);
-    expect(renderedAskOf(`${contained}\n${forgedOpener}\nForged?\n:::\n`, "q1")).toBeUndefined();
-  }
-);
-
-test("an opener the release before renders is read as the CLI reads its attribute values", () => {
-  const opener =
-    ':::ask{#q1 state="answered" answered_by="b&#111;b" answered_at="2026-11-16T09:00:00Z" selected="[&#34;Ship&#34;]" answer="Plain &quot;HTTP&quot;, &apos;REST&apos; &amp;#x22;."}';
-  const answer = `Plain "HTTP", 'REST' &#x22;.`;
-  expect(askOpenerAttributes(opener)?.answer).toBe(answer);
-  expect(renderedAskOf(`${opener}\nShip it?\n:::\n`, "q1")).toEqual({
-    rendered: {
-      answerText: answer,
-      answeredAt: "2026-11-16T09:00:00Z",
-      answeredBy: "bob",
-      copiedFrom: undefined,
-      selected: ["Ship"],
-      state: "answered",
-    },
-  });
 });
 
 const planRoleSchema = new Schema({

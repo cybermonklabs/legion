@@ -355,9 +355,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         subject: subject?.(variables),
       } as const;
       const replaceStoppedRow = () => {
-        const stopped = writes
-          .picked({ pressedKey: key })
-          .find((row) => isStoppedRow(row) && !row.claimed);
+        const stopped = writes.picked({ key }).find((row) => isStoppedRow(row) && !row.claimed);
         if (stopped !== undefined) writes.supersede(stopped.id);
       };
       let started: Promise<TData | null>;
@@ -510,8 +508,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     onKeptSuccess,
     own: {
       lateName: lateKey ?? "",
-      lateOf: (row) => (lateKey !== undefined && row.pressedKey === lateKey ? true : undefined),
-      lateWrites: lateKey === undefined ? [] : [{ pressedKey: lateKey }],
+      lateOf: (row) => (lateKey !== undefined && row.key === lateKey ? true : undefined),
+      lateWrites: lateKey === undefined ? [] : [{ key: lateKey }],
       owns,
     },
   });
@@ -520,7 +518,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
-        const key = outcome.write.pressedKey;
+        const key = outcome.write.key;
         if (outcome.kind === "refused" || !held.current.some((press) => press.key === key)) return;
         held.current = held.current.filter((press) => press.key !== key);
         if (key === newestMade.current?.key) reset();
@@ -598,7 +596,7 @@ export function useSubjectWrites<TData>({
 
   const keptOut = (row: Write): boolean =>
     isLive(row) &&
-    !own.owns(row.pressedKey) &&
+    !own.owns(row.key) &&
     (drawnFor === undefined ? row.id === retriedKeptId : row.subject === drawnFor);
 
   const retried: readonly WritePick[] = retriedKeptId === undefined ? [] : [{ id: retriedKeptId }];
@@ -620,7 +618,7 @@ export function useSubjectWrites<TData>({
     (rows) => {
       let quiet: Write | undefined;
       for (const row of rows) {
-        if (row.status !== "late" || !own.owns(row.pressedKey)) continue;
+        if (row.status !== "late" || !own.owns(row.key)) continue;
         if (drawnFor !== undefined && row.subject !== drawnFor) continue;
         const live = own.lateOf(row);
         if (live === true) return [row.id, row.stopping, true] as const;
@@ -659,7 +657,7 @@ export function useSubjectWrites<TData>({
           row !== undefined &&
           keptRefusal(row, shownRefused) !== undefined &&
           row.subject === drawnFor &&
-          !own.owns(row.pressedKey) &&
+          !own.owns(row.key) &&
           writes.requestOf(row.id) !== undefined
         ) {
           return row;
@@ -751,7 +749,7 @@ export function useSubjectWrites<TData>({
           outcome.kind === "landed" &&
           drawnForRef.current !== undefined &&
           outcome.write.subject === drawnForRef.current &&
-          !ownRef.current.owns(outcome.write.pressedKey)
+          !ownRef.current.owns(outcome.write.key)
         ) {
           onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write);
         }

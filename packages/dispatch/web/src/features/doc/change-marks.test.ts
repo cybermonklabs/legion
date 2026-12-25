@@ -170,7 +170,7 @@ test("a baseline whose version held no text marks nothing", () => {
   });
 });
 
-test("a baseline whose answer carried no reading is parsed into the same marks", () => {
+test("a baseline whose tree failed to encode is parsed into the same marks", () => {
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const doc = render("# Plan\n\nThe plan ships behind a canary today.\n");
   const text = "The plan ships behind a canary today.";

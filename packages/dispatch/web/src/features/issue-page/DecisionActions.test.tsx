@@ -800,14 +800,6 @@ test("the quote of a first block with a hard break holds one space between its l
   expect(await quoteOf({ text, text_tree: displayTree(text) })).toBe("line one line two");
 });
 
-test("a decision whose answer carried no reading quotes its first paragraph's markdown", async () => {
-  const text = decisionText(
-    "d1",
-    "## Keep a log\n\nA log is enough.\n\nUnsure: the index may be slow."
-  );
-  expect(await quoteOf({ text, text_tree: undefined })).toBe("A log is enough.");
-});
-
 test("the Change quotes its block's plain-text projection and anchors to the document's own words", async () => {
   const written = "The presets read dispatch://CORE-7 first.";
   const text = decisionText("d1", `## One tree, five presets\n\n${written}`);

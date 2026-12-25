@@ -14,7 +14,7 @@ import {
 import { onFakeClock, onRealTurns, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
-test("the keystroke tier asks for the results path, and an unnarrowed pause tier for /api/v1/search", async () => {
+test("both tiers ask for the results path when the reader narrowed by nothing", async () => {
   const asked: string[] = [];
   const record = ({ request }: { request: Request }): Response => {
     asked.push(new URL(request.url).pathname);

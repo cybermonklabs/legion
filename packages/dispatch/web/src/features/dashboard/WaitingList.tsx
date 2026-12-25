@@ -128,7 +128,7 @@ function DecisionItem({
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
-  const documentId = decisionDocumentId(issue, decision);
+  const documentId = decisionDocumentId(decision);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const card = useMemo(() => fromEntry(decision), [decision]);

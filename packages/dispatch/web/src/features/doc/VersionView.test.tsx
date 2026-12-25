@@ -63,7 +63,8 @@ function renderVersionView({
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown,
-    markdown_tree: markdownTree === null ? undefined : (markdownTree ?? treeOf(markdown)),
+    markdown_tree:
+      markdownTree === null || markdown === "" ? undefined : (markdownTree ?? treeOf(markdown)),
     named: false,
     number: 1,
     summary: null,
@@ -310,7 +311,20 @@ test("VersionView shows what refused the version instead of an empty document", 
   }
 });
 
-test("VersionView draws a version whose answer carried no reading from its markdown", async () => {
+test("VersionView draws a version whose text is empty from its markdown", async () => {
+  const { editors, view } = renderVersionView({ highlight: undefined, markdown: "" });
+
+  try {
+    await waitFor(() => expect(editors[0]?.markdown).toBe(""));
+    expect(editors[0]?.documentJSON).toBeUndefined();
+    expect(within(view.container).queryByText("Could not load this document version.")).toBeNull();
+    expect(within(view.container).getByRole("heading").textContent).toMatch(/^Version 1 · /);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("VersionView draws a version whose tree failed to encode from its markdown", async () => {
   const markdown = "The plan **ships** behind a canary.";
   const { editors, view } = renderVersionView({
     highlight: undefined,
@@ -328,7 +342,7 @@ test("VersionView draws a version whose answer carried no reading from its markd
   }
 });
 
-test("VersionView marks the highlighted quote of a version drawn from its markdown", async () => {
+test("VersionView marks the highlighted quote of a version whose tree failed to encode", async () => {
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
   const { editors, view } = renderVersionView({
     createEditor: (inner) => async (root, options) => {
@@ -454,7 +468,7 @@ for (const { checked, name } of FORMS) {
     }
   });
 
-  test(`VersionView hands a version of ${name} with no reading its markdown, comment and all`, async () => {
+  test(`VersionView hands a version of ${name} whose tree failed to encode its markdown, comment and all`, async () => {
     const { markdown } = fixture(name);
     const { editors, view } = renderVersionView({
       highlight: undefined,

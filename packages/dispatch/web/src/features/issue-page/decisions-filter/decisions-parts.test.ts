@@ -2,7 +2,6 @@ import { beforeAll, expect, test } from "bun:test";
 
 import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
-import { withEntries } from "../../issue/decision-entries";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type ChangeComment, decisionChanges, inReviewList } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
@@ -72,7 +71,7 @@ function partsOf(
   const decisions = decisionsRead(made);
   return decisionsParts({
     asks,
-    changes: decisionChanges(decisions, comments, issueDetails(), specBlocks(made)),
+    changes: decisionChanges(decisions, comments, specBlocks(made)),
     decisions,
     issueKey: KEY,
     nodeIdOf,
@@ -253,43 +252,6 @@ test("a person's decision is the answered ask's entry with its ties, and a readi
     expect(parts.open_questions[0]?.shapes).toEqual([]);
     expect([...idsOf(parts).agents, ...idsOf(parts).review, ...idsOf(parts).others]).toEqual([]);
   }
-});
-
-test("a person's section of the release before is the entry of the ask it cites, with its ties", () => {
-  const children = [
-    statement("s1"),
-    statement("s2"),
-    answeredAsk("a1", { at: "2026-11-12T09:00:00Z", text: "Keep the rail." }),
-  ];
-  const section = personDecision("a1", {
-    block_id: "h-rail",
-    links: [shaped(specRef("s1")), shaped(specRef("s2"))],
-    ref: `dispatch://${KEY}/artifact/decisions-md#b-h-rail`,
-    text: "## Keep the rail\n\nOne rail for every width.",
-  });
-  const decisions = withEntries(
-    {
-      decisions: [section],
-      document: `dispatch://${KEY}/artifact/decisions-md`,
-      open_questions: [],
-    },
-    KEY
-  );
-  const parts = decisionsParts({
-    asks: [],
-    decisions,
-    issueKey: KEY,
-    nodeIdOf,
-    reader: READER,
-    root: issueTree(children),
-  });
-
-  expect(idsOf(parts).yours).toEqual(["a1"]);
-  expect(parts.yours[0]?.shapes.map((shape) => shape.id)).toEqual([
-    statement("s1").id,
-    statement("s2").id,
-  ]);
-  expect([...idsOf(parts).agents, ...idsOf(parts).review, ...idsOf(parts).others]).toEqual([]);
 });
 
 test("another person's answer, decline and keep stand with what others decided", () => {

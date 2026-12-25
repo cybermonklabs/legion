@@ -49,7 +49,6 @@
 ["TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile"]	120
 ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"]	120
 ["TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole"]	120
-["TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives"]	120
 ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"]	120
 ["TestTwoBuildsAnswerEachOthersCLI"]	120
 ["TestTwoBuildsKeepADependencyBothWays"]	120

@@ -180,7 +180,6 @@ for (const left of ["out", "stopped"] as const) {
       }
       const pressed = {
         held: heldSends(pressing.client).get(editKey)?.status,
-        kept: "presentation" in kept ? kept.presentation : undefined,
         shown: screen.queryByTestId("pending-writes"),
       };
       act(() => writesOf(pressing.client).clear());
@@ -207,7 +206,7 @@ for (const left of ["out", "stopped"] as const) {
           shown: screen.queryByTestId("pending-writes"),
         },
       }).toEqual({
-        pressed: { held: "sending", kept: "indicator", shown: null },
+        pressed: { held: "sending", shown: null },
         takenUp: {
           held: left === "stopped" ? "refused" : "sending",
           ifMatch: '"3"',

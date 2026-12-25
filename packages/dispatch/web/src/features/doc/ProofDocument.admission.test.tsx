@@ -410,38 +410,30 @@ test("Upload hands the focus on once its write lands", async () => {
   }
 });
 
-test.each([
-  [
-    "this build's server",
-    "ARTIFACT_TEXT_NOT_FOUND",
-    "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.",
-  ],
-  ["a server of legion-envoy-v36.7.0", "ARTIFACT_NOT_FOUND", "artifact not found"],
-] as const)(
-  "ProofDocument keeps the saved edits of a removed document and shows them where the editor was, answered by %s",
-  async (_server, code, sentence) => {
-    const document = { ...artifact, id: `artifact-removed-keeps-edits-${code}` };
-    await saveTyped(document.id, 1, undefined, " check the floor first");
-    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-      new ApiError(404, { code, error: sentence })
-    );
-    try {
-      const { connections, view } = renderProofDocument({ document });
-      const removed = await screen.findByTestId("removed-document");
-      expect(within(removed).getByText(sentence)).not.toBeNull();
-      expect(
-        await within(removed).findByRole("heading", { name: "This document was removed" })
-      ).not.toBeNull();
-      expect(await within(removed).findByText(/check the floor first/)).not.toBeNull();
-      expect(await storedRowCount(document.id)).toBe(1);
-      expect(connections).toHaveLength(0);
-      view.unmount();
-    } finally {
-      getArtifactText.mockRestore();
-      await discardAll(document.id);
-    }
+test("ProofDocument keeps the saved edits of a removed document and shows them where the editor was", async () => {
+  const sentence =
+    "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
+  const document = { ...artifact, id: "artifact-removed-keeps-edits" };
+  await saveTyped(document.id, 1, undefined, " check the floor first");
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: sentence })
+  );
+  try {
+    const { connections, view } = renderProofDocument({ document });
+    const removed = await screen.findByTestId("removed-document");
+    expect(within(removed).getByText(sentence)).not.toBeNull();
+    expect(
+      await within(removed).findByRole("heading", { name: "This document was removed" })
+    ).not.toBeNull();
+    expect(await within(removed).findByText(/check the floor first/)).not.toBeNull();
+    expect(await storedRowCount(document.id)).toBe(1);
+    expect(connections).toHaveLength(0);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    await discardAll(document.id);
   }
-);
+});
 
 test("ProofDocument keeps every saved edit of a deleted document and shows them, and leaves another document's alone", async () => {
   const document = { ...artifact, id: "artifact-410-keeps-edits" };

@@ -599,7 +599,7 @@ test("an approval draws the latest version marked against the version it follows
   }
 });
 
-test("an approval marks the version against a baseline answered with no reading", async () => {
+test("an approval marks the version against a baseline whose tree failed to encode", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
@@ -1647,7 +1647,7 @@ test.each([
   }
 );
 
-test("an approval draws the ask card of a version answered with no reading", async () => {
+test("an approval draws the ask card of a version whose tree failed to encode", async () => {
   await warmMarkdownRenderer();
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({

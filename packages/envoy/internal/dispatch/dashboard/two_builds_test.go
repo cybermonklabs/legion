@@ -68,11 +68,9 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 // A file of either build answers 200 with its own bytes from either process, whichever build that
 // process serves: the one that holds the file on disk reads it there, and the one that does not
 // reads it from the store both published into. That is what a rolling update or a rollback leaves
-// a reader with - a page one process served, asking another for the chunks of its own build - and
-// it is the claim the browser suite's two-process row used to make over two live servers
-// (two-builds.multiprocess.e2e.ts), made here at the seam that answers it: routes.staticHandler
-// (routes/router.go) over WebDistDir, falling back to the AssetStore (routes/assets.go) that
-// dashboard.Publish fills at boot (INFRA-1404).
+// a reader with - a page one process served, asking another for the chunks of its own build -
+// tested at the seam that answers it: routes.staticHandler (routes/router.go) over WebDistDir,
+// falling back to the AssetStore (routes/assets.go) that dashboard.Publish fills at boot.
 func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()

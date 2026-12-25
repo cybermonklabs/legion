@@ -1,9 +1,4 @@
-import {
-  askOpenerAttributes,
-  askOpenerLines,
-  askOpeners,
-  parseBlockPointerValue,
-} from "@legion/contracts/dispatch-block-ref";
+import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
@@ -251,25 +246,11 @@ export function servedAskOf(
   return own === undefined ? undefined : { ask: own };
 }
 
-// kept for one release: release-before-text
-export function renderedAskOf(
-  markdown: string | undefined,
+export function liveAskOf(
+  text: { readonly asks?: readonly TextAsk[] | null } | undefined,
   blockId: string
 ): ServedAsk | undefined {
-  const openers = markdown === undefined ? [] : askOpeners(askOpenerLines(markdown), blockId);
-  const ask = openers.length === 1 ? askOpenerAttributes(openers[0]) : undefined;
-  return ask?.state === undefined ? undefined : { rendered: recordedAnswer(ask) };
-}
-
-function liveAskOf(
-  text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
-  blockId: string
-): ServedAsk | undefined {
-  // kept for one release: release-before-text
-  if (text?.asks === undefined || text.asks === null) {
-    return renderedAskOf(text?.markdown, blockId);
-  }
-  const entries = text.asks.filter((entry) => entry.block_id === blockId);
+  const entries = (text?.asks ?? []).filter((entry) => entry.block_id === blockId);
   const entry = entries.length === 1 ? entries[0] : undefined;
   if (entry?.state === undefined) {
     return undefined;
@@ -291,7 +272,7 @@ function liveAskOf(
 
 export function servedAskOfBlock(
   asks: readonly Ask[],
-  text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
+  text: { readonly asks?: readonly TextAsk[] | null } | undefined,
   artifactId: string,
   blockId: string
 ): ServedAsk | undefined {

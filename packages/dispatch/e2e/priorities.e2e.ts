@@ -3200,25 +3200,6 @@ async function holdTableReads(cell: TableCell) {
   };
 }
 
-async function olderDispatch(cell: TableCell): Promise<void> {
-  await cell.page.route(
-    (url) => url.pathname === `/api/v1/priorities/${cell.id}`,
-    async (route) => {
-      if (route.request().method() !== "PATCH") return route.fallback();
-      const body = route.request().postDataJSON() as Record<string, unknown>;
-      const named = (body.expected as Record<string, unknown> | undefined)?.[cell.field];
-      if (!Array.isArray(named)) return route.fallback();
-      return route.fulfill({
-        json: {
-          code: "INVALID_JSON",
-          error: `invalid JSON body: json: cannot unmarshal array into Go struct field patchPriorityInput.expected.${cell.field} of type string`,
-        },
-        status: 400,
-      });
-    }
-  );
-}
-
 async function retryEach(cell: TableCell, most: number): Promise<void> {
   const retry = pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" });
   for (let pressed = 0; pressed < most; pressed++) {
@@ -3795,10 +3776,9 @@ const tableCells: {
   },
   {
     field: "description",
-    name: "an older Dispatch serves: her second write names a list and stops, then she presses its Retry",
+    name: "her second write names a list and stops, then she presses Retry",
     slow: true,
     run: async (cell) => {
-      await olderDispatch(cell);
       const first = await refuseTableWrites(cell, false);
       await typeAndLeave(cell, " six-a");
       await first.stop();
@@ -3824,16 +3804,21 @@ const tableCells: {
   },
   {
     field: "description",
-    name: "an older Dispatch serves: her second write names a list and stops, she reloads and presses its Retry",
+    name: "her second write names a list and stops, she reloads and presses Retry",
     slow: true,
     run: async (cell) => {
-      await olderDispatch(cell);
       const first = await refuseTableWrites(cell, false);
       await typeAndLeave(cell, " six-c");
       await first.stop();
       const second = await refuseTableWrites(cell, false);
       await typeAndLeave(cell, " six-d");
       await second.stop();
+      expect(
+        cell.writes.some(
+          (write) => write.expected.length > 1 && (write.text ?? "").includes(" six-d")
+        ),
+        "her second write named a list before reload"
+      ).toBe(true);
       await cell.page.reload();
       await expect(
         pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" }).first(),

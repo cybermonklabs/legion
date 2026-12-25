@@ -67,3 +67,46 @@ export function removeEntry(storage: Storage | undefined, name: string): void {
     storage?.removeItem(name);
   } catch {}
 }
+
+export function loginOf(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const login: unknown = Reflect.get(value, "login");
+  return typeof login === "string" ? login : undefined;
+}
+
+export type EntryVerdict<T> =
+  | { readonly verdict: "absent" }
+  | { readonly verdict: "damaged" }
+  | { readonly verdict: "another person's" }
+  | { readonly verdict: "read"; readonly value: T }
+  | { readonly verdict: "unreadable"; readonly value: unknown };
+
+export function judgeEntry<T>(
+  storage: Storage,
+  name: string,
+  readable: Shape<T>,
+  login: string | undefined
+): EntryVerdict<T> {
+  let text: string | null;
+  try {
+    text = storage.getItem(name);
+  } catch {
+    return { verdict: "absent" };
+  }
+  if (text === null) return { verdict: "absent" };
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { verdict: "damaged" };
+  }
+  const named = loginOf(value);
+  if (login !== undefined && named !== undefined && named !== login) {
+    return { verdict: "another person's" };
+  }
+  return readable(value) ? { value, verdict: "read" } : { value, verdict: "unreadable" };
+}
+
+export function dropsEntry(verdict: EntryVerdict<unknown>["verdict"]): boolean {
+  return verdict === "damaged" || verdict === "another person's";
+}

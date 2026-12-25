@@ -124,7 +124,7 @@ function askConversation(ask: IssueAskThreadRow): Conversation {
   };
 }
 
-export function commentThreads(
+function commentThreads(
   comments: readonly CommentWithTrees[]
 ): { at: string; replies: CommentWithTrees[]; root: CommentWithTrees }[] {
   const byId = new Map(comments.map((comment) => [comment.id, comment]));

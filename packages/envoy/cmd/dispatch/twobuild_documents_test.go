@@ -8,11 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,16 +22,11 @@ import (
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/encoding"
-	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,7 +44,6 @@ type documentSide struct {
 	corpus   string
 	fixtures string
 	manifest blockManifest
-	page     pageParameters
 }
 
 func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
@@ -66,7 +58,6 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   b.build.path("pmdoc", "testdata", "corpus"),
 			fixtures: b.build.path("text", "testdata"),
 			manifest: previousManifest,
-			page:     previousManifest.page(pageSendsCreatable(t, b.build.path("web"))),
 		},
 		{
 			name:     b.buildName(b.current()),
@@ -74,7 +65,6 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   filepath.Join(tree, "pmdoc", "testdata", "corpus"),
 			fixtures: filepath.Join(tree, "text", "testdata"),
 			manifest: currentManifest,
-			page:     currentManifest.page(true),
 		},
 	}
 }
@@ -157,56 +147,9 @@ func (m blockManifest) declared() map[string]elementVersions {
 	return declared
 }
 
-func (m blockManifest) creatable() int {
-	creatable := 0
-	for _, element := range m.declared() {
-		if since, _ := element.numbers(); m.creates(element) {
-			creatable = max(creatable, since)
-		}
-	}
-	return creatable
-}
-
 func (m blockManifest) creates(element elementVersions) bool {
 	_, creatableSince := element.numbers()
 	return creatableSince <= m.Version
-}
-
-type pageParameters struct {
-	query     url.Values
-	token     string
-	version   int
-	creatable int
-}
-
-func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
-
-func (m blockManifest) page(sendsCreatable bool) pageParameters {
-	query := url.Values{"schema_version": {strconv.Itoa(m.Version)}}
-	creatable := 1
-	if sendsCreatable {
-		creatable = m.creatable()
-		query.Set("schema_creatable", strconv.Itoa(creatable))
-	}
-	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable}
-}
-
-func pageSendsCreatable(t *testing.T, web string) bool {
-	t.Helper()
-	scripts, err := filepath.Glob(filepath.Join(web, "assets", "*.js"))
-	if err != nil || len(scripts) == 0 {
-		t.Fatalf("the previous build's web app at %s holds no assets/*.js: %v", web, err)
-	}
-	for _, script := range scripts {
-		raw, err := os.ReadFile(script)
-		if err != nil {
-			t.Fatalf("read %s: %v", script, err)
-		}
-		if bytes.Contains(raw, []byte("schema_creatable")) {
-			return true
-		}
-	}
-	return false
 }
 
 func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown string) (string, string) {
@@ -241,177 +184,6 @@ func withParagraph(render, paragraph string) string {
 		return render + "\n" + paragraph + "\n"
 	default:
 		return render + "\n\n" + paragraph + "\n"
-	}
-}
-
-const (
-	hocuspocusSync          = 0
-	hocuspocusAuth          = 2
-	hocuspocusAuthToken     = 0
-	hocuspocusAuthDenied    = 1
-	hocuspocusAuthenticated = 2
-	writableScope           = "read-write"
-	readOnlyScope           = "readonly"
-)
-
-type fleetNumbers struct {
-	minVersion, maxCreatable int
-	live                     int
-}
-
-func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
-	t.Helper()
-	var numbers fleetNumbers
-	if err := b.database.Pool.QueryRow(context.Background(), `
-		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
-		from server_processes
-		where heartbeat_at > now() - make_interval(secs => $1)`,
-		processes.LiveWindow.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
-		t.Fatalf("read the live fleet's schema numbers: %v", err)
-	}
-	if numbers.live == 0 {
-		t.Fatal("the registry holds no live server process, so there is no fleet to admit a page by")
-	}
-	return numbers
-}
-
-func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
-	if len(reader.manifest.Nodes) == 0 {
-		if writer.page.token == strconv.Itoa(reader.manifest.Version) {
-			return writableScope
-		}
-		return readOnlyScope
-	}
-	if writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
-		writer.page.version >= max(fleet.maxCreatable, writer.manifest.Version) {
-		return writableScope
-	}
-	return readOnlyScope
-}
-
-type documentSocket struct {
-	artifactID string
-	scope      string
-	connection *gws.Conn
-	answered   chan bool
-	ended      chan struct{}
-	endErr     error
-}
-
-func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
-	t.Helper()
-	return openDocumentSocketUntil(t, t, server, artifactID, page)
-}
-
-func openDocumentSocketUntil(t, owner *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
-	t.Helper()
-	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
-	connection, response, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {dispatchTestLogin}})
-	if err != nil {
-		status := 0
-		var body []byte
-		if response != nil {
-			status = response.StatusCode
-			body, _ = io.ReadAll(response.Body)
-		}
-		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
-	}
-	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{})}
-	owner.Cleanup(func() {
-		_ = connection.Close()
-		<-socket.ended
-	})
-	auth := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(hocuspocusAuth)
-		encoder.WriteVarUint(hocuspocusAuthToken)
-		encoder.WriteVarString(page.token)
-	})
-	scopes := make(chan string, 1)
-	go func() {
-		roomAnswered := false
-		defer close(socket.ended)
-		defer close(socket.answered)
-		defer close(scopes)
-		for {
-			_, message, err := connection.ReadMessage()
-			if err != nil {
-				socket.endErr = err
-				return
-			}
-			decoder := encoding.NewDecoder(message)
-			if _, err := decoder.ReadVarString(); err != nil {
-				continue
-			}
-			kind, err := decoder.ReadVarUint()
-			if err != nil {
-				continue
-			}
-			if kind == hocuspocusSync {
-				if step, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && step == ygsync.MsgSyncStep2 && !roomAnswered {
-					roomAnswered = true
-					socket.answered <- true
-				}
-				continue
-			}
-			if kind != hocuspocusAuth {
-				continue
-			}
-			answer, err := decoder.ReadVarUint()
-			if err != nil {
-				continue
-			}
-			text, _ := decoder.ReadVarString()
-			switch answer {
-			case hocuspocusAuthenticated:
-				text = "scope " + text
-			case hocuspocusAuthDenied:
-				text = "denied: " + text
-			default:
-				continue
-			}
-			select {
-			case scopes <- text:
-			default:
-			}
-		}
-	}()
-	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
-		t.Fatalf("authenticate the document socket: %v", err)
-	}
-	answer := testwait.Receive(t, "the server to answer the document socket's authentication for "+artifactID, scopes)
-	if answer == "" {
-		t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
-	}
-	socket.scope = strings.TrimPrefix(answer, "scope ")
-	return socket
-}
-
-func (s *documentSocket) askRoomForState(t *testing.T) {
-	t.Helper()
-	ask := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(s.artifactID)
-		encoder.WriteVarUint(hocuspocusSync)
-		encoder.WriteRaw(ygsync.EncodeSyncStep1(crdt.New()))
-	})
-	if err := s.connection.WriteMessage(gws.BinaryMessage, ask); err != nil {
-		t.Fatalf("send the room of document %s a sync step 1: %v", s.artifactID, err)
-	}
-}
-
-func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
-	t.Helper()
-	if !testwait.Receive(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", s.answered) {
-		t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
-	}
-}
-
-func (s *documentSocket) closed() bool {
-	select {
-	case <-s.ended:
-		return true
-	default:
-		return false
 	}
 }
 
@@ -569,7 +341,6 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 }
 
 func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
-	fleet := builds.fleet(t)
 	type corpusDocument struct{ file, artifactID string }
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
@@ -625,8 +396,6 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	})
 	t.Logf("settled the corpus documents in %s", time.Since(phase))
 	phase = time.Now()
-	sockets := make([]*documentSocket, len(created))
-	scope := admittedScope(writer, reader, fleet)
 	if !t.Run("read and edit corpus", func(group *testing.T) {
 		for worker := range workers {
 			group.Run(strconv.Itoa(worker), func(row *testing.T) {
@@ -643,33 +412,13 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 						row.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
 							file, reader.name, writer.name, got, want)
 					}
-
-					socket := openDocumentSocketUntil(row, t, reader.process, artifactID, writer.page)
-					if socket.scope != scope {
-						row.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
-							file, reader.name, writer.name, writer.page, socket.scope, scope)
-					}
-					socket.askRoomForState(row)
-					sockets[index] = socket
 				}
 			})
 		}
 	}) {
 		return
 	}
-	t.Logf("read and edited the corpus and started room sync in %s", time.Since(phase))
-	phase = time.Now()
-	for _, socket := range sockets {
-		socket.awaitRoomAnswer(t)
-	}
-	t.Logf("received the remaining room answers in %s", time.Since(phase))
-	for _, socket := range sockets {
-		if socket.closed() {
-			t.Errorf("the %s closed the socket it admitted for document %s: %v", reader.name, socket.artifactID, socket.endErr)
-		}
-	}
-	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
-		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+	t.Logf("read and edited %d corpus documents of the %s on the %s in %s", len(created), writer.name, reader.name, time.Since(phase))
 }
 
 func typedBlockID(name string) string { return "tb-" + name }

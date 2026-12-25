@@ -5,11 +5,9 @@ import type { RumEvent } from "@datadog/browser-rum-slim";
 
 import { harnessPorts } from "./harness-ports";
 import {
-  apiPinCookie,
   type DispatchProcess,
   dispatchProcesses,
   isDispatchProcess,
-  pagePinCookie,
   processPinCookie,
   processPinHeader,
   responseAttributionHeader,
@@ -121,16 +119,7 @@ function noProcessRunning(): Response {
   );
 }
 
-function isPageRequest(request: Request, pathname: string): boolean {
-  if (/^\/(api|auth|ws)\//.test(pathname)) return false;
-  return (
-    pathname === "/index.html" ||
-    pathname.startsWith("/assets/") ||
-    request.headers.get("sec-fetch-mode") === "navigate"
-  );
-}
-
-function pinOf(request: Request, pathname: string): DispatchProcess | undefined | Response {
+function pinOf(request: Request): DispatchProcess | undefined | Response {
   const refuse = (source: string, value: string) =>
     Response.json(
       {
@@ -141,21 +130,14 @@ function pinOf(request: Request, pathname: string): DispatchProcess | undefined 
     );
   const header = request.headers.get(processPinHeader);
   if (header !== null) return isDispatchProcess(header) ? header : refuse(processPinHeader, header);
-  const cookies = new Map<string, DispatchProcess>();
   for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
     const separator = pair.indexOf("=");
     const name = separator === -1 ? "" : pair.slice(0, separator).trim();
-    if (![processPinCookie, pagePinCookie, apiPinCookie].includes(name) || cookies.has(name)) {
-      continue;
-    }
+    if (name !== processPinCookie) continue;
     const value = pair.slice(separator + 1).trim();
-    if (!isDispatchProcess(value)) return refuse(`cookie ${name}`, value);
-    cookies.set(name, value);
+    return isDispatchProcess(value) ? value : refuse(`cookie ${name}`, value);
   }
-  return (
-    cookies.get(isPageRequest(request, pathname) ? pagePinCookie : apiPinCookie) ??
-    cookies.get(processPinCookie)
-  );
+  return undefined;
 }
 
 function unreachable(upstream: DispatchProcess, code: string, why: string): Response {
@@ -381,7 +363,7 @@ function serveOn(hostname: string, port: number) {
       const { pathname } = new URL(request.url);
       if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
       if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
-      const pin = pinOf(request, pathname);
+      const pin = pinOf(request);
       if (pin instanceof Response) return pin;
       const websocket = isWebSocketUpgrade(request);
       const headers = forwardedHeaders(request.headers, websocket);

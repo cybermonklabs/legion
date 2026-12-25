@@ -19,7 +19,7 @@ import {
   verifiedGithubSpecs,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
-import { binaryB, harnessProcessCount } from "./harness-processes";
+import { harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
@@ -66,8 +66,6 @@ const webkitPhoneRows = [
   /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
-const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
-const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
@@ -126,7 +124,6 @@ const multiprocessProjects = [
         : [
             signInSpecs,
             verifiedGithubSpecs,
-            ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
     use: { ...devices["Desktop Chrome"] },

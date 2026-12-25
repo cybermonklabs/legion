@@ -14,7 +14,6 @@ import {
   AUTH_NO_IDENTITY,
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
-  everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -75,7 +74,6 @@ import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
   Actor,
-  Agent,
   AgentPodRow,
   AgentStateRow,
   ArtifactVersionContent,
@@ -148,6 +146,8 @@ interface ErrorPayload {
   deleted_at?: string;
   deleted_by?: Actor;
   limit?: number;
+  key?: unknown;
+  delete_count?: unknown;
 }
 
 export class ApiError extends Error {
@@ -163,12 +163,12 @@ export class ApiError extends Error {
   readonly deletedAt: string | undefined;
   readonly deletedBy: Actor | undefined;
   readonly limit: number | undefined;
+  readonly filterKey: string | undefined;
+  readonly deleteCount: number | undefined;
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
-
   readonly body: Record<string, unknown>;
-  readonly retryAfter: string | undefined;
 
-  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number, retryAfter?: string) {
+  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
@@ -179,12 +179,13 @@ export class ApiError extends Error {
     this.changed = payload.changed ?? undefined;
     this.retryAfterMs = retryAfterMs;
     this.body = payload as Record<string, unknown>;
-    this.retryAfter = retryAfter;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
     this.deletedAt = payload.deleted_at;
     this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
+    this.filterKey = typeof payload.key === "string" ? payload.key : undefined;
+    this.deleteCount = typeof payload.delete_count === "number" ? payload.delete_count : undefined;
     const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
     this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
   }
@@ -336,9 +337,7 @@ export function isArtifactNotFound(error: unknown): boolean {
 
 export function isDocumentRemoved(error: unknown): boolean {
   return (
-    error instanceof ApiError &&
-    error.status === 404 &&
-    (error.code === "ARTIFACT_TEXT_NOT_FOUND" || error.code === "ARTIFACT_NOT_FOUND")
+    error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_TEXT_NOT_FOUND"
   );
 }
 
@@ -745,26 +744,14 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
-type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
-
-type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
-
 function retryAfterMs(response: Response): number | undefined {
   return retryAfterDelayMs(response.headers.get("Retry-After"));
 }
 
 async function errorFrom(response: Response): Promise<ApiError> {
   const payload = (await response.json().catch(() => ({}))) as ErrorPayload;
-  const retryAfter = response.headers.get("Retry-After")?.trim();
-  return new ApiError(
-    response.status,
-    payload,
-    retryAfterMs(response),
-    retryAfter === "" ? undefined : retryAfter
-  );
+  return new ApiError(response.status, payload, retryAfterMs(response));
 }
-
-const REFERENCE_READS_IN_FLIGHT = 6;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -926,37 +913,6 @@ function watchBody(
     status: response.status,
     statusText: response.statusText,
   });
-}
-
-function statesOfList(
-  agents: readonly Agent[],
-  sessions: readonly string[],
-  roles: readonly string[]
-): AgentStateRow[] {
-  const ids = new Set(sessions);
-  const named = new Set(roles);
-  return agents
-    .filter(
-      (agent) => ids.has(agent.session_id) || (agent.roles ?? []).some((role) => named.has(role))
-    )
-    .sort((left, right) =>
-      left.session_id < right.session_id ? -1 : left.session_id > right.session_id ? 1 : 0
-    )
-    .map((agent) => {
-      const unresponsive = agent.state === "unresponsive";
-      return {
-        capabilities: agent.capabilities,
-        dir: agent.dir,
-        host: agent.host,
-        last_seen: unresponsive ? agent.last_seen : null,
-        machine_id: agent.machine_id,
-        ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
-        roles: agent.roles,
-        session_id: agent.session_id,
-        state: unresponsive ? "unresponsive" : "live",
-        title: agent.title,
-      };
-    });
 }
 
 export class DispatchApiClient {
@@ -1483,10 +1439,7 @@ export class DispatchApiClient {
     options: Omit<Query<"/api/v1/search/results", "get">, "q"> = {},
     init: { signal?: AbortSignal } = {}
   ) {
-    const request = { q: query, ...options };
-    return everyBuildReadsSearch(request)
-      ? this.read("/api/v1/search", {}, request, init)
-      : this.read("/api/v1/search/results", {}, request, init);
+    return this.read("/api/v1/search/results", {}, { q: query, ...options }, init);
   }
 
   reportOpenedHit(
@@ -1609,20 +1562,12 @@ export class DispatchApiClient {
     sessions: readonly string[],
     roles: readonly string[]
   ): Promise<AgentStateRow[]> {
-    if (!this.#statesRouteAbsent) {
-      try {
-        const page = await this.read(
-          "/api/v1/agents/states",
-          {},
-          { id: [...sessions], role: [...roles] }
-        );
-        return page.items ?? [];
-      } catch (error) {
-        if (!isNotOfferedYet(error)) throw error;
-        this.#statesRouteAbsent = true;
-      }
-    }
-    return statesOfList(await this.listAgents(), sessions, roles);
+    const page = await this.read(
+      "/api/v1/agents/states",
+      {},
+      { id: [...sessions], role: [...roles] }
+    );
+    return page.items ?? [];
   }
 
   async listAgentPods(sessions: readonly string[]): Promise<AgentPodRow[]> {
@@ -1778,7 +1723,6 @@ export class DispatchApiClient {
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
     signal?: AbortSignal
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
@@ -1787,9 +1731,8 @@ export class DispatchApiClient {
       { ...query, order: "activity" },
       { signal }
     );
-    if (!Array.isArray(answer)) return answer;
-    if (whole === undefined) throw notOfferedYetError();
-    return whole(answer);
+    if (Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
   }
 
   createComment(
@@ -2184,57 +2127,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
   }
 
-  #referenceReadsRouteAbsent = false;
-
-  #referenceReadsOut = 0;
-  readonly #referenceReadsWaiting: (() => void)[] = [];
-
-  async getReferenceReads(reads: readonly string[]): Promise<ReferenceReadsPage> {
-    if (!this.#referenceReadsRouteAbsent) {
-      try {
-        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
-      } catch (error) {
-        if (!isNotOfferedYet(error)) throw error;
-        this.#referenceReadsRouteAbsent = true;
-      }
-    }
-    const settled = await Promise.allSettled(reads.map((read) => this.#queuedReferenceRead(read)));
-    const items = settled.map((result) => {
-      if (result.status === "rejected") throw result.reason;
-      return result.value;
-    });
-    return { items, limit: items.length, offset: 0, total: items.length };
-  }
-
-  async #queuedReferenceRead(read: string): Promise<ReferenceReadMember> {
-    if (this.#referenceReadsOut < REFERENCE_READS_IN_FLIGHT) {
-      this.#referenceReadsOut += 1;
-    } else {
-      const place = Promise.withResolvers<void>();
-      this.#referenceReadsWaiting.push(place.resolve);
-      await place.promise;
-    }
-    try {
-      return await this.oneReferenceRead(read);
-    } finally {
-      const next = this.#referenceReadsWaiting.shift();
-      if (next === undefined) this.#referenceReadsOut -= 1;
-      else next();
-    }
-  }
-
-  private async oneReferenceRead(read: string): Promise<ReferenceReadMember> {
-    try {
-      return { body: (await this.json<Record<string, unknown>>(read)) ?? {}, read, status: 200 };
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      return {
-        body: error.body,
-        read,
-        status: error.status,
-        ...(error.retryAfter === undefined ? {} : { retry_after: error.retryAfter }),
-      };
-    }
+  getReferenceReads(reads: readonly string[]) {
+    return this.read("/api/v1/reference-reads", {}, { read: [...reads] });
   }
 
   getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {

@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n" +
@@ -299,6 +301,45 @@ func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuild
 			t.Fatalf("%s still owes a settlement after 60s", artifactID)
 		}
 	}
+}
+
+const (
+	fleetDepartureSlack = 5 * time.Second
+	fleetPollInterval   = 200 * time.Millisecond
+)
+
+func fleetDepartureBound() time.Duration {
+	return processes.LiveWindow + processes.HeartbeatInterval + fleetDepartureSlack
+}
+
+func (b *twoBuilds) liveProcesses(t *testing.T) int {
+	t.Helper()
+	var live int
+	if err := b.database.Pool.QueryRow(context.Background(), `
+		select count(*)
+		from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)`,
+		processes.LiveWindow.Seconds()).Scan(&live); err != nil {
+		t.Fatalf("read the live rows of the registry: %v", err)
+	}
+	return live
+}
+
+func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	started := time.Now()
+	deadline := started.Add(fleetDepartureBound())
+	testwait.UntilPolling(t, fleetPollInterval, "the current build's process is the only live row in the registry", func() (int, bool) {
+		live := builds.liveProcesses(t)
+		switch {
+		case live == 0:
+			t.Fatalf("the registry holds no live server process, though the %s serves", builds.currentName())
+		case live != 1 && time.Now().After(deadline):
+			t.Fatalf("the %s still counts as live %s after it stopped: the registry still holds %d live rows, past a live window (%s), a heartbeat (%s) and %s of slack",
+				builds.previousName(), time.Since(started), live, processes.LiveWindow, processes.HeartbeatInterval, fleetDepartureSlack)
+		}
+		return live, live == 1
+	})
 }
 
 func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {

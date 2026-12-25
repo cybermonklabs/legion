@@ -94,19 +94,8 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
   addDocumentBlocks(drafts, reads, context);
   addChildren(drafts, reads);
   const asks = addAsks(drafts, reads, context);
-  const placed = decisionChangeComments(
-    reads.decisions,
-    reads.comments,
-    reads.issue,
-    reads.documents
-  );
-  const changes = decisionChanges(
-    reads.decisions,
-    reads.comments,
-    reads.issue,
-    reads.documents,
-    placed
-  );
+  const placed = decisionChangeComments(reads.decisions, reads.comments, reads.documents);
+  const changes = decisionChanges(reads.decisions, reads.comments, reads.documents, placed);
   addTurns(drafts, reads, context, asks, placed);
   orderConversation(drafts);
   addDecisions(drafts, reads, context, asks, changes);
@@ -470,7 +459,7 @@ function addDecisions(
     draft.reference = decision.ref;
     draft.replaced = decision.replaced;
     const own = decisionContent(decision);
-    draft.source = textSourceOf("artifact", decisionDocumentId(reads.issue, decision), context.key);
+    draft.source = textSourceOf("artifact", decisionDocumentId(decision), context.key);
     draft.text = own.text;
     draft.tree = own.tree;
     if (own.decisionBlock === true) draft.decisionBlock = true;
@@ -486,7 +475,7 @@ function addDecisions(
 }
 
 function decisionNodeId(
-  decision: Pick<DecisionEntry, "from_ask" | "kind" | "node" | "ref">,
+  decision: Pick<DecisionEntry, "kind" | "node" | "ref">,
   context: TreeContext,
   asks: ReadonlyMap<string, string>
 ): string | undefined {

@@ -212,7 +212,7 @@ export function PriorityDescription({
   const [ownKept, setOwnKept] = useState(NOTHING_KEPT);
   const kept = keptByPage ?? ownKept;
   const setKept = onKeptChange ?? setOwnKept;
-  const unreadable = descriptionTree !== undefined && descriptionTreeExact === false;
+  const unreadable = descriptionTree !== undefined && descriptionTreeExact !== true;
   const writes = canWrite && !unreadable;
   const reading = writes ? undefined : descriptionTree;
   const fromMarkdown = reading === undefined;
@@ -359,7 +359,7 @@ export function PriorityDescription({
     if (next.take) redraw(current, description, latest.current.reading, setFailure);
   }, [description]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: description and fromMarkdown are the triggers; the effect reads both as they stand, through `latest`.
   useEffect(() => {
     const current = held.current;
     if (current !== undefined) follow(current, latest.current, setFailure);

@@ -8,7 +8,6 @@ export type WritePick =
   | { readonly every: true }
   | { readonly id: number }
   | { readonly key: string }
-  | { readonly pressedKey: string }
   | { readonly subject: string }
   | { readonly target: string }
   | { readonly kind: string }
@@ -24,7 +23,6 @@ export type GroupPick = Exclude<WritePick, { readonly every: true }>;
 function groupOf(pick: GroupPick): string {
   if ("id" in pick) return `id:${pick.id}`;
   if ("key" in pick) return `key:${pick.key}`;
-  if ("pressedKey" in pick) return `pressed:${pick.pressedKey}`;
   if ("subject" in pick) return `subject:${pick.subject}`;
   if ("target" in pick) return `target:${pick.target}`;
   if ("kind" in pick) return `kind:${pick.kind}`;

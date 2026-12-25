@@ -128,15 +128,6 @@ test("the PR drill-down names the issue, its resolved P0, and its source as text
   }
 });
 
-test("the drill-down writes the lead time as the PR list does", () => {
-  renderDrillDown([], { ...pr, deployed_at: "2024-06-01T03:00:00Z", deployed_status: "deployed" });
-  try {
-    expect(detail("Lead time (merge→prod)").textContent).toBe("2.0h");
-  } finally {
-    cleanup();
-  }
-});
-
 test("the PR drill-down says a lead time is not measured for a pull request merged before the first recorded deploy", () => {
   const deployed: DeliveryPR = {
     ...pr,
@@ -147,7 +138,7 @@ test("the PR drill-down says a lead time is not measured for a pull request merg
   for (const [row, want] of [
     [{ ...deployed, lead_timed: false }, "not measured: merged before the first recorded deploy"],
     [{ ...pr, lead_timed: false }, "not yet deployed"],
-    [deployed, "2.0h"],
+    [{ ...deployed, lead_timed: true }, "2.0h"],
   ] as const) {
     renderDrillDown([], row);
     try {

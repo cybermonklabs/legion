@@ -486,12 +486,30 @@ test("a document's delete and restore refresh another issue's references read th
   });
   const links = ["issue", "CORE-2", "references"];
   const linkedFrom = ["issue", "CORE-3", "references"];
-  const members = ["issue", "CORE-4", "references"];
+  const lens = ["issue", "CORE-4", "references"];
   const other = ["issue", "CORE-9", "references"];
   const reads = [
     [links, { linked_from: [], links: [row("artifact-3")], members: [], truncated: false }],
     [linkedFrom, { linked_from: [row("artifact-3")], links: [], members: [], truncated: false }],
-    [members, { members: [{ artifact: { id: "artifact-3" }, depth: 1, via }], truncated: false }],
+    [
+      lens,
+      {
+        linked_from: [],
+        links: [
+          { kinds: ["mentions"], name: "CORE-1", node: { id: "CORE-1", kind: "issue" }, via },
+        ],
+        members: [
+          {
+            address: "dispatch://lens/lens-1",
+            artifact: { id: "artifact-3" },
+            depth: 1,
+            kind: "lens",
+            via,
+          },
+        ],
+        truncated: false,
+      },
+    ],
     [
       other,
       {
@@ -506,7 +524,7 @@ test("a document's delete and restore refresh another issue's references read th
     expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([
       JSON.stringify(links),
       JSON.stringify(linkedFrom),
-      JSON.stringify(members),
+      JSON.stringify(lens),
     ]);
     expect(staleAfter(wayBackEvent("artifact.restored", issueKey), reads)).toEqual(
       reads.map(([queryKey]) => JSON.stringify(queryKey))

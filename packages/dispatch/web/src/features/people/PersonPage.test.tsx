@@ -37,7 +37,7 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
     limit: 50,
     offset: 0,
     person: "alice",
-    rows: [node],
+    rows: [{ ...node, title_tree: displayTree(node.title) }],
     total: 1,
   });
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);

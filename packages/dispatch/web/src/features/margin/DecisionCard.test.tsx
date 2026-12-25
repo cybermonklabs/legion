@@ -228,30 +228,6 @@ test("an unconverted decision holds its Unsure: paragraph once", async () => {
   }
 });
 
-test("a decision read with no reading of its text draws its heading once", async () => {
-  const { decision, ...rest } = item({
-    text: ":::decision{#d-1}\n## Store notices in a table\n\nA table keeps them through a restart.\n:::\n",
-  });
-  const view = render(
-    <MemoryRouter>
-      <DecisionCard
-        isClosed={false}
-        issueKey="CORE-1"
-        item={{ ...rest, decision: { ...decision, text_tree: undefined } }}
-        onSelect={() => {}}
-        selected={false}
-        statementExcerpt={NO_EXCERPT}
-      />
-    </MemoryRouter>
-  );
-  try {
-    expect(await screen.findByText("A table keeps them through a restart.")).toBeDefined();
-    expect(screen.getAllByText("Store notices in a table")).toHaveLength(1);
-  } finally {
-    view.unmount();
-  }
-});
-
 test("a heading that holds markdown names the card and its link in plain words", async () => {
   const view = renderCard({
     text: ":::decision{#d-1}\nKeep **notices** in [a table](https://example.test/table)\n:::\n",
@@ -368,10 +344,6 @@ test("Keep on one copy settles the other", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  client.setQueryData(["issue", "CORE-1"], {
-    artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],
-    key: "CORE-1",
-  } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
     decisions: [],
     document: null,

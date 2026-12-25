@@ -24,6 +24,7 @@ import {
 import { api, type WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
+  ArtifactText,
   Ask,
   AskRead,
   Comment,
@@ -578,21 +579,15 @@ test("a block whose live text names no source takes no other document's ask unde
     },
   });
   expect(servedAskOfBlock([sameIdElsewhere], undefined, "artifact-copy", "b-1")).toBeUndefined();
+  const noAsks: ArtifactText = {
+    markdown: `:::ask{#b-1 state="answered" copied_from="ask-elsewhere"}\nShip it?\n:::\n`,
+    token: "sha256:notes",
+    unsettled: false,
+    version: 1,
+  };
+  expect(servedAskOfBlock([sameIdElsewhere], noAsks, "artifact-copy", "b-1")).toBeUndefined();
   const own = servedAskOfBlock([sameIdElsewhere], open, "artifact-notes", "b-1");
   expect(own).toEqual({ ask: sameIdElsewhere });
-});
-
-test("a copy on a text of the release before reads the source its opening line names", () => {
-  const asks = [sameIdElsewhere, copySource];
-  const named = {
-    markdown: `:::ask{#b-1 urgency="high" state="answered" answered_by="bob" copied_from="ask-source" copied_from_document="dispatch://CORE-1/artifact/plan"}\n${COPY_BODY}`,
-  };
-  expect(servedAskOfBlock(asks, named, "artifact-copy", "b-1")).toEqual({
-    ask: copySource,
-    copiedFrom: "dispatch://CORE-1/artifact/plan",
-  });
-  const unnamed = { markdown: `:::ask{#b-1 urgency="high" state="open"}\n${COPY_BODY}` };
-  expect(servedAskOfBlock(asks, unnamed, "artifact-copy", "b-1")).toEqual(openRead);
 });
 
 test("a read-only block reads who answered, when and what from the server, whatever its attributes hold", () => {

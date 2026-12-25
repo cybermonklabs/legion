@@ -100,10 +100,6 @@ function textRequest(write: PriorityTextWrite) {
   );
 }
 
-function refusedAsList(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_JSON";
-}
-
 function ownTexts(
   write: Omit<PriorityTextWrite, "also">,
   own: readonly string[]
@@ -163,11 +159,6 @@ export const priorityTextWrite = defineWriteKind<PriorityTextWrite>({
   claims: (client, write) =>
     [...mountedPages].some((page) => page.client === client && page.takes(write)),
   draft: (write) => write.detail.text,
-  fallback: (write, refusal) => {
-    if (write.also === undefined || !refusedAsList(refusal)) return undefined;
-    const { also: _list, ...one } = write;
-    return { detail: one, request: textRequest(one) };
-  },
   kept: keptTextWrite,
   name: "priority-text",
   outdates: ({ detail: carrier }, { detail: earlier }) =>

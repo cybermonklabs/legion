@@ -6,9 +6,8 @@ import { useMemo } from "react";
 import { api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { commentThreads, sameObjects } from "./conversation-model";
+import { sameObjects } from "./conversation-model";
 
 interface ConversationCommentThread extends CommentThreadRow {
   readonly carried?: true;
@@ -16,7 +15,6 @@ interface ConversationCommentThread extends CommentThreadRow {
 
 interface ConversationCommentPage extends CommentThreadPage {
   threads: ConversationCommentThread[] | null;
-  readonly whole?: true;
 }
 
 export type ConversationCommentPages = InfiniteData<ConversationCommentPage>;
@@ -41,31 +39,9 @@ function keptAs(
   };
 }
 
-function wholeListPage(comments: readonly CommentWithTrees[]): ConversationCommentPage {
-  const rows = commentThreads(comments).map(({ at, replies, root }) => ({
-    comment: root,
-    last_activity_at: at,
-    replies,
-  }));
-  rows.sort(
-    (left, right) =>
-      compareTimestamps(right.last_activity_at, left.last_activity_at) ||
-      right.comment.id.localeCompare(left.comment.id)
-  );
-  return { before: null, remaining: 0, threads: rows, whole: true };
-}
-
-function wholeAlone(pages: ConversationCommentPages): ConversationCommentPages {
-  const index = pages.pages.findIndex((page) => page.whole);
-  const whole = pages.pages[index];
-  return index <= 0 || whole === undefined
-    ? pages
-    : { pageParams: pages.pageParams.slice(0, 1), pages: [whole] };
-}
-
 function shareCommentsById(previous: unknown, next: unknown): unknown {
   const before = previous as ConversationCommentPages | undefined;
-  const after = wholeAlone(next as ConversationCommentPages);
+  const after = next as ConversationCommentPages;
   if (before === undefined || before === after || after.pages.length === 0) return after;
   const keep = keptAs(commentsById(before));
   const rows = new Map<string, ConversationCommentThread>();
@@ -159,11 +135,10 @@ export const conversationCommentsQuery = (issueKey: string) =>
     queryKey: ["comments", issueKey, "threads", { view: "conversation" }],
     queryFn: async ({ client, pageParam }): Promise<ConversationCommentPage> =>
       shareWithFlatList(
-        await api.listCommentThreads(
-          issueKey,
-          { before: pageParam ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
-          wholeListPage
-        ),
+        await api.listCommentThreads(issueKey, {
+          before: pageParam ?? undefined,
+          limit: MAX_THREAD_PAGE_LIMIT,
+        }),
         client.getQueryData(["comments", issueKey])
       ),
     getNextPageParam: (page) => page.before ?? undefined,

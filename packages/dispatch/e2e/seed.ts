@@ -56,68 +56,22 @@ export const liveWindowSeconds = 15;
 const liveBuilds = `SELECT dashboard_build FROM server_processes
           WHERE heartbeat_at > now() - interval '${liveWindowSeconds} seconds' AND dashboard_build <> ''`;
 
-function keepBuilds(which: string): string {
-  const columns = "build, entry, first_started_at, last_started_at, last_live_at";
-  return `
+export async function retireTheServedBuild(): Promise<number> {
+  const columns = "build, entry, first_started_at";
+  await sql(`DO $$
+    BEGIN
       IF to_regclass('public.${retiredBuildsTable}') IS NULL THEN
         CREATE TABLE ${retiredBuildsTable} AS SELECT ${columns} FROM dashboard_builds WITH NO DATA;
       END IF;
       INSERT INTO ${retiredBuildsTable}
         SELECT ${columns} FROM dashboard_builds
-        WHERE (${which}) AND build NOT IN (SELECT build FROM ${retiredBuildsTable});`;
-}
-
-export async function retireTheServedBuild(): Promise<number> {
-  await sql(`DO $$
-    BEGIN
-      ${keepBuilds(`build IN (${liveBuilds})`)}
+        WHERE build IN (${liveBuilds}) AND build NOT IN (SELECT build FROM ${retiredBuildsTable});
       UPDATE dashboard_builds b
         SET entry = '/assets/index-retired-by-e2e.js', first_started_at = now() - interval '2 hours'
         FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
     END
   $$`);
   return Number(await sql(`SELECT count(*) FROM ${retiredBuildsTable}`));
-}
-
-export async function retireTheStoppedBuild(): Promise<string> {
-  await sql(`DO $$
-    BEGIN
-      ${keepBuilds("true")}
-      UPDATE dashboard_builds SET first_started_at = first_started_at - interval '2 hours'
-        WHERE build IN (${liveBuilds});
-      UPDATE dashboard_builds
-        SET last_started_at = last_started_at - interval '2 hours',
-          last_live_at = last_live_at - interval '2 hours'
-        WHERE build NOT IN (${liveBuilds});
-    END
-  $$`);
-  const live = (
-    await sql(`SELECT coalesce(b.entry, 'build ' || p.dashboard_build || ', which has no row')
-      FROM (SELECT DISTINCT dashboard_build FROM server_processes
-        WHERE dashboard_build IN (${liveBuilds})) p
-      LEFT JOIN dashboard_builds b ON b.build = p.dashboard_build ORDER BY 1`)
-  )
-    .split("\n")
-    .filter((line) => line !== "");
-  const [entry] = live;
-  if (live.length !== 1 || entry === undefined) {
-    throw new Error(
-      `the live registry names ${live.length} builds (${live.join(", ") || "none"}), not one, so ` +
-        "no build is retired by the fleet serving one build alone"
-    );
-  }
-  const servedWithinTheHour = await sql(`SELECT string_agg(DISTINCT coalesce(b.entry,
-        'build ' || p.dashboard_build), ', ')
-      FROM server_processes p LEFT JOIN dashboard_builds b ON b.build = p.dashboard_build
-      WHERE p.dashboard_build <> '' AND p.dashboard_build NOT IN (${liveBuilds})
-        AND p.heartbeat_at >= now() - interval '1 hour'`);
-  if (servedWithinTheHour !== "") {
-    throw new Error(
-      `a registry row of ${servedWithinTheHour} has a heartbeat within the hour, so Dispatch ` +
-        "still counts that build as served: its process exited without deleting its row"
-    );
-  }
-  return entry;
 }
 
 export async function restoreRetiredBuilds(): Promise<void> {

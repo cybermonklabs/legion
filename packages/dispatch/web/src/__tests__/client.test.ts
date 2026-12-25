@@ -1352,37 +1352,20 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
 });
-test("API client searches with the documented query parameters", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
-  const api = createApiClient(stub.fetch);
 
-  await api.search("astrolabe", { project: "LEGION", limit: 5 });
-
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search?q=astrolabe&project=LEGION&limit=5",
-  ]);
-});
-test("a search of the members every build reads goes to /api/v1/search", async () => {
+test("API client sends every search to /api/v1/search/results with the documented query parameters", async () => {
   const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);
 
   await api.search("astrolabe");
   await api.search("astrolabe", { project: "LEGION", limit: 5, offset: 10 });
-
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search?q=astrolabe",
-    "/api/v1/search?q=astrolabe&project=LEGION&limit=5&offset=10",
-  ]);
-});
-test("a search carrying a member everyBuildReadsSearch drops goes to /api/v1/search/results", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
-  const api = createApiClient(stub.fetch);
-
   await api.search("astrolabe", { status: "in_progress" });
   await api.search("astrolabe", { number_project: "INFRA", keywords_only: true });
   await api.search("astrolabe", { author: "sami@example.com", updated_since: "2026-11-01" });
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/search/results?q=astrolabe",
+    "/api/v1/search/results?q=astrolabe&project=LEGION&limit=5&offset=10",
     "/api/v1/search/results?q=astrolabe&status=in_progress",
     "/api/v1/search/results?q=astrolabe&number_project=INFRA&keywords_only=true",
     "/api/v1/search/results?q=astrolabe&author=sami%40example.com&updated_since=2026-11-01",
@@ -1652,14 +1635,13 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   expect(isRetryableQueryError(other)).toBe(true);
 });
 
-test("a removed document is the by-id text read's 404 of either build's code, and no other 404", async () => {
+test("a removed document is the by-id text read's 404 ARTIFACT_TEXT_NOT_FOUND, and no other 404", async () => {
   const answered = (code: string) =>
     createApiClient(stubFetch(() => Response.json({ code, error: "gone" }, { status: 404 })).fetch)
       .getArtifactText("artifact-1")
       .catch((error: unknown) => error);
 
   expect(isDocumentRemoved(await answered("ARTIFACT_TEXT_NOT_FOUND"))).toBe(true);
-  expect(isDocumentRemoved(await answered("ARTIFACT_NOT_FOUND"))).toBe(true);
   for (const code of ["PROXY_NOT_FOUND", "NOT_FOUND", "SOURCE_NOT_FOUND"]) {
     expect(isDocumentRemoved(await answered(code))).toBe(false);
   }
@@ -1864,7 +1846,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
-    ["GET", "/api/v1/search?q=astrolabe"],
+    ["GET", "/api/v1/search/results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
@@ -1943,236 +1925,7 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
 });
 
-test("listAgentStates against a Dispatch with no states route answers the same rows from the full list, and asks the states route no more", async () => {
-  const listed = [
-    {
-      capabilities: ["btw"],
-      dir: "/work/review",
-      host: "box-r",
-      last_activity: "2026-12-01T00:00:00Z",
-      last_seen: 1_700_000_000_900,
-      machine_id: "listener-r",
-      machine_label: "example-devpods",
-      open_asks: 2,
-      roles: ["legion-reviewer"],
-      session_id: "reviewer-session",
-      state: "unresponsive",
-      title: "Reviewer",
-    },
-    {
-      capabilities: ["steer", "aside"],
-      dir: "/work/legion",
-      host: "devbox",
-      last_activity: null,
-      last_seen: 1_700_000_000_500,
-      machine_id: "devbox",
-      open_asks: 0,
-      roles: ["legion-planner"],
-      session_id: "planner-session",
-      state: "live",
-      title: "Planner",
-    },
-    {
-      capabilities: null,
-      dir: "/work/other",
-      host: "devbox",
-      last_activity: null,
-      last_seen: 1_700_000_000_100,
-      machine_id: "devbox",
-      open_asks: 0,
-      roles: null,
-      session_id: "other-session",
-      state: "live",
-      title: "Other",
-    },
-  ];
-  const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/agents/states")) {
-      return Response.json(
-        {
-          code: "NOT_FOUND",
-          error: "no route for GET /api/v1/agents/states",
-          hint: "GET /api/v1 lists every route",
-        },
-        { status: 404 }
-      );
-    }
-    if (path === "/api/v1/agents") return Response.json(listed);
-    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
-  });
-  const api = createApiClient(stub.fetch, undefined, async () => {});
-
-  expect(
-    await api.listAgentStates(["planner-session", "gone-session"], ["legion-reviewer"])
-  ).toEqual([
-    {
-      capabilities: ["steer", "aside"],
-      dir: "/work/legion",
-      host: "devbox",
-      last_seen: null,
-      machine_id: "devbox",
-      roles: ["legion-planner"],
-      session_id: "planner-session",
-      state: "live",
-      title: "Planner",
-    },
-    {
-      capabilities: ["btw"],
-      dir: "/work/review",
-      host: "box-r",
-      last_seen: 1_700_000_000_900,
-      machine_id: "listener-r",
-      machine_label: "example-devpods",
-      roles: ["legion-reviewer"],
-      session_id: "reviewer-session",
-      state: "unresponsive",
-      title: "Reviewer",
-    },
-  ]);
-  const states = "/api/v1/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    states,
-    states,
-    states,
-    states,
-    "/api/v1/agents",
-  ]);
-
-  expect(await api.listAgentStates(["other-session"], [])).toEqual([
-    {
-      capabilities: null,
-      dir: "/work/other",
-      host: "devbox",
-      last_seen: null,
-      machine_id: "devbox",
-      roles: null,
-      session_id: "other-session",
-      state: "live",
-      title: "Other",
-    },
-  ]);
-  expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
-});
-
-test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
-  const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
-  const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/reference-reads")) {
-      return Response.json(
-        {
-          code: "NOT_FOUND",
-          error: "no route for GET /api/v1/reference-reads",
-          hint: "GET /api/v1 lists every route",
-        },
-        { status: 404 }
-      );
-    }
-    if (path === reads[0]) return Response.json({ key: "CORE-1", title: "Ship it" });
-    if (path === reads[1]) {
-      return Response.json(
-        {
-          code: "ASK_NOT_FOUND",
-          error: "ask ask-1 not found",
-          hint: "the ask was withdrawn",
-          state: "withdrawn",
-        },
-        { headers: { "Retry-After": "Wed, 16 Dec 2026 04:00:00 GMT" }, status: 404 }
-      );
-    }
-    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
-  });
-  const api = createApiClient(stub.fetch, undefined, async () => {});
-
-  expect(await api.getReferenceReads(reads)).toEqual({
-    items: [
-      { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
-      {
-        body: {
-          code: "ASK_NOT_FOUND",
-          error: "ask ask-1 not found",
-          hint: "the ask was withdrawn",
-          state: "withdrawn",
-        },
-        read: reads[1] as string,
-        retry_after: "Wed, 16 Dec 2026 04:00:00 GMT",
-        status: 404,
-      },
-    ],
-    limit: 2,
-    offset: 0,
-    total: 2,
-  });
-  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
-  expect(several.length).toBeGreaterThan(0);
-  expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
-
-  expect((await api.getReferenceReads([reads[0] as string])).items).toEqual([
-    { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
-  ]);
-  expect(stub.requests.slice(several.length + 2).map(({ path }) => path)).toEqual([reads[0]]);
-});
-
-test("the reads of each record alone run a few at a time, and answer in the order asked", async () => {
-  const reads = Array.from({ length: 40 }, (_, index) => `/api/v1/issues/CORE-${index + 1}`);
-  let open = 0;
-  let most = 0;
-  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
-    const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
-      return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
-        { status: 404 }
-      );
-    }
-    open += 1;
-    most = Math.max(most, open);
-    await Promise.resolve();
-    await Promise.resolve();
-    open -= 1;
-    return Response.json({ key: path.split("/").at(-1) });
-  };
-  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
-
-  const answer = await api.getReferenceReads(reads);
-
-  expect(answer.items?.map((item) => item.read)).toEqual(reads);
-  expect(most).toBeGreaterThan(1);
-  expect(most).toBeLessThanOrEqual(6);
-});
-
-test("the reads of each record alone stay a few at a time across reads of several made at once", async () => {
-  const named = (from: number) =>
-    Array.from({ length: 20 }, (_, index) => `/api/v1/issues/CORE-${from + index}`);
-  let open = 0;
-  let most = 0;
-  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
-    const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
-      return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
-        { status: 404 }
-      );
-    }
-    open += 1;
-    most = Math.max(most, open);
-    await Promise.resolve();
-    await Promise.resolve();
-    open -= 1;
-    return Response.json({ key: path.split("/").at(-1) });
-  };
-  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
-  await api.getReferenceReads([]);
-  most = 0;
-
-  const batches = [named(1), named(21), named(41)];
-  const answers = await Promise.all(batches.map((reads) => api.getReferenceReads(reads)));
-
-  expect(answers.map((answer) => answer.items?.map((item) => item.read))).toEqual(batches);
-  expect(most).toBeGreaterThan(1);
-  expect(most).toBeLessThanOrEqual(6);
-});
-
-test("a states read refused for another reason rejects with that refusal, reads no full list, and the next read asks the states route", async () => {
+test("a refused states read rejects with that refusal, asks nothing else, and the next read asks the states route", async () => {
   let refuse = true;
   const stub = stubFetch(({ path }) => {
     if (!path.startsWith("/api/v1/agents/states")) {

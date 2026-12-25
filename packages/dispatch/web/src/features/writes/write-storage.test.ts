@@ -44,11 +44,21 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   ...fields,
 });
 
-test("one versioned format, every write method kept, and an entry that does not parse dropped", () => {
+const namesIn = (tab: { readonly storage: Storage }): string[] =>
+  Array.from({ length: tab.storage.length }, (_, index) => tab.storage.key(index) ?? "").sort();
+
+test("one versioned format, every write method kept, and an entry the page cannot read left byte for byte", () => {
   const tab = keptTab();
   const page = tab.page();
   const entry = (write: KeptWrite, fields: Record<string, unknown> = {}) =>
     JSON.stringify({ ...write, version: 1, ...fields });
+  const unreadable = {
+    "dispatch.write:get": entry(kept("get"), { request: { method: "GET", path: "/z" } }),
+    "dispatch.write:moved": entry(kept("elsewhere")),
+    "dispatch.write:newer": entry(kept("newer"), { version: 2 }),
+    "dispatch.write:unsaid": entry(kept("unsaid"), { state: { status: "refused" } }),
+    "someone-else": "{",
+  };
   try {
     page.keep(kept("patch", { state: { status: "late", stopping: false } }));
     page.keep(
@@ -59,30 +69,99 @@ test("one versioned format, every write method kept, and an entry that does not 
       ...kept("patch", { state: { status: "late", stopping: false } }),
       version: 1,
     });
-    tab.storage.setItem("dispatch.write:newer", entry(kept("newer"), { version: 2 }));
+    for (const [name, text] of Object.entries(unreadable)) tab.storage.setItem(name, text);
     tab.storage.setItem("dispatch.write:damaged", "{");
-    tab.storage.setItem("dispatch.write:moved", entry(kept("elsewhere")));
     tab.storage.setItem("dispatch.write:bobs", entry(kept("bobs", { login: "bob" })));
-    tab.storage.setItem(
-      "dispatch.write:get",
-      entry(kept("get"), { request: { method: "GET", path: "/z" } })
-    );
-    tab.storage.setItem(
-      "dispatch.write:unsaid",
-      entry(kept("unsaid"), { state: { status: "refused" } })
-    );
-    tab.storage.setItem("someone-else", "{");
 
     const later = tab.page();
-    expect(later.load("alice").map((write) => write.key)).toEqual(["patch", "put", "delete"]);
-    expect(
-      Array.from({ length: tab.storage.length }, (_, index) => tab.storage.key(index)).sort()
-    ).toEqual([
-      "dispatch.write:delete",
-      "dispatch.write:patch",
-      "dispatch.write:put",
-      "someone-else",
-    ]);
+    expect({
+      loaded: later.load("alice").map((write) => write.key),
+      names: namesIn(tab),
+      unreadable: Object.fromEntries(
+        Object.keys(unreadable).map((name) => [name, tab.storage.getItem(name)])
+      ),
+    }).toEqual({
+      loaded: ["patch", "put", "delete"],
+      names: [
+        "dispatch.write:delete",
+        "dispatch.write:patch",
+        "dispatch.write:put",
+        ...Object.keys(unreadable),
+      ].sort(),
+      unreadable,
+    });
+  } finally {
+    tab.close();
+  }
+});
+
+test("a write kept under the key of an entry the page cannot read leaves that entry byte for byte", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const newer = JSON.stringify({ ...kept("taken"), version: 2 });
+  const ownFormat = JSON.stringify({ ...kept("left"), version: 1 });
+  try {
+    tab.storage.setItem("dispatch.write:taken", newer);
+    tab.storage.setItem("dispatch.write:left", ownFormat);
+    tab.storage.setItem(
+      "dispatch.write:own",
+      JSON.stringify({ ...kept("own", { label: "before" }), version: 1 })
+    );
+    page.leave("left");
+    const keptThere = {
+      left: page.keep(kept("left", { label: "after" })),
+      own: page.keep(kept("own")),
+      taken: page.keep(kept("taken")),
+    };
+    const afterKeep = {
+      left: tab.storage.getItem("dispatch.write:left"),
+      taken: tab.storage.getItem("dispatch.write:taken"),
+    };
+    for (const key of ["left", "taken"]) {
+      page.forget(key);
+      page.keepNothing(kept(key));
+    }
+    expect({
+      afterKeep,
+      afterRemovals: {
+        left: tab.storage.getItem("dispatch.write:left"),
+        taken: tab.storage.getItem("dispatch.write:taken"),
+      },
+      keptThere,
+      own: tab.kept("own"),
+    }).toEqual({
+      afterKeep: { left: ownFormat, taken: newer },
+      afterRemovals: { left: ownFormat, taken: newer },
+      keptThere: { left: false, own: true, taken: false },
+      own: { ...kept("own"), version: 1 },
+    });
+  } finally {
+    tab.close();
+  }
+});
+
+test("a sign-out drops every entry that names the person, and leaves one that names nobody or another person", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const nobodys = JSON.stringify({ format: "a later build's", key: "nobodys" });
+  const bobs = JSON.stringify({ ...kept("bobs", { login: "bob" }), version: 2 });
+  try {
+    page.keep(kept("own"));
+    tab.storage.setItem("dispatch.write:newer", JSON.stringify({ ...kept("newer"), version: 2 }));
+    tab.storage.setItem("dispatch.write:damaged", "{");
+    tab.storage.setItem("dispatch.write:nobodys", nobodys);
+    tab.storage.setItem("dispatch.write:bobs", bobs);
+    page.dropLogin("alice");
+    expect({
+      left: [
+        tab.storage.getItem("dispatch.write:bobs"),
+        tab.storage.getItem("dispatch.write:nobodys"),
+      ],
+      names: namesIn(tab),
+    }).toEqual({
+      left: [bobs, nobodys],
+      names: ["dispatch.write:bobs", "dispatch.write:nobodys"],
+    });
   } finally {
     tab.close();
   }

@@ -1,7 +1,6 @@
 import type { Comment, DecisionEntry, IssueDecisions } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  type DecisionDocuments,
   decisionBlockId,
   decisionDocumentId,
   decisionWords,
@@ -36,13 +35,12 @@ export function inReviewList(
 }
 
 function changeableByDocument(
-  issue: DecisionDocuments,
   decisions: Pick<IssueDecisions, "entries"> | undefined
 ): ReadonlyMap<string, readonly ChangedDecision[]> {
   const byDocument = new Map<string, ChangedDecision[]>();
   for (const row of decisions?.entries ?? []) {
     const document =
-      row.node.kind === "ask" || isPersonDecision(row) ? undefined : decisionDocumentId(issue, row);
+      row.node.kind === "ask" || isPersonDecision(row) ? undefined : decisionDocumentId(row);
     if (document === undefined) continue;
     const held = byDocument.get(document);
     if (held === undefined) byDocument.set(document, [row]);
@@ -52,20 +50,18 @@ function changeableByDocument(
 }
 
 export function changeDocumentIds(
-  issue: DecisionDocuments,
   decisions: Pick<IssueDecisions, "entries"> | undefined
 ): ReadonlySet<string> {
-  return new Set(changeableByDocument(issue, decisions).keys());
+  return new Set(changeableByDocument(decisions).keys());
 }
 
 export function decisionChangeComments(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly ChangeComment[] | undefined,
-  issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined
 ): ReadonlyMap<string, string> {
   const changes = new Map<string, string>();
-  const byDocument = changeableByDocument(issue, decisions);
+  const byDocument = changeableByDocument(decisions);
   const words = new Map(
     [...byDocument.values()]
       .flat()
@@ -126,14 +122,8 @@ function sectionsOf(
 export function decisionChanges<Change extends ChangeComment>(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly Change[] | undefined,
-  issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined,
-  placed: ReadonlyMap<string, string> = decisionChangeComments(
-    decisions,
-    comments,
-    issue,
-    documents
-  )
+  placed: ReadonlyMap<string, string> = decisionChangeComments(decisions, comments, documents)
 ): ReadonlyMap<string, Change> {
   const changes = new Map<string, Change>();
   for (const comment of comments ?? []) {

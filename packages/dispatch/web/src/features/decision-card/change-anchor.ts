@@ -3,24 +3,17 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { api, createCommentRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  Artifact,
   CreateCommentInput,
   DecisionEntry,
   DecisionKeep,
   DisplayTree,
   IssueDecisions,
-  IssueDetails,
 } from "../../api/types";
 import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
-import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
 import { storedReading } from "./stored-reading";
-
-export type DecisionDocuments = Pick<IssueDetails, "key" | "primary_artifact_id"> & {
-  readonly artifacts?: readonly Pick<Artifact, "id" | "slug">[] | null;
-};
 
 export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tree">): {
   readonly decisionBlock?: true;
@@ -35,31 +28,12 @@ export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tre
     : { decisionBlock: true, text, tree };
 }
 
-export function decisionDocumentId(
-  issue: DecisionDocuments | undefined,
-  decision: Pick<DecisionEntry, "document" | "ref">
-): string | undefined {
-  const named = decision.document?.artifact_id;
-  if (named !== undefined) return named;
-  // kept for one release: compat-objects
-  if (issue === undefined) return undefined;
-  const route = parseNodeReference(decision.ref);
-  if (route === undefined || !("key" in route) || route.key !== issue.key) return undefined;
-  if (!("block" in route) || route.block === undefined) return undefined;
-  if (route.kind === "spec") {
-    return issue.artifacts?.find((artifact) => artifact.id === issue.primary_artifact_id)?.id;
-  }
-  if (route.kind !== "artifact") return undefined;
-  return issue.artifacts?.find((artifact) => artifact.slug === route.slug)?.id;
+export function decisionDocumentId(decision: Pick<DecisionEntry, "document">): string | undefined {
+  return decision.document?.artifact_id;
 }
 
-export function decisionBlockId(
-  decision: Pick<DecisionEntry, "document" | "ref">
-): string | undefined {
-  if (decision.document !== null) return decision.document.block_id;
-  // kept for one release: compat-objects
-  const route = parseNodeReference(decision.ref);
-  return route !== undefined && "block" in route ? route.block?.id : undefined;
+export function decisionBlockId(decision: Pick<DecisionEntry, "document">): string | undefined {
+  return decision.document?.block_id;
 }
 
 export function anchorBlock(
@@ -86,7 +60,7 @@ export interface ChangeAnchor {
 }
 
 export function changeAnchor(
-  decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">,
+  decision: Pick<DecisionEntry, "document" | "text" | "text_tree">,
   document: DisplayTree | undefined
 ): ChangeAnchor | undefined {
   const quote = anchorQuote(decision);
@@ -108,7 +82,7 @@ export function changeAnchor(
 
 export function readChangeAnchor(
   queryClient: QueryClient,
-  decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">,
+  decision: Pick<DecisionEntry, "document" | "text" | "text_tree">,
   documentId: string,
   quote: string
 ): Promise<ChangeAnchor> {

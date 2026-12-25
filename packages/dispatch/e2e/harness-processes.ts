@@ -16,9 +16,6 @@ export const responseAttributionHeader = "X-Dispatch-E2E-Response";
 
 export const processPinCookie = "dispatch-e2e-process";
 
-export const pagePinCookie = "dispatch-e2e-page";
-export const apiPinCookie = "dispatch-e2e-api";
-
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 
 export const binaryB = process.env.DISPATCH_E2E_BINARY_B

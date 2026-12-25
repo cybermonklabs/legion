@@ -40,20 +40,8 @@ case "${1:-}" in
     exec bunx playwright test --config e2e/playwright.config.ts \
       --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
     ;;
-  two-builds)
-    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
-    : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
-    previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
-    [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
-      { echo "multiprocess-run: $previous holds no web directory beside a COMMIT file" >&2; exit 2; }
-    bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
-      --out "$TEST_TMPDIR/dispatch-retention" --declared-only
-    export DISPATCH_E2E_WEB_DIST_B="$previous/web"
-    exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
-    ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in>' >&2
     exit 2
     ;;
 esac

@@ -610,91 +610,75 @@ test("a pane's decision block hosts its answer form and tells its host which que
   }
 });
 
-test.each([
-  {
-    name: "the live text's asks",
-    text: {
-      markdown:
-        ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n',
-      token: "sha256:notes",
-      version: 2,
-      asks: [
-        {
-          block_id: "b-1",
-          state: "answered",
-          answered_by: "bob",
-          answered_at: "2026-11-16T09:00:00Z",
-          selected: ["Ship"],
-          answer: "After the fix & the review.",
-          copied_from: "ask-source",
-          copied_from_document: "dispatch://CORE/artifact/plan",
-        },
-      ],
-    },
-  },
-  {
-    name: "the opening line the release before renders",
-    text: {
-      markdown:
-        ':::ask{#b-1 urgency="high" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z" selected="[&#x22;Ship&#x22;]" answer="After the fix &amp; the review." copied_from="ask-source" copied_from_document="dispatch://CORE/artifact/plan"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n',
-      token: "sha256:notes",
-      version: 2,
-    },
-  },
-])(
-  "a project document's copy of an ask on another of its project's documents shows its source's state and answer from $name",
-  async ({ text }) => {
-    const notes: Artifact = {
-      ...artifact,
-      id: "artifact-notes",
-      issue_key: null,
-      name: "notes.md",
-      primary: false,
-      ref_key: "CORE/notes",
-      slug: "notes",
-    };
-    const queryClient = createQueryClient();
-    queryClient.setQueryData(["artifact", notes.id], notes);
-    queryClient.setQueryData(["artifact", notes.id, "asks"], []);
-    queryClient.setQueryData(["artifact", notes.id, "text"], text);
-    const { editors, sync, view } = renderProofDocument({
-      document: notes,
-      owner: { artifactId: notes.id, kind: "document", project: "CORE", slug: "notes" },
-      queryClient,
-    });
+test("a project document's copy of an ask on another of its project's documents shows its source's state and answer from the live text's asks", async () => {
+  const text = {
+    markdown:
+      ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n',
+    token: "sha256:notes",
+    version: 2,
+    asks: [
+      {
+        block_id: "b-1",
+        state: "answered",
+        answered_by: "bob",
+        answered_at: "2026-11-16T09:00:00Z",
+        selected: ["Ship"],
+        answer: "After the fix & the review.",
+        copied_from: "ask-source",
+        copied_from_document: "dispatch://CORE/artifact/plan",
+      },
+    ],
+  };
+  const notes: Artifact = {
+    ...artifact,
+    id: "artifact-notes",
+    issue_key: null,
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE/notes",
+    slug: "notes",
+  };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", notes.id], notes);
+  queryClient.setQueryData(["artifact", notes.id, "asks"], []);
+  queryClient.setQueryData(["artifact", notes.id, "text"], text);
+  const { editors, sync, view } = renderProofDocument({
+    document: notes,
+    owner: { artifactId: notes.id, kind: "document", project: "CORE", slug: "notes" },
+    queryClient,
+  });
 
-    try {
-      await sync();
-      await waitFor(() => expect(editors).toHaveLength(1));
-      const editor = editors[0];
-      if (editor === undefined) throw new Error("editor missing");
-      const nodeViews = editor.viewProps.nodeViews as Record<
-        string,
-        (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-      >;
-      const construct = nodeViews.ask;
-      if (construct === undefined) throw new Error("the ask node view was not installed");
-      act(() => {
-        editor.root.append(construct(askNode({ urgency: "high" })).dom);
-      });
-      const section = editor.root.querySelector("section[data-dispatch-ask-block]");
-      if (section === null) throw new Error("the ask block shell was not mounted");
-      const block = within(section as HTMLElement);
-      expect((await block.findByText(/Copied from/)).textContent).toBe(
-        "Copied from CORE/plan, answered there"
-      );
-      expect(block.getByRole("link", { name: "CORE/plan" })).toHaveAttribute(
-        "href",
-        "/projects/CORE/documents/plan#b-b-1"
-      );
-      expect(block.getByText("Answered by bob")).toBeDefined();
-      expect(section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
-        "After the fix & the review."
-      );
-      expect(section.getAttribute("data-dispatch-ask-state")).toBe("answered");
-      expect(block.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
-    } finally {
-      view.unmount();
-    }
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("editor missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    act(() => {
+      editor.root.append(construct(askNode({ urgency: "high" })).dom);
+    });
+    const section = editor.root.querySelector("section[data-dispatch-ask-block]");
+    if (section === null) throw new Error("the ask block shell was not mounted");
+    const block = within(section as HTMLElement);
+    expect((await block.findByText(/Copied from/)).textContent).toBe(
+      "Copied from CORE/plan, answered there"
+    );
+    expect(block.getByRole("link", { name: "CORE/plan" })).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/plan#b-b-1"
+    );
+    expect(block.getByText("Answered by bob")).toBeDefined();
+    expect(section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
+      "After the fix & the review."
+    );
+    expect(section.getAttribute("data-dispatch-ask-state")).toBe("answered");
+    expect(block.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
   }
-);
+});

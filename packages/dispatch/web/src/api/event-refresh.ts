@@ -274,20 +274,16 @@ const LIVE_TEXTS_RENDERING_COPIES: RefreshTarget = {
   when: (data, query) => {
     if (query.queryKey.length !== 3 || query.queryKey[2] !== "text") return false;
     if (typeof data !== "object" || data === null) return false;
-    if ("asks" in data && Array.isArray(data.asks)) {
-      return data.asks.some(
+    return (
+      "asks" in data &&
+      Array.isArray(data.asks) &&
+      data.asks.some(
         (entry: unknown) =>
           typeof entry === "object" &&
           entry !== null &&
           "copied_from" in entry &&
           typeof entry.copied_from === "string"
-      );
-    }
-    // kept for one release: release-before-text
-    return (
-      "markdown" in data &&
-      typeof data.markdown === "string" &&
-      data.markdown.includes("copied_from=")
+      )
     );
   },
 };

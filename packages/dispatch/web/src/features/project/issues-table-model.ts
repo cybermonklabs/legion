@@ -91,21 +91,6 @@ export function ageOf(iso: string): string {
   return days < 1 ? "Today" : days < 7 ? "This week" : days < 30 ? "This month" : "Older";
 }
 
-export interface CreatedMembers {
-  readonly created_at?: string;
-  readonly created_by?: Actor | null;
-}
-export const createdAt = (issue: CreatedMembers): string | undefined => issue.created_at;
-export const createdBy = (issue: CreatedMembers): Actor | null => issue.created_by ?? null;
-export function compareCreated(left: CreatedMembers, right: CreatedMembers): number {
-  const a = createdAt(left);
-  const b = createdAt(right);
-  if (a === undefined || b === undefined) {
-    return a === b ? 0 : a === undefined ? 1 : -1;
-  }
-  return compareTimestamps(a, b);
-}
-
 export const COLUMNS: readonly ColumnSpec[] = [
   { id: "select", size: 44, min: 44, pinned: true, sortable: false },
   {
@@ -196,13 +181,7 @@ export const COLUMNS: readonly ColumnSpec[] = [
     id: "created",
     size: 120,
     min: 148,
-    filter: one(
-      (item) => {
-        const at = createdAt(item.issue);
-        return at === undefined ? "Older" : ageOf(at);
-      },
-      { order: AGES }
-    ),
+    filter: one((item) => ageOf(item.issue.created_at), { order: AGES }),
   },
   {
     id: "updated",
@@ -290,7 +269,7 @@ export function buildItems(
         ? -1
         : a.rank > b.rank
           ? 1
-          : compareCreated(a, b) || a.key.localeCompare(b.key)
+          : compareTimestamps(a.created_at, b.created_at) || a.key.localeCompare(b.key)
     );
   const positions = new Map(queue.map((issue, index) => [issue.key, index + 1]));
   return issues.map((issue) => {

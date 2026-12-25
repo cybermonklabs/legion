@@ -64,11 +64,10 @@ test("a pull request that is not lead-timed has no lead time", () => {
   const leadTimed = { ...deployed, lead_timed: true };
   expect(leadTimeMinutes(notLeadTimed), "lead_timed false").toBeUndefined();
   expect(leadTimeMinutes(leadTimed), "lead_timed true").toBe(120);
-  expect(leadTimeMinutes(deployed), "no lead_timed").toBe(120);
   expect(
-    buildPRListRows([notLeadTimed, leadTimed, deployed], ["acme/widgets"], []).map(
+    buildPRListRows([notLeadTimed, leadTimed], ["acme/widgets"], []).map(
       (row) => row.leadTimeMinutes
     ),
     "the PR list's Lead time column"
-  ).toEqual([undefined, 120, 120]);
+  ).toEqual([undefined, 120]);
 });

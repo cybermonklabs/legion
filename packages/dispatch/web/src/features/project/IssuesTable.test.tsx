@@ -92,13 +92,6 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     ...overrides,
   };
 }
-function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
-  const row: Partial<IssueSummary> = issue(key, overrides);
-  delete row.created_at;
-  delete row.created_by;
-  delete row.due_date;
-  return row as IssueSummary;
-}
 function savedIssue(key: string): Issue {
   return {
     ...issue(key),
@@ -800,58 +793,16 @@ test("created-by sessions use their live name and state, and a null creator is U
   ).toBeDefined();
 });
 
-test("a row a server sends without created_by or created_at renders, with no author and no time", async () => {
-  table([issue("CORE-2"), issueFromOlderServer("CORE-1")], "?sort=created");
-  const row = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  expect(within(row).getByRole("link", { name: "CORE-1" }).getAttribute("href")).toContain(
-    "CORE-1"
-  );
-  expect(within(row).getByText("Unknown")).toBeDefined();
-  expect(row.querySelector("time")).toBeNull();
-  expect(
-    screen.getByRole("row", { name: "CORE-2 Work CORE-2" }).querySelector("time")
-  ).not.toBeNull();
-  expect(
-    screen
-      .getAllByRole("row")
-      .filter((candidate) => candidate.hasAttribute("data-issue-row"))
-      .map((candidate) => candidate.getAttribute("data-issue-row"))
-  ).toEqual(["CORE-2", "CORE-1"]);
-});
-
-test("a row with no created_at stays last when Created is sorted the other way", async () => {
-  table(
-    [issue("CORE-3"), issueFromOlderServer("CORE-1"), issueFromOlderServer("CORE-2")],
-    "?sort=-created"
-  );
-  await screen.findByRole("row", { name: "CORE-3 Work CORE-3" });
-  expect(
-    screen
-      .getAllByRole("row")
-      .filter((candidate) => candidate.hasAttribute("data-issue-row"))
-      .map((candidate) => candidate.getAttribute("data-issue-row"))
-  ).toEqual(["CORE-3", "CORE-1", "CORE-2"]);
-});
-
-test("the Created filter files a row a server sent with no created_at under Older", async () => {
-  table(
-    [issue("CORE-1", { created_at: new Date().toISOString() }), issueFromOlderServer("CORE-2")],
-    "?f.created=Older"
-  );
-  expect(await screen.findByRole("row", { name: "CORE-2 Work CORE-2" })).toBeDefined();
-  expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-});
-
-test("the Legion queue puts an issue with no created_at after one of the same rank that has one", async () => {
+test("the Legion queue puts the earlier created of two issues of the same rank first", async () => {
   table([
-    issueFromOlderServer("CORE-1", { labels: ["legion"], rank: "m" }),
-    issue("CORE-2", { labels: ["legion"], rank: "m" }),
+    issue("CORE-1", { created_at: "2026-09-10T00:00:01Z", labels: ["legion"], rank: "m" }),
+    issue("CORE-2", { created_at: "2026-09-10T00:00:00Z", labels: ["legion"], rank: "m" }),
   ]);
-  const older = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  const later = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(
     within(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).getByText("#1")
   ).toBeDefined();
-  expect(within(older).getByText("#2")).toBeDefined();
+  expect(within(later).getByText("#2")).toBeDefined();
 });
 
 test("a refused merge move leaves the source open and does not post the close reason", async () => {

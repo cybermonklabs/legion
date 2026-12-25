@@ -11,7 +11,7 @@ import {
   reviewRoutes,
 } from "./review-routes";
 import { clickWithRendererDiagnosis } from "./settled";
-import type { WalkRoutePath } from "./two-builds-routes";
+import type { WalkRoutePath } from "./walk-routes";
 
 export interface LayoutSeed extends ReviewSeed {
   readonly agentSession: string;

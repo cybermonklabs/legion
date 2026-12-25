@@ -439,33 +439,22 @@ test("the unfurl card under a bare reference renders the target's text formatted
 
     const head = long.slice(long.indexOf("## "));
     const prefix = `Heading ${BODY.replace("dispatch://CORE-1", "CORE-1")} ${FIRST} ${SECOND}`;
-    for (const { answer, read } of [
-      {
-        answer: "the server's tree",
-        read: { ...comment, body: head, body_tree: displayTree(head) },
-      },
-      { answer: "the body alone", read: { ...comment, body: head } },
-    ]) {
-      getComment.mockResolvedValue({ comment: read, replies: [] });
-      const titled = render(
-        <Providers>
-          <Unfurl body="dispatch://CORE-1/comment/comment-1" />
-        </Providers>
-      );
-      try {
-        const card = await within(titled.container).findByRole("link", { name: /^Heading Bold/ });
-        const title = card.firstElementChild?.textContent ?? "";
-        expect({ answer, title }).toEqual({
-          answer,
-          title: expect.stringMatching(new RegExp(`^${quoted(prefix)}.*…$`)),
-        });
-        expect({
-          answer,
-          syntax: LITERAL_SYNTAX.filter((syntax) => title.includes(syntax)),
-        }).toEqual({ answer, syntax: [] });
-      } finally {
-        titled.unmount();
-      }
+    getComment.mockResolvedValue({
+      comment: { ...comment, body: head, body_tree: displayTree(head) },
+      replies: [],
+    });
+    const titled = render(
+      <Providers>
+        <Unfurl body="dispatch://CORE-1/comment/comment-1" />
+      </Providers>
+    );
+    try {
+      const card = await within(titled.container).findByRole("link", { name: /^Heading Bold/ });
+      const title = card.firstElementChild?.textContent ?? "";
+      expect(title).toMatch(new RegExp(`^${quoted(prefix)}.*…$`));
+      expect(LITERAL_SYNTAX.filter((syntax) => title.includes(syntax))).toEqual([]);
+    } finally {
+      titled.unmount();
     }
   } finally {
     getComment.mockRestore();

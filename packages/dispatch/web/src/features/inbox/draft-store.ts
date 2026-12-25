@@ -3,7 +3,11 @@ import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore }
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../threads/quote-reply";
 import {
+  dropsEntry,
+  type EntryVerdict,
   entryNames,
+  judgeEntry,
+  loginOf,
   pageStorage,
   readEntry,
   removeEntry,
@@ -55,8 +59,6 @@ export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as cons
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
-const swept = new WeakSet<Storage>();
-
 const FORMAT_VERSION = 1;
 
 const keptDraftShape = shape.record({
@@ -65,13 +67,17 @@ const keptDraftShape = shape.record({
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<{ readonly login: string; readonly text: string; readonly version: 1 }>;
 
+type EntryJudged<D> =
+  | Exclude<EntryVerdict<unknown>, { readonly verdict: "read" }>
+  | { readonly verdict: "read"; readonly draft: D; readonly text: string };
+
 export const DRAFT_KEPT_UNITS = 65_536;
 
 export const STORE_KEPT_UNITS = 262_144;
 
-export type NotKeptReason = "too long" | "store full" | "refused";
+export type NotKeptReason = "too long" | "store full" | "refused" | "taken";
 
-const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused"];
+const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused", "taken"];
 
 const notKept = new Map<string, NotKeptReason>();
 const notKeptListeners = new Set<() => void>();
@@ -95,12 +101,17 @@ export function useDraftsNotKept(): readonly NotKeptReason[] {
   return useSyncExternalStore(subscribeNotKept, () => notKeptReasons);
 }
 
-function dropUnknownStores(storage: Storage): void {
-  if (swept.has(storage)) return;
-  swept.add(storage);
+function unknownStoreEntries(storage: Storage): string[] {
   const known = STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
-  for (const entry of entryNames(storage, ENTRY_PREFIX)) {
-    if (!known.some((prefix) => entry.startsWith(prefix))) removeEntry(storage, entry);
+  return entryNames(storage, ENTRY_PREFIX).filter(
+    (entry) => !known.some((prefix) => entry.startsWith(prefix))
+  );
+}
+
+function dropUnknownStores(storage: Storage, login: string): void {
+  for (const entry of unknownStoreEntries(storage)) {
+    const { verdict } = judgeEntry(storage, entry, shape.unknown, login);
+    if (dropsEntry(verdict)) removeEntry(storage, entry);
   }
 }
 
@@ -127,9 +138,22 @@ export function draftStore<D>(
 
   const read = (key: string): D => drafts.get(key) ?? kind.empty;
 
+  const judge = (entry: string, login: string | undefined): EntryJudged<D> => {
+    if (storage === undefined) return { verdict: "absent" };
+    const judged = judgeEntry(storage, entry, keptDraftShape, login);
+    if (judged.verdict !== "read") return judged;
+    const draft = kind.parse(judged.value.text, judged.value);
+    return draft === undefined
+      ? { value: judged.value, verdict: "unreadable" }
+      : { draft, text: judged.value.text, verdict: "read" };
+  };
+
   const write = (key: string, draft: D, text: string): NotKeptReason | undefined => {
     const before = keptUnits.get(key) ?? 0;
     if (text.length > DRAFT_KEPT_UNITS) return "too long";
+    if (!keptUnits.has(key) && judge(`${prefix}${key}`, owner).verdict === "unreadable") {
+      return "taken";
+    }
     if (keptTotal - before + text.length > STORE_KEPT_UNITS) return "store full";
     if (storage === undefined) return "refused";
     try {
@@ -152,7 +176,9 @@ export function draftStore<D>(
 
   const unkeep = (key: string): void => {
     const units = keptUnits.get(key);
-    removeEntry(storage, `${prefix}${key}`);
+    if (units !== undefined || judge(`${prefix}${key}`, owner).verdict !== "unreadable") {
+      removeEntry(storage, `${prefix}${key}`);
+    }
     if (units === undefined) return;
     keptUnits.delete(key);
     keptTotal -= units;
@@ -163,7 +189,7 @@ export function draftStore<D>(
     const before = keptUnits.get(key) ?? 0;
     const empty = kind.isEmpty(draft);
     const reason = empty ? undefined : write(key, draft, kind.kept(draft));
-    if (empty || reason !== undefined) unkeep(key);
+    if (empty || (reason !== undefined && reason !== "taken")) unkeep(key);
     noteNotKept(`${prefix}${key}`, reason);
     if (reason === "store full" || reason === "refused") waiting.add(key);
     else waiting.delete(key);
@@ -191,24 +217,24 @@ export function draftStore<D>(
   const load = (login: string): void => {
     const loaded = new Set<string>();
     if (storage !== undefined) {
-      dropUnknownStores(storage);
+      dropUnknownStores(storage, login);
       for (const entry of entryNames(storage, prefix)) {
         const key = entry.slice(prefix.length);
-        const kept = readEntry(storage, entry);
-        if (!keptDraftShape(kept) || kept.login !== login) {
+        const judged = judge(entry, login);
+        if (dropsEntry(judged.verdict)) {
           removeEntry(storage, entry);
           continue;
         }
-        const draft = kind.parse(kept.text, kept);
-        if (draft === undefined || kind.isEmpty(draft)) {
+        if (judged.verdict !== "read") continue;
+        if (kind.isEmpty(judged.draft)) {
           removeEntry(storage, entry);
           continue;
         }
-        keptUnits.set(key, kept.text.length);
-        keptTotal += kept.text.length;
+        keptUnits.set(key, judged.text.length);
+        keptTotal += judged.text.length;
         if (drafts.has(key)) continue;
         loaded.add(key);
-        drafts.set(key, draft);
+        drafts.set(key, judged.draft);
         tell(key);
       }
     }
@@ -243,7 +269,9 @@ export function draftStore<D>(
     ended = false;
     forget();
     if (storage !== undefined) {
-      for (const entry of entryNames(storage, prefix)) removeEntry(storage, entry);
+      for (const entry of entryNames(storage, prefix)) {
+        if (judge(entry, undefined).verdict !== "unreadable") removeEntry(storage, entry);
+      }
     }
   };
 
@@ -292,11 +320,8 @@ export function draftStore<D>(
         ended = true;
       }
       if (storage === undefined) return;
-      for (const entry of entryNames(storage, prefix)) {
-        const kept = readEntry(storage, entry);
-        if (typeof kept === "object" && kept !== null && Reflect.get(kept, "login") === login) {
-          removeEntry(storage, entry);
-        }
+      for (const entry of [...entryNames(storage, prefix), ...unknownStoreEntries(storage)]) {
+        if (loginOf(readEntry(storage, entry)) === login) removeEntry(storage, entry);
       }
     },
     subscribe,

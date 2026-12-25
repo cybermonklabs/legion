@@ -125,13 +125,10 @@ export function decisionsParts({
   const kept = view === undefined ? undefined : idsOf(view);
   const decided = (decisions?.entries ?? []).filter(isDecisionEntry);
   const rows = new Map(decided.map((row) => [row.ref, row]));
-  const personal = new Map<string, ReadEntry[]>();
+  const personal = new Map<string, ReadEntry>();
   for (const row of decided) {
     const ask = personDecisionAsk(row);
-    if (ask === undefined) continue;
-    const held = personal.get(ask);
-    if (held === undefined) personal.set(ask, [row]);
-    else held.push(row);
+    if (ask !== undefined) personal.set(ask, row);
   }
   const closings = new Map((asks ?? []).map((ask) => [ask.id, ask.resolution]));
   const isStatement = (reference: string): boolean =>
@@ -153,7 +150,7 @@ export function decisionsParts({
     };
     if (node.type === "ask") {
       const askId = askIdOf(node) ?? "";
-      const shaped = (personal.get(askId) ?? []).flatMap((row) => row.shaped ?? []);
+      const shaped = personal.get(askId)?.shaped ?? [];
       const shapes = shapesOf({ shaped }, nodeIdOf, placed);
       const closing = closings.get(askId);
       if (node.question) {

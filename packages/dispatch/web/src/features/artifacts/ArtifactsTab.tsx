@@ -31,21 +31,10 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import {
-  buildReferencePath,
-  documentRoute,
-  isAgentArtifact,
-  parseNodeReference,
-  referenceHref,
-} from "../refs/routes";
+import { documentRoute, isAgentArtifact, parseNodeReference, referenceHref } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -107,23 +96,6 @@ function kindIcon(kind: Artifact["kind"]): ReactNode {
       <path d="M14 3v4h4" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
     </svg>
   );
-}
-
-function artifactPath(artifact: Artifact): string {
-  if (isAgentArtifact(artifact)) {
-    return buildReferencePath(documentRoute(artifact));
-  }
-  return artifact.issue_key === null
-    ? buildProjectPath({
-        kind: "document",
-        project: artifact.project,
-        slug: artifact.slug,
-      })
-    : buildIssuePath({
-        key: artifact.issue_key,
-        kind: "artifact",
-        slug: artifact.slug,
-      });
 }
 
 function ArtifactOwner({
@@ -248,49 +220,11 @@ function ReferenceLinkRow({
   );
 }
 
-function MemberReferences({
-  references,
-}: {
-  references: Pick<IssueReferencesAnswer, "members" | "truncated">;
-}): ReactNode {
-  const members = references.members ?? [];
-  if (members.length === 0) {
-    return null;
-  }
-  return (
-    <ReferencesDisclosure count={members.length} label="References">
-      <section aria-label="References" className="mt-3 space-y-2">
-        <ul className="space-y-2">
-          {members.map(({ artifact, depth, via }) => (
-            <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
-              <Link
-                className={`font-medium underline ${linkText} ${linkHoverText}`}
-                to={artifactPath(artifact)}
-              >
-                {artifact.name}
-              </Link>
-              <p className={textMutedOnSurface}>
-                <ArtifactOwner artifact={artifact} /> · via {via.kind} · depth {depth}
-              </p>
-            </li>
-          ))}
-        </ul>
-        {references.truncated ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
-        ) : null}
-      </section>
-    </ReferencesDisclosure>
-  );
-}
-
 const References = memo(function References({
   references,
 }: {
   references: IssueReferencesAnswer;
 }): ReactNode {
-  if (references.links === undefined) {
-    return <MemberReferences references={references} />;
-  }
   const sections = issueReferenceSections(references);
   if (sections.references.length === 0 && sections.referencedBy.length === 0) {
     return null;

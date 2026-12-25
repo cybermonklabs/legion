@@ -14,7 +14,16 @@ import {
   SendStoppedError,
   stoppedErrorFor,
 } from "./keyed-write";
-import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
+import {
+  dropsEntry,
+  entryNames,
+  judgeEntry,
+  loginOf,
+  pageStorage,
+  removeEntry,
+  type Shape,
+  shape,
+} from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
 
 const ENTRY_PREFIX = "dispatch.write:";
@@ -190,6 +199,7 @@ export class WriteStorage {
   readonly #storage: Storage | undefined;
   readonly #unload: EventTarget;
   readonly #unconfirmed = new Set<string>();
+  readonly #left = new Set<string>();
   #retired = false;
   #leavingToSignIn = false;
 
@@ -202,15 +212,33 @@ export class WriteStorage {
     return write.state.status === "refused" || write.presentation === "quiet";
   }
 
+  static #readableAt(name: string): Shape<KeptEntry> {
+    return (value): value is KeptEntry =>
+      keptEntryShape(value) && `${ENTRY_PREFIX}${value.key}` === name;
+  }
+
+  #mayReplace(name: string, login: string | undefined): boolean {
+    const storage = this.#storage;
+    if (storage === undefined) return true;
+    if (this.#left.has(name)) return false;
+    return (
+      judgeEntry(storage, name, WriteStorage.#readableAt(name), login).verdict !== "unreadable"
+    );
+  }
+
   keep(write: KeptWrite): boolean {
     if (this.#retired) return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
     let kept = this.#storage !== undefined;
-    try {
-      this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
-    } catch {
-      removeEntry(this.#storage, name);
+    if (!this.#mayReplace(name, write.login)) {
       kept = false;
+    } else {
+      try {
+        this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
+      } catch {
+        removeEntry(this.#storage, name);
+        kept = false;
+      }
     }
     this.#confirm(write.key, WriteStorage.#settled(write));
     return kept;
@@ -218,14 +246,20 @@ export class WriteStorage {
 
   keepNothing(write: Pick<KeptWrite, "key" | "presentation" | "state">): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
+    const name = `${ENTRY_PREFIX}${write.key}`;
+    if (this.#mayReplace(name, undefined)) removeEntry(this.#storage, name);
     this.#confirm(write.key, WriteStorage.#settled(write));
   }
 
   forget(key: string): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${key}`);
+    const name = `${ENTRY_PREFIX}${key}`;
+    if (this.#mayReplace(name, undefined)) removeEntry(this.#storage, name);
     this.#confirm(key, true);
+  }
+
+  leave(key: string): void {
+    this.#left.add(`${ENTRY_PREFIX}${key}`);
   }
 
   holdsUnconfirmed(): boolean {
@@ -236,16 +270,11 @@ export class WriteStorage {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return [];
     const loaded: KeptWrite[] = [];
+    this.keepOnly(login);
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const entry = readEntry(storage, name);
-      if (
-        !keptEntryShape(entry) ||
-        `${ENTRY_PREFIX}${entry.key}` !== name ||
-        entry.login !== login
-      ) {
-        removeEntry(storage, name);
-        continue;
-      }
+      const judged = judgeEntry(storage, name, WriteStorage.#readableAt(name), login);
+      if (judged.verdict !== "read") continue;
+      const entry = judged.value;
       const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
       const derived = write.sent && write.request !== null ? write.request.method : null;
       const carried = keptCarried === undefined ? derived : keptCarried;
@@ -261,6 +290,30 @@ export class WriteStorage {
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);
   }
 
+  keepOnly(login: string): void {
+    const storage = this.#storage;
+    if (storage === undefined || this.#retired) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const { verdict } = judgeEntry(storage, name, WriteStorage.#readableAt(name), login);
+      if (!dropsEntry(verdict)) continue;
+      removeEntry(storage, name);
+      this.#left.delete(name);
+    }
+  }
+
+  dropLogin(login: string): void {
+    const storage = this.#storage;
+    if (storage === undefined || this.#retired) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const judged = judgeEntry(storage, name, shape.unknown, undefined);
+      const goes =
+        judged.verdict === "damaged" || ("value" in judged && loginOf(judged.value) === login);
+      if (!goes) continue;
+      removeEntry(storage, name);
+      this.#left.delete(name);
+    }
+  }
+
   clear(): void {
     if (this.#retired) return;
     this.#dropAll();
@@ -271,11 +324,16 @@ export class WriteStorage {
     this.#dropAll();
   }
 
-  #dropAll(): void {
+  #forgetUnconfirmed(): void {
     if (this.#unconfirmed.size > 0) {
       this.#unload.removeEventListener("beforeunload", this.#confirmLeaving);
     }
     this.#unconfirmed.clear();
+  }
+
+  #dropAll(): void {
+    this.#forgetUnconfirmed();
+    this.#left.clear();
     const storage = this.#storage;
     if (storage === undefined) return;
     for (const name of entryNames(storage, ENTRY_PREFIX)) removeEntry(storage, name);

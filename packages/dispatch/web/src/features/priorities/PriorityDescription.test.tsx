@@ -967,7 +967,7 @@ test("a description is drawn from the tree the priorities read sends", async () 
   const tree = displayTree("Ship the **daemon** first.");
   const parses = countEngineParses();
   try {
-    const { editor, imports } = described("Ship the **daemon**.", false, tree);
+    const { editor, imports } = described("Ship the **daemon**.", false, tree, true);
     const { box } = await editor();
     expect(box.textContent).toBe("Ship the daemon first.");
     expect(box.querySelector("strong")?.textContent).toBe("daemon");

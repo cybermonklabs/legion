@@ -164,10 +164,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   });
 
   const changesRead = reads.changes !== undefined;
-  const changed =
-    issue === undefined
-      ? new Map<string, ChangeComment>()
-      : decisionChanges(reads.decisions, reads.changes, issue, undefined);
+  const changed = decisionChanges(reads.decisions, reads.changes, undefined);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
@@ -235,10 +232,7 @@ export function useWaitingItems(issueKey: string, fullIssue = false): WaitingVie
   const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
-  const changeDocuments = useMemo(
-    () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
-    [decisions, issue]
-  );
+  const changeDocuments = useMemo(() => [...changeDocumentIds(decisions)], [decisions]);
   const changes = useQueries({
     combine: everyDocumentsChanges,
     queries: changeDocuments.map((artifact) => ({

@@ -24,7 +24,6 @@ import type {
   IssueAskRow,
   IssueDecisions,
 } from "../../api/types";
-import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
@@ -1380,7 +1379,7 @@ test("an open and a declined ask are no decision beside the spec, and an answere
   }
 });
 
-function DecisionItems({ document, issue }: { document: Artifact; issue?: DecisionDocuments }) {
+function DecisionItems({ document }: { document: Artifact }) {
   const { decisions, items } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
@@ -1391,7 +1390,7 @@ function DecisionItems({ document, issue }: { document: Artifact; issue?: Decisi
       ["p-a", { pos: 12, top: 72 }],
     ]),
     undefined,
-    { documentShown: true, issue }
+    { documentShown: true }
   );
   return createElement(
     "output",
@@ -1408,7 +1407,7 @@ function DecisionItems({ document, issue }: { document: Artifact; issue?: Decisi
   );
 }
 
-function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
+function renderDecisionItems(document: Artifact) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -1423,7 +1422,7 @@ function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(DecisionItems, { document, issue })
+        createElement(DecisionItems, { document })
       )
     )
   );

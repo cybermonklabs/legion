@@ -37,13 +37,13 @@ export interface PRListRow {
 }
 
 export function leadTimeMinutes(pr: DeliveryPR): number | undefined {
-  if (pr.merged_at === null || pr.deployed_at === null || pr.lead_timed === false) return undefined;
+  if (pr.merged_at === null || pr.deployed_at === null || pr.lead_timed !== true) return undefined;
   return (Date.parse(pr.deployed_at) - Date.parse(pr.merged_at)) / 60_000;
 }
 
 export function issuePriorityLabel(pr: DeliveryPR): string {
   if (pr.issue === null) return PLACEHOLDER_LABELS[NO_ISSUE];
-  const from = pr.priority === null ? null : (pr.priority_from ?? null);
+  const from = pr.priority === null ? null : pr.priority_from;
   const source = from === null ? "" : ` \u00b7 from ${from}`;
   return `${pr.issue} \u00b7 ${pr.priority ?? PLACEHOLDER_LABELS[NO_PRIORITY]}${source}`;
 }

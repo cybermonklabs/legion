@@ -154,7 +154,7 @@ function DecisionBlocks({
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
+        // biome-ignore lint/suspicious/noArrayIndexKey: index, the block's place: the tree's blocks have no id of their own.
         key={index}
       >
         <MarkdownBody
@@ -170,7 +170,7 @@ function DecisionBlocks({
     ) : (
       <MarkdownBody
         taskComments={EMPTY_CUT}
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
+        // biome-ignore lint/suspicious/noArrayIndexKey: index, the block's place: the tree's blocks have no id of their own.
         key={index}
         markdown={block.text}
         referenceText={block.references}
@@ -327,16 +327,17 @@ export function DecisionsPanel({
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(
     view.data?.entries
   );
-  const rows = useMemo(() => {
-    const documents = { artifacts, key: issueKey, primary_artifact_id: spec?.id ?? "" };
-    return (view.data?.entries ?? [])
-      .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
-      .map((entry) => ({
-        decision: entry,
-        documentId: decisionDocumentId(documents, entry),
-        shown: withStatementTexts(fromEntry(entry), statementExcerpt),
-      }));
-  }, [artifacts, issueKey, spec?.id, statementExcerpt, view.data?.entries]);
+  const rows = useMemo(
+    () =>
+      (view.data?.entries ?? [])
+        .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
+        .map((entry) => ({
+          decision: entry,
+          documentId: decisionDocumentId(entry),
+          shown: withStatementTexts(fromEntry(entry), statementExcerpt),
+        })),
+    [statementExcerpt, view.data?.entries]
+  );
   if (view.isPending) {
     return <LoadingSkeleton label="Decisions loading" />;
   }

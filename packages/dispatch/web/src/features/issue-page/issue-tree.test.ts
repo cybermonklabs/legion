@@ -1169,7 +1169,7 @@ test("a node's one line is cut from its first block, so a heading is never run i
   };
   const needs = `dispatch://${KEY}/artifact/plan-md#b-t0`;
   const root = buildIssueTree({
-    decisions: decisions([decision("d1", text, [], reading), decision("d2", text, [])]),
+    decisions: decisions([decision("d1", text, [], reading)]),
     documents: [{ artifactId: plan.id, blocks: [block("t1", "plan_task", { needs })] }],
     issue: issueDetails([spec, plan]),
     targets: [
@@ -1190,10 +1190,6 @@ test("a node's one line is cut from its first block, so a heading is never run i
   expect(line).toBe("Keep it");
   expect(firstLineOf(line)).toEqual({ cut: false, line: "Keep it", sentence: false });
   expect(drawnLine(firstLineOf(line))).toBe("Keep it");
-  const stored = nodeOf(root, blockNodeId(SPEC, "d2"));
-  expect(stored?.tree).toBeUndefined();
-  expect(stored?.text).toBe(`${text}\n`);
-  expect(stored === undefined ? "" : nodeLineOf(stored)).toBe("Keep it");
   expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.chips.map(nameOf)).toEqual(["Keep it"]);
 });
 

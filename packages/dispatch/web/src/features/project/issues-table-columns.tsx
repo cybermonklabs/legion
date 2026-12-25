@@ -32,8 +32,6 @@ import {
   COLUMNS,
   COMPACT_COLUMN_MIN,
   type ColumnId,
-  createdAt,
-  createdBy,
   ISSUE_TABLE_COLUMNS,
   type Item,
   matchesFilters,
@@ -221,7 +219,7 @@ const renderings = (
     header: "Created by",
     accessorFn: (item) => item.author,
     cell: ({ row }) => {
-      const actor = createdBy(row.original.issue);
+      const actor = row.original.issue.created_by;
       return actor === null ? (
         <span className={textSecondaryOnCanvas}>Unknown</span>
       ) : (
@@ -256,16 +254,15 @@ const renderings = (
   },
   created: {
     header: "Created",
-    accessorFn: (item) => createdAt(item.issue),
-    sortUndefined: "last",
+    accessorFn: (item) => item.issue.created_at,
     sortingFn: (a, b) =>
       compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),
-    cell: ({ row }) => {
-      const at = createdAt(row.original.issue);
-      return at === undefined ? null : (
-        <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
-      );
-    },
+    cell: ({ row }) => (
+      <Timestamp
+        at={row.original.issue.created_at}
+        className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}
+      />
+    ),
   },
   updated: {
     header: "Updated",

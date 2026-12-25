@@ -899,8 +899,6 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
   alice.once("close", legacy.release);
   const currentEntry = entryChunkOf(webDistOf("a"));
   expect(legacy.dist.entry).not.toBe(currentEntry);
-  const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);
-  expect(expectedEntrySha256, "the legacy dist lists its entry chunk hash").toBeTruthy();
 
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -962,7 +960,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
 
       expect(await loadedModuleScripts(page)).toEqual([legacy.dist.entry]);
       expect(routed.navigationCount).toBe(1);
-      await expect.poll(() => loadedEntrySha256).toBe(expectedEntrySha256);
+      await expect.poll(() => loadedEntrySha256).toBe(legacy.dist.entrySha256);
 
       await expect
         .poll(

@@ -35,8 +35,8 @@ import {
   test,
 } from "./test";
 import { activityAfterFrames } from "./traffic";
-import { type Dist, distCommit, readDist } from "./two-builds-pair";
 import { asUser } from "./users";
+import { type Dist, distCommit, readDist } from "./web-dist";
 
 export const WINDOW = { height: 720, width: 1280 } as const;
 export const PHONE = { height: 844, width: 390 } as const;

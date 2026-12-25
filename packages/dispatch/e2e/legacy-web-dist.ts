@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import type { Page } from "./test";
 import { loadsDocument } from "./traffic";
-import { type Dist, distCommit, readDist } from "./two-builds-pair";
+import { type Dist, distCommit, readDist } from "./web-dist";
 
 export const LEGACY_PRE_6421_COMMIT = "03f954138111f057bddf7dec881eeadbc4a57966";
 

@@ -98,16 +98,80 @@ test("another person's sign-in forgets every draft in the tab too, and a lapse k
   });
 });
 
-test("the first load drops every entry of a store the app no longer has, and none of one it has", () => {
+test("another person's sign-in leaves an entry the store cannot read that names nobody byte for byte", () => {
+  const { storage } = keptTab();
+  const nobodys = JSON.stringify({ text: "A later build's answer", version: 2 });
+  const store = createDraftStore("answer", storage);
+  store.signedIn("alice");
+  store.set("ask-1", "My answer");
+  storage.setItem(entry("ask-2"), nobodys);
+  store.signedIn("bob");
+  expect({
+    alices: storage.getItem(entry("ask-1")),
+    nobodys: storage.getItem(entry("ask-2")),
+    read: store.read("ask-2"),
+  }).toEqual({ alices: null, nobodys, read: "" });
+});
+
+test("a load leaves every entry of a store name the app does not have, but one no build can read or another person kept", () => {
   const { storage } = keptTab();
   const kept = (login: string, text: string) => JSON.stringify({ login, text, version: 1 });
-  storage.setItem("dispatch.draft:retired:ask-1", kept("alice", "A draft of a retired store"));
-  storage.setItem("dispatch.draft:reply:ask-2", kept("bob", "Bob's reply"));
+  const left = {
+    "dispatch.draft:later:ask-1": kept("alice", "A draft of a later build's store"),
+    "dispatch.draft:later:ask-3": JSON.stringify({ format: "a later build's" }),
+    "dispatch.draft:reply:ask-2": kept("bob", "Bob's reply"),
+  };
+  for (const [name, text] of Object.entries(left)) storage.setItem(name, text);
+  storage.setItem("dispatch.draft:later:ask-4", kept("bob", "Bob's draft of a later store"));
+  storage.setItem("dispatch.draft:later:ask-5", "{");
   createDraftStore("answer", storage).signedIn("alice");
+  const names = [...Object.keys(left), "dispatch.draft:later:ask-4", "dispatch.draft:later:ask-5"];
+  expect(Object.fromEntries(names.map((name) => [name, storage.getItem(name)]))).toEqual({
+    ...left,
+    "dispatch.draft:later:ask-4": null,
+    "dispatch.draft:later:ask-5": null,
+  });
+});
+
+test("an entry the store cannot read stays byte for byte, and a draft under its key is not kept over it", () => {
+  const { storage } = keptTab();
+  const newer = JSON.stringify({ login: "alice", text: "A later build's answer", version: 2 });
+  const wordless = JSON.stringify({ login: "alice", version: 1 });
+  storage.setItem(entry("ask-1"), newer);
+  storage.setItem(entry("ask-2"), wordless);
+  storage.setItem(entry("ask-3"), "{");
+  storage.setItem(
+    entry("ask-4"),
+    JSON.stringify({ login: "alice", text: "My answer", version: 1 })
+  );
+  const store = createDraftStore("answer", storage);
+  store.signedIn("alice");
+  render(createElement(DraftsNotKept));
+  const loaded = { "ask-1": store.read("ask-1"), "ask-2": store.read("ask-2") };
+  act(() => store.set("ask-1", "Written here"));
+  const written = { read: store.read("ask-1"), words: notKeptWords() };
+  act(() => store.set("ask-1", ""));
+  act(() => store.set("ask-2", "Written here too"));
+  act(() => store.set("ask-2", ""));
   expect({
-    known: storage.getItem("dispatch.draft:reply:ask-2"),
-    retired: storage.getItem("dispatch.draft:retired:ask-1"),
-  }).toEqual({ known: kept("bob", "Bob's reply"), retired: null });
+    kept: [1, 2, 3, 4].map((at) => storage.getItem(entry(`ask-${at}`))),
+    loaded,
+    taken: store.read("ask-4"),
+    written,
+  }).toEqual({
+    kept: [
+      newer,
+      wordless,
+      null,
+      JSON.stringify({ login: "alice", text: "My answer", version: 1 }),
+    ],
+    loaded: { "ask-1": "", "ask-2": "" },
+    taken: "My answer",
+    written: {
+      read: "Written here",
+      words: expect.stringContaining("taken by a draft another version of Dispatch kept there"),
+    },
+  });
 });
 
 test("the reply store takes up a reply that a store of text kept, as one written while the ask was settled", () => {
@@ -121,24 +185,14 @@ test("the reply store takes up a reply that a store of text kept, as one written
   expect(replies.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: true });
 });
 
-test("a reply the reply store keeps is its own words to a store of text, and keeps its settledness beside them", () => {
+test("a reply the reply store keeps comes back on the next page load with its settledness", () => {
   const { storage } = keptTab();
   const replies = draftStore("reply", REPLY_DRAFTS, storage);
   replies.signedIn("alice");
-  replies.set("ask-1", { text: "Ship it on Friday", writtenSettled: true });
-  const asText = createDraftStore("reply", storage);
-  asText.signedIn("alice");
+  replies.set("ask-1", { text: "Ship it on Friday", writtenSettled: false });
   const reloaded = draftStore("reply", REPLY_DRAFTS, storage);
   reloaded.signedIn("alice");
-  expect({
-    entry: JSON.parse(storage.getItem("dispatch.draft:reply:ask-1") ?? "null"),
-    readAsText: asText.read("ask-1"),
-    reloaded: reloaded.read("ask-1"),
-  }).toEqual({
-    entry: { login: "alice", text: "Ship it on Friday", version: 1, writtenSettled: true },
-    readAsText: "Ship it on Friday",
-    reloaded: { text: "Ship it on Friday", writtenSettled: true },
-  });
+  expect(reloaded.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: false });
 });
 
 test("a sign-out forgets the person's drafts in the page and in the tab, keeps another person's, and a lapse keeps them", () => {
@@ -182,6 +236,33 @@ test("a sign-out forgets the person's drafts in the page and in the tab, keeps a
     loaded: { kept: null, read: "" },
     signedInAgain: "",
     signedOut: { kept: null, read: "" },
+  });
+});
+
+test("a sign-out drops every entry naming the person under any store name, readable or not, and leaves another person's", () => {
+  const { storage } = keptTab();
+  const kept = (login: string, text: string, version = 1) =>
+    JSON.stringify({ login, text, version });
+  const store = createDraftStore("answer", storage);
+  store.signedIn("alice");
+  store.set("ask-1", "My answer");
+  const alices = {
+    "dispatch.draft:answer:ask-2": kept("alice", "A later build's answer", 2),
+    "dispatch.draft:later:ask-3": kept("alice", "A draft of a later build's store"),
+  };
+  const left = {
+    "dispatch.draft:answer:ask-4": kept("bob", "Bob's answer"),
+    "dispatch.draft:later:ask-5": kept("bob", "Bob's draft of a later store"),
+    "dispatch.draft:later:ask-6": JSON.stringify({ format: "a later build's" }),
+  };
+  for (const [name, text] of Object.entries({ ...alices, ...left })) storage.setItem(name, text);
+  store.signedOut("alice");
+  const names = [entry("ask-1"), ...Object.keys(alices), ...Object.keys(left)];
+  expect(Object.fromEntries(names.map((name) => [name, storage.getItem(name)]))).toEqual({
+    [entry("ask-1")]: null,
+    "dispatch.draft:answer:ask-2": null,
+    "dispatch.draft:later:ask-3": null,
+    ...left,
   });
 });
 
@@ -253,6 +334,34 @@ test("a draft that would take its store past its bound is not kept, the page say
     },
     room: { kept: true, read: DRAFT_KEPT_UNITS, said: "(nothing said)" },
   });
+});
+
+test("a draft under a taken key in a full store is said to be taken, and waits for no room", () => {
+  const { storage } = keptTab();
+  const newer = JSON.stringify({ login: "alice", text: "A later build's answer", version: 2 });
+  storage.setItem(entry("ask-taken"), newer);
+  const store = createDraftStore("answer", storage);
+  store.signedIn("alice");
+  render(createElement(DraftsNotKept));
+  const drafts = STORE_KEPT_UNITS / DRAFT_KEPT_UNITS;
+  act(() => {
+    for (let index = 0; index < drafts; index += 1) {
+      store.set(`ask-${index}`, String(index).repeat(DRAFT_KEPT_UNITS));
+    }
+  });
+  act(() => store.set("ask-taken", "Written here"));
+  const full = notKeptWords();
+  act(() => store.set("ask-0", ""));
+  expect({
+    full,
+    kept: storage.getItem(entry("ask-taken")),
+    room: notKeptWords(),
+  }).toEqual({
+    full: expect.stringContaining("taken by a draft another version of Dispatch kept there"),
+    kept: newer,
+    room: expect.stringContaining("taken by a draft another version of Dispatch kept there"),
+  });
+  expect(full).not.toContain("holds that many already");
 });
 
 test("a storage that refuses the write keeps the draft in the page, and the page says so", () => {

@@ -156,13 +156,6 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.conversation.commands).toEqual(commands);
   expect(result.current.conversation.context).toBeUndefined();
 
-  replay(second, PLANNER, { frames: [turn("legacy", 3, 25)] });
-  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
-    "kept",
-    "new",
-    "legacy",
-  ]);
-
   act(() => second.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
   const third = sockets.latest();
   act(() => third.open());
@@ -170,7 +163,7 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   replay(third, PLANNER, { conversation: chain("new chain", 26), earlier: null });
   expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new branch live"]);
   expect(result.current.conversation.commands).toEqual(commands);
-  expect(result.current.replays).toBe(4);
+  expect(result.current.replays).toBe(3);
 });
 
 test("a queued notice from a discarded branch does not restart the replacement's replay", () => {

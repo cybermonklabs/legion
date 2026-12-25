@@ -52,3 +52,11 @@ test("a Change counts its quote's places over its decision's document's reading"
     "the Change's place was not counted over the reading of its decision's document"
   ).toEqual({ occurrence: 2, quote: "Draw it once." });
 });
+
+test("a decision the read sent no reading of is anchored by its stored words, at its own place", () => {
+  const document = displayTree(twoDecisionsText("The decisions this issue made."));
+  expect(changeAnchor({ ...OWN, text_tree: undefined }, document)).toEqual({
+    occurrence: 1,
+    quote: "Draw it once.",
+  });
+});

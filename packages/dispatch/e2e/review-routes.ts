@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
-import type { WalkRoutePath } from "./two-builds-routes";
+import type { WalkRoutePath } from "./walk-routes";
 
 export interface ReviewSeed {
   readonly issue: string;
