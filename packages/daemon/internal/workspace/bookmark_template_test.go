@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// jjBeforeOptionTargets wraps jj as one before 0.48: it refuses a template that filters a bookmark's
-// targets by presence as jj 0.46 does, since its targets are commits, and runs every other command.
 func jjBeforeOptionTargets(t *testing.T, jj string) string {
 	t.Helper()
 	wrapper := filepath.Join(t.TempDir(), "jj")
