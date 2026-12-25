@@ -158,9 +158,13 @@ type listenerSession struct {
 	mu sync.Mutex
 	// interval is how long the session goes with no registration before it registers on its own.
 	interval time.Duration
-	// lastRegistered is when the session's last registration got an answer, by any path: its
-	// start, FollowTopics, a move, or its own.
+	// lastRegistered is when the session's last answered registration was sent, by any path: its
+	// start, FollowTopics, a move, or its own; and inFlight counts its registrations still awaiting
+	// their answers, inFlightSent the newest one's send. A registration counts from its send, so a
+	// slow answer does not bring a keep-alive due while it is awaited.
 	lastRegistered time.Time
+	inFlight       int
+	inFlightSent   time.Time
 	rng            *rand.Rand
 	policy         AnswerPolicy
 	topics         []string
@@ -392,14 +396,14 @@ func (s *ListenerSessions) connectionGapRecords() ([]ConnectionGap, []Subscripti
 }
 
 // registerEvery keeps sess registered until ctx ends. When its timer fires, it waits again until
-// sess's interval has passed since its last registration by any path (its start, FollowTopics, a
-// move, or its own), and registers only once it has, so a session whose schedule registers it
-// often enough sends none of its own. It reads the interval at each wait, and a wake from
-// SetRegistrationInterval has it wait anew, so a shorter interval takes effect at once. After its
-// own registration it waits a whole interval, an answered one or not, so a listener that does not
-// answer is not asked again at once. Each of its own registrations is recorded as a keep-alive,
-// with how long after it came due it was sent: when its wait ended, or at the wake whose shorter
-// interval made it due already.
+// sess's interval has passed since its last registration was sent by any path (its start,
+// FollowTopics, a move, or its own), an answered one or one still awaiting its answer, and
+// registers only once it has, so a session whose schedule registers it often enough sends none of
+// its own. It reads the interval at each wait, and a wake from SetRegistrationInterval has it wait
+// anew, so a shorter interval takes effect at once. After its own registration it waits a whole
+// interval, an answered one or not, so a listener that does not answer is not asked again at once.
+// Each of its own registrations is recorded as a keep-alive, with how long after it came due it was
+// sent: when its wait ended, or at the wake whose shorter interval made it due already.
 func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSession) {
 	defer close(sess.done)
 	sess.mu.Lock()
@@ -419,7 +423,11 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 		case <-timer.C:
 		}
 		sess.mu.Lock()
-		interval, due := sess.interval, sess.lastRegistered.Add(sess.interval)
+		last := sess.lastRegistered
+		if sess.inFlight > 0 && sess.inFlightSent.After(last) {
+			last = sess.inFlightSent
+		}
+		interval, due := sess.interval, last.Add(sess.interval)
 		sess.mu.Unlock()
 		if again.After(due) {
 			due = again
@@ -482,8 +490,18 @@ func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerS
 		rec.KeepAlive, rec.KeepAliveLagMS = true, float64(time.Since(keepAliveDue))/float64(time.Millisecond)
 	}
 	rec.SentAt = s.now()
+	sent := time.Now()
+	sess.mu.Lock()
+	sess.inFlight++
+	if sent.After(sess.inFlightSent) {
+		sess.inFlightSent = sent
+	}
+	sess.mu.Unlock()
 	answer, err := sess.client.Subscribe(ctx, request)
 	sess.mu.Lock()
+	if sess.inFlight--; sess.inFlight == 0 {
+		sess.inFlightSent = time.Time{}
+	}
 	rec.At = s.now()
 	rec.Status, rec.Err = listenerAnswer(err)
 	switch {
@@ -500,10 +518,14 @@ func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerS
 			}
 		}
 		sess.gaps.RecordRegistrationGap(rec.GapAnswer)
-		sess.lastRegistered = time.Now()
+		if sent.After(sess.lastRegistered) {
+			sess.lastRegistered = sent
+		}
 	case rec.Status != 0:
 		// A refusal, the one error with a status, is an answer as well.
-		sess.lastRegistered = time.Now()
+		if sent.After(sess.lastRegistered) {
+			sess.lastRegistered = sent
+		}
 	}
 	sess.mu.Unlock()
 	s.mu.Lock()

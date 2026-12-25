@@ -2642,6 +2642,62 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	}
 }
 
+// A registration counts toward the session's keep-alive from its send, so one still awaiting its
+// answer brings no keep-alive due: the schedule's last registration, answered 400 ms late, past 1.5
+// of the session's intervals after the registration before it, is not doubled by a keep-alive
+// while it is awaited. Control: keep-alive-from-answer, a keep-alive dated from the last answer,
+// fails it.
+func TestAKeepAliveWaitsOutARegistrationStillAwaitingItsAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	const duration = 1300 * time.Millisecond
+	const session = "load-session-00000000"
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: duration,
+			Sessions: []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 400 * time.Millisecond}},
+			Roles:    []ProfileRole{{ID: 0, Session: 0}},
+			Registrations: []ProfileRegistration{{At: 100 * time.Millisecond, Session: 0, Topics: 1},
+				{At: 500 * time.Millisecond, Session: 0, Topics: 1}, {At: 900 * time.Millisecond, Session: 0, Topics: 1}},
+		}, nil
+	}
+	var mu sync.Mutex
+	var arrived []time.Time
+	run.rig.beforeSubscribe = func(_ *http.Request, body listenerwire.SubscribeRequest) error {
+		if body.SessionID != session {
+			return nil
+		}
+		mu.Lock()
+		arrived = append(arrived, time.Now())
+		held := len(arrived) == 4
+		mu.Unlock()
+		if held {
+			testwait.Pause(400 * time.Millisecond)
+		}
+		return nil
+	}
+	end := run.run(ctx, t, "load-keep-alive-in-flight")
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(arrived) < 4 {
+		t.Fatalf("the session registered %d times (at %v), want its start's and the schedule's 3 at least", len(arrived), arrived)
+	}
+	windowEnd := arrived[0].Add(duration)
+	within := 0
+	for _, at := range arrived {
+		if !at.After(windowEnd) {
+			within++
+		}
+	}
+	if within != 1+3 {
+		t.Errorf("the session registered %d times from its start to its schedule's end (at %v), want its start's and the schedule's 3, the last held 400 ms", within, arrived)
+	}
+}
+
 // A session carried into a step keeps registering inside the listener's live window with a plugin
 // heartbeat to spare: carried at the one-times interval it keeps 1.5 intervals, and carried into the
 // two-times or the ten-times live_sessions interval, where 1.5 intervals pass that bound, it sends

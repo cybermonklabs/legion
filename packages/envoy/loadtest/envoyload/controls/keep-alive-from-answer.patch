@@ -1,0 +1,30 @@
+Control keep-alive-from-answer of the listener driver's keep-alive: it dates the keep-alive from the
+last registration's answer and counts none still awaiting its answer, so a slow answer brings a
+keep-alive due while it is awaited.
+It must fail TestAKeepAliveWaitsOutARegistrationStillAwaitingItsAnswer:
+  go -C packages/envoy test -count=1 -run '^TestAKeepAliveWaitsOutARegistrationStillAwaitingItsAnswer$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/sessions_listener.go b/packages/envoy/loadtest/envoyload/sessions_listener.go
+--- a/packages/envoy/loadtest/envoyload/sessions_listener.go
++++ b/packages/envoy/loadtest/envoyload/sessions_listener.go
+@@ -424,9 +424,6 @@
+ 		}
+ 		sess.mu.Lock()
+ 		last := sess.lastRegistered
+-		if sess.inFlight > 0 && sess.inFlightSent.After(last) {
+-			last = sess.inFlightSent
+-		}
+ 		interval, due := sess.interval, last.Add(sess.interval)
+ 		sess.mu.Unlock()
+ 		if again.After(due) {
+@@ -518,9 +515,7 @@
+ 			}
+ 		}
+ 		sess.gaps.RecordRegistrationGap(rec.GapAnswer)
+-		if sent.After(sess.lastRegistered) {
+-			sess.lastRegistered = sent
+-		}
++		sess.lastRegistered = time.Now()
+ 	case rec.Status != 0:
+ 		// A refusal, the one error with a status, is an answer as well.
+ 		if sent.After(sess.lastRegistered) {
