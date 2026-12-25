@@ -29,23 +29,31 @@ type runsGitHub struct {
 	fake            *fakeGitHub
 	mu              sync.Mutex
 	runs            map[int64]map[string]any
+	listedAs        map[int64]map[string]any
 	jobs            map[int64][]map[string]any
 	earlierJobs     map[string][]map[string]any
 	jobsStatus      map[string]int
 	jobsHooks       map[int64]func()
+	jobsAnswers     map[int64]http.HandlerFunc
 	runStatus       map[int64]int
 	runHooks        map[int64]func()
+	listingStatus   int
+	listingCap      int
+	listingBy       func(since, until time.Time) (status, countedMore int)
+	jobsPerPage     int
 	jobsCountedMore int
+	redirect        func(*http.Request) bool
 	asked           []string
+	served          []string
 	client          *githubapp.Client
 }
 
 func newRunsGitHub(t *testing.T, repo string) *runsGitHub {
 	t.Helper()
 	g := &runsGitHub{
-		t: t, fake: newFakeGitHub(t), runs: map[int64]map[string]any{},
+		t: t, fake: newFakeGitHub(t), runs: map[int64]map[string]any{}, listedAs: map[int64]map[string]any{},
 		jobs: map[int64][]map[string]any{}, earlierJobs: map[string][]map[string]any{}, jobsStatus: map[string]int{},
-		jobsHooks: map[int64]func(){}, runStatus: map[int64]int{}, runHooks: map[int64]func(){},
+		jobsHooks: map[int64]func(){}, jobsAnswers: map[int64]http.HandlerFunc{}, runStatus: map[int64]int{}, runHooks: map[int64]func(){},
 	}
 	actions := "GET /repos/" + repo + "/actions"
 	g.fake.handle(actions+"/runs/{run_id}", g.answerRun)
@@ -56,20 +64,83 @@ func newRunsGitHub(t *testing.T, repo string) *runsGitHub {
 	return g
 }
 
-func (g *runsGitHub) recordingClient() *githubapp.Client {
+const redirectedHop = "redirected"
+
+func (g *runsGitHub) recordingClient(options ...githubapp.Option) *githubapp.Client {
 	g.t.Helper()
 	return newAppClient(g.t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		served := r.Method + " " + r.URL.EscapedPath()
+		if r.URL.RawQuery != "" {
+			served += "?" + r.URL.RawQuery
+		}
+		g.mu.Lock()
+		g.served = append(g.served, served)
+		redirect := g.redirect
+		g.mu.Unlock()
+		if redirect != nil && r.URL.Query().Get(redirectedHop) == "" && redirect(r) {
+			query := r.URL.Query()
+			query.Set(redirectedHop, "1")
+			http.Redirect(w, r, githubtest.URL(r, r.URL.EscapedPath()+"?"+query.Encode()), http.StatusFound)
+			return
+		}
 		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
 			asked := r.Method + " " + r.URL.EscapedPath()
 			if created := r.URL.Query().Get("created"); created != "" {
 				asked += "?created=" + created
+				if page := r.URL.Query().Get("page"); page != "" && page != "1" {
+					asked += "&page=" + page
+				}
 			}
 			g.mu.Lock()
 			g.asked = append(g.asked, asked)
 			g.mu.Unlock()
 		}
 		g.fake.mux.ServeHTTP(w, r)
-	}})
+	}}, options...)
+}
+
+func (g *runsGitHub) redirectWhere(redirect func(*http.Request) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.redirect = redirect
+}
+
+func (g *runsGitHub) takeServed() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	served := g.served
+	g.served = nil
+	return served
+}
+
+func (g *runsGitHub) answerListingsBy(answer func(since, until time.Time) (status, countedMore int)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listingBy = answer
+}
+
+func (g *runsGitHub) answerJobsBy(id int64, answer http.HandlerFunc) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.jobsAnswers[id] = answer
+}
+
+func (g *runsGitHub) listAs(id int64, run map[string]any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listedAs[id] = run
+}
+
+func (g *runsGitHub) listOnly(runs int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listingCap = runs
+}
+
+func (g *runsGitHub) pageJobs(perPage int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.jobsPerPage = perPage
 }
 
 func (g *runsGitHub) countJobsMore(jobs int) {
@@ -108,6 +179,13 @@ func (g *runsGitHub) putAttemptJobs(id int64, attempt int, jobs []map[string]any
 	g.earlierJobs[fmt.Sprintf("%d/%d", id, attempt)] = jobs
 }
 
+func (g *runsGitHub) remove(id int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.runs, id)
+	delete(g.jobs, id)
+}
+
 func (g *runsGitHub) answerOf(id int64) map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -118,6 +196,12 @@ func (g *runsGitHub) answerRunWith(id int64, status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runStatus[id] = status
+}
+
+func (g *runsGitHub) answerListingsWith(status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listingStatus = status
 }
 
 func (g *runsGitHub) take() []string {
@@ -153,15 +237,22 @@ func (g *runsGitHub) answerRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *runsGitHub) answerJobs(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	id, _ := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
-	if hook := g.jobsHooks[id]; hook != nil {
-		delete(g.jobsHooks, id)
+	g.mu.Lock()
+	hook := g.jobsHooks[id]
+	delete(g.jobsHooks, id)
+	g.mu.Unlock()
+	if hook != nil {
 		hook()
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if status := g.jobsStatus[fmt.Sprintf("%d/%s", id, r.PathValue("attempt"))]; status != 0 {
 		g.refuse(w, status)
+		return
+	}
+	if answer := g.jobsAnswers[id]; answer != nil {
+		answer(w, r)
 		return
 	}
 	run, held := g.runs[id]
@@ -173,12 +264,27 @@ func (g *runsGitHub) answerJobs(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusNotFound)
 		return
 	}
-	mustEncode(g.t, w, map[string]any{"total_count": len(jobs) + g.jobsCountedMore, "jobs": jobs})
+	page := jobs
+	if g.jobsPerPage > 0 {
+		number, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		number = max(number, 1)
+		first := min((number-1)*g.jobsPerPage, len(jobs))
+		last := min(first+g.jobsPerPage, len(jobs))
+		if last < len(jobs) {
+			githubtest.LinkNextPage(w, r, number+1)
+		}
+		page = jobs[first:last]
+	}
+	mustEncode(g.t, w, map[string]any{"total_count": len(jobs) + g.jobsCountedMore, "jobs": page})
 }
 
 func (g *runsGitHub) answerListing(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.listingStatus != 0 {
+		g.refuse(w, g.listingStatus)
+		return
+	}
 	from, to, ranged := strings.Cut(r.URL.Query().Get("created"), "..")
 	since, sinceErr := time.Parse(time.RFC3339, from)
 	until, untilErr := time.Parse(time.RFC3339, to)
@@ -187,7 +293,15 @@ func (g *runsGitHub) answerListing(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusUnprocessableEntity)
 		return
 	}
-	listed := []map[string]any{}
+	countedMore := 0
+	if g.listingBy != nil {
+		var status int
+		if status, countedMore = g.listingBy(since, until); status != 0 {
+			g.refuse(w, status)
+			return
+		}
+	}
+	listed, total := []map[string]any{}, countedMore
 	for _, id := range slices.Sorted(maps.Keys(g.runs)) {
 		run := g.runs[id]
 		createdText, _ := run["created_at"].(string)
@@ -195,9 +309,27 @@ func (g *runsGitHub) answerListing(w http.ResponseWriter, r *http.Request) {
 		if err != nil || run["path"] != r.PathValue("workflow") || created.Before(since) || created.After(until) {
 			continue
 		}
-		listed = append(listed, run)
+		total++
+		if stale, held := g.listedAs[id]; held {
+			run = stale
+		}
+		if g.listingCap == 0 || len(listed) < g.listingCap {
+			listed = append(listed, run)
+		}
 	}
-	mustEncode(g.t, w, map[string]any{"total_count": len(listed), "workflow_runs": listed})
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if perPage <= 0 {
+		perPage = 30
+	}
+	perPage = min(perPage, 100)
+	number, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	number = max(number, 1)
+	first := min((number-1)*perPage, len(listed))
+	last := min(first+perPage, len(listed))
+	if last < len(listed) {
+		githubtest.LinkNextPage(w, r, number+1)
+	}
+	mustEncode(g.t, w, map[string]any{"total_count": total, "workflow_runs": listed[first:last]})
 }
 
 func checksRunAnswer(repo, path string, id int64, attempt int, created, started time.Time, done *time.Time) (map[string]any, []map[string]any) {

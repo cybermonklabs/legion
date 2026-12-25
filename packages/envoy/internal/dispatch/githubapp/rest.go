@@ -87,6 +87,10 @@ func (e *ResponseReadError) Unwrap() []error {
 	return nil
 }
 
+// ErrWorkflowRunRedirect reports a REST redirect off the GitHub API origin
+// or to a different workflow run, attempt, or resource.
+var ErrWorkflowRunRedirect = errors.New("GitHub redirected the workflow run request off the API origin or to a different run, attempt, or resource")
+
 var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
 
 type restPermitRefusal struct{ error }
@@ -205,12 +209,23 @@ func (c *Client) buildREST() error {
 		return response, err
 	})
 	httpClient.Transport = restTransport(func(req *http.Request) (*http.Response, error) {
-		if req.Header.Get("Authorization") != "" && !c.isAPIOrigin(req.URL) {
+		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		hasAuth := req.Header.Get("Authorization") != ""
+		onAPIOrigin := (req.Response != nil || hasAuth) && c.isAPIOrigin(req.URL)
+		if req.Response != nil && call != nil {
+			route := workflowRunRoute(c.apiPath(call.request.URL))
+			if route != "" && (!onAPIOrigin || workflowRunRoute(c.apiPath(req.URL)) != route) {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, ErrWorkflowRunRedirect
+			}
+		}
+		if hasAuth && !onAPIOrigin {
 			req = req.Clone(req.Context())
 			req.Header.Del("Authorization")
 		}
 		response, err := shared.RoundTrip(req)
-		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		if call == nil || err != nil || call.answer == nil && call.readErr == nil {
 			return response, err
 		}
@@ -269,6 +284,20 @@ func followsRedirect(response *http.Response) bool {
 	default:
 		return false
 	}
+}
+
+func workflowRunRoute(path string) string {
+	var rest string
+	if repo, ok := strings.CutPrefix(path, "/repos/"); ok {
+		_, repo, _ = strings.Cut(repo, "/")
+		_, rest, _ = strings.Cut(repo, "/")
+	} else if repo, ok := strings.CutPrefix(path, "/repositories/"); ok {
+		_, rest, _ = strings.Cut(repo, "/")
+	}
+	if route, ok := strings.CutPrefix(rest, "actions/runs/"); ok {
+		return strings.TrimSuffix(route, "/")
+	}
+	return ""
 }
 
 func (c *Client) apiPath(u *url.URL) string {
@@ -578,6 +607,12 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 	var refused *restPermitRefusal
 	if errors.As(err, &refused) {
 		return nil, 0, nil, refused
+	}
+	if errors.Is(err, githubreads.ErrBudgetSpent) {
+		return nil, 0, nil, githubreads.ErrBudgetSpent
+	}
+	if errors.Is(err, ErrWorkflowRunRedirect) {
+		return nil, 0, nil, ErrWorkflowRunRedirect
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && (!call.raw || call.returnLimit && call.authenticated) {

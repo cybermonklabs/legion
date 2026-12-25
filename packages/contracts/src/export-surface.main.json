@@ -230,6 +230,7 @@
     "DecisionResponse": "type",
     "DeclineAskInput": "type",
     "DeliveryCapability": "type",
+    "DeliveryCheckCatchup": "type",
     "DeliveryColorFacet": "type",
     "DeliveryComponent": "type",
     "DeliveryDailyPoint": "type",

@@ -24,6 +24,8 @@ type DeliverySettings struct {
 	LastError               *string     `json:"last_error"`
 	UpdatedBy               model.Actor `json:"updated_by"`
 	UpdatedAt               time.Time   `json:"updated_at"`
+
+	CheckCatchup *DeliveryCheckCatchup `json:"check_catchup"`
 }
 
 type Production struct {

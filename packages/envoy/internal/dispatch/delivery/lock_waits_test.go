@@ -14,8 +14,9 @@ import (
 // store.QueueLockWait): the deploy, the group write, the drain, the intake line, the head write,
 // the write of a merged head's kept CI runs, a settlement holding a pull request's facts row
 // ahead, a base move's mark of a repository's merge-window base, a readiness write of a commit's
-// check runs, or a write of a repository's readiness policy holds it to its commit, and a
-// readiness read waits behind that policy write (storetest.RequireLockWaitsPastTheRolesDefault).
+// check runs, a write of a repository's readiness policy, or a catch-up's settlement of one
+// PR-checks run's key holds it to its commit, and a readiness read waits behind that policy write
+// (storetest.RequireLockWaitsPastTheRolesDefault).
 // The park takes the link read's lock of each pull request it parks, the same lock a head write
 // of that pull request takes, so a park waits behind a head write.
 //
@@ -59,6 +60,9 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	readinessPolicyRead := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReadinessPolicyShared(ctx, tx, "example/wait")
 	}
+	checkRunKey := func(ctx context.Context, tx pgx.Tx) error {
+		return lockCheckRunKey(ctx, tx, "example/wait", 7)
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
@@ -72,5 +76,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
+		{Name: "a PR-checks run's key, held against an insert of a later attempt (lockCheckRunKey)", Hold: checkRunKey, Wait: checkRunKey},
 	})
 }

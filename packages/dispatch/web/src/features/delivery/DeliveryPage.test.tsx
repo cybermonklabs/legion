@@ -282,6 +282,7 @@ async function fillSetup(user: UserEvent) {
 }
 
 const saved: DeliverySettings = {
+  check_catchup: null,
   deploy_repo: "acme/widgets",
   deploy_workflow_path: ".github/workflows/deploy.yml",
   excluded_repos: [],

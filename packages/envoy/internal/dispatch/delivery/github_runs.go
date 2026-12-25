@@ -324,23 +324,26 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 // every `completed` envelope's run: the stored run, its completion and its jobs come from GitHub's
 // answer, never from the envelope. A PR-checks envelope of any other action reads and writes
 // nothing, so every attempt the intake stores is one GitHub's answer named. A 404 is
-// ErrRunNotFound, the one answer that ends a PR-checks envelope, and a 403 that is no rate limit
-// ErrRunRefused (checkActionsAnswer). The read waits between its tries on waits.
+// ErrRunNotFound, the one answer that ends a PR-checks envelope, a 403 that is no rate limit
+// ErrRunRefused (checkActionsAnswer), and a 410 errRunGone, which the PR-checks catch-up alone
+// tells apart. An answer naming another run is an error. The read waits between its tries on waits.
 func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) (FetchedRun, error) {
-	return fetchRun(ctx, waits, client, owner, repo, fmt.Sprintf("run %d", runID),
+	return fetchRun(ctx, waits, client, owner, repo, runID, nil, fmt.Sprintf("run %d", runID),
 		fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), runID))
 }
 
 // FetchWorkflowRunAttempt fetches one attempt of a run via GET
 // /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}, the run's object as that attempt
 // stands, whichever attempt is the run's latest: its AttemptStartedAt is the attempt's own start
-// where it has started. Errors are FetchWorkflowRun's.
+// where it has started. An answer that does not name that attempt is an error.
 func FetchWorkflowRunAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, attempt int) (FetchedRun, error) {
-	return fetchRun(ctx, waits, client, owner, repo, fmt.Sprintf("run %d attempt %d", runID, attempt),
+	return fetchRun(ctx, waits, client, owner, repo, runID, &attempt, fmt.Sprintf("run %d attempt %d", runID, attempt),
 		fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d", url.PathEscape(owner), url.PathEscape(repo), runID, attempt))
 }
 
-func fetchRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, what, path string) (FetchedRun, error) {
+var errRunGone = errors.New("GitHub answers the run's read with 410: the run is gone")
+
+func fetchRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, attempt *int, what, path string) (FetchedRun, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return FetchedRun{}, fmt.Errorf("mint installation token for %s/%s %s: %w", owner, repo, what, err)
@@ -350,11 +353,20 @@ func fetchRun(ctx context.Context, waits pageClock, client *githubapp.Client, ow
 		return FetchedRun{}, fmt.Errorf("fetch %s/%s %s: %w", owner, repo, what, err)
 	}
 	if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
+		if status == http.StatusGone {
+			err = fmt.Errorf("%w: %w", errRunGone, err)
+		}
 		return FetchedRun{}, fmt.Errorf("fetch %s/%s %s: %w", owner, repo, what, err)
 	}
 	var item workflowRunItem
 	if err := json.Unmarshal(body, &item); err != nil {
 		return FetchedRun{}, fmt.Errorf("decode %s/%s %s: %w", owner, repo, what, err)
+	}
+	if item.ID != runID {
+		return FetchedRun{}, fmt.Errorf("fetch %s/%s %s: GitHub answered run %d", owner, repo, what, item.ID)
+	}
+	if attempt != nil && (item.RunAttempt == nil || *item.RunAttempt != *attempt) {
+		return FetchedRun{}, fmt.Errorf("fetch %s/%s %s: GitHub answered attempt %s", owner, repo, what, attemptText(item.RunAttempt))
 	}
 	return fetchedRunFromItem(item), nil
 }
@@ -384,6 +396,7 @@ type jobsPayload struct {
 
 type jobItem struct {
 	ID          int64      `json:"id"`
+	RunID       *int64     `json:"run_id"`
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
@@ -436,31 +449,54 @@ func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
 // run's latest, via GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs,
-// each with its check run's id and commit. A listing that ends short of the total
-// GitHub names, or whose total changes between pages, is an error.
+// each with its check run's id and commit. A listing that names a job of another run or attempt,
+// ends short of its total, or changes its total between pages is an error.
 // Each page waits between its tries on waits.
 func ListWorkflowRunAttemptJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
-	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
+	return readActionsItems(func(body []byte) ([]FetchedJob, int, error) {
+		return decodeJobsPage(body, runID, attempt)
+	}, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunAttemptJobs(ctx, owner, repo, runID, attempt, runJobsPageSize, pageRetry(waits), decode)
 	})
 }
 
-var errAttemptJobsPartial = errors.New("the attempt's jobs listing does not hold each job GitHub counts exactly once")
+var (
+	errAttemptJobsPartial       = errors.New("the attempt's jobs listing does not hold each job GitHub counts exactly once")
+	errAttemptJobsEmptyUnproved = errors.New("the attempt's numbered jobs listing names no job and proves no empty attempt: its only page must name a total_count of exactly 0 and carry no Link header")
+)
 
 func readAttemptJobs(ctx context.Context, retry githubapp.PageRetry, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
-	counted := -1
+	jobs, _, err := readCountedAttemptJobs(ctx, retry, client, owner, repo, runID, attempt)
+	return jobs, err
+}
+
+func readCountedAttemptJobs(ctx context.Context, retry githubapp.PageRetry, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, bool, error) {
+	counted, decoded, named, listed := 0, false, false, 0
 	decode := func(body []byte) ([]FetchedJob, int, error) {
-		page, total, err := DecodeJobsPage(body)
-		if err == nil && counted < 0 {
-			counted = total
+		page, total, err := decodeJobsPage(body, runID, attempt)
+		if err != nil {
+			return page, total, err
 		}
-		return page, total, err
+		if !decoded {
+			var first struct {
+				TotalCount *int `json:"total_count"`
+			}
+			counted, decoded, named = total, true, json.Unmarshal(body, &first) == nil && first.TotalCount != nil
+		}
+		listed += len(page)
+		return page, total, nil
+	}
+	unproved := func(err error) error {
+		if decoded && listed == 0 {
+			return fmt.Errorf("%w: %w", errAttemptJobsEmptyUnproved, err)
+		}
+		return err
 	}
 	jobs, err := readActionsItems(decode, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunAttemptJobs(ctx, owner, repo, runID, attempt, runJobsPageSize, retry, decode)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the jobs of run %d attempt %d: %w", runID, attempt, err)
+		return nil, false, unproved(fmt.Errorf("read the jobs of run %d attempt %d: %w", runID, attempt, err))
 	}
 	seen := make(map[string]bool, len(jobs))
 	for _, job := range jobs {
@@ -469,14 +505,14 @@ func readAttemptJobs(ctx context.Context, retry githubapp.PageRetry, client *git
 			key = "id " + strconv.FormatInt(job.ID, 10)
 		}
 		if seen[key] {
-			return nil, fmt.Errorf("the jobs of run %d attempt %d: job %s listed twice: %w", runID, attempt, key, errAttemptJobsPartial)
+			return nil, false, fmt.Errorf("the jobs of run %d attempt %d: job %s listed twice: %w", runID, attempt, key, errAttemptJobsPartial)
 		}
 		seen[key] = true
 	}
-	if len(jobs) != max(counted, 0) {
-		return nil, fmt.Errorf("the jobs of run %d attempt %d: %d listed of the %d GitHub counts: %w", runID, attempt, len(jobs), counted, errAttemptJobsPartial)
+	if !decoded || len(jobs) != counted {
+		return nil, false, unproved(fmt.Errorf("the jobs of run %d attempt %d: %d listed of the %d GitHub counts: %w", runID, attempt, len(jobs), counted, errAttemptJobsPartial))
 	}
-	return jobs, nil
+	return jobs, named, nil
 }
 
 // ListWorkflowRunJobsOfEveryAttempt reads the whole jobs listing, including jobs from older attempts.
@@ -509,12 +545,24 @@ func readActionsItems[Item any](decode func([]byte) ([]Item, int, error), list f
 // DecodeJobsPage decodes one page of GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs, or of
 // one attempt's jobs: its jobs, and how many jobs the listing has in all.
 func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
+	return decodeJobsPage(body, 0, 0)
+}
+
+func decodeJobsPage(body []byte, runID int64, attempt int) ([]FetchedJob, int, error) {
 	var payload jobsPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, 0, err
 	}
 	jobs := make([]FetchedJob, len(payload.Jobs))
 	for i, j := range payload.Jobs {
+		if runID != 0 {
+			if j.RunID != nil && *j.RunID != runID {
+				return nil, 0, fmt.Errorf("job %d names run %d, want %d", j.ID, *j.RunID, runID)
+			}
+			if j.RunAttempt != nil && *j.RunAttempt != attempt {
+				return nil, 0, fmt.Errorf("job %d names attempt %d, want %d", j.ID, *j.RunAttempt, attempt)
+			}
+		}
 		steps := make([]FetchedStep, len(j.Steps))
 		for n, step := range j.Steps {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}

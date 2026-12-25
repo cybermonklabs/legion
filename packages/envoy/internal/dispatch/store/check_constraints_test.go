@@ -279,6 +279,8 @@ var checkKinds = map[string]checkClass{
 	"core_outage_effects.core_outage_effects_operation_check":                         onlySQL("api.postLegionOutage's switch accepts only the actions join and end and writes the action as the operation; no Go set names the two"),
 	"core_outage_items.core_outage_items_item_check":                                  onlySQL("api.postLegionOutage refuses a nonpositive item inline before it writes; no standalone Go predicate checks the stored value"),
 	"definitions.definitions_one_subject":                                             rowInvariant,
+	"delivery_check_catchups.delivery_check_catchups_reread_bound":                    onlySQL("operators record a positive run ID for a reread; ordinary requests may omit the bound"),
+	"delivery_check_catchup_gaps.delivery_check_catchup_gaps_outcome":                 onlySQL("the check pairs a gap's outcome with its reason and failed_attempt; the PR-checks catch-up writes the outcome as a SQL literal and the reason from unexported constants of package delivery, so no Go set this test can read governs them"),
 	"delivery_owed_envelopes.delivery_owed_envelopes_delivery_guid_check":             canonicalText,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,

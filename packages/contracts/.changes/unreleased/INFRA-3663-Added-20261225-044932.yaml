@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `DeliverySettings`, the answer of `GET` and `PUT` `/api/v1/settings/delivery` in
+  `schemas/dispatch-openapi.json` and of `/api/v2/settings/delivery` in
+  `schemas/dispatch-openapi-v2.json`, gains the required member `check_catchup`: null, or the
+  newest PR-checks catch-up request of the deploy repository made under the settings in force, as
+  the new type `DeliveryCheckCatchup`: `requested_at`, `workflow_path`, `reread_proved` (whether
+  the request rereads runs Dispatch already holds proved), and `enumerated_at`, `gaps`, and the
+  gaps `open`, `closed` and `unavailable`, each null until a reconcile pass enumerates the request.
+  A `PUT` answers it null, since a save retires every request. The `delivery` setting of
+  `DISPATCH_SETTINGS` lists it among its read-only fields.
+time: 2026-12-25T04:49:32Z
+custom:
+    Issue: INFRA-3663

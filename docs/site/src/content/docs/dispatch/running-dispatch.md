@@ -429,7 +429,7 @@ Sign in, then open **Settings**:
   Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
   The pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
   Runs of that workflow also come from GitHub deliveries, the pull request runs of the deploy
-  repository's own head among them ([PR-checks relay](#pr-checks-relay)).
+  repository's own head among them ([PR-checks catch-up](#pr-checks-catch-up)).
   Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
@@ -1278,7 +1278,7 @@ A rollback to the earlier release runs migration
 `20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
 project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
 
-### PR-checks relay
+### PR-checks catch-up
 
 From this release, the listener relays a `pull_request` or `pull_request_target` `workflow_run` of
 the deploy repository's own head that names a pull request ([Envoy topics](/legion/dispatch/envoy/)).
@@ -1396,16 +1396,229 @@ commit of the run write and the line leaves no line, and no later handling of th
 one: the check shows a miss and holds the change that stops the listing, which is the safe
 direction. The runnable check lands with that change (pull request cybermonklabs/legion#13542).
 
-A release that stops that listing needs every run the listing would have stored. Before it rolls
-out, check these things in each deployment with delivery settings:
+A release that stops the five-minute listing needs every run the listing would have stored. In
+each deployment with delivery settings, record the reread's lower bound **before rolling out the
+catch-up release**. Run `envoy-dispatch migrate` first (see [Migrations](#migrations)). Set the
+bound to the oldest run whose gap was closed with the old proof, or to the release's first run ID
+in the deploy repository if no gap was closed. Save that ID on a catch-up request:
 
-1. **Listener drained.** Every listener pod runs this release or a later one.
-2. **Catch-up finished after the drain.** This check comes with the recorded catch-up of the
-   PR-checks workflow's runs, which a later change adds and which merges before the change that
-   stops the listing. This release has no catch-up.
+```sql
+insert into delivery_check_catchups (repo, reread_from_run_id)
+values ('<deploy repo>', '<run id>');
+```
+
+That row is an ordinary catch-up request. Before requesting the reread, do both drains:
+
+1. **Drain the listener.** Confirm every listener pod runs the catch-up release or later.
+2. **Drain Dispatch.** Confirm every Dispatch process runs the catch-up release or later, so no
+   writer of the old proof remains.
+
+Then request the reread with the saved bound. Do not stop the five-minute listing until the
+reread has finished with both `open` and `unavailable` at 0. If `unavailable` is above 0, use the
+query below to find the runs and reasons. The reread did not prove those runs.
 
 Where one workflow is both the deploy and the PR-checks workflow, the deploy workflow wins, the
-pass lists no PR-checks runs, Dispatch logs no accepted completion, and check 2 does not apply.
+pass lists no PR-checks runs, Dispatch logs no accepted completion, and these catch-up steps do
+not apply.
+
+Request the post-drain reread and any other ordinary catch-up with the repository name as saved in
+the delivery settings:
+
+```sql
+insert into delivery_check_catchups (repo) values ('<deploy repo>');
+insert into delivery_check_catchups (repo, reread_proved, reread_from_run_id)
+values ('<deploy repo>', true, '<run id saved before rollout>');
+```
+
+The insert binds the request to the delivery settings then saved: it records their PR-checks
+workflow path (`workflow_path`) and the moment they were saved. Any later save of the settings,
+even one that changes nothing, retires the request: no pass reads it and the settings routes answer
+no catch-up until you request one again. Each write of the catch-up first reads the settings row,
+locked against a save until the write commits, and writes nothing where the settings were saved
+since the request; the pass then stops the request. So a save that lands while a pass reads GitHub
+leaves no write of the earlier scope. Nothing runs without a request in scope.
+
+An ordinary request enumerates the five-minute listing's window: from its progress under the
+settings in force, or the earlier release's progress, less an hour and at most 28 days back. A
+reread enumerates from the creation time of `reread_from_run_id`, inclusive to the second, without
+using the poll's progress or its 28-day limit. Dispatch uses the run's stored creation time, or
+reads the run by ID if that time is not stored. If neither can establish it, the request stays
+unenumerated. The first pass saves the start as `listing_since`; both windows end at the time of
+the request. The gaps are:
+
+- each stored PR-checks run created in that window whose stored workflow path is the PR-checks
+  workflow's; a run stored before Dispatch recorded workflow paths is a gap only where the listing
+  names it;
+- each run of the listing of the PR-checks workflow over that window;
+
+except, for a request without `reread_proved`, a run that the five-minute listing would skip: its
+attempt completed, and Dispatch holds that attempt, completed and stored as a PR-checks run, with a
+final jobs proof that its stored job rows still match, from either listing, or with this release's
+mark of that attempt's jobs as ones it cannot fetch, described above. A run still stored as a
+deploy run, or one a write of the release before set back to running, is a gap even where its jobs
+need no read, so the catch-up classifies or completes it. A stored run is judged at its stored
+attempt, and a listed run at the listed attempt, so a proof or a mark of attempt 1 does not hide a
+listed attempt 2, and a mark that the release before set hides no run. A run created outside the
+request's window is not a gap.
+
+A request with `reread_proved` skips no run: every run of the listing and every stored run of the
+PR-checks workflow in the window is a gap, a run GitHub has deleted since among them, which only the
+stored runs name. The reread is there for one limit of the release before. Its five-minute listing
+reads the latest attempt's jobs, so while the release rolls it can store a later attempt's jobs
+under an earlier stored attempt with a final jobs proof that holds, and the five-minute listing of
+this release skips the run's jobs on those rows. No proof that Dispatch already stores closes a
+catch-up's gap, but an ordinary request does not enumerate such a run. The post-drain reread
+includes that run even if the five-minute listing has already advanced past it.
+
+The listing halves the window until each part holds at most 500 runs, or lasts less than two
+seconds. Each part must answer exactly the runs GitHub counts for it, each once, with one count on
+every page, so a page that comes short fails it. After each part listed so, the pass records that
+part's gaps, each with the pass's time as `found_at`, and how far the listing got:
+`listed_through`, the part's end to the second, and `listing_pages`, the listing pages read for the
+parts recorded. A failed listing, or one the request budget below ends, keeps what it recorded, and
+the next pass lists on from a second after `listed_through`: no pass lists a recorded part again.
+Once the last part is recorded, the pass adds the stored runs that are gaps, stamps `enumerated_at`
+with its own time, sets `gaps` and `open` to the count, and `closed` and `unavailable` to 0. A run
+that both the listing and the stored runs name is owed the later of the two attempts.
+
+Each pass with the request enumerated reads its open gaps least recently tried first: the gaps no
+pass has tried, then the others by `last_tried_at`, oldest first, each group in run order. Before
+its first GitHub request for a gap, the pass commits the gap's try in a statement of its own:
+`tries` goes up by one and `last_tried_at` takes the pass's time. So a pass cancelled before the
+read keeps the try, and the next pass reads the other gaps first. The pass reads the run by its id
+(`GET /repos/{owner}/{repo}/actions/runs/{id}`), also where its own listing named the run. The
+answer must name that run and a positive attempt number. If the listing or the stored run names
+an attempt, the answer must not be older than the later of the two. A different run ID or an
+older attempt leaves the gap open: Dispatch logs a warning and writes no run, job, or outcome
+from that answer. For workflow-run requests, including numbered jobs, the REST client refuses
+redirects off the configured GitHub API origin or to a different run ID, attempt, or resource
+(`githubapp.ErrWorkflowRunRedirect`). A same-origin repository rename can still redirect.
+
+Before reading a completed attempt's numbered jobs, the pass locks the stored row if it exists
+and checks the attempt again. If the row holds a later attempt, the pass leaves the gap open
+without asking for jobs. If the row is absent, the pass asks for jobs without waiting for an
+insert. No lock is held during the request. The listing must hold each job GitHub counts exactly
+once. A job that names a different run or attempt invalidates the whole listing and leaves the
+gap open. Before writing an outcome, the pass takes the repository-and-run lock, then locks and
+checks the stored row.
+A run belongs to the catch-up by its workflow path, not by the kind an earlier setting stored it
+as. The pass writes nothing where GitHub names the run under another workflow path, or where the
+stored row names another path, the deploy workflow's among them, and the gap stays open. The pass
+then decides the row's classification and its facts apart:
+
+1. A row that an earlier setting stored as a deploy run of the path now set for PR checks becomes a
+   PR-checks run. Only its kind changes, and its workflow path where it recorded none; its run
+   facts and times stay as they are.
+2. The run is written only where Dispatch holds no later attempt and, for the same attempt, no
+   completion later than the one read, so a later completion already stored is kept.
+3. The jobs are written, and their proof taken, only where the row is then a PR-checks run of the
+   attempt read, with a completion.
+
+A gap closes only on that write, in that transaction:
+
+- its run, a PR-checks run, then holds the attempt read, completed, with the final jobs proof that
+  this write took; or
+- GitHub's read of the run says the attempt completed, the attempt's numbered listing proves it
+  empty (one page that lists no job, names a `total_count` of exactly 0 and carries no `Link`
+  header, which GitHub sends only for a listing of more than one page), and the row is a PR-checks
+  run of that attempt.
+
+No proof that Dispatch already stores closes a gap, whichever release, listing or envelope wrote
+it. A closed gap keeps its row, with `outcome` `closed`.
+
+A gap that GitHub cannot answer becomes unavailable, never closed. Its row keeps `outcome`
+`unavailable`, one of these reasons (`reason`), and the attempt that failed (`failed_attempt`):
+
+- `run_not_found`: GitHub answers the read of the run with `404` or `410`; `failed_attempt` is the
+  gap's attempt.
+- `jobs_not_found`: GitHub reads the run and answers the numbered jobs listing of the attempt that
+  read names with `404`, at the gap's fifth try or a later one; `failed_attempt` is that attempt.
+- `jobs_empty_unproved`: that listing lists no job and does not prove the attempt empty, at the
+  gap's fifth try or a later one: its `total_count` is missing or other than 0, or the empty page
+  carries a `Link` header. `failed_attempt` is that attempt.
+
+Before marking a gap unavailable, the transaction takes the same locks as a proof write. Every
+insert into `delivery_runs` takes the repository-and-run lock, including inserts by the earlier
+release. If an insert takes the lock first, the catch-up sees its row before deciding the outcome.
+If the catch-up takes it first, the insert waits until the decision commits. A later attempt that
+Dispatch already holds keeps the gap open. An unavailable gap writes nothing to the run's row.
+Each gap that becomes unavailable logs one ERROR line, `dispatch delivery: check catch-up: run
+unavailable`, with `repo`, `requested_at`, `run_id`, `failed_attempt` and `reason`, the same
+attempt the gap row records, and
+adds one to `envoy_dispatch_delivery_check_catchup_unavailable_total` with that `reason`.
+
+Every other outcome keeps the gap open for the next pass: a run still in progress, a run GitHub
+names no attempt of, a later attempt Dispatch already holds, a failed, partial or repeated jobs
+listing, a `404` or an unproved empty listing before the gap's fifth try, a jobs write that proves
+nothing, an App that is not installed, and any other failure. A rate limit ends the pass's reads,
+and so does the request budget below. After its reads, each pass counts the request's gaps by
+outcome into `open`, `closed` and `unavailable`. A request is finished once it is enumerated with
+`open` 0: no pass reads it again. It owes nothing only once `unavailable` is 0 too.
+
+Each pass spends at most 100 GitHub requests on the catch-up (`CheckCatchupRequestsPerPass`). The
+whole catch-up of a pass runs under one request budget, and the GitHub client spends one on each
+request it sends: a cold token's installation lookup and mint, each listing page (ten runs to a
+page, and a first page for each part that holds more than 500 runs and is halved), each run read,
+each jobs page (40 jobs to a page), each retry (GitHub's `502`, `504` or a timeout can have a
+request sent again at most twice) and each redirect hop. A request the client holds back under a
+GitHub rate limit it already recorded spends nothing. The client sends no request past the 100th:
+that refusal ends the pass's reads and leaves the gap open, with its try kept, and the client does
+not record it as a failed GitHub read of the pass (`GET /healthz`). So the worst pass sends 100
+requests. A pass runs every five minutes, and a restart runs one at once, so an hour sends at most
+1,200, or 1,300 with a restart's extra pass, about a quarter of the 5,000 an hour that GitHub gives
+an App installation at the least
+([rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api));
+the five-minute listing, the intakes and the pass's other steps spend from the same installation
+budget. A part of at most 500 runs takes at most 50 pages. From the ordinary 28-day bound, at most
+21 first pages more reach that part, so a pass with a cold token and no retry or redirect
+records at least one part unless GitHub counts more than 500 runs created within two seconds.
+A gap costs one run read and, once it completes, one jobs page per 40 jobs, so a pass reads up to
+100 gaps of runs in progress, or 50 of completed runs with up to 40 jobs, less a token's requests.
+A pass that the budget ends says so on its INFO line (`capped`). The gaps it leaves unread stay
+open, and the next pass reads them before the gaps this pass tried. A pass with no request in scope
+and unfinished sends none.
+
+To check the reread:
+
+- `GET /api/v1/settings/delivery` and `GET /api/v2/settings/delivery` answer `check_catchup`:
+  null where no request of the deploy repository is in scope, else the newest request as
+  `requested_at`, `workflow_path`, `reread_proved`, `enumerated_at`, `gaps`, `open`, `closed` and
+  `unavailable`. The last five are null until the last part of the listing is recorded. Before
+  stopping the listing, confirm `reread_proved` is true, `requested_at` is after both drains
+  finished, `enumerated_at` is set, and both `open` and `unavailable` are 0.
+- Each pass that finds the newest request in scope and unfinished logs one INFO line,
+  `dispatch delivery: check catch-up`, with `repo`, `requested_at`, `workflow_path`,
+  `reread_proved`, `listed_through`, `enumerated`, `gaps`, `open`, `closed`, `unavailable`,
+  `requests`, the GitHub requests the budget let through, and `capped`, whether the budget refused
+  one.
+- The request row shows the listing's progress while it runs, and the gap rows name each
+  unavailable run with its reason:
+
+  ```sql
+  select requested_at, reread_proved, reread_from_run_id, listing_since, listed_through, listing_pages, stalled_passes,
+    enumerated_at, gaps, open, closed, unavailable
+  from delivery_check_catchups where repo = '<deploy repo>' order by requested_at desc limit 1;
+
+  select run_id, attempt, failed_attempt, reason, tries, found_at, last_tried_at
+  from delivery_check_catchup_gaps
+  where repo = '<deploy repo>' and requested_at = '<requested_at>' and outcome = 'unavailable'
+  order by run_id;
+  ```
+
+Two signals report a request that does not finish. Neither series names a repository: Dispatch serves
+its metrics to callers with no Dispatch identity, so the log lines name it.
+
+- **Stalled enumeration.** A pass that finds the request unenumerated and neither records a part nor
+  finishes the enumeration, a failed listing among them, adds one to `stalled_passes`; a recorded
+  part sets it back to 0. From the fifth such pass in a row, each logs
+  `dispatch delivery: check catch-up: enumeration stalled` at ERROR, with `repo`, `requested_at`,
+  `listed_through` and `stalled_passes`, and adds one to
+  `envoy_dispatch_delivery_check_catchup_stalled_total{stage="enumeration"}`.
+- **Old open gap.** Each pass sets `envoy_dispatch_delivery_check_catchup_oldest_open_gap_seconds`
+  to the age of the request's oldest open gap, from the pass that first recorded it (`found_at`),
+  and to 0 where no unfinished request is in scope. While that age is above 24 hours, each pass logs
+  `dispatch delivery: check catch-up: open gap older than 24h` at ERROR, with `repo`,
+  `requested_at`, `run_id`, `attempt` and `age_seconds`.
 
 ## HNSW heap freezing
 

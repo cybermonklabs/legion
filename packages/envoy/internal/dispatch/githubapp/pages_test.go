@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -497,4 +498,155 @@ func pageTestClient(t *testing.T, base string, opts ...Option) *Client {
 		t.Fatal(err)
 	}
 	return client
+}
+
+// A read of one workflow run, or of one attempt's jobs, must answer about the run and the attempt
+// its path names. GitHub redirects a renamed repository's path to the repository by its id, which
+// names the same run and the same attempt, and the client follows it. A redirect that changes the
+// run id or the attempt in the path names another run or another attempt, so the client refuses it
+// (ErrWorkflowRunRedirect) and sends no hop of it.
+func TestARedirectThatChangesTheRunOrTheAttemptIsRefused(t *testing.T) {
+	t.Parallel()
+	const repoPath = "/repos/acme/widgets"
+	const renamed = "/repos/acme/renamed"
+	now := time.Now().UTC().Truncate(time.Second)
+	serve := func(t *testing.T, hops map[string]*atomic.Int32) *Client {
+		t.Helper()
+		base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			if sent, held := hops[r.URL.Path]; held {
+				sent.Add(1)
+			}
+			switch r.URL.Path {
+			case repoPath + "/installation":
+				_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read","metadata":"read"}}`)
+			case "/app/installations/7/access_tokens":
+				w.WriteHeader(http.StatusCreated)
+				_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, now.Add(time.Hour).Format(time.RFC3339))
+			case repoPath + "/actions/runs/7":
+				http.Redirect(w, r, githubtest.URL(r, repoPath+"/actions/runs/8"), http.StatusFound)
+			case repoPath + "/actions/runs/8":
+				_, _ = fmt.Fprint(w, `{"id":8,"run_attempt":1,"status":"completed"}`)
+			case repoPath + "/actions/runs/7/attempts/1/jobs":
+				http.Redirect(w, r, githubtest.URL(r, repoPath+"/actions/runs/7/attempts/2/jobs"), http.StatusFound)
+			case repoPath + "/actions/runs/7/attempts/2/jobs":
+				_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":71,"name":"checks","run_attempt":2,"status":"completed"}]}`)
+			case renamed + "/actions/runs/7":
+				http.Redirect(w, r, githubtest.URL(r, "/repositories/9/actions/runs/7"), http.StatusMovedPermanently)
+			case "/repositories/9/actions/runs/7":
+				_, _ = fmt.Fprint(w, `{"id":7,"run_attempt":1,"status":"completed"}`)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		}})
+		return pageTestClient(t, base)
+	}
+	mint := func(t *testing.T, client *Client) string {
+		t.Helper()
+		token, err := client.RepositoryToken(t.Context(), "acme", "widgets")
+		if err != nil {
+			t.Fatalf("mint the installation token: %v", err)
+		}
+		return token
+	}
+
+	t.Run("a run read redirected to another run", func(t *testing.T) {
+		t.Parallel()
+		const hop = repoPath + "/actions/runs/8"
+		hops := map[string]*atomic.Int32{hop: {}}
+		client := serve(t, hops)
+		body, status, _, err := client.Read(t.Context(), mint(t, client), repoPath+"/actions/runs/7")
+		if err == nil || status == http.StatusOK || strings.Contains(string(body), `"id":8`) {
+			t.Fatalf("the read of run 7, which GitHub redirects to run 8, answered %d %s: %v; want it refused: a redirect that changes the run in the path names another run",
+				status, body, err)
+		}
+		if sent := hops[hop].Load(); sent != 0 {
+			t.Fatalf("GitHub received the hop to run 8 %d times, want 0: the client refuses that redirect and sends no hop of it", sent)
+		}
+	})
+
+	t.Run("an attempt's jobs redirected to another attempt", func(t *testing.T) {
+		t.Parallel()
+		const hop = repoPath + "/actions/runs/7/attempts/2/jobs"
+		hops := map[string]*atomic.Int32{hop: {}}
+		client := serve(t, hops)
+		jobs := 0
+		err := client.ListWorkflowRunAttemptJobs(t.Context(), "acme", "widgets", 7, 1, 40, nil, func(body []byte) (int, int, error) {
+			var answer struct {
+				Jobs  []json.RawMessage `json:"jobs"`
+				Total int               `json:"total_count"`
+			}
+			if err := json.Unmarshal(body, &answer); err != nil {
+				return 0, 0, err
+			}
+			jobs += len(answer.Jobs)
+			return len(answer.Jobs), answer.Total, nil
+		})
+		if err == nil || jobs != 0 {
+			t.Fatalf("the listing of run 7 attempt 1's jobs, which GitHub redirects to attempt 2's, decoded %d jobs: %v; want it refused with no job decoded: a redirect that changes the attempt in the path names another attempt",
+				jobs, err)
+		}
+		if sent := hops[hop].Load(); sent != 0 {
+			t.Fatalf("GitHub received the hop to attempt 2's jobs %d times, want 0: the client refuses that redirect and sends no hop of it", sent)
+		}
+	})
+
+	t.Run("a run read redirected to the repository by its id", func(t *testing.T) {
+		t.Parallel()
+		const hop = "/repositories/9/actions/runs/7"
+		hops := map[string]*atomic.Int32{hop: {}}
+		client := serve(t, hops)
+		body, status, _, err := client.Read(t.Context(), mint(t, client), renamed+"/actions/runs/7")
+		if err != nil || status != http.StatusOK || !strings.Contains(string(body), `"id":7`) {
+			t.Fatalf("control: the read of run 7 of the renamed repository answered %d %s: %v; want GitHub's 200 after the redirect: it names the same run and the same attempt",
+				status, body, err)
+		}
+		if sent := hops[hop].Load(); sent != 1 {
+			t.Fatalf("control: GitHub received the renamed repository's hop %d times, want 1", sent)
+		}
+	})
+}
+
+func TestNumberedJobsRedirectToAnotherOriginIsRefused(t *testing.T) {
+	t.Parallel()
+	const jobsPath = "/repos/acme/widgets/actions/runs/7/attempts/1/jobs"
+	var redirects, hops atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hops.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != jobsPath {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"total_count":0,"jobs":[]}`)
+	}))
+	t.Cleanup(other.Close)
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/installation":
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read","metadata":"read"}}`)
+		case "/app/installations/7/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		case jobsPath:
+			redirects.Add(1)
+			http.Redirect(w, r, other.URL+r.URL.RequestURI(), http.StatusFound)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}))
+	t.Cleanup(github.Close)
+
+	decoded := 0
+	err := pageTestClient(t, github.URL).ListWorkflowRunAttemptJobs(t.Context(), "acme", "widgets", 7, 1, 40, nil, func([]byte) (int, int, error) {
+		decoded++
+		return 0, 0, nil
+	})
+	if got := redirects.Load(); got != 1 {
+		t.Fatalf("GitHub sent %d redirects from the numbered jobs path, want 1", got)
+	}
+	if got := hops.Load(); got != 0 {
+		t.Errorf("the other origin received %d requests for the same numbered jobs path, want 0", got)
+	}
+	if err == nil || decoded != 0 {
+		t.Errorf("the numbered jobs listing decoded %d pages and returned %v, want a refusal before decoding any page", decoded, err)
+	}
 }
