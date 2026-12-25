@@ -4,6 +4,7 @@ load(":history_fixture.bzl", "baseline_history")
 go_library(
     name = "baseline_lib",
     srcs = [
+        "control_h.go",
         "catalog.go",
         "compare.go",
         "cut.go",
@@ -22,6 +23,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/pgmigrate",
