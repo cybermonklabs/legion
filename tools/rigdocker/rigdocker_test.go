@@ -3,16 +3,22 @@
 // Every Docker call a rig makes goes through its rig's choke point: rig_docker
 // (scripts/e2e/lib/rig-services.sh) runs only on the backend the run chose and always under a
 // bound, and the skill-scenario rig runs docker only as an argument of its bounded_call. The test
-// parses every shell file the rigs source, with the parser shfmt uses, and fails on each docker
-// word it cannot place in one of the allowed forms, so a call that bypasses the choke point fails
-// here before review. It over-reports on purpose: a docker word anywhere else, a sourced rig file
-// it cannot read or name, a file it cannot parse, a root it was asked to judge and could not read,
-// an entry rig it did not find, and a closure with no docker word all fail.
+// parses every shell file the rigs source or run, with the parser shfmt uses, and fails closed: a
+// docker program anywhere in a command's words is a finding, unless the command is the choke point
+// or one of the few commands that never run their arguments (neverRuns). A word is a docker program
+// when its value's first field is docker, whatever flags follow, after resolving the variables that
+// the shell running it can hold: those its own sourced closure assigns, and those any judged file
+// exports. Text a shell runs (sh -c, eval, trap, an alias, a heredoc, a here string, a pipe or a
+// process substitution into a shell, a command line in one word) is judged as shell. It also fails
+// on a sourced or run file it cannot read or name, a file it cannot parse, a root it was asked to
+// judge and could not read, an entry rig it did not find, and a closure with no docker word.
 package rigdocker
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -38,15 +44,16 @@ var entryRigs = []string{
 	"scripts/e2e/workflow-production.sh",
 }
 
-// The trees whose shell files the test reads and judges.
-var judged = []string{"scripts/e2e/", "packages/pi-legion/scripts/skill-scenarios/"}
-
-// Files the rigs source from outside the judged trees. Each holds no docker word (the docker
-// census read them); a new one fails the test until someone reads it and adds it here.
-var outside = map[string]string{
-	"packages/envoy/scripts/lib/pg-url.sh":    "parses and runs psql against a Postgres URL",
-	"packages/envoy/scripts/lib/nats-host.sh": "claims a loopback address for NATS",
-	"packages/envoy/scripts/lib/exec-env.sh":  "reads a process's environment",
+// The trees and files whose shell the test reads and judges. A rig that sources or runs a file
+// from anywhere else fails the test until the file is added here and to the test's data.
+var judged = []string{
+	"scripts/e2e/",
+	"packages/pi-legion/scripts/skill-scenarios/",
+	"packages/dispatch/e2e/run-server.sh",
+	"packages/envoy/scripts/lib/exec-env.sh",
+	"packages/envoy/scripts/lib/nats-host.sh",
+	"packages/envoy/scripts/lib/pg-url.sh",
+	"scripts/daemon-contract.sh",
 }
 
 // Functions whose bodies may run docker themselves: the one decision and the one choke point.
@@ -57,9 +64,23 @@ var chokePoints = map[string][]string{
 
 var (
 	dockerWord          = regexp.MustCompile(`^(/\S*/)?docker(-compose)?$`)
+	dockerTail          = regexp.MustCompile(`/docker(-compose)?$`)
+	shellWord           = regexp.MustCompile(`^(/\S*/)?(ba)?sh$`)
+	identifier          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	commandFlag         = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+	variableReference   = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
 	sourceDirective     = regexp.MustCompile(`\bsource=(\S+)`)
 	sourcePathDirective = regexp.MustCompile(`\bsource-path=(\S+)`)
 )
+
+// neverRuns are the commands that never run their arguments, so a docker program among them is
+// text: the shell's printing builtins, read and unset, the tests, and the message functions note
+// and fail, which the rigs define as printing. Every other command, a launcher, a wrapper or an
+// unknown function, is taken to run its arguments. A declaration (local, export …) is no command:
+// the parser reads it as assignments.
+var neverRuns = map[string]bool{
+	"printf": true, "echo": true, "unset": true, "read": true, "[": true, "test": true, "note": true, "fail": true,
+}
 
 type finding struct {
 	file string
@@ -87,9 +108,9 @@ type checker struct {
 	files      map[string]string
 	trees      map[string]*syntax.File
 	sources    map[string][]source
+	runs       map[string][]source
 	unresolved map[string][]finding
-	vars       map[string]bool
-	runners    map[string]bool
+	vars       map[string]map[string]bool // per judged file: the docker variables its shells can hold
 	verdict    verdict
 }
 
@@ -136,38 +157,117 @@ func unescaped(s string) string {
 	return b.String()
 }
 
-// dockerValued says whether a word names docker as a program: the word itself (any path), a
-// variable some assignment of the judged closure gives a docker value, or a parameter expansion
-// whose default or alternative is docker (${DOCKER:-docker}).
-func dockerValued(w *syntax.Word, vars map[string]bool) bool {
-	if v, ok := literal(w); ok {
-		return dockerWord.MatchString(v)
-	}
-	parts := w.Parts
-	if len(parts) == 1 {
-		if q, ok := parts[0].(*syntax.DblQuoted); ok {
-			parts = q.Parts
+// fieldPiece is one part of a value's first field: literal text, or an expansion.
+type fieldPiece struct {
+	lit string
+	exp syntax.WordPart
+}
+
+// firstField is a value's first field, as word splitting would cut it once the value is expanded
+// unquoted: the parts up to the first blank in its literal text, quoted or not.
+func firstField(parts []syntax.WordPart) []fieldPiece {
+	var out []fieldPiece
+	text := func(v string) bool {
+		if len(out) == 0 {
+			v = strings.TrimLeft(v, " \t\n")
 		}
-	}
-	if len(parts) != 1 {
-		return false
-	}
-	pe, ok := parts[0].(*syntax.ParamExp)
-	if !ok || pe.Param == nil {
-		return false
-	}
-	if vars[pe.Param.Value] {
+		if i := strings.IndexAny(v, " \t\n"); i >= 0 {
+			if i > 0 {
+				out = append(out, fieldPiece{lit: v[:i]})
+			}
+			return false
+		}
+		if v != "" {
+			out = append(out, fieldPiece{lit: v})
+		}
 		return true
 	}
-	if pe.Exp != nil && pe.Exp.Word != nil {
-		v, ok := literal(pe.Exp.Word)
-		return ok && dockerWord.MatchString(v)
+	var walk func([]syntax.WordPart) bool
+	walk = func(ps []syntax.WordPart) bool {
+		for _, part := range ps {
+			more := true
+			switch p := part.(type) {
+			case *syntax.Lit:
+				more = text(unescaped(p.Value))
+			case *syntax.SglQuoted:
+				more = text(p.Value)
+			case *syntax.DblQuoted:
+				more = walk(p.Parts)
+			default:
+				out = append(out, fieldPiece{exp: part})
+			}
+			if !more {
+				return false
+			}
+		}
+		return true
+	}
+	walk(parts)
+	return out
+}
+
+// programWord says whether a word's value is a docker program: its first field is docker (any
+// path), whatever flags follow; or one expansion that is a docker program (a variable the closure
+// gives such a value, ${DOCKER:-docker}, the path `command -v docker` prints); or a path that an
+// expansion starts and /docker ends.
+func programWord(w *syntax.Word, vars map[string]bool) bool {
+	field := firstField(w.Parts)
+	if len(field) == 0 {
+		return false
+	}
+	var literalText strings.Builder
+	expansions := 0
+	for _, p := range field {
+		if p.exp != nil {
+			expansions++
+		}
+		literalText.WriteString(p.lit)
+	}
+	switch {
+	case expansions == 0:
+		return dockerWord.MatchString(literalText.String())
+	case len(field) == 1:
+		return dockerExpansion(field[0].exp, vars)
+	default:
+		return dockerTail.MatchString(field[len(field)-1].lit)
+	}
+}
+
+func dockerExpansion(part syntax.WordPart, vars map[string]bool) bool {
+	switch p := part.(type) {
+	case *syntax.ParamExp:
+		if p.Param == nil || p.Length {
+			return false
+		}
+		return vars[p.Param.Value] || (p.Exp != nil && p.Exp.Word != nil && programWord(p.Exp.Word, vars))
+	case *syntax.CmdSubst:
+		if len(p.Stmts) != 1 {
+			return false
+		}
+		call, ok := p.Stmts[0].Cmd.(*syntax.CallExpr)
+		if !ok {
+			return false
+		}
+		var words []string
+		for _, a := range call.Args {
+			w, ok := literal(a)
+			if !ok {
+				return false
+			}
+			words = append(words, w)
+		}
+		switch {
+		case len(words) == 2 && words[0] == "which":
+			return dockerWord.MatchString(words[1])
+		case len(words) == 3 && (words[0] == "command" && words[1] == "-v" || words[0] == "type" && (words[1] == "-P" || words[1] == "-p")):
+			return dockerWord.MatchString(words[2])
+		}
 	}
 	return false
 }
 
-// rendered is a word's text with each expansion written as mark, to parse a nested shell string or
-// to read the literal tail of a sourced path.
+// rendered is a word's text with each expansion written as mark, to read the literal tail of a
+// path or to name a command.
 func rendered(w *syntax.Word, mark string) string {
 	var b strings.Builder
 	var parts func([]syntax.WordPart)
@@ -197,110 +297,121 @@ func commandName(call *syntax.CallExpr) string {
 	return name
 }
 
-// dockerVariables are the variables an assignment in the tree gives a docker program as its whole
-// value: X=docker, X="docker compose", X=(docker …), X=${DOCKER:-docker}, X=$(command -v docker).
-// A message that starts with the word docker ("docker ps did not end …") is no program.
-func dockerVariables(tree syntax.Node) map[string]bool {
-	vars := map[string]bool{}
+// addDockerVariables adds to vars each variable a tree gives a docker program: an assignment whose
+// value is one (X=docker, X="docker -H …", X=${DOCKER:-docker}, X=$(command -v docker), X=$Y
+// where Y is one), an array with one among its elements, ${X:=docker}, a for loop over a list
+// that holds one, read or mapfile fed one by a here string or heredoc, printf -v X with one, and
+// each of these inside an eval string, which runs in the same shell. It reports whether it added
+// any; the closure's variables are the fixpoint, since Y may be set in a later file.
+func addDockerVariables(tree syntax.Node, vars map[string]bool) bool {
+	added := false
+	mark := func(name string) {
+		if !vars[name] {
+			vars[name] = true
+			added = true
+		}
+	}
+	isProgram := func(w *syntax.Word) bool { return w != nil && programWord(w, vars) }
 	syntax.Walk(tree, func(n syntax.Node) bool {
-		a, ok := n.(*syntax.Assign)
-		if !ok || a.Name == nil {
-			return true
-		}
-		value := a.Value
-		if a.Array != nil && len(a.Array.Elems) > 0 {
-			value = a.Array.Elems[0].Value
-		}
-		if value != nil && dockerProgram(value) {
-			vars[a.Name.Value] = true
-		}
-		return true
-	})
-	return vars
-}
-
-func dockerProgram(value *syntax.Word) bool {
-	if v, ok := literal(value); ok {
-		fields := strings.Fields(v)
-		return dockerWord.MatchString(v) || (len(fields) == 2 && dockerWord.MatchString(fields[0]) && fields[1] == "compose")
-	}
-	if dockerValued(value, nil) {
-		return true
-	}
-	parts := value.Parts
-	if len(parts) == 1 {
-		if q, ok := parts[0].(*syntax.DblQuoted); ok {
-			parts = q.Parts
-		}
-	}
-	if len(parts) != 1 {
-		return false
-	}
-	cs, ok := parts[0].(*syntax.CmdSubst)
-	if !ok || len(cs.Stmts) != 1 {
-		return false
-	}
-	call, ok := cs.Stmts[0].Cmd.(*syntax.CallExpr)
-	if !ok {
-		return false
-	}
-	var words []string
-	for _, a := range call.Args {
-		w, ok := literal(a)
-		if !ok {
-			return false
-		}
-		words = append(words, w)
-	}
-	switch {
-	case len(words) == 2 && words[0] == "which":
-		return dockerWord.MatchString(words[1])
-	case len(words) == 3 && (words[0] == "command" && words[1] == "-v" || words[0] == "type" && words[1] == "-P"):
-		return dockerWord.MatchString(words[2])
-	}
-	return false
-}
-
-// runsArguments are the commands that run their arguments as a command line: the usual wrappers,
-// and each function of the closure whose body runs "$@" (until_true, bounded_call, start_process
-// …). A docker variable counts as an argument only of these: `printf '%s' "$rig_backend"` runs
-// nothing.
-var runsArguments = []string{"timeout", "env", "exec", "command", "nice", "nohup", "setsid", "stdbuf", "xargs", "flock", "sudo", "chronic"}
-
-// execWrappers are the functions of a tree whose body runs "$@" as a command.
-func execWrappers(tree syntax.Node) []string {
-	var names []string
-	syntax.Walk(tree, func(n syntax.Node) bool {
-		fn, ok := n.(*syntax.FuncDecl)
-		if !ok {
-			return true
-		}
-		syntax.Walk(fn.Body, func(m syntax.Node) bool {
-			call, ok := m.(*syntax.CallExpr)
-			if ok && len(call.Args) > 0 && allArguments(call.Args[0]) {
-				names = append(names, fn.Name.Value)
-				return false
+		switch x := n.(type) {
+		case *syntax.Assign:
+			if x.Name == nil {
+				return true
 			}
-			return true
-		})
+			values := []*syntax.Word{x.Value}
+			if x.Array != nil {
+				for _, e := range x.Array.Elems {
+					values = append(values, e.Value)
+				}
+			}
+			if slices.ContainsFunc(values, isProgram) {
+				mark(x.Name.Value)
+			}
+		case *syntax.ParamExp:
+			if x.Param != nil && x.Exp != nil && (x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) && isProgram(x.Exp.Word) {
+				mark(x.Param.Value)
+			}
+		case *syntax.WordIter:
+			if slices.ContainsFunc(x.Items, isProgram) {
+				mark(x.Name.Value)
+			}
+		case *syntax.Stmt:
+			call, ok := x.Cmd.(*syntax.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			switch commandName(call) {
+			case "read", "mapfile", "readarray":
+				if slices.ContainsFunc(x.Redirs, func(r *syntax.Redirect) bool { return isProgram(fedText(r)) }) {
+					for _, a := range call.Args[1:] {
+						if name, ok := literal(a); ok && identifier.MatchString(name) {
+							mark(name)
+						}
+					}
+				}
+			case "printf":
+				if len(call.Args) > 3 {
+					flag, _ := literal(call.Args[1])
+					name, ok := literal(call.Args[2])
+					if flag == "-v" && ok && slices.ContainsFunc(call.Args[3:], isProgram) {
+						mark(name)
+					}
+				}
+			case "eval":
+				var words []string
+				for _, a := range call.Args[1:] {
+					words = append(words, shellText(a, vars))
+				}
+				if t, err := parse("eval", strings.Join(words, " ")); err == nil && addDockerVariables(t, vars) {
+					added = true
+				}
+			}
+		}
 		return true
 	})
-	return names
+	return added
 }
 
-// allArguments says whether a word is "$@" or $@.
-func allArguments(w *syntax.Word) bool {
-	parts := w.Parts
-	if len(parts) == 1 {
-		if q, ok := parts[0].(*syntax.DblQuoted); ok {
-			parts = q.Parts
+// fedText is the text a here-document or here string feeds a command's stdin, or nil.
+func fedText(r *syntax.Redirect) *syntax.Word {
+	if r.Hdoc != nil {
+		return r.Hdoc
+	}
+	if r.Op == syntax.WordHdoc {
+		return r.Word
+	}
+	return nil
+}
+
+// exportedNames adds to names each variable a tree exports (export X, declare -x X) or hands to
+// one command's process (X=… cmd): a child process holds it, whichever rig it is.
+func exportedNames(tree syntax.Node, names map[string]bool) {
+	syntax.Walk(tree, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.DeclClause:
+			exports := x.Variant.Value == "export"
+			for _, a := range x.Args {
+				if a.Name != nil || a.Value == nil {
+					continue
+				}
+				if flag, ok := literal(a.Value); ok && strings.HasPrefix(flag, "-") && strings.Contains(flag, "x") {
+					exports = true
+				}
+			}
+			for _, a := range x.Args {
+				if exports && a.Name != nil {
+					names[a.Name.Value] = true
+				}
+			}
+		case *syntax.CallExpr:
+			for _, a := range x.Assigns {
+				if len(x.Args) > 0 && a.Name != nil {
+					names[a.Name.Value] = true
+				}
+			}
 		}
-	}
-	if len(parts) != 1 {
-		return false
-	}
-	pe, ok := parts[0].(*syntax.ParamExp)
-	return ok && pe.Param != nil && pe.Param.Value == "@" && pe.Exp == nil
+		return true
+	})
 }
 
 func isJudged(file string) bool {
@@ -321,7 +432,7 @@ func (c *checker) tree(file string) *syntax.File {
 }
 
 // sourcedPath names the file a `.` or `source` call reads: from the shellcheck directive on the
-// comment lines above it, or else from the literal tail of its argument.
+// comment lines above it, or else from its argument's path.
 func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool) {
 	dir := path.Dir(file)
 	var candidates []string
@@ -338,30 +449,10 @@ func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool)
 		break
 	}
 	if len(call.Args) > 1 {
-		word := call.Args[1]
-		text := rendered(word, "\x00")
-		if tail := text[strings.LastIndex(text, "\x00")+1:]; strings.HasPrefix(tail, "/") && strings.HasSuffix(tail, ".sh") && strings.Contains(text, "\x00") {
-			// A path after the checkout's root ($root/…, $repo_root/…, $co/…) is the repository's;
-			// one after $(dirname …), ${BASH_SOURCE…} or $here is the sourcing file's directory's.
-			parts := word.Parts
-			if q, ok := parts[0].(*syntax.DblQuoted); ok && len(q.Parts) > 0 {
-				parts = q.Parts
-			}
-			first, _ := parts[0].(*syntax.ParamExp)
-			if first != nil && (strings.HasSuffix(first.Param.Value, "root") || first.Param.Value == "co") {
-				candidates = append(candidates, path.Clean(tail[1:]), path.Join(dir, tail))
-			} else {
-				candidates = append(candidates, path.Join(dir, tail), path.Clean(tail[1:]))
-			}
-		}
+		candidates = append(candidates, wordPaths(file, call.Args[1])...)
 	}
 	for _, p := range candidates {
 		if _, ok := c.files[p]; ok {
-			return p, true
-		}
-	}
-	for _, p := range candidates {
-		if _, ok := outside[p]; ok {
 			return p, true
 		}
 	}
@@ -369,6 +460,35 @@ func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool)
 		return candidates[0], true
 	}
 	return "", false
+}
+
+// wordPaths are the files of the checkout a word that ends in .sh can name, likeliest first. A
+// path after the checkout's root ($root/…, $repo_root/…, $co/…, $checkout/…) is the repository's;
+// one after $(dirname …), ${BASH_SOURCE…}, $here or another expansion is the file's own
+// directory's. A relative literal path is the repository's or the directory's; an absolute one is
+// outside the checkout.
+func wordPaths(file string, word *syntax.Word) []string {
+	dir := path.Dir(file)
+	text := rendered(word, "\x00")
+	if !strings.HasSuffix(text, ".sh") || strings.HasPrefix(text, "/") {
+		return nil
+	}
+	if !strings.Contains(text, "\x00") {
+		return []string{path.Clean(text), path.Join(dir, text)}
+	}
+	tail := text[strings.LastIndex(text, "\x00")+1:]
+	if !strings.HasPrefix(tail, "/") {
+		return nil
+	}
+	parts := word.Parts
+	if q, ok := parts[0].(*syntax.DblQuoted); ok && len(q.Parts) > 0 {
+		parts = q.Parts
+	}
+	first, _ := parts[0].(*syntax.ParamExp)
+	if first != nil && first.Param != nil && (strings.HasSuffix(first.Param.Value, "root") || first.Param.Value == "co" || first.Param.Value == "checkout") {
+		return []string{path.Clean(tail[1:]), path.Join(dir, tail)}
+	}
+	return []string{path.Join(dir, tail), path.Clean(tail[1:])}
 }
 
 func (c *checker) sourcesOf(file string) []source {
@@ -397,6 +517,39 @@ func (c *checker) sourcesOf(file string) []source {
 	return found
 }
 
+// runsOf are the shell files a file's commands run as scripts of their own (bash "$root/x.sh",
+// start_process name "$here/x.sh"). A word naming no file in a judged tree names a script the
+// rig writes at run time, which this test cannot read; one naming a file outside the judged trees
+// is kept, so that the file fails the test until it is judged.
+func (c *checker) runsOf(file string) []source {
+	if found, ok := c.runs[file]; ok {
+		return found
+	}
+	found := []source{}
+	if t := c.tree(file); t != nil {
+		syntax.Walk(t, func(n syntax.Node) bool {
+			call, ok := n.(*syntax.CallExpr)
+			if !ok {
+				return true
+			}
+			if name := commandName(call); name == "." || name == "source" || neverRuns[name] {
+				return true
+			}
+			for _, a := range call.Args {
+				candidates := wordPaths(file, a)
+				if i := slices.IndexFunc(candidates, func(p string) bool { _, ok := c.files[p]; return ok }); i >= 0 {
+					found = append(found, source{candidates[i], call.Pos().Line()})
+				} else if len(candidates) > 0 && !isJudged(candidates[0]) {
+					found = append(found, source{candidates[0], call.Pos().Line()})
+				}
+			}
+			return true
+		})
+	}
+	c.runs[file] = found
+	return found
+}
+
 func (c *checker) reaches(file, goal string, seen map[string]bool) bool {
 	if file == goal {
 		return true
@@ -411,12 +564,9 @@ func (c *checker) reaches(file, goal string, seen map[string]bool) bool {
 // judge reads every call of one tree. offset is the number of lines before the tree's first line
 // in the file (a nested string's tree starts on its string's line); fn is the function the tree's
 // calls run in; within is the kind of string a nested tree came from, or "".
-// A variable counts wherever the closure assigns it: an assignment at a file's top level, or in a
-// file it sources, reaches the functions that run it.
 func (c *checker) judge(file string, node syntax.Node, offset uint, fn, within string) {
-	vars := dockerVariables(node)
-	for name := range c.vars {
-		vars[name] = true
+	vars := maps.Clone(c.vars[file])
+	for addDockerVariables(node, vars) {
 	}
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
@@ -424,29 +574,25 @@ func (c *checker) judge(file string, node syntax.Node, offset uint, fn, within s
 			c.judge(file, x.Body, offset, x.Name.Value, within)
 			return false
 		case *syntax.Stmt:
-			call, ok := x.Cmd.(*syntax.CallExpr)
-			if !ok {
-				return true
-			}
-			if name := commandName(call); name == "sh" || name == "bash" {
+			// A here-document or here string fed to a shell is its script.
+			if call, ok := x.Cmd.(*syntax.CallExpr); ok && readsScript(call) {
 				for _, r := range x.Redirs {
-					if r.Hdoc != nil {
-						c.nested(file, rendered(r.Hdoc, "X"), offset+r.Hdoc.Pos().Line()-1, fn, "heredoc")
+					if w := fedText(r); w != nil {
+						kind := "heredoc"
+						if r.Hdoc == nil {
+							kind = "here"
+						}
+						c.nested(file, shellText(w, vars), offset+w.Pos().Line()-1, fn, kind)
 					}
 				}
 			}
 			return true
 		case *syntax.BinaryCmd:
-			// A string piped into a shell runs there: `echo 'docker ps' | bash`.
-			y, ok := x.Y.Cmd.(*syntax.CallExpr)
-			left, leftOK := x.X.Cmd.(*syntax.CallExpr)
-			if (x.Op == syntax.Pipe || x.Op == syntax.PipeAll) && ok && leftOK && readsScript(y) && len(left.Args) > 1 {
-				var words []string
-				for _, a := range left.Args[1:] {
-					words = append(words, rendered(a, "X"))
-				}
-				if text := strings.Join(words, " "); strings.Contains(text, "docker") {
-					c.nested(file, text, offset+left.Pos().Line()-1, fn, "piped shell")
+			// What a pipe's left side prints, a shell on its right runs: `echo 'docker ps' | bash`,
+			// `{ …; } | sh`.
+			if y, ok := x.Y.Cmd.(*syntax.CallExpr); ok && (x.Op == syntax.Pipe || x.Op == syntax.PipeAll) && readsScript(y) {
+				if text := printedText([]*syntax.Stmt{x.X}, vars); namesDocker(text, vars) {
+					c.nested(file, text, offset+x.X.Pos().Line()-1, fn, "piped shell")
 				}
 			}
 			return true
@@ -466,6 +612,71 @@ func (c *checker) nested(file, text string, offset uint, fn, within string) {
 	c.judge(file, t, offset, fn, within)
 }
 
+// shellText is a word's text, to parse as the shell string it carries: each expansion that is a
+// docker program reads as docker, a command substitution whose printed text names docker reads as
+// that text, and any other expansion as X.
+func shellText(w *syntax.Word, vars map[string]bool) string {
+	var b strings.Builder
+	var parts func([]syntax.WordPart)
+	parts = func(ps []syntax.WordPart) {
+		for _, part := range ps {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				b.WriteString(p.Value)
+			case *syntax.SglQuoted:
+				b.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				parts(p.Parts)
+			case *syntax.CmdSubst:
+				switch text := printedText(p.Stmts, vars); {
+				case dockerExpansion(p, vars):
+					b.WriteString("docker")
+				case strings.Contains(text, "docker"):
+					b.WriteString(text)
+				default:
+					b.WriteString("X")
+				}
+			default:
+				if dockerExpansion(part, vars) {
+					b.WriteString("docker")
+				} else {
+					b.WriteString("X")
+				}
+			}
+		}
+	}
+	parts(w.Parts)
+	return b.String()
+}
+
+// printedText is what a list of commands prints, as a script a shell would read from it: each
+// call's arguments, and each here-document or here string, one per line.
+func printedText(stmts []*syntax.Stmt, vars map[string]bool) string {
+	var lines []string
+	for _, s := range stmts {
+		syntax.Walk(s, func(n syntax.Node) bool {
+			switch x := n.(type) {
+			case *syntax.CmdSubst:
+				return false
+			case *syntax.Stmt:
+				for _, r := range x.Redirs {
+					if w := fedText(r); w != nil {
+						lines = append(lines, shellText(w, vars))
+					}
+				}
+			case *syntax.CallExpr:
+				var words []string
+				for _, a := range x.Args[min(1, len(x.Args)):] {
+					words = append(words, shellText(a, vars))
+				}
+				lines = append(lines, strings.Join(words, " "))
+			}
+			return true
+		})
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool, offset uint, fn, within string) {
 	name := commandName(call)
 	if name == "rig_docker" {
@@ -475,52 +686,82 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	if len(args) == 0 {
 		return
 	}
+	first := ""
+	if len(args) > 1 {
+		first, _ = literal(args[1])
+	}
+	lookup := (name == "command" && (first == "-v" || first == "-V")) || name == "type" || name == "which" || name == "hash"
+	chokePoint := within == "" && slices.Contains(chokePoints[file], fn)
+	exempt := lookup || neverRuns[name] || name == "rig_docker" || (within == "" && file == skillRig && name == "bounded_call")
+	// The words a call hands a shell as its script are judged as that script, not as words.
+	script := map[*syntax.Word]bool{}
 	// A shell string runs wherever its sh -c sits: as the command, or behind a wrapper such as
 	// until_true or timeout.
 	for i := 0; i+2 < len(args); i++ {
 		shell, _ := literal(args[i])
 		flag, _ := literal(args[i+1])
-		if (shell == "sh" || shell == "bash") && flag == "-c" {
+		if shellWord.MatchString(shell) && commandFlag.MatchString(flag) {
 			inner := args[i+2]
-			c.nested(file, rendered(inner, "X"), offset+inner.Pos().Line()-1, fn, shell+" -c")
+			script[inner] = true
+			c.nested(file, shellText(inner, vars), offset+inner.Pos().Line()-1, fn, shell+" "+flag)
 			break
 		}
 	}
 	if name == "eval" {
 		var words []string
 		for _, a := range args[1:] {
-			words = append(words, rendered(a, "X"))
+			script[a] = true
+			words = append(words, shellText(a, vars))
 		}
 		c.nested(file, strings.Join(words, " "), offset+args[0].Pos().Line()-1, fn, "eval")
 	}
 	// A trap's string runs when its signal comes.
 	if name == "trap" && len(args) > 1 {
-		if text := rendered(args[1], "X"); strings.Contains(text, "docker") {
+		script[args[1]] = true
+		if text := shellText(args[1], vars); namesDocker(text, vars) {
 			c.nested(file, text, offset+args[1].Pos().Line()-1, fn, "trap")
 		}
 	}
-	asCommand := dockerValued(args[0], vars)
-	// A literal docker word counts as an argument of any command; a variable or expansion only of a
-	// command that runs its arguments.
-	asArgument := slices.ContainsFunc(args[1:], func(a *syntax.Word) bool {
-		if v, ok := literal(a); ok {
-			return dockerWord.MatchString(v)
+	// An alias's value runs wherever its name is a command.
+	if name == "alias" {
+		for _, a := range args[1:] {
+			if alias, value, ok := strings.Cut(shellText(a, vars), "="); ok && alias != "" && namesDocker(value, vars) {
+				script[a] = true
+				c.nested(file, value, offset+a.Pos().Line()-1, fn, "shell alias")
+			}
 		}
-		return c.runners[name] && dockerValued(a, vars)
-	})
+	}
+	// What a process substitution prints, a shell among the words reads as its script.
+	if readsScript(call) {
+		for _, a := range args[1:] {
+			for _, part := range a.Parts {
+				if ps, ok := part.(*syntax.ProcSubst); ok {
+					if text := printedText(ps.Stmts, vars); namesDocker(text, vars) {
+						c.nested(file, text, offset+ps.Pos().Line()-1, fn, "<(…)")
+					}
+				}
+			}
+		}
+	}
+	// A command line in one word may reach a shell through any program (tmux new-session, ssh,
+	// su -c, watch), so a word that names docker after its first field is judged as one.
+	if !exempt && !chokePoint {
+		for _, a := range args[1:] {
+			if text := shellText(a, vars); !script[a] && !programWord(a, vars) && strings.ContainsAny(text, " \t\n;&|") && namesDocker(text, vars) {
+				script[a] = true
+				c.nested(file, text, offset+a.Pos().Line()-1, fn, "command-line")
+			}
+		}
+	}
+	// Fail closed: a docker program anywhere in the words is a call, unless the command never runs
+	// its arguments or is the choke point.
+	asCommand := programWord(args[0], vars)
+	asArgument := slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { return !script[a] && programWord(a, vars) })
 	if !asCommand && !asArgument {
 		return
 	}
 	c.verdict.dockerWords++
-	first := ""
-	if len(args) > 1 {
-		first, _ = literal(args[1])
-	}
-	lookup := (name == "command" && (first == "-v" || first == "-V")) || name == "type" || name == "which" || name == "hash"
-	allowed := within == "" &&
-		(slices.Contains(chokePoints[file], fn) ||
-			(!asCommand && (lookup || name == "[" || name == "test" || (file == skillRig && name == "bounded_call"))))
-	if allowed {
+	if chokePoint || (!asCommand && exempt) {
 		return
 	}
 	why := "runs docker outside the choke point"
@@ -528,7 +769,7 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	case within != "":
 		why = "docker inside a " + within + " string"
 	case !asCommand:
-		why = "docker is an argument of " + name
+		why = "docker is an argument of " + cmp.Or(name, rendered(args[0], "$…"))
 	}
 	var printed strings.Builder
 	syntax.NewPrinter(syntax.SingleLine(true)).Print(&printed, call)
@@ -539,19 +780,32 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	c.verdict.violations = append(c.verdict.violations, finding{file, offset + call.Pos().Line(), why, text})
 }
 
-// readsScript says whether a call is a shell that runs the script on its stdin: sh or bash with no -c.
+// readsScript says whether a call runs a shell that reads its script from stdin or a file
+// argument: a shell among its words (bash, timeout 5 sh, env A=1 bash -s) and no -c, alone or in a
+// group of flags (-ec).
 func readsScript(call *syntax.CallExpr) bool {
-	if name := commandName(call); name != "sh" && name != "bash" {
-		return false
+	shell := false
+	for _, a := range call.Args {
+		v, _ := literal(a)
+		if commandFlag.MatchString(v) {
+			return false
+		}
+		shell = shell || shellWord.MatchString(v)
 	}
-	return !slices.ContainsFunc(call.Args[1:], func(a *syntax.Word) bool { v, _ := literal(a); return v == "-c" })
+	return shell
+}
+
+// namesDocker says whether shell text may run docker: it holds the word docker, or names a
+// variable the shell running it holds a docker program in.
+func namesDocker(text string, vars map[string]bool) bool {
+	if strings.Contains(text, "docker") {
+		return true
+	}
+	return slices.ContainsFunc(variableReference.FindAllStringSubmatch(text, -1), func(m []string) bool { return vars[m[1]] })
 }
 
 func judgeRigs(files map[string]string, roots ...string) verdict {
-	c := &checker{files: files, trees: map[string]*syntax.File{}, sources: map[string][]source{}, unresolved: map[string][]finding{}, vars: map[string]bool{}, runners: map[string]bool{}}
-	for _, name := range runsArguments {
-		c.runners[name] = true
-	}
+	c := &checker{files: files, trees: map[string]*syntax.File{}, sources: map[string][]source{}, runs: map[string][]source{}, unresolved: map[string][]finding{}}
 	for file := range files {
 		if file != rigServices && c.reaches(file, rigServices, map[string]bool{}) {
 			c.verdict.rigs = append(c.verdict.rigs, file)
@@ -560,9 +814,11 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 	slices.Sort(c.verdict.rigs)
 	closure := map[string]bool{}
 	pending := slices.Clone(c.verdict.rigs)
+	scopes := slices.Clone(c.verdict.rigs)
 	for _, r := range roots {
 		if _, ok := files[r]; ok {
 			pending = append(pending, r)
+			scopes = append(scopes, r)
 		} else {
 			c.verdict.violations = append(c.verdict.violations, finding{r, 0, "this test judges this file and cannot read it", ""})
 		}
@@ -574,9 +830,7 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 			continue
 		}
 		if !isJudged(file) {
-			if _, ok := outside[file]; !ok {
-				c.verdict.violations = append(c.verdict.violations, finding{file, 0, "a rig sources this file from outside the judged trees", ""})
-			}
+			c.verdict.violations = append(c.verdict.violations, finding{file, 0, "a rig sources or runs this file from outside the judged trees", ""})
 			closure[file] = true
 			continue
 		}
@@ -590,18 +844,13 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 		for _, s := range c.sourcesOf(file) {
 			pending = append(pending, s.target)
 		}
-	}
-	slices.Sort(c.verdict.judged)
-	for _, file := range c.verdict.judged {
-		if t := c.tree(file); t != nil {
-			for name := range dockerVariables(t) {
-				c.vars[name] = true
-			}
-			for _, name := range execWrappers(t) {
-				c.runners[name] = true
-			}
+		for _, s := range c.runsOf(file) {
+			pending = append(pending, s.target)
+			scopes = append(scopes, s.target)
 		}
 	}
+	slices.Sort(c.verdict.judged)
+	c.vars = c.scopedVariables(scopes)
 	for _, file := range c.verdict.judged {
 		c.verdict.violations = append(c.verdict.violations, c.unresolved[file]...)
 		if t := c.tree(file); t != nil {
@@ -609,6 +858,68 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 		}
 	}
 	return c.verdict
+}
+
+// scopedVariables are, for each judged file, the docker variables a shell that reads it can hold.
+// A shell variable lives in one process: it reaches the files that process sources, not another
+// rig that sources the same library. So each root's variables (a rig's, or a script's a rig runs)
+// are the fixpoint over its own sourced closure, and a file read by several roots holds them all.
+// An exported variable reaches every root's shell, since one may run another.
+func (c *checker) scopedVariables(roots []string) map[string]map[string]bool {
+	judged := map[string]bool{}
+	exported := map[string]bool{}
+	for _, file := range c.verdict.judged {
+		judged[file] = true
+		if t := c.tree(file); t != nil {
+			exportedNames(t, exported)
+		}
+	}
+	inherited := map[string]bool{}
+	for {
+		scoped := map[string]map[string]bool{}
+		for _, root := range roots {
+			closure := map[string]bool{}
+			c.closureOf(root, judged, closure)
+			vars := maps.Clone(inherited)
+			for added := true; added; {
+				added = false
+				for file := range closure {
+					if t := c.tree(file); t != nil && addDockerVariables(t, vars) {
+						added = true
+					}
+				}
+			}
+			for file := range closure {
+				if scoped[file] == nil {
+					scoped[file] = map[string]bool{}
+				}
+				maps.Copy(scoped[file], vars)
+			}
+		}
+		grew := false
+		for _, vars := range scoped {
+			for name := range vars {
+				if exported[name] && !inherited[name] {
+					inherited[name] = true
+					grew = true
+				}
+			}
+		}
+		if !grew {
+			return scoped
+		}
+	}
+}
+
+// closureOf adds to files root and each judged file it sources, at any depth.
+func (c *checker) closureOf(root string, judged, files map[string]bool) {
+	if files[root] || !judged[root] {
+		return
+	}
+	files[root] = true
+	for _, s := range c.sourcesOf(root) {
+		c.closureOf(s.target, judged, files)
+	}
 }
 
 // repoRoot is the repository's root: the test runs in its package's directory, under Bazel's
@@ -682,7 +993,8 @@ func TestEveryRigDockerCallGoesThroughTheChokePoint(t *testing.T) {
 // The checker must be able to fail: each bypass shape below is one finding, and the allowed forms
 // are none.
 const fixtureServices = `docker_daemon() { timeout 1 docker version; }
-rig_docker() { timeout 1 docker "$@"; }
+choose_rig_backend() { if docker_daemon 1; then rig_backend=docker; else rig_backend=host; fi; }
+rig_docker() { timeout 1 docker "$@" || { until_true_stop="docker $1 did not end within 1 s"; printf 'rig_docker: %s\n' "$until_true_stop" >&2; }; }
 svc_docker=docker
 `
 
@@ -755,6 +1067,7 @@ func TestTheCheckerReportsEachBypassShape(t *testing.T) {
 		"scripts/e2e/fixture-rig.sh:30: runs docker outside the choke point",
 		"scripts/e2e/fixture-rig.sh:32: docker is an argument of runit",
 		"scripts/e2e/fixture-rig.sh:34: runs docker outside the choke point",
+		"scripts/e2e/fixture-rig.sh:35: docker is an argument of runit",
 		"scripts/e2e/fixture-rig.sh:8: runs docker outside the choke point",
 		"scripts/e2e/fixture-rig.sh:9: docker is an argument of timeout",
 		"scripts/e2e/lib/extra.sh:1: runs docker outside the choke point",
@@ -762,6 +1075,97 @@ func TestTheCheckerReportsEachBypassShape(t *testing.T) {
 	if got := sortedFindings(v.violations); !slices.Equal(got, want) || !slices.Equal(v.rigs, []string{"scripts/e2e/fixture-rig.sh"}) {
 		t.Errorf("rigs %v, findings:\n%s\nwant:\n%s", v.rigs, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// fixturePrelude is the rig each row below continues: the rigs' own launchers, with the shapes of
+// their bodies, and a docker variable.
+const fixturePrelude = `. "$(dirname "$0")/lib/rig-services.sh"
+start_process() { local name=$1; shift; "$@" & }
+start_with_settings() { local _name=$1; shift; start_process "$_name" exec_with_env "$@"; }
+_held_exec() { local name=$2; shift 5; start_process "$name" python3 held-port.py -- "$@"; }
+start_held() { _held_exec start_held "$1" "$3" --port-file "$1.port" "${@:4}"; }
+start_kept() { _held_exec start_kept "$1" "$3" --from "$2.socket" "${@:4}"; }
+bounded_call() { local seconds=$1; shift; timeout -s KILL "$seconds" "$@"; }
+d=docker
+`
+
+type fixtureRow struct {
+	name  string
+	rig   string            // lines after fixturePrelude
+	files map[string]string // other files of the tree, by path
+	want  []string          // "rig:N: why", N counted from the row's first line; or another file's finding
+}
+
+func judgeRows(t *testing.T, rows []fixtureRow) {
+	preludeLines := uint(strings.Count(fixturePrelude, "\n"))
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			files := map[string]string{rigServices: fixtureServices, "scripts/e2e/fixture-rig.sh": fixturePrelude + r.rig}
+			maps.Copy(files, r.files)
+			got := []string{}
+			for _, f := range judgeRigs(files).violations {
+				if f.file == "scripts/e2e/fixture-rig.sh" {
+					got = append(got, fmt.Sprintf("rig:%d: %s", f.line-preludeLines, f.why))
+				} else {
+					got = append(got, f.String())
+				}
+			}
+			slices.Sort(got)
+			want := slices.Sorted(slices.Values(r.want))
+			if !slices.Equal(got, want) {
+				t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+// Every command but the choke point and the few that never run their arguments is taken to run
+// them, so a docker program among its words is a finding however the command runs it.
+func TestTheCheckerTakesEveryOtherCommandToRunItsArguments(t *testing.T) {
+	judgeRows(t, []fixtureRow{
+		{name: "start_with_settings", rig: "start_with_settings x A=1 -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_with_settings"}},
+		{name: "start_held", rig: "start_held x port fd -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_held"}},
+		{name: "start_kept", rig: "start_kept x keeper fd -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_kept"}},
+		{name: "held_exec", rig: "_held_exec start_held x fd --port-file x.port -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of _held_exec"}},
+		{name: "bounded_call_outside_the_skill_rig", rig: "bounded_call 5 \"$d\" ps\n", want: []string{"rig:1: docker is an argument of bounded_call"}},
+		{name: "with_broker_env", rig: "with_broker_env \"$d\" ps\n", want: []string{"rig:1: docker is an argument of with_broker_env"}},
+		{name: "wrapper_of_timeout", rig: "w() { timeout 5 \"$@\"; }\nw \"$d\" ps\n", want: []string{"rig:2: docker is an argument of w"}},
+		{name: "wrapper_of_a_slice", rig: "v() { start_process x \"${@:2}\"; }\nv y \"$d\" ps\n", want: []string{"rig:2: docker is an argument of v"}},
+		{name: "global_flags_in_a_variable", rig: "dh=\"docker -H unix:///run/x.sock\"\n$dh ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
+		{name: "compose_flags_in_a_variable", rig: "dcf=\"docker compose -f x.yml\"\n$dcf up\n", want: []string{"rig:2: runs docker outside the choke point"}},
+		{name: "for_loop", rig: "for x in jq docker; do \"$x\" ps; done\n", want: []string{"rig:1: runs docker outside the choke point"}},
+		{name: "read_from_a_here_string", rig: "read -r rd <<<docker\n\"$rd\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
+		{name: "printf_v", rig: "printf -v pv %s docker\n\"$pv\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
+		{name: "copied_variable", rig: "b=$d\n\"$b\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
+		{name: "assignment_in_eval", rig: "eval 'e=docker'\n\"$e\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
+		{name: "array_behind_a_wrapper", rig: "cmd=(timeout 5 docker ps)\n\"${cmd[@]}\"\n", want: []string{"rig:2: runs docker outside the choke point"}},
+		{name: "assign_default", rig: ": \"${dd:=docker}\"\n\"$dd\" ps\n", want: []string{"rig:1: docker is an argument of :", "rig:2: runs docker outside the choke point"}},
+		{name: "inline_command_v", rig: "\"$(command -v docker)\" ps\n", want: []string{"rig:1: runs docker outside the choke point"}},
+		{name: "here_string_to_a_shell", rig: "bash <<<'docker ps'\n", want: []string{"rig:1: docker inside a here string"}},
+		{name: "block_piped_to_a_shell", rig: "{ echo 'docker ps'; } | bash\n", want: []string{"rig:1: docker inside a piped shell string"}},
+		{name: "process_substitution_to_a_shell", rig: "bash <(printf '%s\\n' 'docker ps')\n", want: []string{"rig:1: docker inside a <(…) string"}},
+		{name: "heredoc_printed_into_bash_c", rig: "bash -c \"$(cat <<'SH'\ndocker ps\nSH\n)\"\n", want: []string{"rig:1: docker inside a bash -c string"}},
+		{name: "bash_lc", rig: "bash -lc 'cd /tmp && docker ps'\n", want: []string{"rig:1: docker inside a bash -lc string"}},
+		{name: "command_line_for_tmux", rig: "tmux new-session -d \"cd /tmp; docker ps\"\n", want: []string{"rig:1: docker inside a command-line string"}},
+		{name: "alias", rig: "shopt -s expand_aliases\nalias dk='docker -H unix:///run/x.sock'\ndk ps\n", want: []string{"rig:2: docker inside a shell alias string"}},
+		{name: "script_the_rig_runs", rig: "bash \"$(dirname \"$0\")/lib/child.sh\"\n", files: map[string]string{"scripts/e2e/lib/child.sh": "docker ps\n"},
+			want: []string{"scripts/e2e/lib/child.sh:1: runs docker outside the choke point"}},
+		{name: "script_run_from_outside_the_trees", rig: "bash \"$root/packages/other/run.sh\"\n", want: []string{"packages/other/run.sh:0: a rig sources or runs this file from outside the judged trees"}},
+		{name: "exported_variable_reaches_another_rig", rig: "export DK=docker\n", files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\n\"$DK\" ps\n"},
+			want: []string{"scripts/e2e/other-rig.sh:2: runs docker outside the choke point"}},
+	})
+}
+
+// A docker program a command only prints, tests or holds is text, and a variable of one rig's
+// shell does not reach another rig that sources the same library.
+func TestTheCheckerKeepsTextQuiet(t *testing.T) {
+	judgeRows(t, []fixtureRow{
+		{name: "until_true_stop", rig: "note \"$until_true_stop\"\nprintf 'rig_docker: %s\\n' \"$until_true_stop\" >&2\n[ -z \"$until_true_stop\" ]\n"},
+		{name: "rig_backend", rig: "printf '%s' \"$rig_backend\"\n"},
+		{name: "printed_assignment", rig: "shown=\"docker -H unix:///run/x.sock\"\necho \"$shown\"\nprintf '%s\\n' \"$shown\"\n"},
+		{name: "variable_of_another_rig", rig: "for tool in jq docker; do command -v \"$tool\" >/dev/null; done\n",
+			files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nview_tool \"$tool\"\n"}},
+	})
 }
 
 func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
@@ -775,7 +1179,7 @@ func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
 		"scripts/e2e/broken.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nif then\n",
 	})
 	want := []string{
-		"packages/other/lib.sh:0: a rig sources this file from outside the judged trees",
+		"packages/other/lib.sh:0: a rig sources or runs this file from outside the judged trees",
 		"scripts/e2e/broken.sh:0: the shell parser could not read this file",
 		"scripts/e2e/fixture-rig.sh:3: sources a file this test cannot name",
 		"scripts/e2e/lib/missing.sh:0: a rig sources this file and this test cannot read it",

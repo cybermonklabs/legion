@@ -348,6 +348,7 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//tools/rigdocker:__pkg__",
     ],
 )
 

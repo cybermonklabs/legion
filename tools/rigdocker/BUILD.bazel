@@ -5,7 +5,10 @@ go_test(
     size = "small",  # keep
     srcs = ["rigdocker_test.go"],
     data = [
+        "//packages/dispatch:reads_tools_rigdocker",
+        "//packages/envoy/scripts:reads_tools_rigdocker",
         "//packages/pi-legion:skill_scenario_shell",
+        "//scripts:daemon-contract.sh",
         "//scripts:e2e_files",
         "//scripts/e2e/lib:all_files",
     ],
