@@ -14,8 +14,11 @@
 -- holds that sequence gives the gap its extent. A build before this one recorded such a gap
 -- measured at a guessed sequence, which a loss range that holds that one sequence clears without
 -- holding the copy, so every open gap of one sequence that no operator purge recorded is marked
--- unmeasured here, and the intake marks one it finds again at the same sequence unmeasured too,
--- which covers the rows that build writes during the roll.
+-- unmeasured here, and with no anchor: the guessed sequence is not the first unacknowledged copy,
+-- so no later prefix locates the row from it. The intake writes the anchor it reads from the copy
+-- durable when it finds the same gap again, which is what locates the row, and marks a measured
+-- one-sequence gap at that anchor unmeasured, so the rows that build writes during the roll are
+-- covered too. A row no prefix locates clears by an operator purge (ci-purge).
 --
 -- Rollback: 20261225155831_ci_receipt_settlements.down.sql, which restores the view of
 -- 20261224000932 and drops what this adds. It does not measure those gaps again: a gap of unknown
@@ -31,6 +34,18 @@ create table ci_receipt_settlements (
     settled_at timestamptz not null default clock_timestamp(),
     primary key (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
 );
+
+create function ci_receipt_debts_settle() returns trigger language plpgsql as $$
+begin
+    insert into ci_receipt_settlements (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
+    values (old.delivery_guid, old.repo, old.head_sha, old.kind, old.object_id, old.context, old.attempt)
+    on conflict do nothing;
+    return old;
+end $$;
+
+create trigger ci_receipt_debts_settle before delete on ci_receipt_debts
+    for each row when (old.raw_seq <= old.answered_through)
+    execute function ci_receipt_debts_settle();
 
 insert into ci_receipt_settlements (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
 select distinct delivery_guid, repo, head_sha, kind, object_id, context, attempt
@@ -61,17 +76,5 @@ where d.raw_seq > d.answered_through
 
 alter table ci_event_gaps add column unapplied_from bigint;
 
-update ci_event_gaps set unmeasured = true, unapplied_from = first_seq
+update ci_event_gaps set unmeasured = true
 where not unmeasured and not operator_purge and closed_at is null and first_seq = last_seq;
-
-create function ci_receipt_debts_settle() returns trigger language plpgsql as $$
-begin
-    insert into ci_receipt_settlements (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
-    values (old.delivery_guid, old.repo, old.head_sha, old.kind, old.object_id, old.context, old.attempt)
-    on conflict do nothing;
-    return old;
-end $$;
-
-create trigger ci_receipt_debts_settle before delete on ci_receipt_debts
-    for each row when (old.raw_seq <= old.answered_through)
-    execute function ci_receipt_debts_settle();
