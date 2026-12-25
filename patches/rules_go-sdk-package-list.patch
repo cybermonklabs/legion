@@ -1,0 +1,32 @@
+diff --git a/go/private/rules/sdk.bzl b/go/private/rules/sdk.bzl
+--- a/go/private/rules/sdk.bzl
++++ b/go/private/rules/sdk.bzl
+@@ -15,6 +15,10 @@
+ load(
+     "//go/private:providers.bzl",
+     "GoSDK",
++)
++load(
++    "//go/private/rules:transition.bzl",
++    "non_go_tool_transition",
+ )
+ 
+ def _go_sdk_impl(ctx):
+@@ -72,6 +76,7 @@
+         ),
+         "package_list": attr.label(
+             allow_single_file = True,
++            cfg = non_go_tool_transition,
+             doc = ("A text file containing a list of packages in the " +
+                    "standard library that may be imported."),
+         ),
+@@ -125,6 +130,9 @@
+         "version": attr.string(
+             doc = "The version of the Go SDK.",
+         ),
++        "_allowlist_function_transition": attr.label(
++            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
++        ),
+     },
+     doc = ("Collects information about a Go SDK. The SDK must have a normal " +
+            "GOROOT directory structure."),
