@@ -25,10 +25,6 @@ type RawPullRequest struct {
 	MergedAt time.Time
 }
 
-// errUnclassifiedPullRequest is a pull request of the deploy repository that carries neither the
-// task nor the non-task label. While neither label is set, no redelivery can store it.
-var errUnclassifiedPullRequest = errors.New("delivery: unclassified pull request")
-
 var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
 var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
@@ -63,6 +59,8 @@ func IsPopulationPR(pr RawPullRequest, settings DeliverySettings) (bool, error) 
 	return !isTask, nil
 }
 
+var errUnclassifiedPullRequest = errors.New("has neither task nor non-task label")
+
 func IsTaskPR(repo string, number int, labels []string, settings DeliverySettings) (bool, error) {
 	if !strings.EqualFold(repo, settings.DeployRepo) {
 		return false, nil
@@ -86,7 +84,7 @@ func IsTaskPR(repo string, number int, labels []string, settings DeliverySetting
 		return false, nil
 	}
 
-	return false, fmt.Errorf("%w %s#%d has neither task nor non-task label", errUnclassifiedPullRequest, repo, number)
+	return false, fmt.Errorf("delivery: unclassified pull request %s#%d %w", repo, number, errUnclassifiedPullRequest)
 }
 
 func IsRework(title string) bool {
