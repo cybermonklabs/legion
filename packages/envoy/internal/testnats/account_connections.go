@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -39,8 +40,13 @@ func (s *Server) EndConnections(t testing.TB, end func(account, user string) boo
 }
 
 // MoveStreamLeaderOn makes the member named want the leader of stream, a stream of more than one
-// copy, as Cluster.MoveStreamLeader does, asking through conn, a connection of the account that
-// holds the stream whose user may ask for its information and its leader's step-down.
+// copy, asking through conn, a connection of the account that holds the stream whose user may ask
+// for its information and its leader's step-down; Cluster.MoveStreamLeader asks through it too. It
+// asks a leader to step down only once that leader serves and every copy is current: a leader just
+// elected answers no step-down, and a step-down while a copy lags makes an election that can keep
+// the old leader. Each read and step-down of a round waits leaderMoveWait for its answer, since one
+// sent while the stream elects a leader gets none, and the next round asks again. The whole move
+// waits until the test binary's deadline (testDeadline), and fails there naming its last read.
 func MoveStreamLeaderOn(t testing.TB, conn *natsgo.Conn, stream, want string) {
 	t.Helper()
 	js, err := conn.JetStream(MaxWait(t))
@@ -53,11 +59,11 @@ func MoveStreamLeaderOn(t testing.TB, conn *natsgo.Conn, stream, want string) {
 	}
 	awaitInfo(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want),
 		func() (*natsgo.StreamInfo, error) {
-			info, err := js.StreamInfo(stream, natsgo.MaxWait(readWait))
-			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
+			info, err := js.StreamInfo(stream, natsgo.MaxWait(leaderMoveWait))
+			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || !settled(info.Cluster, info.Config.Replicas) {
 				return info, err
 			}
-			if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, readWait); err != nil {
+			if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, leaderMoveWait); err != nil {
 				return info, fmt.Errorf("ask %s to step down: %w", info.Cluster.Leader, err)
 			}
 			return info, nil
@@ -67,3 +73,5 @@ func MoveStreamLeaderOn(t testing.TB, conn *natsgo.Conn, stream, want string) {
 		},
 		describeStream)
 }
+
+const leaderMoveWait = time.Second
