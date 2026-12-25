@@ -174,7 +174,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if err != nil {
 			return result, err
 		}
-		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.BaseRepository(), Branch: fact.Branch, Before: fact.Before, After: fact.After})
+		repo := fact.Repo
+		if _, issueBranch := claim.BranchIssue(fact.Branch); !issueBranch {
+			repo = fact.BaseRepository()
+		}
+		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: repo, Branch: fact.Branch, Before: fact.Before, After: fact.After})
 		return result, err
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)

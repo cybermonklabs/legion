@@ -105,7 +105,7 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	assertPhasesLeftAsThey(t, pool)
 }
 
-func TestABasePushDoesNotMakeAnUnrelatedFactWaitForWorkPerPullRequest(t *testing.T) {
+func TestABasePushDoesNotMakeAnUnrelatedFactWaitForSettlementPerPullRequest(t *testing.T) {
 	t.Parallel()
 	const openPullRequests = 754
 	const controlBase = "release/1.0"
@@ -130,7 +130,11 @@ func TestABasePushDoesNotMakeAnUnrelatedFactWaitForWorkPerPullRequest(t *testing
 	})
 
 	cfg := pool.Config()
-	trace := &basePushWorkTrace{QueryTracer: cfg.ConnConfig.Tracer, BatchTracer: cfg.ConnConfig.Tracer.(pgx.BatchTracer)}
+	batchTracer, ok := cfg.ConnConfig.Tracer.(pgx.BatchTracer)
+	if !ok {
+		t.Fatalf("the fixture's tracer %T cannot observe PostgreSQL batches", cfg.ConnConfig.Tracer)
+	}
+	trace := &basePushWorkTrace{QueryTracer: cfg.ConnConfig.Tracer, BatchTracer: batchTracer}
 	cfg.ConnConfig.Tracer = trace
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -360,6 +364,10 @@ func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t 
 			reads = append(reads, repo+" "+base+": "+prName(read.Repo, read.Number))
 		}
 	}
+	var told []string
+	engine.cfg.BasePushed = func(repo, branch, before, after string) {
+		told = append(told, repo+" "+branch+" "+before+".."+after)
+	}
 	root := stepRoot(t, pool, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), Base: "main", HeadSHA: "head", Failing: []string{}})
@@ -385,5 +393,8 @@ func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t 
 	}
 	if want := []string{"sjawhar/legion main: sjawhar/legion#42"}; !slices.Equal(reads, want) {
 		t.Fatalf("the push onto main asked for the base reads %q, want %q", reads, want)
+	}
+	if want := []string{"sjawhar/legion main " + read.HeadSHA + "..main-2"}; !slices.Equal(told, want) {
+		t.Fatalf("the push onto main told the base pushes %q, want exactly %q", told, want)
 	}
 }
