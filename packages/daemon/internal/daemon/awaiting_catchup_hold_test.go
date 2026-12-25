@@ -27,11 +27,13 @@ func TestTheBootsCatchUpHoldsEveryAdmittedRootWithOrWithoutASlot(t *testing.T) {
 	lingering := openTreeIssue("CAPTURE-600", "CAPTURE-600", phase.Admitted, "E")
 	until := catchUpClock().Add(time.Hour)
 	lingering.LingerUntil = &until
+	child := openTreeIssue("CAPTURE-201", "CAPTURE-200", phase.Admitted, "B")
+	child.Parent = new("CAPTURE-200")
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, issue := range []record.Issue{
 			openTreeIssue("CAPTURE-200", "CAPTURE-200", phase.Admitted, "A"),
 			openTreeIssue("CAPTURE-400", "CAPTURE-400", phase.Admitted, "C"),
-			openTreeIssue("CAPTURE-500", "CAPTURE-500", phase.Implementing, "D"),
+			child,
 			lingering,
 		} {
 			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
@@ -52,6 +54,6 @@ func TestTheBootsCatchUpHoldsEveryAdmittedRootWithOrWithoutASlot(t *testing.T) {
 	want := []string{"CAPTURE-200", "CAPTURE-400"}
 	if !reflect.DeepEqual(held, want) {
 		t.Fatalf("the boot holds %v, want %v: each admitted root, the one with a slot and the one without — "+
-			"and neither the root at work nor the lingering root", held, want)
+			"and neither the child of a root nor the lingering root", held, want)
 	}
 }
