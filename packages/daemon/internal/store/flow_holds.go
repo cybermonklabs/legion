@@ -26,6 +26,9 @@ func RecordFlowHoldsTx(ctx context.Context, tx pgx.Tx, project string, holds boo
 	if err := by.validate(); err != nil {
 		return fmt.Errorf("change the flow holds of %s: %w", project, err)
 	}
+	if by.Kind != PauseByOperator {
+		return fmt.Errorf("change the flow holds of %s: only the operator switches the flow holds, and %s is no operator", project, by.Kind)
+	}
 	if strings.TrimSpace(reason) == "" {
 		return fmt.Errorf("change the flow holds of %s: a change needs a reason", project)
 	}

@@ -7,11 +7,10 @@ create table project_flow_holds_changes (
   id bigserial primary key,
   project text not null check (project ~ '^[A-Z][A-Z0-9]*$'),
   holds boolean not null,
-  by_kind text not null check (by_kind in ('operator', 'controller')),
-  by_session text not null,
+  by_kind text not null check (by_kind = 'operator'),
+  by_session text not null check (by_session = ''),
   reason text not null check (btrim(reason) <> ''),
-  changed_at timestamptz not null,
-  check ((by_kind = 'controller') = (by_session <> ''))
+  changed_at timestamptz not null
 );
 create index project_flow_holds_changes_latest on project_flow_holds_changes(project,id desc);
 create trigger project_flow_holds_changes_tree_fence after insert or update or delete on project_flow_holds_changes
