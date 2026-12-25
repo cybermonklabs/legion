@@ -560,8 +560,11 @@ type RebuildArm interface {
 }
 
 // Rebuild rebuilds the partition's copies from rec, the recovery Recover or RecoverInPlace
-// answered, through arm: StartRebuild, then each Step until the rebuild is done. An error leaves the
-// rest unstored, so the activation that recovers next rebuilds again.
+// answered, through arm: StartRebuild, then each Step until the rebuild is done. A step that
+// decides nothing (ErrUndecided), as each step at the stream's tail does until the boundary read
+// beside the steps has found the boundary, is taken again headLandingPoll later on the owner's
+// clock. Any other error, the owner's stop among them, and ctx's end leave the rest unstored, so
+// the activation that recovers next rebuilds again.
 func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm) error {
 	r, err := w.StartRebuild(ctx, rec, arm)
 	if err != nil {
@@ -569,6 +572,9 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 	}
 	for {
 		done, err := r.Step(ctx)
+		if errors.Is(err, ErrUndecided) {
+			err = w.owner.clock.Sleep(ctx, headLandingPoll)
+		}
 		if err != nil {
 			r.end()
 			w.setHeld(nil, 0)

@@ -586,10 +586,12 @@ func TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete(t *testing.T) {
 // and the first restore's rebuild_complete is never written. Context c1 follows a topic; owner A
 // copies s1 and checkpoints it; ENVOY_MAILBOXES is restored under a new identity (restore 1);
 // owner B recovers, stores its open rebuild in the checkpoint as its arm does, stores its gap
-// marker, reads its boundary and stops before passing it; context c2's registration is stored
-// above that boundary; ENVOY_MAILBOXES is restored again (restore 2). Owner C recovers: its open
-// rebuild names restore 2 alone, c2's mailbox holds its registration marker before restore 2's
-// rebuild_complete, and c1's holds restore 2's rebuild_complete and none of restore 1's.
+// marker and reads its boundary beside its steps, which it takes under an ended context until one
+// takes the boundary the read found, so none hands B a source and B stops before passing it;
+// context c2's registration is stored above that boundary; ENVOY_MAILBOXES is restored again
+// (restore 2). Owner C recovers: its open rebuild names restore 2 alone, c2's mailbox holds its
+// registration marker before restore 2's rebuild_complete, and c1's holds restore 2's
+// rebuild_complete and none of restore 1's.
 func TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -618,12 +620,15 @@ func TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("B's rebuild start: %v", err)
 	}
-	if _, err := rebuilding.Step(ctx); err != nil {
-		t.Fatalf("B's first rebuild step: %v", err)
-	}
-	if open := rec.OpenRebuild(); open == nil || open.Through == nil {
-		t.Fatalf("B's open rebuild is %+v after its first rebuild step, want one that names its boundary", open)
-	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	testwait.Until(t, "B's rebuild to take the boundary its read found", func() (*listenerwire.FanoutOpenRebuild, bool) {
+		if _, err := rebuilding.Step(ended); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("a step of B's rebuild under an ended context: %v", err)
+		}
+		open := rec.OpenRebuild()
+		return open, open != nil && open.Through != nil
+	})
 	c2 := ctxN(2)
 	registration := r.contextRecord(t, sid(0), c2, registrationOf(restoreTopic))
 	r.records[registration.Seq] = *registration.Context

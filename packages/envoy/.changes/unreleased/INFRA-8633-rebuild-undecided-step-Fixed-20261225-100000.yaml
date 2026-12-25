@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `store.CopyWriter.Rebuild` takes a rebuild step that decides nothing again on the owner's clock,
+  as each step at ENVOY_NOTIFICATIONS' tail does until the restore boundary's read beside the steps
+  has found the boundary, instead of ending the rebuild with that step's error.
+time: 2026-12-25T10:00:00Z
+custom:
+    Issue: INFRA-8633
