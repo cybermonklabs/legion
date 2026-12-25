@@ -231,9 +231,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		if elapsed := fake.Now().Sub(revokedAt); elapsed != agentBearerHeartbeat {
 			t.Fatalf("the sockets closed after %s of fake time since revocation, want exactly one credential tick (%s)", elapsed, agentBearerHeartbeat)
 		}
-		if gaveUp, err := peer.ReaderGaveUp(); gaveUp {
-			t.Fatalf("the document socket reader failed instead of observing closure: %v", err)
-		}
+		requireBearerDocumentSocketClosed(t, "the revoked bearer's document socket", peer)
 		if !gws.IsCloseError(live.err, gws.ClosePolicyViolation) {
 			t.Fatalf("the live socket of a revoked bearer ended with %v, want 1008", live.err)
 		}
@@ -470,6 +468,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		for _, socket := range sockets {
 			select {
 			case <-socket.peer.Ended:
+				requireBearerDocumentSocketClosed(t, socket.name, socket.peer)
 			case <-deadline.Done():
 				t.Errorf("%s stayed open after its first project read was due", socket.name)
 			}
@@ -1112,6 +1111,14 @@ func openBearerLiveSocket(t *testing.T, serverURL, token string) *bearerLiveSock
 		}
 	}()
 	return socket
+}
+
+func requireBearerDocumentSocketClosed(t *testing.T, name string, peer *documentPeer) {
+	t.Helper()
+	dropped, _ := peer.DroppedWithoutCloseFrame()
+	if peer.CloseFrame() == 0 && !dropped {
+		t.Errorf("%s did not observe a server close or transport drop: %s", name, peer.Ending())
+	}
 }
 
 type bearerCheckClock struct {
