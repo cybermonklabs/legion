@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -1206,7 +1207,11 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 	t.Parallel()
 	c := newLockClone(t)
 	stale := c.lock("index.lock", "stale", time.Hour)
-	git := exec.Command("git", "hash-object", "--stdin")
+	stand := filepath.Join(t.TempDir(), "git")
+	if err := execfile.Write(stand, []byte("#!/bin/sh\nread -r line\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := exec.Command(stand)
 	stdin, err := git.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
