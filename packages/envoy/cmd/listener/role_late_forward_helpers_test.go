@@ -249,10 +249,16 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
 	reads, err := rig.lane.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		var read struct {
+			Seq  uint64 `json:"seq"`
+			Next string `json:"next_by_subj"`
+			Last string `json:"last_by_subj"`
+		}
+		bySequence := json.Unmarshal(msg.Data, &read) == nil && read.Seq != 0 && read.Next == "" && read.Last == ""
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case strings.Contains(string(msg.Data), agent):
+		case strings.Contains(string(msg.Data), agent), bySequence:
 			cost.frameReads.Add(1)
 		}
 	})

@@ -17,11 +17,12 @@ import (
 
 const belowFloorMetric = "envoy_session_consumer_messages_below_floor_total"
 
-// TestAFreshSessionConsumerStartsAtTheReadFloor stores two messages for a session, reads the floor
-// at the stream's end, and asks for the session's first own message. None lies at or above the
-// floor, so the start is the one past the stream's end, and the two messages below it are logged
-// and counted. Its twin stores one more message for another session past the floor, so the start
-// is that message, and nothing is logged or counted.
+// TestAFreshSessionConsumerStartsAtTheReadFloor stores two messages for a session and asks for the
+// session's first own message with a floor at the stream's end. None lies at or above the floor,
+// so the start is the one past the stream's end, and the two messages below it are logged and
+// counted. Its twin reads the stream's state for another session, stores that session's message
+// at the floor the state gives, and asks again: the start is that message, and nothing is logged
+// or counted.
 func TestAFreshSessionConsumerStartsAtTheReadFloor(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -59,13 +60,13 @@ func TestAFreshSessionConsumerStartsAtTheReadFloor(t *testing.T) {
 	const below = "ses_floor_start_below"
 	publishStored(t, owner, contracts.LegacyAgentSubject(below), "a message the floor passed")
 	last := publishStored(t, owner, contracts.LegacyAgentSubject(below), "another message the floor passed")
-	floor, err := consumers.client.ReadFloorNow(ctx, consumers.readFloorBounds)
-	if err != nil || floor.Seq != last+1 {
-		t.Fatalf("the floor is %+v (%v), want %d, past the stream's end", floor, err, last+1)
+	state, err := consumers.streamState(ctx)
+	if err != nil || state.lastSeq != last {
+		t.Fatalf("the stream's state ends at %d (%v), want %d", state.lastSeq, err, last)
 	}
-	start, err := consumers.firstOwnMessage(ctx, below, last+1)
+	start, err := consumers.firstOwnMessage(ctx, below, state)
 	if err != nil || start != last+1 {
-		t.Fatalf("the start of session %s, whose messages all lie below the floor %d, is %d (%v), want %d, past the stream's end", below, floor.Seq, start, err, last+1)
+		t.Fatalf("the start of session %s, whose messages all lie below the floor at %d, is %d (%v), want %d, past the stream's end", below, last+1, start, err, last+1)
 	}
 	if got := lines(below); len(got) != 1 || got[0]["messages_below_floor"] != float64(2) {
 		t.Fatalf("the start of session %s logged %v, want one line naming its 2 messages below the floor", below, got)
@@ -76,14 +77,16 @@ func TestAFreshSessionConsumerStartsAtTheReadFloor(t *testing.T) {
 
 	const above = "ses_floor_start_above"
 	publishStored(t, owner, contracts.LegacyAgentSubject(above), "a message the floor passes")
-	if _, err := consumers.client.ReadFloorNow(ctx, consumers.readFloorBounds); err != nil {
-		t.Fatalf("read the floor: %v", err)
+	state, err = consumers.streamState(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's state: %v", err)
 	}
 	kept := publishStored(t, owner, contracts.LegacyAgentSubject(above), "a message past the floor")
-	if start, err := consumers.firstOwnMessage(ctx, above, kept+1); err != nil || start != kept {
-		t.Fatalf("the start of session %s with a message past the floor is %d (%v), want that message at %d", above, start, err, kept)
+	consumers.floors.Clear()
+	if start, err := consumers.firstOwnMessage(ctx, above, state); err != nil || start != kept {
+		t.Fatalf("the start of session %s with a message at the floor %d is %d (%v), want that message", above, kept, start, err)
 	}
 	if got := lines(above); len(got) != 0 || counted() != 2 {
-		t.Fatalf("the start of session %s logged %v and the counter reads %d, want no line and the counter still at 2", above, got, counted())
+		t.Fatalf("the start of session %s logged %v and the counter reads %d, want no line and the counter still at 2: the message at the floor was found", above, got, counted())
 	}
 }

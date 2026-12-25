@@ -145,6 +145,7 @@ type SessionConsumers struct {
 	// when zero.
 	readFloorBounds streamfloor.Bounds
 	belowFloor      *metrics.Counter
+	floors          streamfloor.Cache
 }
 
 // sessionStartBelowFloorLine is logged when a session consumer starts at the read floor while every
@@ -1260,7 +1261,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	case start.afterStop:
 		startSeq = state.firstStart()
 	default:
-		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state); err != nil {
 			return nil, err
 		}
 	}
@@ -1330,19 +1331,22 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 }
 
 // firstOwnMessage is the first sequence at or above the read floor the stream holds on sessionID's
-// own agent subject in either form, none when it holds none there. The read goes through the
-// floored reader from the floor: a read from the subject's first message would have the server
-// find it through its per-subject index, whose first block it moves up only lazily, so for a
-// subject whose early messages aged out it loads every block from there, and a resumed session
-// reuses its subject. The session's messages below the floor are not delivered. When the subject
-// holds messages and none at or above the floor, the start logs how many it leaves below and
-// counts them (SetBelowFloorCounter); when some lie above the floor, those below are not counted.
-func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
-	floor, err := s.client.CachedReadFloor(ctx, s.readFloorBounds)
+// own agent subject in either form, past the stream's end in state when it holds none there. The
+// read goes through the floored reader from the floor: a read from the subject's first message
+// would have the server find it through its per-subject index, whose first block it moves up only
+// lazily, so for a subject whose early messages aged out it loads every block from there, and a
+// resumed session reuses its subject. The floor is read from state, the create's own stream read,
+// so a burst of creates shares one stream info. The session's messages below the floor are not
+// delivered. When the subject holds messages and none at or above the floor, the start logs how
+// many it leaves below and counts them (SetBelowFloorCounter); when some lie above the floor,
+// those below are not counted.
+func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, state sessionStreamState) (uint64, error) {
+	floor, err := s.floors.Floor(ctx, sessionFloorReads{client: s.client, state: state}, s.readFloorBounds, time.Now())
 	if err != nil {
 		return 0, fmt.Errorf("bus: read the read floor for session %s's first own message: %w", sessionID, err)
 	}
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))
+	none := state.lastSeq + 1
 	first := none
 	for _, subject := range forms {
 		switch stored, err := s.client.NextStoredMessageAbove(ctx, floor, subject, floor.Seq); {
@@ -1352,7 +1356,7 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 			return 0, err
 		}
 	}
-	if first != none || floor.Seq <= floor.First {
+	if first != none || floor.Seq <= max(floor.First, 1) {
 		return first, nil
 	}
 	held, err := s.client.subjectMessages(ctx, forms)
@@ -1368,6 +1372,26 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 			slog.Uint64("messages_below_floor", held))
 	}
 	return first, nil
+}
+
+// sessionFloorReads reads the read floor for a session consumer's start with the stream state the
+// create already read (state), and the floor's other reads through client.
+type sessionFloorReads struct {
+	client *Client
+	state  sessionStreamState
+}
+
+func (r sessionFloorReads) State(context.Context) (streamfloor.State, error) {
+	return streamfloor.State{Stream: r.state.id, First: r.state.firstSeq, Last: r.state.lastSeq, LastTime: r.state.lastTime,
+		Messages: r.state.messages, Bytes: r.state.bytes}, nil
+}
+
+func (r sessionFloorReads) SequenceAt(ctx context.Context, t time.Time) (uint64, time.Time, bool, error) {
+	return floorReads{r.client}.SequenceAt(ctx, t)
+}
+
+func (r sessionFloorReads) TimeAt(ctx context.Context, seq uint64) (time.Time, bool, error) {
+	return floorReads{r.client}.TimeAt(ctx, seq)
 }
 
 // subjectMessages is how many messages the stream holds on subjects, from its per-subject index
