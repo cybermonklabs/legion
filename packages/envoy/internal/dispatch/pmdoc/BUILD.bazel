@@ -38,6 +38,46 @@ COUNTED = [
     "TestUpdateIsLinearInTheBlockCount",
 ]
 
+# The differential tests of the block path that run longest, each list a small part of
+# pmdoc_test's binary of its own, so no test of the package waits behind their parallel work.
+# keep
+STORED_VERDICT = ["TestStoredVerdictFromBlocksMatchesRefuseMisreadStored"]
+
+# keep
+SUBSTITUTED_LOCATORS = ["TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers"]
+
+# keep
+SPLICE_RENDER = [
+    "TestCarryStreamEqualsTheWholeRender",
+    "TestSpliceEqualsTheWholeRender",
+    "TestTheNarrowedVerbatimRuleIsSound",
+]
+
+# keep
+PATH_COPY = [
+    "TestPathCopyOperationsEqualTheWholeOperations",
+    "TestPathCopyOperationsShareUntouchedNodes",
+]
+
+# keep
+READ_DIFFERENCE = [
+    "TestReadDifferenceEmptyIffFingerprintsEqual",
+    "TestTouchedBlockParseEqualsTheWholeParse",
+]
+
+# keep
+LOCATORS_TOTALS = [
+    "TestATotalsCopyAnswersAsTheMeasuredLayout",
+    "TestTheLocatorsAnswerWhatTheWholeTreeAnswers",
+    "TestTotalsKeptByDeltaEqualAFreshMeasure",
+]
+
+# keep
+MARKS_CODE = [
+    "TestMarkTreeRangeEqualsTheReadBackAfterMarkRange",
+    "TestMultilineCodeLanguageEqualsItsNormalizedBlock",
+]
+
 go_library(
     name = "pmdoc",
     srcs = [
@@ -376,10 +416,10 @@ go_test(
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
     ],
-    # The web fixture, counted and live heap cases run in their own targets.
+    # The web fixture, counted, live heap and longest block-path cases run in their own targets.
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + CACHE_HEAP),
+        anchored(WEB_FIXTURE + COUNTED + CACHE_HEAP + STORED_VERDICT + SUBSTITUTED_LOCATORS + SPLICE_RENDER + PATH_COPY + READ_DIFFERENCE + LOCATORS_TOTALS + MARKS_CODE),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
@@ -472,6 +512,104 @@ go_test_part(
         "-test.run",
         anchored(CACHE_HEAP),
     ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_stored_verdict_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(STORED_VERDICT),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_substituted_locators_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(SUBSTITUTED_LOCATORS),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_splice_render_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(SPLICE_RENDER),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_path_copy_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(PATH_COPY),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_read_difference_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(READ_DIFFERENCE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_locators_totals_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(LOCATORS_TOTALS),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_marks_code_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(MARKS_CODE),
+    ],
+    deadline = 60,
     shared = True,
 )
 
