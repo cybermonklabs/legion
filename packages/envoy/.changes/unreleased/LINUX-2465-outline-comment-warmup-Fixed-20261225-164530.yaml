@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch warms the first Threads page and the outline for large, active issues at startup.
+  The outline carries display trees for the newest 200 comment bodies and retains the quoted block
+  trees for replies throughout the list.
+time: 2026-12-25T16:45:30Z
+custom:
+  Issue: LINUX-2465

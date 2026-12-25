@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 type commentListWarmPlan struct {
@@ -49,11 +51,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 			break
 		}
 		built := clock.Now()
-		owner := issueOwner(key)
-		basis, err := s.readCommentListBasis(ctx, owner)
-		if err == nil {
-			_, err = s.commentListAnswer(ctx, owner, "", key, true, basis)
-		}
+		err := s.warmIssueCommentAnswers(ctx, key)
 		if ctx.Err() != nil {
 			return
 		}
@@ -67,4 +65,45 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		}
 	}
 	slog.Info("dispatch: warmed comment lists", "lists", warmed, "counted", len(keys), "elapsed_ms", clock.Now().Sub(started).Milliseconds())
+}
+
+func (s *server) warmIssueCommentAnswers(ctx context.Context, issue string) error {
+	owner := issueOwner(issue)
+	basis, err := s.readCommentListBasis(ctx, owner)
+	if err != nil {
+		return err
+	}
+	plain, err := s.commentListAnswer(ctx, owner, "", issue, false, basis)
+	if err != nil || !basis.keeps() {
+		return err
+	}
+
+	page := threadPage{limit: contracts.DefaultThreadPageLimit, person: "in"}
+	threads, err := s.readCommentThreadPage(ctx, issue, "", page, true)
+	if err != nil {
+		return err
+	}
+	encoded, err := encodeListAnswer(threads)
+	if err != nil {
+		return err
+	}
+	key := listAnswerKey{route: commentListRoute, owner: issue, gzip: true}
+	if len(encoded) >= compressibleMinimum {
+		compressed, err := gzipListAnswer(encoded)
+		if err != nil {
+			return err
+		}
+		key.etag = s.commentListETag(owner, "", basis, true, &page)
+		s.listAnswers.keep(key, compressed)
+	}
+
+	outline, err := s.updateCommentList(ctx, plain, owner, "", true, true)
+	if err != nil {
+		return err
+	}
+	if outline.size >= compressibleMinimum {
+		key.etag = s.commentListETag(owner, "", basis, true, nil)
+		s.listAnswers.keep(key, outline.gzipped())
+	}
+	return nil
 }
