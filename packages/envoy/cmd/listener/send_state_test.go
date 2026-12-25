@@ -776,7 +776,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotWhereItStands(t *testing.T) 
 
 	const pastHorizon = "ses_wake_past_horizon"
 	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
-	registerKnown(t, rig.known, session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"})
+	recordKnown(t, rig.known, session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"})
 	horizonRecord := rig.record(t, pastHorizon)
 	horizonEntry := rig.entry(t, pastHorizon)
 	gone := rig.send(t, pastHorizon, nil)

@@ -449,7 +449,7 @@ func TestTheHandoverGateJudgesASessionWhoseDamagedRecordAnInterestChangeRewroteB
 			conn := kvchunktest.SmallPayloadNATS(t)
 			known := openKnownSessionsOn(t, conn, time.Now)
 			topics := kvchunktest.Topics("rewritten", 400)
-			registerKnown(t, known, session.KnownSession{SessionID: replaced, Principal: principal, Topics: topics})
+			recordKnown(t, known, session.KnownSession{SessionID: replaced, Principal: principal, Topics: topics})
 			registerAs(t, known, principal, claimant)
 			if row.cleared {
 				if _, err := known.AdmitRegistration(testwait.Context(t), replaced, "service:another-fleet", nil, nil); err != nil {
@@ -474,19 +474,19 @@ func TestTheHandoverGateJudgesASessionWhoseDamagedRecordAnInterestChangeRewroteB
 			if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: replaced, Topics: topics[:len(topics)-1]}, entry, false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
-			why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
+			why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
 			previous, stands, standsErr := handoverStands(t.Context(), clocktest.Held(), known, replaced, claimant)
 			if row.cleared {
-				if err != nil || !strings.Contains(why, "names no principal") || stands || standsErr != nil {
-					t.Errorf("handoverRefusal = %q, %v and handoverStands = %t, %v; want the claim refused and the handover not standing, as for any record whose principal was cleared", why, err, stands, standsErr)
+				if err != nil || !strings.Contains(why, "names no principal") || verdict != passRefused || stands != passRefused || standsErr != nil {
+					t.Errorf("handoverRefusal = %q, verdict %d, %v and handoverStands = verdict %d, %v; want the claim refused and the handover not standing (passRefused), as for any record whose principal was cleared", why, verdict, err, stands, standsErr)
 				}
 				return
 			}
-			if why != "" || err != nil {
-				t.Errorf("handoverRefusal(%s replaced by %s) = %q, %v; want the handover to stand, both registered as %s", replaced, claimant, why, err, principal)
+			if why != "" || verdict != passCopies || err != nil {
+				t.Errorf("handoverRefusal(%s replaced by %s) = %q, verdict %d, %v; want the handover to stand (passCopies), both registered as %s", replaced, claimant, why, verdict, err, principal)
 			}
-			if standsErr != nil || !stands || previous != principal {
-				t.Errorf("handoverStands = %q, %t, %v; want %s, standing, no error", previous, stands, standsErr, principal)
+			if standsErr != nil || stands != passCopies || previous != principal {
+				t.Errorf("handoverStands = %q, verdict %d, %v; want %s, standing (passCopies), no error", previous, stands, standsErr, principal)
 			}
 		})
 	}
@@ -733,12 +733,17 @@ func TestAnUnsubscribeTheRecordsScopeDoesNotCoverStillTakesTheTopicOffTheRecord(
 			priv.registerOver(t, rig, target, landed, topic, priv.topic)
 			unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, topic)
 			requireStatus(t, rig.call(t, http.MethodPost, priv.token(rig, target), "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe under PRIV")
-			if _, err := rig.deps.registry.Remove(testwait.Context(t), target, nil, store.RoleReleaseAuthority{}, nil); err != nil {
+			interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatalf("open the interest bucket: %v", err)
+			}
+			if err := interests.Delete(target); err != nil {
 				t.Fatalf("delete the interest row of %s: %v", target, err)
 			}
-			if _, cached := rig.deps.registry.Cached(target); cached {
-				t.Fatalf("%s still has an interest row after its delete", target)
-			}
+			testwait.Eventually(t, "the registry's copy to drop the interest row of "+target, func() bool {
+				_, cached := rig.deps.registry.Cached(target)
+				return !cached
+			})
 			if recipients, connected := publishCounts(t, rig, token, topic, "after-the-row-went"); recipients != 0 || connected != 0 {
 				record, _ := rig.deps.known.Get(target)
 				t.Errorf("after the session unsubscribed %s and its interest row went, a publish on it counts %d recipients, %d connected; want 0 and 0 (the known record names %v)", topic, recipients, connected, record.Topics)

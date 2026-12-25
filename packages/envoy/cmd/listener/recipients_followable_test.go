@@ -73,20 +73,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if store == "interest row" {
 					storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, row.topics...)
 				} else {
-					if row.held {
-						interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
-						if err != nil {
-							t.Fatalf("open the interest bucket: %v", err)
-						}
-						if err := interests.Delete(sessionID); err != nil {
-							t.Fatalf("delete the interest row the claim wrote for %s: %v", sessionID, err)
-						}
-						waitFor(t, "the registry to drop the interest row the claim wrote for "+sessionID, func() bool {
-							_, followed := rig.harness.registry.Cached(sessionID)
-							return !followed
-						})
-					}
-					registerKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: row.topics})
+					recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: row.topics})
 					waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 						record, ok := rig.known.Get(sessionID)
 						return ok && !slices.ContainsFunc(row.topics, func(topic string) bool { return !slices.Contains(record.Topics, topic) })
@@ -150,7 +137,7 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 		t.Fatalf("UNKNOWN: the deployed stream captures %s; the row needs a topic no stream subject captures", topic)
 	}
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, topic)
-	registerKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
+	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 		record, ok := rig.known.Get(sessionID)
 		return ok && slices.Contains(record.Topics, topic)
@@ -222,7 +209,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	registerKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
+	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 		record, ok := rig.known.Get(sessionID)
 		return ok && slices.Contains(record.Topics, topic)
@@ -296,7 +283,7 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	rig.stillClock()
 	waitForRegistry(t, rig.harness.registry)
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	registerKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
+	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 		record, ok := rig.known.Get(sessionID)
 		return ok && slices.Contains(record.Topics, topic)

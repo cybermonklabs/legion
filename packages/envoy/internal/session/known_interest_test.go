@@ -18,18 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAnInterestChangeWritesTheEntrysRegistrationWhereNoRecordIsAndOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
+func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 	t.Parallel()
 	const kept, left, added = "notifications.team.kept", "notifications.team.left", "notifications.team.added"
 	const principal = "person:ada@example.com"
 	for _, row := range []struct {
 		name      string
-		stored    *KnownSession
+		stored    KnownSession
 		movesTime bool
 	}{
-		{"no record", nil, false},
-		{"a record with no scope", &KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true}, false},
-		{"control: a record scoped to PUB", &KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})}, true},
+		{"a record with no scope", KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true}, false},
+		{"control: a record scoped to PUB", KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -37,21 +36,19 @@ func TestAnInterestChangeWritesTheEntrysRegistrationWhereNoRecordIsAndOnlyTakesT
 			known := openKnown(t, func() time.Time { return clock })
 			const sessionID = "ses_interest_change_removes"
 			before := clock.Add(-time.Hour).UnixMilli()
-			if row.stored != nil {
-				stored := *row.stored
-				stored.SessionID, stored.LastSeen = sessionID, before
-				value, err := json.Marshal(stored)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := known.watch().KV().Put(sessionID, value); err != nil {
-					t.Fatalf("write the record: %v", err)
-				}
-				testwait.Eventually(t, "the copy of the record", func() bool {
-					held, found := known.Get(sessionID)
-					return found && held.LastSeen == stored.LastSeen
-				})
+			stored := row.stored
+			stored.SessionID, stored.LastSeen = sessionID, before
+			value, err := json.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
 			}
+			if _, err := known.watch().KV().Put(sessionID, value); err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+			testwait.Eventually(t, "the copy of the record", func() bool {
+				held, found := known.Get(sessionID)
+				return found && held.LastSeen == stored.LastSeen
+			})
 			change := KnownSession{SessionID: sessionID, Title: "the interest change's", Capabilities: []string{"steer"}, Topics: []string{kept, added}}
 			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
 			if err := known.RecordWithin(testwait.Context(t), change, entry, false, nil); err != nil {
@@ -60,14 +57,6 @@ func TestAnInterestChangeWritesTheEntrysRegistrationWhereNoRecordIsAndOnlyTakesT
 			got, found, err := known.Read(testwait.Context(t), sessionID)
 			if err != nil {
 				t.Fatalf("read the record after the interest change: %v", err)
-			}
-			if row.stored == nil {
-				if !found || got.Title != entry.Title || !slices.Equal(got.Capabilities, entry.Capabilities) || !slices.Equal(got.Topics, change.Topics) ||
-					got.LastSeen != clock.UnixMilli() || got.PrincipalRecorded || got.ScopeRecorded() || !slices.Equal(got.ScopeProjects(), entry.Projects) {
-					t.Errorf("an interest change of a session with no record wrote %+v (found %t); want the entry's own registration: its title %q, capabilities %v and projects %v, the row's topics %v, the clock's time and no principal recorded",
-						got, found, entry.Title, entry.Capabilities, entry.Projects, change.Topics)
-				}
-				return
 			}
 			if !found || got.Title != row.stored.Title || !slices.Equal(got.Capabilities, row.stored.Capabilities) || !slices.Equal(got.Topics, []string{kept}) {
 				t.Errorf("after the interest change the record reads %+v (found %t); want its own title %q and capabilities %v, with only %s of its topics left",

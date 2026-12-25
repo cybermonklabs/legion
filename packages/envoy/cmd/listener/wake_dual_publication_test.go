@@ -126,7 +126,7 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 		return opened, opened
 	})
 	for _, sessionID := range []string{dualProjectSession, dualUnknownSession} {
-		registerKnown(t, known, session.KnownSession{SessionID: sessionID, Title: "a stopped session"})
+		recordKnown(t, known, session.KnownSession{SessionID: sessionID, Title: "a stopped session"})
 		testwait.Until(t, "the known-session store to hold the record of "+sessionID, func() (bool, bool) {
 			_, recorded := known.Get(sessionID)
 			return recorded, recorded

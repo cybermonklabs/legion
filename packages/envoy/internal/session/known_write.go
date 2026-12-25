@@ -47,8 +47,8 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession,
 		next := held.record
 		next.Principal, next.PrincipalRecorded = "", false
 		return next, true
-	case w.kind == knownInterest && (!held.found || held.damaged):
-		return w.entryRegistration(held, now), true
+	case w.kind == knownInterest && held.damaged:
+		return w.entryRegistration(held.record, now), true
 	case !held.found:
 		return KnownSession{}, false
 	case w.kind == knownInterest:
@@ -69,16 +69,12 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession,
 	return next, true
 }
 
-func (w knownWrite) entryRegistration(held knownHeld, now int64) KnownSession {
-	record := KnownSession{
+func (w knownWrite) entryRegistration(held KnownSession, now int64) KnownSession {
+	return KnownSession{
 		Title: w.registration.Title, Capabilities: slices.Clone(w.registration.Capabilities), Topics: slices.Clone(w.record.Topics), LastSeen: now,
-		Principal: held.record.Principal, PrincipalRecorded: held.record.PrincipalRecorded,
-		KeyThumbprint: held.record.KeyThumbprint, ProofHash: held.record.ProofHash,
+		Principal: held.Principal, PrincipalRecorded: held.PrincipalRecorded,
+		KeyThumbprint: held.KeyThumbprint, ProofHash: held.ProofHash,
 	}
-	if !held.damaged {
-		record.Scope = entryScope(w.registration)
-	}
-	return record
 }
 
 func entryScope(entry SessionEntry) *KnownScope {

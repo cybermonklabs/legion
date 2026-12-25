@@ -46,7 +46,7 @@ func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
 	t.Parallel()
 	known := openKnown(t, time.Now)
 	topics := []string{"notifications.agent.ses_known", "notifications.team.deploy-squad"}
-	if err := seedRecord(context.Background(), known, KnownSession{
+	if err := register(t, known, KnownSession{
 		SessionID:    "ses_known",
 		Title:        "a known session",
 		Capabilities: []string{"aside"},
@@ -77,7 +77,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	clock := &knownClock{at: time.Now()}
 	known := openKnown(t, clock.Now)
 	topics := []string{"notifications.team.deploy-squad"}
-	if err := seedRecord(context.Background(), known, KnownSession{SessionID: "ses_touch", Topics: topics}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: "ses_touch", Topics: topics}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	first, _ := known.Get("ses_touch")
@@ -287,7 +287,7 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 		}}))
 	delivered := cache.holdApply(t, "ses_old")
 	delivered.open()
-	if err := seedRecord(context.Background(), known, KnownSession{
+	if err := register(t, known, KnownSession{
 		SessionID: "ses_old",
 		Topics:    []string{"notifications.team.deploy-squad"},
 	}); err != nil {
@@ -469,7 +469,7 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	filling := openKnownOn(t, client.Conn, time.Now)
 	ctx := testwait.Context(t)
 	for _, id := range ids {
-		if err := seedRecord(ctx, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := register(t, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -602,7 +602,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	awaitKnown(t, 60*time.Second, "the repaired store did not report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
-	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{repaired}) {
@@ -701,9 +701,8 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
 	filling := openKnownFillingStore(t, grant.URL, seed)
-	ctx := testwait.Context(t)
 	for _, id := range held {
-		if err := seedRecord(ctx, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := register(t, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -767,7 +766,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	const written = "ses_after_the_late_repair"
 	const writtenTopic = "notifications.team.late-open-written"
-	if err := seedRecord(ctx, known, KnownSession{SessionID: written, Topics: []string{writtenTopic}}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: written, Topics: []string{writtenTopic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {
@@ -824,7 +823,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, 60*time.Second, "the store did not repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
 	const topic = "notifications.team.ended-watch"
-	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {

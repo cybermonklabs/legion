@@ -128,7 +128,7 @@ func TestAKnownSessionRecordOfAbout1Point2MBIsStoredInTwoChunksAndAnsweredWholeA
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
 	}
 	const sessionID = "ses_known_large"
-	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: sessionID, Topics: topics}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: topics}); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached(sessionID)

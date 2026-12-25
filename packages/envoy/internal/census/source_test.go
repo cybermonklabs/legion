@@ -25,17 +25,6 @@ func sourceRegistrations(source *listenerSource) map[string]session.Registration
 	return maps.Clone(source.registrations)
 }
 
-func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
-	t.Helper()
-	admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, "", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID}, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestTheCensusSourceSnapshotsRegistrationsBeforeFollowingChanges(t *testing.T) {
 	t.Parallel()
 	client := bustest.HeldClient(t, testnats.URL(t))
@@ -234,6 +223,17 @@ type caughtUpSource struct{ *listenerSource }
 
 func (caughtUpSource) observe(context.Context) (continuity, error) {
 	return continuity{Sessions: 1, Known: 1, CaughtUp: true}, nil
+}
+
+func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
+	t.Helper()
+	admission, err := known.AdmitRegistration(t.Context(), sessionID, "", nil, nil)
+	if err != nil {
+		t.Fatalf("admit %s's registration: %v", sessionID, err)
+	}
+	if err := known.RecordRegistrationWithin(t.Context(), admission, session.KnownSession{SessionID: sessionID}, nil); err != nil {
+		t.Fatalf("record %s's registration: %v", sessionID, err)
+	}
 }
 
 func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {

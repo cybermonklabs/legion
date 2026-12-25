@@ -65,24 +65,26 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 // If this test fails because it is brittle, delete it.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"clearPrincipal", "RecordWithin keep update", "recordRegistration update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
+	for _, name := range []string{"clearPrincipal", "RecordWithin keep update", "recordRegistration create", "recordRegistration update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newSessionLossRig(t)
 			const sessionID = "ses_caller_loss"
-			if name == "clearPrincipal" || name == "RecordWithin keep update" || name == "recordRegistration update" || name == "touch" {
+			if name == "clearPrincipal" || name == "RecordWithin keep update" || name == "recordRegistration create" || name == "recordRegistration update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
 				known.StopWatch()
 				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first", "notifications.next"}, Principal: "service-one", PrincipalRecorded: true}
-				if err := register(t, known, record); err != nil {
-					t.Fatal(err)
+				if name != "recordRegistration create" {
+					if err := register(t, known, record); err != nil {
+						t.Fatal(err)
+					}
 				}
 				record.Topics = []string{"notifications.next"}
 				call := func() error { return known.RecordWithin(r.ctx, record, registrationNaming(), false, nil) }
 				switch name {
 				case "clearPrincipal":
 					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); return err }
-				case "recordRegistration update":
+				case "recordRegistration create", "recordRegistration update":
 					admission, err := known.AdmitRegistration(r.ctx, sessionID, record.Principal, nil, nil)
 					if err != nil {
 						t.Fatal(err)

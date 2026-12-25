@@ -272,7 +272,7 @@ func (rig *senderLimitRig) live(t *testing.T, sessionID string, capabilities []s
 
 func (rig *senderLimitRig) recorded(t *testing.T, sessionID string, capabilities []string) {
 	t.Helper()
-	registerKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities})
+	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities})
 	rig.record(t, sessionID)
 }
 
