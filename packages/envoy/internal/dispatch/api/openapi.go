@@ -745,7 +745,6 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
-// refuseUnstorableParameters), and the server's own fault (INTERNAL);
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
@@ -1047,7 +1046,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 		parameter := &openapi31.Parameter{
 			Name:   field.key,
 			In:     openapi31.ParameterInQuery,
-			Schema: openAPIQueryFieldSchema(field, route.List),
+			Schema: openAPIQueryFieldSchema(field, route.List, route.Position),
 		}
 		if field.required {
 			parameter.WithRequired(true)
@@ -1064,7 +1063,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 	return parameters, nil
 }
 
-func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any {
+func openAPIQueryFieldSchema(field queryField, bounds listBounds, position positionField) map[string]any {
 	switch field.kind {
 	case queryLimit:
 		least, fallback, most := bounds.limits()
@@ -1074,7 +1073,11 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 		}
 		return schema
 	case queryOffset:
-		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
+		schema := map[string]any{"type": "integer", "minimum": 0, "default": 0}
+		if position.Moves {
+			schema["maximum"] = 0
+		}
+		return schema
 	case querySortValue:
 		values := make([]string, 0, 2*len(field.enum))
 		for _, sortable := range field.enum {
@@ -1416,6 +1419,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})
 	}
 	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
+		Headers: openAPIAnswerHeaders(),
 		Content: map[string]openapi31.MediaType{"application/json": {Schema: plain}},
 	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
 		"not give a richer body writes (writeError).")})
@@ -1468,7 +1472,7 @@ func (a *openAPIAnswer) hold(schema map[string]any) error {
 }
 
 func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
-	response := &openapi31.Response{Description: http.StatusText(status)}
+	response := &openapi31.Response{Description: http.StatusText(status), Headers: openAPIAnswerHeaders()}
 	if a.description != "" {
 		response.Description = a.description
 	}
@@ -1497,6 +1501,14 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 		response.Content = content
 	}
 	return response, nil
+}
+
+const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
+	"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."
+
+func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
+	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
+	return map[string]openapi31.HeaderOrReference{callerHeader: {Header: header}}
 }
 
 func openAPIAdvised(payload, advice map[string]any) map[string]any {
