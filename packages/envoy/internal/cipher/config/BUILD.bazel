@@ -60,6 +60,7 @@ go_test(
         "minted_entry_test.go",
         "nats_callout_test.go",
         "nats_clickhouse_test.go",
+        "nats_hold_readers_test.go",
         "nats_intake_test.go",
         "nats_services_test.go",
         "person_containers_test.go",

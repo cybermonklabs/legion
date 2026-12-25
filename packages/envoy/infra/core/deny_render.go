@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats-server/v2/conf"
+
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // The pod-template annotations a component that reloads its servers takes from a render
@@ -254,7 +256,8 @@ func DenyRenderDigestOf(authConf []byte) (string, error) {
 
 // PodTemplateAnnotations are the pod-template annotations a's render calls for: the fallback
 // user's key (NoAuthUserAnnotation) with a noAuthUser, the callout lines' digest
-// (AuthCalloutAnnotation) with a callout, HeldRenderAnnotation with Held, whose render alone writes
+// (AuthCalloutAnnotation) with a callout, the layout step's name (natslayout.StepAnnotation) with a
+// Layout other than none, HeldRenderAnnotation with Held, whose render alone writes
 // HeldRenderMarker, and always the deny digest of its text (DenyRenderAnnotation). It refuses an
 // authorization Validate refuses. A component adds the annotations of its own values beside them.
 func PodTemplateAnnotations(a Authorization) (map[string]string, error) {
@@ -274,6 +277,9 @@ func PodTemplateAnnotations(a Authorization) (map[string]string, error) {
 	if lines := a.CalloutLines(); lines != "" {
 		sum := sha256.Sum256([]byte(lines))
 		annotations[AuthCalloutAnnotation] = hex.EncodeToString(sum[:])
+	}
+	if a.Layout != natslayout.StepNone {
+		annotations[natslayout.StepAnnotation] = string(a.Layout)
 	}
 	if a.Held {
 		annotations[HeldRenderAnnotation] = "true"

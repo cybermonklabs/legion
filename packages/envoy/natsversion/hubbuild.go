@@ -16,9 +16,17 @@ type HubBuild struct {
 	GitCommit string
 }
 
+// A HubBuildMark names the fixes, its members, that one patched build carries beyond the
+// LoadLastSeq fix, such as fix-closed-client-teardown.
+type HubBuildMark struct {
+	Build   HubBuild
+	Members []string
+}
+
 // A HubRule is which hub builds carry the fix of nats-server's LoadLastSeq fault, which answers
 // "not found" for a block it cannot read, so a write that expects an empty subject can be stored
-// over a live one (https://github.com/nats-io/nats-server/issues/9072).
+// over a live one (https://github.com/nats-io/nats-server/issues/9072), and, through its Marks,
+// which other fixes each patched build carries.
 type HubRule struct {
 	// Minimum is the first NATS release that carries the fix, "" for none: a build of that
 	// version or a later one by semver passes, a prerelease counting as before its release.
@@ -28,6 +36,9 @@ type HubRule struct {
 	// every service the rule checks, and the list alone has the rule check no service: General or
 	// Hold says which it checks before Minimum is set.
 	Patched []HubBuild
+	// Marks name the other fixes each listed patched build carries, read by Carries. A mark names
+	// only a listed build, once, with distinct nonempty members (Invalid).
+	Marks []HubBuildMark
 	// Refused are the versions of NATS releases whose fault cases show harm, refused whatever
 	// Minimum says. They set no rule of their own.
 	Refused []string
@@ -81,7 +92,19 @@ func HubRefusal(ctx context.Context, service Service, read func(context.Context)
 // a row a service writes unless the rule holds that service on a listed patched build, and one
 // against a minimum record unless its Minimum passes that release.
 func CurrentHubRule() HubRule {
-	return HubRule{Minimum: hubRule.Minimum, Patched: slices.Clone(hubRule.Patched), Refused: slices.Clone(hubRule.Refused), General: hubRule.General, Hold: slices.Clone(hubRule.Hold)}
+	return hubRule.clone()
+}
+
+func (r HubRule) clone() HubRule {
+	copy := r
+	copy.Patched = slices.Clone(r.Patched)
+	copy.Marks = slices.Clone(r.Marks)
+	for i := range copy.Marks {
+		copy.Marks[i].Members = slices.Clone(r.Marks[i].Members)
+	}
+	copy.Refused = slices.Clone(r.Refused)
+	copy.Hold = slices.Clone(r.Hold)
+	return copy
 }
 
 // Refusal answers nil while r does not check service (SetFor), without calling read, and
@@ -133,6 +156,19 @@ func (r HubRule) Passes(build HubBuild) bool {
 	return !prerelease
 }
 
+// Carries is whether build is a patched build r lists whose mark names member.
+func (r HubRule) Carries(build HubBuild, member string) bool {
+	if build.GitCommit == "" || member == "" || !slices.Contains(r.Patched, build) {
+		return false
+	}
+	for _, mark := range r.Marks {
+		if mark.Build == build && slices.Contains(mark.Members, member) {
+			return true
+		}
+	}
+	return false
+}
+
 // SetFor is whether r checks the hub of service: once it names a Minimum, or lists a patched build
 // that General or Hold applies to service. Refused or Patched alone sets nothing, and neither does
 // a hold of other services.
@@ -140,11 +176,30 @@ func (r HubRule) SetFor(service Service) bool {
 	return r.Minimum != "" || len(r.Patched) > 0 && (r.General || slices.Contains(r.Hold, service))
 }
 
-// Invalid is why no release may carry r, or nil: a general value or a hold that rests on no
-// patched build, which would refuse every hub to the services it applies to; a hold of a service
-// that is none of the hub's; or a hold that names one of catch-up and fan-out without the other,
-// since the two release together.
+// Invalid is why no release may carry r, or nil: a mark of a build Patched does not list, a second
+// mark of one build, or a mark with an empty or repeated member; a general value or a hold that
+// rests on no patched build, which would refuse every hub to the services it applies to; a hold of
+// a service that is none of the hub's; or a hold that names one of catch-up and fan-out without the
+// other, since the two release together.
 func (r HubRule) Invalid() error {
+	for i, mark := range r.Marks {
+		if !slices.Contains(r.Patched, mark.Build) {
+			return fmt.Errorf("mark names an unlisted patched build %+v", mark.Build)
+		}
+		for _, previous := range r.Marks[:i] {
+			if previous.Build == mark.Build {
+				return fmt.Errorf("duplicate mark of patched build %+v", mark.Build)
+			}
+		}
+		for j, member := range mark.Members {
+			if member == "" {
+				return errors.New("a patched build mark names an empty member")
+			}
+			if slices.Contains(mark.Members[:j], member) {
+				return fmt.Errorf("a patched build mark names duplicate member %q", member)
+			}
+		}
+	}
 	if r.General && len(r.Patched) == 0 {
 		return errors.New("the general value rests on no patched build")
 	}

@@ -85,8 +85,10 @@
       "503 ISSUER_UNAVAILABLE"
     ],
     "GET /v1/nats-hold": [
+      "400 bad_request",
       "403 not_operator",
       "404 no_row",
+      "409 bad_signature",
       "409 below_floor",
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
@@ -864,9 +866,11 @@
       "restore_gen"
     ],
     "no_row": [
+      "answer_id",
       "current",
       "error",
       "hold_id",
+      "hold_read",
       "message",
       "restore_gen"
     ],

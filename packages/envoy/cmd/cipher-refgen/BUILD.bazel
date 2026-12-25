@@ -30,6 +30,7 @@ go_test(
         "auth_test.go",
         "codes_test.go",
         "config_test.go",
+        "hold_reader_test.go",
         "providers_test.go",
         "recorder_test.go",
         "routes_test.go",

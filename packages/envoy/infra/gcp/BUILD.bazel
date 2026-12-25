@@ -93,6 +93,8 @@ go_test(
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_callout_live_test.go",
+        "clusteredhub_closed_limit_live_test.go",
+        "clusteredhub_config_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
         "clusteredhub_held_render_test.go",
@@ -262,6 +264,7 @@ _ROUTE_CHECK_SHARED_PARTS = {
 
 _NATSLIVE_PARTS = {
     "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
+    "gcp_natslive_closed_limit_test": "TestClusteredHubChartPassesTheClosedLimitCheck",
     "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
     "gcp_natslive_route_ping_test": "TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
     "gcp_natslive_websocket_roll_test": "TestClusteredNatsHubWebsocketSequentialRollDurability",
@@ -354,5 +357,44 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "gcp_gcpautomation_test",
+    size = "small",
+    srcs = [
+        "clusteredhub_config_automation_test.go",
+        "export_test.go",
+        "shell_test.go",
+    ],
+    of = "gcp_test",
+    data = ["@pulumi_kubernetes_linux_amd64//:plugin"],
+    deadline = 60,
+    env = {
+        "ENVOY_INFRA_KUBERNETES_PLUGIN": "$(rlocationpath @pulumi_kubernetes_linux_amd64//:plugin)",
+        "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
+        "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
+        "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
+    },
+    tag = "gcpautomation",
+    tags = ["x86_64"],
+    tools = ["pulumi"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/natschart",
+        "//packages/envoy/infra/nats",
+        "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
+        "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
+        "@com_github_pulumi_pulumi_sdk_v3//go/auto",
+        "@com_github_pulumi_pulumi_sdk_v3//go/auto/optdestroy",
+        "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
+        "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

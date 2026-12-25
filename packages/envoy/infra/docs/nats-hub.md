@@ -376,9 +376,10 @@ given `natsAudience` has no key there (below). After the
 authorization block come the ping lines, `ping_interval: "20s"` and `ping_max: 2`, so a hung
 replica of the auth service leaves the callout's queue group within 80 s. A static user
 connects by its seed and the session user's client with no credential, and neither reaches the
-callout. The authorization block sets no `timeout`, so nats-server's
-default authorization timeout of 2 s stands, and the auth service must answer within 1.5 s:
-whatever the timeout, a Go client (nats.go) fails at about 2 s, since the server sends it its first
+callout.
+The authorization block sets `timeout: 2`, preserving the two-second budget even if the client port uses TLS.
+The auth service must answer within 1.5 s.
+Older Go clients (nats.go) fail at about 2 s even with a longer timeout, since the server sends its first
 PING after 2 s plus up to 20% (nats-server's server/client.go `setFirstPingTimer`) even while its
 CONNECT still waits for the callout, and nats.go reads that PING as an error (the README's
 [NATS authorization](../README.md#nats-authorization) gives the measurement). `authCallout.xkey`
@@ -1614,8 +1615,8 @@ reload of them the server would take is an edit of their value (`server/reload.g
 `pingIntervalOption.Apply` only logs (`server/reload.go:1171-1173`), and `setPingTimer` reads the
 interval when it re-arms (`client.go:6280-6300`), so each connection would take such an edit at
 its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256 of `auth.conf`'s
-callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, which has no
-`timeout` line, the ping lines and the server tags, `privateProjects`' and the layout step's),
+callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, the ping lines and
+the server tags, `privateProjects`' and the layout step's, excluding the reloadable `timeout: 2`),
 into the hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without
 `authCallout`), which rolls the pods, by the same depends-on order as the session user's roll, on
 a change of any of them: a pod restarted on the old `auth.conf` would keep the old callout, and
@@ -1630,6 +1631,10 @@ that moment, with every connection's timer started fresh. The routes' own ping i
 `nats.conf`'s `cluster` block
 ([below](#two-ports-guarded-by-the-networkpolicy-alone)) appears and goes with the callout, so it
 always arrives with a roll.
+
+The explicit `authorization.timeout: 2` line reloads without rolling a clustered hub's pods.
+The server keeps its established connections and its ten-second write deadline.
+The VM hub embeds this text in its user data, so changing it replaces the instance template as any user-data change does.
 
 The deny digest is the fourth exception. The hub writes into the hub pods' annotation
 `envoy-infra.sjawhar.dev/deny-render` the SHA-256 of what `auth.conf` denies
@@ -1699,6 +1704,7 @@ At the containment step the verifier judges `natslayout/reviewed`'s cut writer s
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
 `envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
+No rollback of a stack that has applied a step goes below this release.
 
 ### The held render
 
@@ -1836,7 +1842,7 @@ each pod's clients as it restarts it, and each callout client reconnects through
 `routes` and `authorization` are each one reload per server, when that server's reloader sees the
 new file, and reconnect no client. The auth service must be answering before `env`'s roll: a
 reconnecting client is admitted again only if the callout answers within the hub's budget (the
-authorization timeout, 2 s by default, within which the service answers in 1.5 s, above), so if the
+authorization timeout, explicitly 2 s, within which the service answers in 1.5 s, above), so if the
 service is down when `env` restarts a pod, every callout session of that pod stays closed until it
 answers. The stage order does not change. A rollout that runs before the callout is turned on still
 reconnects every client at `env`, as any roll does. A reload that does close callout connections,

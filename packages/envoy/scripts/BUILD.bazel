@@ -207,6 +207,27 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
+_GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.golden" % name for name in [
+    "callout",
+    "callout-before-timeout",
+    "callout-private",
+    "callout-private-before-timeout",
+    "containment",
+    "first-hold",
+    "first-hold-private",
+    "no-callout-before-timeout",
+]]
+
+# keep
+with_tools_test(
+    name = "legacy_subjects_gate_reader_test",
+    size = "small",
+    args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
+    data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
+    test = ":legacy-subjects-gate-reader.test.sh",
+    tools = ["jq"],
+)
+
 _FORCED_ORDER_INTAKE = ["./internal/intake"]
 
 _FORCED_ORDER_INTAKE_SOURCES = [
@@ -672,6 +693,7 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",

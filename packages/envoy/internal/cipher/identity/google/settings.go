@@ -177,7 +177,7 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 
 func (c Config) Check() error {
 	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 {
-		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
+		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS or BROKER_NATS_HOLD_READERS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
 	}
 	return nil
 }

@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "natsholdwire",
+    srcs = ["read.go"],
+    importpath = "github.com/sjawhar/envoy/natsholdwire",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/strictjson"],
+)
+
+go_test(
+    name = "natsholdwire_test",
+    size = "small",  # keep
+    srcs = ["read_test.go"],
+    deadline = 60,  # keep
+    deps = [":natsholdwire"],
+)

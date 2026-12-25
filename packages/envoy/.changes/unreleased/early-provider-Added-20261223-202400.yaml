@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Envoy infrastructure exposes live layout-step and declared-graph invokes, an always-updating
+  census gate, and a shared one-off census reader with an explicit-credential command.
+  The broker supports Google hold-row readers on GET alone, returns a transaction clock beside
+  unchanged signed fields, and supports opt-in verified-snapshot reads (`X-Envoy-Hold-Snapshot: 1`)
+  for every admitted role; census reads require the broker's acknowledgment and fail closed as
+  `hold_unreadable` against an older broker. The operator's Kubernetes TokenRequest refuses
+  off-loopback HTTP and off-loopback insecure TLS before minting, permits no proxy for either
+  loopback exception, and follows no redirect.
+  Census checks require an exact patched-build member mark.
+  Hub renders keep the closed-connection ring at 10000 and make the callout's two-second timeout
+  explicit without changing the clustered hub's callout pod-roll digest. On an `aws:NatsService`
+  with `callout`, the `timeout: 2` line changes the start script, which is its task's command, so
+  ECS deploys a new task once at that stack's next apply. A `gcp:NatsHub` with `callout` embeds the
+  line in its VM's user data, so its instance template is replaced once at that stack's next apply.
+  The legacy-subjects gate reads a callout hub's `timeout: 2` line and a private-projects hub's
+  tag line, which it refused before.
+  The release-check fixtures pass kubeconfig through Pulumi secret configuration so refused
+  invokes print no plaintext credential in a diagnostic source excerpt.
+time: 2026-12-23T20:24:00Z
+custom:
+  Issue: early-provider

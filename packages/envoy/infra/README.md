@@ -27,6 +27,7 @@ Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infr
 - <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
 - [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
+- [`envoy-infra census read`](#census-read): start one UID-fenced census and report a reading or a no-reading reason.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
@@ -74,6 +75,54 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## Census read
+
+`envoy-infra census read` uses explicit Kubernetes and external-account credentials:
+
+```sh
+envoy-infra census read \
+  --kubeconfig <file> \
+  --hub-namespace <namespace> \
+  --census-namespace <namespace> \
+  --statefulset <name> \
+  --broker-url <url> \
+  --credentials-file <file> \
+  --reader-service-account <email> \
+  --broker-audience <audience> \
+  --run-id <id> --attempt <attempt> --commit <sha>
+```
+
+The command clones the live `nats-census` CronJob into the fixed Job `nats-census-read`.
+It waits for conflicting runs and deletes only a Job whose observed UID still matches.
+It checks the layout ConfigMap and the broker's verified hold-row response before and after its run.
+Every census hold read sends `X-Envoy-Hold-Snapshot: 1` on `GET /v1/nats-hold` and requires the broker's matching `X-Envoy-Hold-Snapshot: 1` acknowledgment on `200` or `404 no_row`.
+The broker must support verified snapshots before census reads can succeed: during a mixed fleet, a read reaching an older broker gives `hold_unreadable`, and a broker-only upgrade does not repair an older census client that never requests or checks the marker.
+The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
+The broker URL must be `https`, or `http` on a loopback host, and the command follows no redirect, since it sends the minted token there.
+An operator census applies the same transport rule to its explicit kubeconfig cluster for `TokenRequest`, refuses `insecure-skip-tls-verify` off loopback before any mint, and follows no redirect.
+The loopback HTTP and insecure-TLS exceptions require a direct connection: an explicit `proxy-url` is refused before minting.
+Certificate-verified HTTPS cluster endpoints retain proxy support.
+The credentials file's `credential_source` must be a `file` or a `url` source: a source that reads an ambient cloud credential or runs a program is refused before any exchange.
+No ambient kubeconfig, cloud identity, bearer token or hold ID is selected.
+
+Every command outcome exits zero, including a refused read and a failed stdout write.
+Where stdout works, it contains one versioned JSON envelope with either a compressed reading or a typed reason.
+An exit of zero is not a usable reading.
+The `envoy-infra:index:CensusGate` resource refuses missing or unusable output, another run's provenance, or a connection of a dropped identity.
+Its preview starts no Job and reads no credential.
+Its live mode and this command use the same starter and connection evaluator.
+
+A reading requires the versioned census machine record, complete connection-window evidence and an exact patched-build mark for `fix-closed-client-teardown`.
+Older census logs and a build that lacks that mark give no reading.
+The command retains every open connection and each required recent closed connection.
+Output above the transport bound gives no reading rather than truncated evidence.
+
+The same plugin exposes `envoy-infra:index:readLayoutStep` and `envoy-infra:index:declaredGraphDigest`.
+The step invoke reads live objects in preview and update, and fails rather than treating an unreadable object as absent.
+The digest invoke takes secret `authConf` content and calls the shared declared-graph helper.
+Neither invoke changes the cluster.
+The [released-interface proof](../../../scripts/e2e/docs/early-provider-release-check.md) checks published plugin, command and broker artifacts against isolated fixtures without applying a stack.
 
 ## `envoy-infra roles generation`
 

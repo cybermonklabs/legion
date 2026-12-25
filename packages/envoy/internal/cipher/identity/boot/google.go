@@ -14,6 +14,7 @@ func init() {
 		load:            func(getenv func(string) string) (identity.ProviderConfig, error) { return google.LoadConfig(getenv) },
 		parseAccount:    google.ParseAccount,
 		accountForm:     google.AccountForm,
+		holdReader:      true,
 		bindingSettings: []string{"BROKER_VM_SERVICES"},
 		parseBindings: func(getenv func(string) string) (Bindings, error) {
 			return google.ParseServiceBindings(getenv)

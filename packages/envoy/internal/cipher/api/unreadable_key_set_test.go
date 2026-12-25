@@ -50,7 +50,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 			path := concretePath(route.Pattern)
 			what := route.Method + " " + path
 			switch route.Class {
-			case api.KeySetOperator:
+			case api.KeySetOperator, api.KeySetHoldRead:
 				t.Run("unreadable", func(t *testing.T) {
 					answeredHoldIssuerUnavailable(t, what, bearerCall(t, unreadableHold.url, route.Method, path, unreadableHold.token(holdOperatorAccount)))
 				})
@@ -69,6 +69,15 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 						bearerCall(t, refusedHold.url, route.Method, path, refusedHold.issuer.Mint(t, forger, claims)),
 						http.StatusForbidden, "not_operator")
 				})
+				if route.Class == api.KeySetHoldRead {
+					t.Run("Google reader unreadable", func(t *testing.T) {
+						rig := newHoldRig(t)
+						issuer, key := rig.withGoogleReader()
+						issuer.FailKeys(http.StatusServiceUnavailable)
+						answeredHoldIssuerUnavailable(t, what+" as Google reader",
+							bearerCall(t, rig.url, route.Method, path, issuer.Mint(t, key, holdReaderClaims(issuer))))
+					})
+				}
 			case api.KeySetAccount, api.KeySetService, api.KeySetEdgeListener:
 				account := dispatchAccount
 				if route.Class == api.KeySetService {

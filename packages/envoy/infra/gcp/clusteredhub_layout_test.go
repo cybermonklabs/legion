@@ -31,6 +31,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	require.NotContains(t, unset.AuthConf, "accounts {")
 	require.NotContains(t, unset.AuthConf, natslayout.StepTagPrefix)
 
+	require.NotContains(t, unset.PodAnnotations, natslayout.StepAnnotation)
 	args := accountLayoutArgs()
 	args.AccountLayout = string(natslayout.StepFirstHold)
 	step, err := gcp.ResolveClusteredNatsHub(args)
@@ -45,7 +46,8 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	for _, u := range users {
 		require.Equal(t, natslayout.ClientsAccount, u.Account, "%s sits outside CLIENTS", u.Name)
 	}
-	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change rolls no pod")
+	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change must change the callout pod-roll digest, so the pods roll")
+	require.Equal(t, string(natslayout.StepFirstHold), step.PodAnnotations[natslayout.StepAnnotation])
 
 	for _, row := range []struct {
 		name, input, message string

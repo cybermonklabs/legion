@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
@@ -122,6 +123,34 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	}
 	settings.HoldSigningKeys = keys
 	return nil
+}
+
+func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Account, error) {
+	const setting = "BROKER_NATS_HOLD_READERS"
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var readers []identity.Account
+	seen := make(map[identity.Account]bool)
+	for _, text := range strings.Split(raw, ",") {
+		text = strings.TrimSpace(text)
+		account, err := boot.ParseAccount(setting, text, text)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
+		}
+		if !boot.IsHoldReaderKind(account.Kind) {
+			return nil, fmt.Errorf("%s entry %q must name a Google service account", setting, text)
+		}
+		if seen[account] {
+			return nil, fmt.Errorf("%s names the same account twice, got %q", setting, text)
+		}
+		if err := identities.Serves(account.Kind, identity.UseAPI, identity.Site{Setting: setting, Entry: text}); err != nil {
+			return nil, err
+		}
+		seen[account] = true
+		readers = append(readers, account)
+	}
+	return readers, nil
 }
 
 func (n NATSCallout) edgeEntries() []NATSService {

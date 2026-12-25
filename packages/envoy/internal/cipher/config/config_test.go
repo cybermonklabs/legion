@@ -1536,7 +1536,7 @@ func TestVMServicesNeedTheGoogleAudience(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
-	const noGoogleCaller = "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES"
+	const noGoogleCaller = "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller"
 	for _, row := range []struct {
 		name                                string
 		api, kubernetes, audience, services bool

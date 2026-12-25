@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "censusfixturetest",
+    testonly = True,
+    srcs = [
+        "doc.go",
+        "fixture.go",
+        "hold.go",
+        "iam.go",
+        "kube.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/internal/censusfixturetest",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "//packages/envoy/natsholdwire",
+        "@io_k8s_api//authentication/v1:authentication",
+        "@io_k8s_api//batch/v1:batch",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/validate/content",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/labels",
+        "@io_k8s_apimachinery//pkg/runtime",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_apimachinery//pkg/util/validation",
+        "@io_k8s_client_go//kubernetes/scheme",
+        "@org_golang_google_api//iamcredentials/v1:iamcredentials",
+    ],
+)
+
+go_test(
+    name = "censusfixturetest_test",
+    size = "small",  # keep
+    srcs = ["fixture_test.go"],
+    deadline = 60,  # keep
+    embed = [":censusfixturetest"],
+    deps = [
+        "//packages/envoy/natsholdwire",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_api//authentication/v1:authentication",
+        "@io_k8s_api//batch/v1:batch",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//rest",
+        "@org_golang_google_api//iamcredentials/v1:iamcredentials",
+    ],
+)

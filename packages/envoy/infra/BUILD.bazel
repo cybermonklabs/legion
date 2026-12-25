@@ -42,14 +42,14 @@ exports_files(
 # keep
 go_vet(
     name = "go_vet_live",
-    variants = {"host": ["clickhouselive,natslive,pulumilive"]},
+    variants = {"host": ["censusautomation,clickhouselive,gcpautomation,hubruletest,natslive,pulumilive"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
-    variants = {"darwin_arm64": ["clickhouselive,natslive,pulumilive"]},
+    variants = {"darwin_arm64": ["censusautomation,clickhouselive,gcpautomation,hubruletest,natslive,pulumilive"]},
 )
 
 _STAMPED_URL = "https://example.invalid/envoy-infra/stamped-plugin"

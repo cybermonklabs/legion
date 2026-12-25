@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
+        "//packages/envoy/infra/census",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
@@ -33,6 +34,7 @@ go_test(
     name = "envoy-infra_test",
     size = "small",  # keep
     srcs = [
+        "census_test.go",
         "generation_test.go",
         "main_test.go",
         "reads_test.go",
@@ -40,15 +42,25 @@ go_test(
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
+        "//packages/envoy/infra/census/integration:hubruletest_binaries",  # keep
     ],
     deadline = 60,  # keep
     embed = [":envoy-infra_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath :envoy-infra)",
-            }],
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath :envoy-infra)",
+                },
+                {
+                    "flags": [
+                        "-tags",
+                        "hubruletest",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/infra/census/integration:hubruletest_binaries)/envoy-infra",
+                },
+            ],
             "command": "envoy-infra",
         },
         {
@@ -72,6 +84,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
@@ -79,5 +92,6 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/rolegeneration",
         "//packages/envoy/rolegeneration/rolegenerationtest",
+        "@com_github_stretchr_testify//require",
     ],
 )

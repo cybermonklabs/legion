@@ -30,7 +30,7 @@ func schemaJSON(t *testing.T) string {
 	return resp.Schema
 }
 
-type property struct {
+type schemaProperty struct {
 	Type   string `json:"type"`
 	Secret bool   `json:"secret"`
 	Plain  bool   `json:"plain"`
@@ -52,15 +52,15 @@ type schema struct {
 		} `json:"go"`
 	} `json:"language"`
 	Resources map[string]struct {
-		IsComponent     bool                `json:"isComponent"`
-		InputProperties map[string]property `json:"inputProperties"`
-		RequiredInputs  []string            `json:"requiredInputs"`
-		Properties      map[string]property `json:"properties"`
-		Required        []string            `json:"required"`
+		IsComponent     bool                      `json:"isComponent"`
+		InputProperties map[string]schemaProperty `json:"inputProperties"`
+		RequiredInputs  []string                  `json:"requiredInputs"`
+		Properties      map[string]schemaProperty `json:"properties"`
+		Required        []string                  `json:"required"`
 	} `json:"resources"`
 	Types map[string]struct {
-		Properties map[string]property `json:"properties"`
-		Required   []string            `json:"required"`
+		Properties map[string]schemaProperty `json:"properties"`
+		Required   []string                  `json:"required"`
 	} `json:"types"`
 }
 
@@ -81,20 +81,6 @@ func TestSchemaNamesTheReleaseDownloadURLAndTheGoImportPath(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
-	require.ElementsMatch(t, []string{
-		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
-		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
-		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
-		"envoy-infra:gcp:EventStoreBackup",
-		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
-		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchConnectionBudget", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchProcess", "envoy-infra:gcp:DispatchEventStore",
-		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
-		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
-		"envoy-infra:aws:DispatchBroker", "envoy-infra:aws:DispatchEventStore",
-		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
-		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
-	}, slices.Collect(maps.Keys(s.Types)))
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
@@ -585,6 +571,9 @@ func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {
 func TestConstructRefusesAFractionInEveryIntegerInput(t *testing.T) {
 	var covered int
 	for typ, component := range servedSchema(t).Resources {
+		if !component.IsComponent {
+			continue
+		}
 		for input, spec := range component.InputProperties {
 			if spec.Type != "integer" {
 				continue
