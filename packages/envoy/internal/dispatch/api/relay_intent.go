@@ -120,6 +120,7 @@ func (s *server) relayIntent(
 	}
 	if answer.handOn {
 		turn.Release(true)
+		fence.HandedOn()
 	}
 	attemptState, failure := deliveryOutcome(answer.outcome.failure, answer.outcome.queued)
 	return settle(relaySettle{
@@ -147,7 +148,15 @@ func (s *server) relayFirstOfPair(
 	if waiting {
 		return s.deferHeldIntent(ctx, intent, *first.NextAttemptAt, fence)
 	}
+	// Two relays of one intent both send it, so the first intent is relayed only where no other
+	// relay of the outbox runs it; where one does, this intent is left pending, and a later relay
+	// settles it with the attempt's outcome.
+	release, taken := fence.Take(first.ID)
+	if !taken {
+		return model.IntentOutcome{}, nil
+	}
 	outcome, err := s.relayIntent(ctx, first, turn, fence)
+	release()
 	if err != nil || !outcome.Settled {
 		return outcome, err
 	}

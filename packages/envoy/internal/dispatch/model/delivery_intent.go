@@ -203,9 +203,18 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // it once the listener has answered its send and before any write that records the answer, and
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
 // attempt another sender finished. Nil does nothing, as in production.
+//
+// Guard is the outbox's guard against two of its relays of one intent at once: it reports
+// whether no other relay of the outbox runs the intent, and answers the release of the take where
+// none does. The relay of a pair's later intent takes the pair's first intent through it before
+// it relays that one, as the outbox takes every intent it relays itself; nil takes every intent,
+// a relay a test runs with no outbox. OnHandedOn is a test seam: the relay calls it once it has
+// handed its turn on after a send and before its settle. Nil does nothing, as in production.
 type Fence struct {
 	Hold       func(ctx context.Context, tx pgx.Tx) error
 	OnAnswered func()
+	Guard      func(intentID string) (release func(), taken bool)
+	OnHandedOn func()
 }
 
 // Lock runs f.Hold in tx, nil where f holds nothing.
@@ -220,6 +229,21 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 func (f Fence) Answered() {
 	if f.OnAnswered != nil {
 		f.OnAnswered()
+	}
+}
+
+// Take takes intentID through f.Guard, and takes every intent where f has none.
+func (f Fence) Take(intentID string) (release func(), taken bool) {
+	if f.Guard == nil {
+		return func() {}, true
+	}
+	return f.Guard(intentID)
+}
+
+// HandedOn calls f.OnHandedOn, where it is set.
+func (f Fence) HandedOn() {
+	if f.OnHandedOn != nil {
+		f.OnHandedOn()
 	}
 }
 

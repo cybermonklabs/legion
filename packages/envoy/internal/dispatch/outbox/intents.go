@@ -291,13 +291,14 @@ type intentLane struct {
 //     under the copy rule (copyrule.Holder); and every pending intent past its bound
 //     (model.IntentBoundSQL), which settles failed without a send.
 //
-// The intents it read are split into their lanes, one per (event_owner, destination key), and
-// the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
-// another, in its order, with up to chainRelayWindow of its intents relaying at once
-// (relayIntentLane): a send a listener holds for its window holds back the key it is for and
-// nothing else, and two sends to one session never cross. Every worker reads the hold's deadline
-// before each relay it starts, and the first fence that refuses cancels the others, so the pass
-// reports fenced and the holder gives the hold up.
+// The intents it read, one per attempt (the one committed first, where it read two), are split
+// into their lanes, one per (event_owner, destination key), and the lanes are relayed side by
+// side, intentPassWorkers at a time, each lane's sends one after another, in its order, with up
+// to chainRelayWindow of its intents relaying at once (relayIntentLane): a send a listener holds
+// for its window holds back the key it is for and nothing else, and two sends to one session
+// never cross. Every worker reads the hold's deadline before each relay it starts, and the first
+// fence that refuses cancels the others, so the pass reports fenced and the holder gives the hold
+// up.
 //
 // The claims of pending intents are renewed by keepIntentClaimsRenewed on its own ticker and not
 // here: a pass waiting on a send would let them lapse.
@@ -346,7 +347,24 @@ func (o *Outbox) relayDueIntents(
 	roleHolders := o.resolveIntentPassRoles(ctx, intents)
 	var lanes []intentLane
 	at := map[string]int{}
-	for _, intent := range intents {
+	// A relay of either intent of an attempt that holds two publishes the one committed first and
+	// settles the other with its outcome (relayFirstOfPair in internal/dispatch/api), so the pass
+	// relays the first alone and leaves the other to a later pass, which the first's settle makes
+	// due at once. Relayed side by side, the later one's take of the first intent meets the
+	// first's own relay (Deps.relaying) and is refused, and where the later one is ahead in the
+	// lane, its turn, released as not sent, stops the first's too: nothing is sent, and with no
+	// back-off written no timer is armed for either.
+	firstOfAttempt := make(map[intentAttempt]int, len(intents))
+	for i, intent := range intents {
+		attempt := attemptOf(intent)
+		if j, read := firstOfAttempt[attempt]; !read || committedBefore(intent, intents[j]) {
+			firstOfAttempt[attempt] = i
+		}
+	}
+	for i, intent := range intents {
+		if firstOfAttempt[attemptOf(intent)] != i {
+			continue
+		}
 		holder := ""
 		if role := intentRole(intent); role != "" {
 			holder = roleHolders[role]
@@ -401,6 +419,26 @@ func (o *Outbox) relayDueIntents(
 	// A pass that filled its batch, or settled an intent that may free an older one of the same
 	// dedupe_id (D2) or the rest of its lane, is due again at once.
 	return len(intents) >= batchSize || settledAny, failed, false, adoption
+}
+
+// intentAttempt is the attempt row a delivery intent settles, which each intent of that attempt
+// names: one intent of each post kind at most (delivery_intents_attempt).
+type intentAttempt struct {
+	post, target string
+	attempt      int
+}
+
+func attemptOf(intent model.DeliveryIntent) intentAttempt {
+	return intentAttempt{post: intent.PostID, target: intent.Target, attempt: intent.Attempt}
+}
+
+// committedBefore reports whether a was committed before b, in the order relayFirstOfPair (in
+// internal/dispatch/api) takes a pair's first intent by: created_at, then id.
+func committedBefore(a, b model.DeliveryIntent) bool {
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.ID < b.ID
 }
 
 // relayIntentLane relays one lane's intents in the lane's order, up to chainRelayWindow of them at

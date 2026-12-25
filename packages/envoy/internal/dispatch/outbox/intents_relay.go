@@ -108,9 +108,11 @@ func relayWithTurn(
 // (loadDuePassIntents), while that event's batch relays the same intent. Two relays of one intent
 // each re-take its claim (intentClaimHeldHere in internal/dispatch/api), so both send it, and the
 // first settle wins: for a message queued for a session the listener has no record of, that can
-// be the second publish, which the stream reports as a duplicate with no envelope. The publisher
-// hold keeps every other process's outbox from relaying (intentFence), so this set is the one
-// place two relays of one intent meet.
+// be the second publish, which the stream reports as a duplicate with no envelope. A pair's
+// later intent relays the pair's first intent too (relayFirstOfPair in internal/dispatch/api),
+// which takes it here through the relay's fence (intentFence). The publisher hold keeps every
+// other process's outbox from relaying (intentFence), so this set is the one place two relays of
+// one intent meet.
 type relayingIntents struct {
 	mu  sync.Mutex
 	ids map[string]struct{}
@@ -146,14 +148,24 @@ func (r *relayingIntents) release(id string) {
 
 // intentFence is the fence of holder's hold passed to deps.Intents (model.Fence): its Hold locks
 // the publisher hold for share (lockPublisherHold) and refuses once this process lost it
-// (errIntentFenced), and its OnAnswered fires afterIntentSend, when set, once the relay's listener
-// send is answered. A relay that settles with no send - a deleted post, a mention an edit
-// removed, an attempt another sender finished - fires nothing. A nil holder - a batch a test runs
-// with no outbox - holds nothing.
+// (errIntentFenced), its Guard takes an intent in deps.relaying, its OnAnswered fires
+// afterIntentSend, when set, once the relay's listener send is answered, and its OnHandedOn fires
+// afterIntentHandOn, when set, once the relay has handed its turn on. A relay that settles with
+// no send - a deleted post, a mention an edit removed, an attempt another sender finished - fires
+// neither. A nil holder - a batch a test runs with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
-	var fence model.Fence
+	relaying := deps.relaying
+	fence := model.Fence{Guard: func(id string) (func(), bool) {
+		if !relaying.take(id) {
+			return nil, false
+		}
+		return func() { relaying.release(id) }, true
+	}}
 	if deps.afterIntentSend != nil {
 		fence.OnAnswered = func() { deps.afterIntentSend(intent) }
+	}
+	if deps.afterIntentHandOn != nil {
+		fence.OnHandedOn = func() { deps.afterIntentHandOn(intent) }
 	}
 	if holder != uuid.Nil {
 		fence.Hold = func(ctx context.Context, tx pgx.Tx) error {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // directPost posts alice's direct post of body to session, delivered steer, and answers its id.
@@ -475,15 +479,7 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 					t.Fatalf("the message intent's first relay sent %v, want one stored send", sends)
 				}
 			}
-			var twinID string
-			if err := rig.database.Pool.QueryRow(ctx, `
-				insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, created_at)
-				select 'comment', post_id, target, attempt, null, event_owner, 0, addressee, 'mention', delivery, connected_only,
-				       post_id::text || ':' || target || ':' || delivery, `+row.claim+`, `+row.commit+`
-				from delivery_intents where id = $1
-				returning id::text`, base.ID).Scan(&twinID); err != nil {
-				t.Fatalf("write the attempt's comment-kind intent: %v", err)
-			}
+			twinID := writeCommentTwin(t, rig.database, base.ID, row.claim, row.commit)
 			for range 2 {
 				intents, err := outbox.loadDuePassIntents(ctx, true)
 				if err != nil {
@@ -513,6 +509,226 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 			}
 			if copies := countOfCopies(listener.lanes.of(session), sendOf(first.DedupeID)); copies != 1 {
 				t.Errorf("%s's subject holds %d copies under the first intent's key, want the post once", session, copies)
+			}
+		})
+	}
+}
+
+// writeCommentTwin writes the comment-kind intent of the attempt the message intent id settles,
+// its claim and its commit each an expression over that intent's row, and answers its id.
+func writeCommentTwin(t *testing.T, database *store.Store, id, claim, commit string) string {
+	t.Helper()
+	var twinID string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, created_at)
+		select 'comment', post_id, target, attempt, null, event_owner, 0, addressee, 'mention', delivery, connected_only,
+		       post_id::text || ':' || target || ':' || delivery, `+claim+`, `+commit+`
+		from delivery_intents where id = $1
+		returning id::text`, id).Scan(&twinID); err != nil {
+		t.Fatalf("write the attempt's comment-kind intent: %v", err)
+	}
+	return twinID
+}
+
+// TestAPairsFirstIntentIsRelayedOnceUnderTheGuard: of an attempt with a message-kind intent M,
+// committed first, and a comment-kind intent C, the event's batch relays M, whose event it
+// publishes, and the intent pass relays C, which names no event, and C's relay relays M first
+// (relayFirstOfPair in internal/dispatch/api): both reach M at once. With the first relay of M
+// held after it handed its turn on and before its settle (Deps.afterIntentHandOn), the other's
+// relay of M makes no send, whichever of the two came first: the listener takes M once under its
+// key and nothing under C's, and C settles with M's outcome, on the pass after M's settle where
+// the pass met M in flight. A relay of the pair's first intent outside Deps.relaying publishes M
+// twice.
+func TestAPairsFirstIntentIsRelayedOnceUnderTheGuard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const session = "s-pair-guard"
+	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	box := holding(t, rig.deps(t))
+	pass := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false)
+			if failed || fenced {
+				done <- fmt.Errorf("the intent pass failed=%v fenced=%v", failed, fenced)
+				return
+			}
+			done <- nil
+		}()
+		return done
+	}
+	for _, row := range []struct {
+		name string
+		// passFirst is that the pass's relay of C takes M first, and the batch's relay of M meets it.
+		passFirst bool
+	}{
+		{name: "the batch's relay of M first"},
+		{name: "the pass's relay of C first", passFirst: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			post := rig.baseDirectMessage(t, session, "A moved post the batch and the pass reach at once: "+row.name)
+			message := requireCommittedIntents(t, rig.database, post, 1)[0]
+			comment := intentByID(t, rig.database,
+				writeCommentTwin(t, rig.database, message.ID, "claimed_at", "created_at + interval '1 second'"))
+			due, err := box.loadDuePassIntents(ctx, false)
+			if err != nil {
+				t.Fatalf("read the due delivery intents: %v", err)
+			}
+			if slices.ContainsFunc(due, func(intent model.DeliveryIntent) bool { return intent.ID == message.ID }) {
+				t.Fatalf("the pass reads M %s, want it left to its event's batch", message.ID)
+			}
+			handedOn, proceed := make(chan struct{}), make(chan struct{})
+			var first sync.Once
+			box.deps.afterIntentHandOn = func(model.DeliveryIntent) {
+				held := false
+				first.Do(func() { held = true })
+				if held {
+					close(handedOn)
+					<-proceed
+				}
+			}
+			resume := sync.OnceFunc(func() { close(proceed) })
+			t.Cleanup(resume)
+			batch := func() <-chan error {
+				return relayIntentDestination(ctx, box.deps, unfenced{}, box.instance, message, model.NewSendTurn(nil))
+			}
+
+			if row.passFirst {
+				passed := pass()
+				testwait.Receive(t, "the pass's relay of M to hand its turn on", handedOn)
+				err := testwait.Receive(t, "the batch's relay of M", batch())
+				if sends := listener.sendsUnder(message.DedupeID); len(sends) != 1 {
+					t.Fatalf("the listener took %v under M's key %q, want one send: the batch relayed M beside the pass's relay of it",
+						sends, message.DedupeID)
+				}
+				if !errors.As(err, new(intentRetryError)) {
+					t.Errorf("the batch's relay of M answered %v, want it held by another sender, to be tried again", err)
+				}
+				resume()
+				if err := testwait.Receive(t, "the pass", passed); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				batched := batch()
+				testwait.Receive(t, "the batch's relay of M to hand its turn on", handedOn)
+				if err := testwait.Receive(t, "the pass", pass()); err != nil {
+					t.Fatal(err)
+				}
+				if sends := listener.sendsUnder(message.DedupeID); len(sends) != 1 {
+					t.Fatalf("the listener took %v under M's key %q, want one send: the pass's relay of C relayed M beside the batch's",
+						sends, message.DedupeID)
+				}
+				if pending := intentByID(t, rig.database, comment.ID); pending.State != model.IntentPending {
+					t.Errorf("C settled %+v while the batch's relay of M was in flight, want it left pending", pending)
+				}
+				resume()
+				if err := testwait.Receive(t, "the batch's relay of M", batched); err != nil {
+					t.Fatalf("the batch's relay of M answered %v, want M settled", err)
+				}
+				if err := testwait.Receive(t, "the pass after M's settle", pass()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			settled := intentByID(t, rig.database, message.ID)
+			if settled.State != model.IntentSent {
+				t.Errorf("M settled %+v, want sent", settled)
+			}
+			if other := intentByID(t, rig.database, comment.ID); other.State != settled.State {
+				t.Errorf("C settled %+v, want M's outcome %q", other, settled.State)
+			}
+			if sends := listener.sendsUnder(message.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
+				t.Errorf("the listener took %v under M's key, want one stored send", sends)
+			}
+			if sends := listener.sendsUnder(comment.DedupeID); len(sends) != 0 {
+				t.Errorf("the listener took %v under C's key %q, want none", sends, comment.DedupeID)
+			}
+		})
+	}
+}
+
+// TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext: one intent pass reads both
+// intents of an attempt with a message-kind and a comment-kind intent, and the session's later
+// message, all in one lane, the comment-kind intent ahead of the message-kind one since it names
+// no event. The pass relays the intent committed first alone, whichever of the two that is and
+// wherever it stands in the lane: the listener takes the attempt once under that intent's key and
+// the later message behind it in the same pass, and the pass is due again at once, and that next
+// pass settles the other intent with the first's outcome, with no send. A pass that relayed both
+// side by side has one of the two refused while the other relays the attempt (Deps.relaying), and
+// that refusal, which writes no back-off, stops the lane's turns behind it: the later message is
+// not sent in that pass, nor the attempt where the relay behind the refused one held it.
+func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const session = "s-one-lane"
+	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	box := holding(t, rig.deps(t))
+	published := func(post string) model.DeliveryIntent {
+		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
+		if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+			t.Fatalf("publish the event of %s: %v", post, err)
+		}
+		return intent
+	}
+	for _, row := range []struct {
+		name string
+		// commit is the comment-kind intent's commit, an expression over the message intent's row.
+		commit string
+		// commentFirst is that the comment-kind intent was committed first.
+		commentFirst bool
+	}{
+		{name: "the message intent committed first", commit: "created_at + interval '1 second'"},
+		{name: "the comment intent committed first", commit: "created_at - interval '1 minute'", commentFirst: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			message := published(rig.baseDirectMessage(t, session, "A moved post whose attempt holds an intent of each kind: "+row.name))
+			comment := intentByID(t, rig.database, writeCommentTwin(t, rig.database, message.ID, "claimed_at", row.commit))
+			later := published(rig.baseDirectMessage(t, session, "The session's next message: "+row.name))
+			for _, intent := range []model.DeliveryIntent{message, comment, later} {
+				if _, read := dueIntentOf(t, box, intent.ID); !read {
+					t.Fatalf("the pass does not read the intent %s", intent.ID)
+				}
+			}
+			first, other := message, comment
+			if row.commentFirst {
+				first, other = comment, message
+			}
+
+			full, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false)
+			if failed || fenced {
+				t.Fatalf("the intent pass failed=%v fenced=%v", failed, fenced)
+			}
+			if sends := listener.sendsUnder(first.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
+				t.Errorf("the pass sent %v under the first intent's key, want one stored send", sends)
+			}
+			if sends := listener.sendsUnder(later.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
+				t.Errorf("the pass sent %v under the later message's key, want one stored send behind the attempt", sends)
+			}
+			for _, intent := range []model.DeliveryIntent{first, later} {
+				if settled := intentByID(t, rig.database, intent.ID); settled.State != model.IntentSent {
+					t.Errorf("the intent %s settled %+v after the pass, want sent", intent.ID, settled)
+				}
+			}
+			if left := intentByID(t, rig.database, other.ID); left.State != model.IntentPending {
+				t.Errorf("the pass relayed the intent committed later, %+v, want it left to the next pass", left)
+			}
+			if !full {
+				t.Fatalf("the pass is not due again at once, want the next pass to settle the intent it left")
+			}
+
+			if _, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+				t.Fatalf("the next intent pass failed=%v fenced=%v", failed, fenced)
+			}
+			if settled := intentByID(t, rig.database, other.ID); settled.State != model.IntentSent {
+				t.Errorf("the next pass settled the intent it was left as %+v, want the first's outcome, sent", settled)
+			}
+			if sends := listener.sendsUnder(first.DedupeID); len(sends) != 1 {
+				t.Errorf("the listener took %v under the first intent's key, want one send", sends)
+			}
+			if sends := listener.sendsUnder(other.DedupeID); len(sends) != 0 {
+				t.Errorf("the listener took %v under the later intent's key %q, want none", sends, other.DedupeID)
 			}
 		})
 	}

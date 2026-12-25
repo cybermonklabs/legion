@@ -212,6 +212,9 @@ type Deps struct {
 	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
 	afterIntentSend   func(model.DeliveryIntent)
 	afterIntentSettle func(model.DeliveryIntent)
+	// afterIntentHandOn is a test seam the relay's fence fires once a relay has handed its turn
+	// on after a send and before its settle (model.Fence.OnHandedOn). Nil in production.
+	afterIntentHandOn func(model.DeliveryIntent)
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
