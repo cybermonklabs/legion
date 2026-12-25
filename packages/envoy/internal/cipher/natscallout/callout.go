@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -461,8 +462,6 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
-const userLife = 900 * time.Second
-
 func admit(account string, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
@@ -470,7 +469,7 @@ func admit(account string, req Request, anchor time.Time, decision Decision, ref
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
+	expires := anchor.Add(natscred.CalloutUserLife)
 	if decision.Expires.Before(expires) {
 		expires = decision.Expires
 	}

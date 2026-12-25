@@ -22,6 +22,10 @@ const StepDownUser = "stepdown"
 
 const ClickHouseUser = "clickhouse"
 
+// CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
+// credential allows. nats-server closes a connection when its user ends.
+const CalloutUserLife = 900 * time.Second
+
 const ServiceRenewBefore = 10 * time.Minute
 
 const servicePoll = time.Second
@@ -80,7 +84,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	defer stop()
 	for {
 		presented := c.token()
-		expiry, err := expiryOf(presented)
+		expiry, err := TokenExpiry(presented)
 		wait := servicePoll
 		if err == nil {
 			wait = expiry.Add(-ServiceRenewBefore).Sub(c.clk().Now())
@@ -110,7 +114,7 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 	cutoff := expiry.Add(-serviceProbeCutoff)
 	for c.clk().Now().Before(cutoff) && c.token() == presented {
 		if token, err := c.reader.Read(); err == nil {
-			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
+			if later, err := TokenExpiry(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
 				return true, true
 			}
 		}

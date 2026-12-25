@@ -735,8 +735,8 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
-`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `audit-read`,
+`audit-drill`, `audit-drill-control` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -762,7 +762,9 @@ A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
 prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
 `clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
-must be allowed to read message bodies from the whole notification stream. List at most one
+must be allowed to read message bodies from the whole notification stream. `audit-read`,
+`audit-drill` and `audit-drill-control` entries are described under
+[Audit reader and drills](#audit-reader-and-drills). List at most one
 `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
@@ -770,7 +772,8 @@ answered with `natsgrant.ClickHouse`. A hub with static users admits the reader 
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, `audit-drill`
+or `audit-drill-control` for a drill entry of that name, and
 `service` for the other service entries.
 
 ### Operator grant
@@ -886,6 +889,32 @@ Use the grant only on a patched NATS hub. A broker built before this grant does 
 naming the entry. So add the entry only once a broker with this grant is running, and remove it
 before rolling back to a broker without it.
 
+### Audit reader and drills
+
+nats-server publishes an event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, in
+the account of the client that asked. `natsgrant.AuditRead()` is the grant of the reader of those
+events (`cmd/audit-reader/README.md`): it subscribes to that subject alone and publishes only under
+its own inbox prefix, `_INBOX_envoy._audit_read.>`. The reader sends no request. The publish entry is
+there because nats-server reads an empty allow list as every subject. The event of a stored-message
+get holds the message, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the
+reader's service account alone, one that nothing else runs under. No other grant subscribes to the
+subject.
+
+`natsgrant.AuditDrill()` and `natsgrant.AuditDrillControl()` are the grants of two drills of the
+alert on a stream's write. Each publishes `$JS.API.STREAM.DELETE.audit/drill` and under its own inbox
+prefix (`_INBOX_envoy._audit_drill`, `_INBOX_envoy._audit_drill_control`), and subscribes to that
+prefix alone. nats-server refuses the stream name `audit/drill` at a create and at a restore, since
+it holds a path separator, so the delete changes nothing: the hub answers it with "stream not found"
+(10059) and publishes its audit event. A deployment lists the control's name in the reader's set of
+makers and leaves the other one out, so one delete opens the alert and the other does not. A client
+sends the delete as a plain request, because nats.go's JetStream calls refuse the name before they
+send it. Each drill has a CONNECT user of its own, the name of its kind, so the account that runs the
+drills can also hold a `service` and a `capture-read` entry.
+
+Each of the three kinds takes no machine id, `*` alone as its scope, and a Kubernetes service
+account. A broker built before these kinds refuses to start while `BROKER_NATS_SERVICES` lists one,
+so deploy a broker that knows them before you add an entry.
+
 ### Leader step-down
 
 `natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
@@ -906,7 +935,7 @@ entry takes no machine id and `*` alone, and the broker refuses one with a machi
 at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
 connect and each renewal probe) beside its platform token. An account can have separate
-`stepdown`, `capture-read` and `service` entries. Each connection gets only the grant
+`stepdown`, `capture-read`, `audit-drill`, `audit-drill-control` and `service` entries. Each connection gets only the grant
 selected by its CONNECT user. A connection gets a refusal if the account has no entry for that
 user. Duplicate entries for the same account and CONNECT user are refused at broker startup.
 

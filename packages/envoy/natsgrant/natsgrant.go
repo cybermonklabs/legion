@@ -837,6 +837,38 @@ func CaptureRead() Permissions {
 	}
 }
 
+// AuditSubject is the subject nats-server publishes an event on for each JetStream API answer, in
+// the requester's account.
+const AuditSubject = "$JS.EVENT.ADVISORY.API"
+
+const AuditReadInbox = ReplyRoot + "._audit_read"
+
+// AuditRead is the audit reader's grant. An audit event of a stored-message get holds the message,
+// so the grant reads every project's messages that any client gets that way. The reader publishes
+// nothing: the publish entry is there because nats-server reads an empty allow list as every subject.
+func AuditRead() Permissions {
+	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+}
+
+// AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create
+// and at a restore, since it holds a path separator, so the delete always finds no stream.
+const AuditDrillStream = "audit/drill"
+
+const AuditDrillInbox = ReplyRoot + "._audit_drill"
+
+const AuditDrillControlInbox = ReplyRoot + "._audit_drill_control"
+
+func AuditDrill() Permissions { return auditDrill(AuditDrillInbox) }
+
+func AuditDrillControl() Permissions { return auditDrill(AuditDrillControlInbox) }
+
+func auditDrill(inbox string) Permissions {
+	return Permissions{
+		Publish:   []string{jsAPI + "STREAM.DELETE." + AuditDrillStream, inbox + ".>"},
+		Subscribe: []string{inbox + ".>"},
+	}
+}
+
 const TopologyInbox = ReplyRoot + "._topology"
 
 func Topology() Permissions {

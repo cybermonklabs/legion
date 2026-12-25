@@ -265,7 +265,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, audit-read, audit-drill, audit-drill-control, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -338,6 +338,35 @@ func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 			_, err := ParseNATSServices(tc.raw, noIssuers)
 			require.ErrorContains(t, err, tc.why)
 		})
+	}
+}
+
+func TestParseNATSServicesReadsTheAuditKinds(t *testing.T) {
+	const reader, pods = "system:serviceaccount:example-ns:audit-reader", "system:serviceaccount:example-ns:example-worker"
+	services, err := ParseNATSServices("audit-read/-/*="+reader+
+		" jsread/-/*="+pods+" capture-read/-/*="+pods+" audit-drill/-/*="+pods+" audit-drill-control/-/*="+pods, noIssuers)
+	require.NoError(t, err)
+	var named []string
+	for _, service := range services {
+		named = append(named, service.Name()+" as "+service.User())
+	}
+	require.Equal(t, []string{
+		"audit-read/" + reader + " as service",
+		"jsread/" + pods + " as service",
+		"capture-read/" + pods + " as capture-read",
+		"audit-drill/" + pods + " as audit-drill",
+		"audit-drill-control/" + pods + " as audit-drill-control",
+	}, named)
+	for _, kind := range []string{"audit-read", "audit-drill", "audit-drill-control"} {
+		for entry, why := range map[string]string{
+			"/host-a/*=" + pods:             "names a machine id",
+			"/-/-=" + pods:                  "write *",
+			"/-/EXAMPLE=" + pods:            "scope * or - where allowed",
+			"/-/*=google:" + measureAccount: "must name a Kubernetes ServiceAccount",
+		} {
+			_, err := ParseNATSServices(kind+entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", kind+entry)
+		}
 	}
 }
 

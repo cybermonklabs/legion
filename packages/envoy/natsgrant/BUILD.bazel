@@ -29,6 +29,7 @@ go_test(
     name = "natsgrant_test",
     size = "small",
     srcs = [
+        "audit_test.go",
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",
         "clickhouse_test.go",
