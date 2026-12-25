@@ -221,7 +221,7 @@ api.checkResultInput negative_control none
 api.checkResultInput observed none
 api.checkResultInput role none
 api.checkResultInput run none
-api.checkResultInput screenshots[] none
+api.checkResultInput screenshots[] issue
 api.checkResultInput skipped none
 api.checkResultInput surface none
 api.checkResultInput verdict none
@@ -1204,7 +1204,7 @@ api.lensInvocationInput actor.service none
 api.lensInvocationInput findings[] none
 api.lensInvocationInput kind none
 api.lensInvocationInput on issue
-api.lensInvocationInput triggered_by none
+api.lensInvocationInput triggered_by issue
 api.lensInvocationInput verdict none
 api.lensInvocationInput visibility none
 api.markdownRoundTripInput markdown none
@@ -1269,8 +1269,8 @@ api.nodeStateInput actor.project none
 api.nodeStateInput actor.proven none
 api.nodeStateInput actor.service none
 api.nodeStateInput state none
-api.parentApprovalInput carries none
-api.parentApprovalInput divides none
+api.parentApprovalInput carries issue
+api.parentApprovalInput divides issue
 api.parentApprovalInput spec_version none
 api.parentApprovalInput verification_version none
 api.patchIssueV2Input actor.act.agent none
@@ -1707,7 +1707,7 @@ api.riskInput actor.proven none
 api.riskInput actor.service none
 api.riskInput early_warning none
 api.riskInput heading none
-api.riskInput lens none
+api.riskInput lens issue
 api.riskInput prevented_by issue
 api.riskInput prevention none
 api.riskInput visibility none
@@ -2028,7 +2028,7 @@ path marks/{id} issue
 path marks/{kind} none
 path members/{email} none
 path messages/{id} none
-path nodes/{id} none
+path nodes/{id} issue
 path persons/{email} none
 path plans/{id} none
 path priorities/{id} none

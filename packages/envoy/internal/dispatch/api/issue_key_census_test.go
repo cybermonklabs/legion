@@ -534,6 +534,11 @@ func issueKeyBodyRows() []issueKeyRow {
 			refused("POST /api/"+version+"/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			refused("POST /api/"+version+"/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			answered("POST /api/"+version+"/issues/{key}/lenses", "on", http.StatusNotFound, "", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
+			answered("POST /api/"+version+"/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
+			refused("POST /api/"+version+"/issues/{key}/results", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+			answered("POST /api/"+version+"/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
+				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "returned[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"returned": []any{"$"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "starting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "holding[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"holding": []any{"$"}})),
@@ -571,6 +576,15 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("PATCH /api/v2/me/marks", "items[]", http.StatusNotFound, "", fromStep("named marks of several kinds", noProject),
 			only(map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "$", "pinned": true}}})),
 		answered("PATCH /api/v2/me/marks", "filter.issue", http.StatusOK, "", fromStep("the narrowing read", noProject), setting(map[string]any{"filter.issue": "$"})),
+		answered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "", reasoningBase(""), setting(map[string]any{
+			"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
+		})),
+		answered("POST /api/v2/issues/{key}/parent-approvals", "divides", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", fromStep("", pathIssueProject), setting(map[string]any{
+			"divides": map[string]any{"r1": "dispatch://$/spec#b-r1"},
+		})),
+		answered("POST /api/v2/issues/{key}/parent-approvals", "carries", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
+			"verification_version": 1, "carries": map[string]any{"c1": "dispatch://$/verification-md#b-c1"},
+		})),
 		answered("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "", reasoningBase(""), setting(map[string]any{
 			"lens": "dispatch://lens/" + uuid.NewString(), "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": block,
 		})),
@@ -586,6 +600,17 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 	)
 	return rows
+}
+
+// withVerification is base with a Verification document on the issue its path names, so a write
+// that reviews that document reads the links the row's body names.
+func withVerification(base func(*testing.T, *routeTour, apiRoute) (string, tourRequest)) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
+	return func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
+		t.Helper()
+		project, request := base(t, tour, route)
+		tour.issueDocument(t, request.Path["key"], "verification.md", tourChecks)
+		return project, request
+	}
 }
 
 // noProject is the project of a row whose request names none: the row makes a project of its own.
@@ -629,6 +654,12 @@ func issueKeyV1PathRows() []issueKeyRow {
 	row := func(route string, status int, code string, setup func(*testing.T, *routeTour, string) tourRequest) issueKeyRow {
 		return issueKeyRow{route: route, field: "{key}", status: status, code: code, setup: setup}
 	}
+	// node is a row whose path names an issue that exists and, as its node, the issue not yet created.
+	node := func(route string, body map[string]any) issueKeyRow {
+		return issueKeyRow{route: route, field: "{id}", status: http.StatusNotFound, setup: func(t *testing.T, tour *routeTour, unborn string) tourRequest {
+			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key, "id": "dispatch://" + unborn}, Body: body, As: person}
+		}}
+	}
 	return []issueKeyRow{
 		row("PATCH /api/v1/issues/{key}", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"title": "A title for an issue not yet created"}))),
 		row("POST /api/v1/issues/{key}/comments", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"body": "A remark on an issue not yet created."}))),
@@ -661,6 +692,10 @@ func issueKeyV1PathRows() []issueKeyRow {
 		row("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens),
 			fixed(map[string]any{"state": graphstore.StateOvertaken}))),
 		row("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens), fixed(map[string]any{}))),
+		node("POST /api/v1/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
+		node("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": pointerAppend, "to": check}),
+		node("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
+		node("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
 		row("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", on(person, key, func(unborn string) any {
 			return map[string]any{"on": "dispatch://" + unborn + "/spec", "kind": "trade-off"}
 		})),
