@@ -107,6 +107,7 @@ go_test(
         "takeover_wait_live_test.go",
         "transfer_head_live_test.go",
         "visibility_live_test.go",
+        "visibility_retry_live_test.go",
         "writer_rig_live_test.go",
     ],
     data = ["//packages/envoy/internal/contextstate:source_origin_vectors"],  # keep

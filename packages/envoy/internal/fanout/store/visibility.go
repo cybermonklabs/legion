@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -32,6 +34,20 @@ const (
 	// dispatchErrorExcerpt bounds how much of a refused answer's body an error quotes.
 	dispatchErrorExcerpt = 512
 )
+
+const (
+	visibilityNotReadyCode = "VISIBILITY_NOT_READY"
+	visibilityNotReadyWait = 2 * time.Second
+)
+
+type visibilityNotReady struct {
+	wait time.Duration
+	err  error
+}
+
+func (e *visibilityNotReady) Error() string { return e.err.Error() }
+
+func (e *visibilityNotReady) Unwrap() error { return e.err }
 
 // DispatchVisibility reads each project's visibility from Dispatch's project record
 // (protocol.VisibilityReader): Dispatch's membership answer, GET /api/v1/projects/{key}/membership
@@ -67,7 +83,10 @@ type membershipAnswer struct {
 // body is at most dispatchAnswerMaxBytes and decodes as a membership answer for that project that
 // names a visibility. public is public unless its switch to private is closing; a closing project,
 // private and any other word are private, since a reader that does not know a visibility takes it
-// as private. Every other outcome is its error.
+// as private. A 503 VISIBILITY_NOT_READY with a Retry-After, which a starting Dispatch answers
+// while it has not raised every project's visibility revision, states no visibility: it is an error
+// that carries that wait, after which partition 0's authority pass reads the project again within
+// its own time (AuthorityWriter). Every other outcome is its error.
 func (d *DispatchVisibility) Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error) {
 	bearer, err := d.account.Read()
 	if err != nil {
@@ -92,7 +111,16 @@ func (d *DispatchVisibility) Visibility(ctx context.Context, project string) (pr
 		if len(excerpt) > dispatchErrorExcerpt {
 			excerpt = excerpt[:dispatchErrorExcerpt]
 		}
-		return protocol.ProjectVisibility{}, fmt.Errorf("Dispatch answered %d: %s", response.StatusCode, excerpt)
+		refused := fmt.Errorf("Dispatch answered %d: %s", response.StatusCode, excerpt)
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if response.StatusCode == http.StatusServiceUnavailable && json.Unmarshal(body, &refusal) == nil && refusal.Code == visibilityNotReadyCode {
+			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
+				return protocol.ProjectVisibility{}, &visibilityNotReady{wait: wait, err: refused}
+			}
+		}
+		return protocol.ProjectVisibility{}, refused
 	}
 	if len(body) > dispatchAnswerMaxBytes {
 		return protocol.ProjectVisibility{}, fmt.Errorf("Dispatch's answer is longer than %d bytes", dispatchAnswerMaxBytes)

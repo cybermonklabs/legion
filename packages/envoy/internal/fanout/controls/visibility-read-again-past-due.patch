@@ -1,0 +1,13 @@
+Control visibility-read-again-past-due of fanout-v-engine: the authority pass reads a project again
+after Dispatch's VISIBILITY_NOT_READY whatever the pass's due time, so a Retry-After that ends after
+the next pass is due still holds the pass for it.
+It must fail TestNoReadAgainAfterVisibilityNotReadyCrossesThePassesDueTime:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestNoReadAgainAfterVisibilityNotReadyCrossesThePassesDueTime$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -1187,3 +1187,3 @@
+ 	if errors.As(err, &notReady) && notReady.wait <= visibilityNotReadyWait {
+-		if again := a.owner.clock.Now().Add(notReady.wait); again.Before(end) && again.Before(a.passDue) {
++		if again := a.owner.clock.Now().Add(notReady.wait); again.Before(end) {
+ 			if err = a.owner.clock.Sleep(ctx, notReady.wait); err == nil {

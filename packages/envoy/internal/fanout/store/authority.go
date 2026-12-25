@@ -191,7 +191,8 @@ type AuthorityWriter struct {
 	projects                             []string
 	passEvery, rewriteEvery, readTimeout time.Duration
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	passDue time.Time
 	// standing is each project's authority as the writer knows it.
 	standing map[string]*projectAuthority
 	// inForce is each key's sets in force as the stream holds them, by what the writer proved and
@@ -447,6 +448,7 @@ func (a *AuthorityWriter) Run(ctx context.Context) error {
 func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.passDue = a.owner.clock.Now().Add(a.passEvery)
 	err := a.passLocked(ctx)
 	if err != nil && a.owner.Err() == nil && ctx.Err() == nil && !errors.Is(err, ErrRestoredAfterCopy) {
 		a.cfg.Discarded.Inc()
@@ -1172,11 +1174,23 @@ func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error, []
 // readVisibility reads project's visibility from Dispatch's project record
 // (AuthorityConfig.Visibility), bounded by the writer's ReadTimeout. A read that fails or reaches its
 // bound fails that project's visibility alone: it is reported, and answers the zero
-// ProjectVisibility, so the project's line of the pass names no visibility and no revision.
+// ProjectVisibility, so the project's line of the pass names no visibility and no revision. A read
+// Dispatch answered 503 VISIBILITY_NOT_READY is made once more after its Retry-After, where that is
+// at most 2 s and ends before both the read's bound and the pass's due time; a second such answer
+// fails it as any failed read.
 func (a *AuthorityWriter) readVisibility(ctx context.Context, project string) protocol.ProjectVisibility {
+	end := a.owner.clock.Now().Add(a.readTimeout)
 	ctx, cancel := a.owner.clock.WithTimeout(ctx, a.readTimeout)
 	defer cancel()
 	visibility, err := a.cfg.Visibility.Visibility(ctx, project)
+	var notReady *visibilityNotReady
+	if errors.As(err, &notReady) && notReady.wait <= visibilityNotReadyWait {
+		if again := a.owner.clock.Now().Add(notReady.wait); again.Before(end) && again.Before(a.passDue) {
+			if err = a.owner.clock.Sleep(ctx, notReady.wait); err == nil {
+				visibility, err = a.cfg.Visibility.Visibility(ctx, project)
+			}
+		}
+	}
 	if err != nil {
 		a.owner.log.Warn("partition 0's authority pass could not read a project's visibility; the pass names none for it",
 			"project", project, "error", err)
