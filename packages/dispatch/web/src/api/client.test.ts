@@ -71,6 +71,35 @@ test("a delete-mode check gets a fresh by-ID answer without asking for trees or 
   }
 });
 
+test.each([false, true])("a route retry sends DELETE only if allowed (%s)", async (allowed) => {
+  const path = "/api/v1/artifacts/notes-1";
+  const stub = scriptedFetch([
+    () => noRoute("DELETE", path),
+    () => new Response(null, { status: 204 }),
+  ]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+  const refused = new Error("The delete setting changed.");
+  const observed: number[] = [];
+  const bounds = {
+    key: "delete-1",
+    beforeRetry: async () => {
+      observed.push(stub.requests.length);
+      if (!allowed) throw refused;
+    },
+  };
+
+  const error = await api.deleteArtifact("notes-1", bounds).catch((cause: unknown) => cause);
+  const sent = stub.requests.map((request) => [request.init?.method, request.path]);
+  expect(sent).toEqual(Array.from({ length: allowed ? 2 : 1 }, () => ["DELETE", path]));
+  expect(observed).toEqual([1]);
+  if (allowed) {
+    expect(error).toBeUndefined();
+  } else {
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).cause).toBe(refused);
+  }
+});
+
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/auth/whoami"),

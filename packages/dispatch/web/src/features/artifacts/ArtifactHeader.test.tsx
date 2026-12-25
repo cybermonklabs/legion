@@ -7,11 +7,13 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { keptWriteOf, signedInClient } from "../../__tests__/reloaded-write";
+import { ApiError, api, NetworkError, writeRequest } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { highlightRing } from "../../theme/classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { listed } from "../refs/agent-name-fixture";
+import { writesOf } from "../writes/write-store";
 import { ArtifactHeader } from "./ArtifactHeader";
 
 afterEach(cleanup);
@@ -35,10 +37,11 @@ function renderHeader(
   highlight: boolean,
   shown = artifact,
   toolbar?: DocumentToolbar,
-  isClosed = false
+  isClosed = false,
+  client = new QueryClient()
 ) {
   return render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter>
         <ArtifactHeader
           artifact={shown}
@@ -233,6 +236,83 @@ test("cancel during the confirmation read stops a late mode answer from sending 
     view.unmount();
     answer.resolve(true);
     remove.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test("a keyed retry rechecks the mode before it sends another Delete", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getArtifactDeleteMode")
+    .mockResolvedValueOnce(true)
+    .mockResolvedValue(false);
+  const remove = spyOn(api, "deleteArtifact")
+    .mockRejectedValueOnce(new NetworkError("/api/v1/artifacts/notes", new Error("no answer")))
+    .mockResolvedValue(undefined);
+  const view = renderHeader(false, notes, documentToolbar(notes.id, true));
+  try {
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(remove.mock.calls.length + read.mock.calls.length).toBe(3), {
+      timeout: 3000,
+    });
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(dialog).toHaveTextContent(/\bnothing brings it back\b/i);
+    expect(dialog).toHaveTextContent(/\bfirst request may have reached Dispatch\b/i);
+  } finally {
+    view.unmount();
+    remove.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test.each([false, true])("reloaded Delete needs the confirmed mode (%s)", async (enabled) => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getArtifactDeleteMode")
+    .mockResolvedValueOnce(true)
+    .mockResolvedValue(enabled);
+  const response = Promise.withResolvers<void>();
+  const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: notes.id });
+  const first = spyOn(api, "deleteArtifact")
+    .mockImplementationOnce((_id, bounds) => {
+      bounds.sent?.(request);
+      return response.promise;
+    })
+    .mockResolvedValue(undefined);
+  const uncheckedSend = spyOn(api, "send").mockResolvedValue(undefined);
+  const originalClient = signedInClient();
+  const original = writesOf(originalClient);
+  const afterReload = writesOf(signedInClient());
+  const view = renderHeader(false, notes, documentToolbar(notes.id, true), false, originalClient);
+  try {
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(original.rows()[0]?.sent).toBe(true));
+    const key = original.rows()[0]?.key ?? "";
+    const kept = keptWriteOf(key);
+    view.unmount();
+    original.clear();
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+
+    act(() => afterReload.resume("alice"));
+    await waitFor(() => expect(read.mock.calls.length + uncheckedSend.mock.calls.length).toBe(2));
+    expect(uncheckedSend).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
+    if (enabled) {
+      await waitFor(() => expect(first).toHaveBeenCalledTimes(2));
+      expect(first.mock.calls[1]?.[1].key).toBe(key);
+    } else {
+      expect(first).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(afterReload.rows()[0]?.status).toBe("refused"));
+    }
+  } finally {
+    view.unmount();
+    original.clear();
+    afterReload.clear();
+    await act(async () => response.resolve());
+    uncheckedSend.mockRestore();
+    first.mockRestore();
     read.mockRestore();
   }
 });
