@@ -118,17 +118,14 @@ func requireOnlyFrame(t *testing.T, what string, standIn *listenertest.StandIn, 
 	t.Fatalf("%s: no frame of the message at %d within %v", what, want, settleWithin)
 }
 
-// marks-v-owner (12), its first part: three interests stored as an older listener would store them,
-// written straight to the interest bucket, one following notifications.envoy.ownerwake.>, one
-// following notifications.envoy.mark.owner.> and one a literal mark subject, each in the row of a
-// session of its own whose relay runs. Pass: a restart of the rig's listener drops all three, a
-// re-registration of each is refused and named in the private warning, no session receives the
-// owner wake or the mark source that follow while each receives its own direct message after them,
-// and envoy_listener_mark_families_private reads 1 on the listener's /metrics.
+// A private delivery cannot become a pause probe: publishFrame rejects it before recording an
+// unanswered frame. The probe guard is exercised by the listener's injected-frame test instead.
 func TestMarksVOwner12(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
-	l := r.StartListener(t, 0, ListenerOptions{})
+	l := r.StartListener(t, 0, ListenerOptions{Proxy: true})
+	l.options.Binary = listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
+	l.options.Observe = true
 	ctx := testnats.Context(t)
 	forms := []struct{ name, family string }{
 		{"ownerwake", native.OwnerWakePrefix + ">"},
@@ -193,4 +190,106 @@ func TestMarksVOwner12(t *testing.T) {
 		requireOnlyFrame(t, sid+"'s relay after the restart", standIns[sid], seq, wake.Sequence, mark)
 	}
 	awaitSeries(t, l, markFamiliesPrivate, 1)
+
+	const old = "ses_family_mark"
+	own := contracts.AgentSubject(Project, old)
+	for _, sessionWrite := range []bool{true, false} {
+		what := fmt.Sprintf("an older listener's registration of %s, its session write landing %t", old, sessionWrite)
+		r.OldRegistration(t, old, sessionWrite)
+		written := r.sessionRowRevision(t, old)
+		awaitSeries(t, l, markFamiliesPrivate, 0)
+		within(t, what+": the cleanup of its row and filter", settleWithin, func() (string, bool) {
+			topics, filters := r.interestTopics(t, old), r.consumerFilters(t, old)
+			return fmt.Sprintf("row %v, filter %v", topics, filters), slices.Equal(topics, []string{own}) && !slices.ContainsFunc(filters, namesAMarkFamily)
+		})
+		if revision := r.sessionRowRevision(t, old); revision != written {
+			t.Errorf("%s: the session row moved from revision %d to %d during the cleanup, want no session-row write", what, written, revision)
+		}
+		awaitSeries(t, l, markFamiliesPrivate, 1)
+	}
+}
+
+// markFamilies are the two private mark families an older listener's registration follows.
+var markFamilies = []string{native.OwnerWakePrefix + ">", native.MarkOwnerPrefix + ">"}
+
+// namesAMarkFamily reports whether subject overlaps a mark family.
+func namesAMarkFamily(subject string) bool {
+	return slices.ContainsFunc(markFamilies, func(family string) bool { return bus.SubjectsOverlap(subject, family) })
+}
+
+// consumerFilters are the filters of session sid's consumer, sorted.
+func (r *Rig) consumerFilters(t *testing.T, sid string) []string {
+	t.Helper()
+	name, ok := bus.SessionConsumerName(sid)
+	if !ok {
+		t.Fatalf("no consumer is named after %s", sid)
+	}
+	consumer, err := r.Ops.JetStream(bus.Stream).Consumer(testnats.Context(t), bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read %s's consumer: %v", sid, err)
+	}
+	config := consumer.CachedInfo().Config
+	filters := slices.Clone(config.FilterSubjects)
+	if config.FilterSubject != "" {
+		filters = append(filters, config.FilterSubject)
+	}
+	slices.Sort(filters)
+	return filters
+}
+
+// sessionRowRevision is the revision of session sid's row in the session registry.
+func (r *Rig) sessionRowRevision(t *testing.T, sid string) uint64 {
+	t.Helper()
+	ctx := testnats.Context(t)
+	kv, err := r.Ops.JetStream("KV_"+bus.SessionBucket).KeyValue(ctx, bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	entry, err := kv.Get(ctx, sid)
+	if err != nil {
+		t.Fatalf("read %s's session row: %v", sid, err)
+	}
+	return entry.Revision()
+}
+
+// OldRegistration writes what an older listener's same-epoch registration of session sid writes:
+// its consumer's filter and its interest row, each with both mark families, and then, with
+// sessionWrite, its session row again as it stands.
+func (r *Rig) OldRegistration(t *testing.T, sid string, sessionWrite bool) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	name, ok := bus.SessionConsumerName(sid)
+	if !ok {
+		t.Fatalf("no consumer is named after %s", sid)
+	}
+	js := r.Ops.JetStream(bus.Stream)
+	consumer, err := js.Consumer(ctx, bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read %s's consumer: %v", sid, err)
+	}
+	config := consumer.CachedInfo().Config
+	config.FilterSubjects = append(r.consumerFilters(t, sid), markFamilies...)
+	config.FilterSubject = ""
+	if _, err := js.UpdateConsumer(ctx, bus.Stream, config); err != nil {
+		t.Fatalf("widen %s's consumer filter to both mark families: %v", sid, err)
+	}
+	r.PutLegacyInterest(t, store.Interest{SessionID: sid, MachineID: fanouttest.RigListener.MachineID,
+		Topics: append([]string{contracts.AgentSubject(Project, sid)}, markFamilies...), UpdatedAt: time.Now().UnixMilli()})
+	kv, err := r.Ops.JetStream("KV_"+bus.SessionBucket).KeyValue(ctx, bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	entry, err := kv.Get(ctx, sid)
+	if err != nil {
+		t.Fatalf("read %s's session row: %v", sid, err)
+	}
+	if !sessionWrite {
+		if _, err := kv.Update(ctx, sid, entry.Value(), entry.Revision()+1); err == nil {
+			t.Fatal("the older listener's stale session write was accepted")
+		}
+		return
+	}
+	if _, err := kv.Put(ctx, sid, entry.Value()); err != nil {
+		t.Fatalf("write %s's session row again as an older listener's registration does: %v", sid, err)
+	}
 }
