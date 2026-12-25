@@ -763,6 +763,8 @@ function keyedDispatch(failing: number): {
   return { fetchImpl, keys, probes };
 }
 
+const LATE_TIMER_MS = 5;
+
 interface RetryWaits {
   readonly ended: () => boolean;
   readonly waiting: (fromMs: number, toMs: number) => boolean;
@@ -2876,7 +2878,7 @@ describe("the dispatch CLI", () => {
           "the client waiting to ask the write again after its failed attempt",
           () => waits.ended() || (stalled.keys.length === 1 && waits.waiting(pause, pause))
         );
-        jest.advanceTimersByTime(pause);
+        jest.advanceTimersByTime(pause + LATE_TIMER_MS);
       }
     );
     expect(code, stdout).toBe(0);
@@ -2909,7 +2911,7 @@ describe("the dispatch CLI", () => {
           "the client waiting to ask the write again after its failed attempt",
           () => waits.ended() || (stalled.keys.length === 1 && waits.waiting(pause, pause))
         );
-        jest.advanceTimersByTime(pause);
+        jest.advanceTimersByTime(pause + LATE_TIMER_MS);
       }
     );
 
