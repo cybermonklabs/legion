@@ -29,11 +29,17 @@ Live readers return status 0 with a value or match, 1 for pending or no match, a
 `rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
 The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
 The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
-A daemon or card-wake file not yet created remains pending; a missing initialized RPC file or unreadable existing evidence is an error.
+A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
+A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
+
+Command-descriptor and sent-evidence writes return status 2 on failure, naming the failed destination.
+Startup, state, prompt and planning-part abort callers propagate that status without waiting for a response or reporting settlement.
+A command already sent is not retried when its sent-evidence append fails.
 
 At the run's bound, the diagnostic names unfinished turn or activity evidence rather than reporting an idle turn.
+Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
 After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
-Malformed or unfinished final evidence fails the run and cannot append `exit=0`.
+Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
 
 ## Inspect a run's visible world
 

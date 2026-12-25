@@ -23,8 +23,14 @@ rpc_now() {
 rpc_send() {
   local now
   now=$(rpc_now)
-  printf '%s\n' "$1" >&"$rpc_fd"
-  printf '{"at":"%s","ms":%s,"sent":%s}\n' "${now% *}" "${now#* }" "$1" >>"$R/rpc-sent.jsonl"
+  printf '%s\n' "$1" >&"$rpc_fd" || {
+    printf 'skill-scenarios: could not write RPC command to %s/rpc.in (descriptor %s)\n' "$R" "$rpc_fd" >&2
+    return 2
+  }
+  printf '{"at":"%s","ms":%s,"sent":%s}\n' "${now% *}" "${now#* }" "$1" >>"$R/rpc-sent.jsonl" || {
+    printf 'skill-scenarios: could not append %s/rpc-sent.jsonl\n' "$R" >&2
+    return 2
+  }
 }
 
 rpc_until() {
@@ -39,11 +45,24 @@ rpc_framing='def framed:
   split("\n") as $lines
   | {rows: ($lines[:-1] | map(fromjson)), unfinished: (($lines[-1] // "") != "")};'
 
+rpc_optional_absent() {
+  local file=$1 parent=${1%/*}
+  if [ -e "$file" ] || [ -L "$file" ]; then return 1; fi
+  if [ -d "$parent" ] && [ -x "$parent" ]; then return 0; fi
+  printf 'skill-scenarios: could not read completed records from %s\n' "$file" >&2
+  return 2
+}
+
 rpc_records() {
   local file=$1 tail=$2 missing=$3 query=$4 value status
   shift 4
-  if [ "$missing" = pending ] && [ ! -e "$file" ] && [ ! -L "$file" ]; then
-    return 1
+  if [ "$missing" = pending ]; then
+    if rpc_optional_absent "$file"; then
+      return 1
+    else
+      status=$?
+      [ "$status" = 1 ] || return 2
+    fi
   fi
   if [ -f "$file" ] && [ -r "$file" ]; then
     if value=$(jq -rRse --arg tail "$tail" "$@" "$rpc_framing"'
@@ -82,7 +101,7 @@ rpc_answer() {
 
 rpc_state() {
   local id=state-${EPOCHREALTIME/./} answer
-  rpc_send "$(jq -cn --arg id "$id" '{type: "get_state", id: $id}')"
+  rpc_send "$(jq -cn --arg id "$id" '{type: "get_state", id: $id}')" || return 2
   answer=$(rpc_answer "$id" data.isStreaming) || return "$?"
   printf '%s\n' "$answer"
 }
@@ -183,7 +202,7 @@ rpc_start_controller() {
     "the kept tick's card was not held by the run's deadline: $R/rpc-events.jsonl holds no message_end of a card with handOver \"startup\", so the controller's start was not sent" \
     rpc_card_held || return "$?"
   id=prompt-${EPOCHREALTIME/./}
-  rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')"
+  rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')" || return 2
   answer=$(rpc_answer "$id" success "$2") || {
     status=$?
     [ "$status" = 1 ] || return 2
@@ -213,7 +232,7 @@ rpc_prompt() {
   local id answer status
   while :; do
     id=prompt-${EPOCHREALTIME/./}
-    rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')"
+    rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')" || return 2
     answer=$(rpc_answer "$id" success) || {
       status=$?
       [ "$status" = 1 ] || return 2
@@ -255,7 +274,7 @@ rpc_wait() {
 }
 
 rpc_abort() {
-  rpc_send "$(jq -cn --arg id "abort-${EPOCHREALTIME/./}" '{type: "abort", id: $id}')"
+  rpc_send "$(jq -cn --arg id "abort-${EPOCHREALTIME/./}" '{type: "abort", id: $id}')" || return 2
 }
 
 rpc_part_look() {
@@ -294,7 +313,7 @@ rpc_part() {
       ;;
     1)
       if [ "$marked" = 1 ]; then
-        rpc_abort
+        rpc_abort || return 2
         rpc_wait "$1" "$2"
         return "$?"
       fi
@@ -337,10 +356,12 @@ rpc_bound() {
     activity=$(rpc_activity "$started") || {
       status=$?
       [ "$status" = 1 ] || return 2
-      if [ -e "$evidence/daemon.log" ] || [ -L "$evidence/daemon.log" ]; then
-        reason="unfinished evidence in $evidence/daemon.log"
-      else
+      if rpc_optional_absent "$evidence/daemon.log"; then
         activity=none
+      else
+        status=$?
+        [ "$status" = 1 ] || return 2
+        reason="unfinished evidence in $evidence/daemon.log"
       fi
     }
   fi
@@ -385,9 +406,15 @@ rpc_bound() {
   else
     reason="no activity report of the session since its turn began"
   fi
-  printf 'the run did not end within %s seconds: %s\n' "$1" "$reason" >"$R/held.txt"
-  echo exit=bound >>"$R/out.txt"
-  rpc_end
+  printf 'the run did not end within %s seconds: %s\n' "$1" "$reason" >"$R/held.txt" || {
+    printf 'skill-scenarios: could not write %s/held.txt\n' "$R" >&2
+    return 2
+  }
+  echo exit=bound >>"$R/out.txt" || {
+    printf 'skill-scenarios: could not append %s/out.txt\n' "$R" >&2
+    return 2
+  }
+  rpc_end || return "$?"
 }
 
 rpc_end() {
@@ -406,8 +433,10 @@ rpc_end() {
   rm -f "$R/rpc.wake" "$R/rpc.answer" "$R/rpc.ended"
   jq -nc --rawfile sent "$R/rpc-sent.jsonl" --rawfile events "$R/rpc-events.jsonl" "$rpc_framing"'
     [$sent, $events] | map(framed | if .unfinished then error("unfinished final record") else .rows end)
-    | add | sort_by(.ms)[]' >"$R/rpc.jsonl" ||
-    fail "could not merge $R/rpc-sent.jsonl and $R/rpc-events.jsonl into $R/rpc.jsonl"
+    | add | sort_by(.ms)[]' >"$R/rpc.jsonl" || {
+    printf 'skill-scenarios: could not merge %s/rpc-sent.jsonl and %s/rpc-events.jsonl into %s/rpc.jsonl\n' "$R" "$R" "$R" >&2
+    return 2
+  }
   return "$stopped"
 }
 
@@ -521,7 +550,10 @@ EOF
       return 0
     fi
   done
-  rpc_end "$end_ms" ||
+  rpc_end "$end_ms" || {
+    status=$?
+    [ "$status" = 1 ] || return "$status"
     fail "Oh My Pi did not exit by the run's deadline once its input closed, so the rig stopped it; see $R/omp-stderr.txt"
+  }
   echo "exit=0" >>"$R/out.txt"
 }

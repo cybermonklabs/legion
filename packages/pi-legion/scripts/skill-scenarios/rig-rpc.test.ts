@@ -531,6 +531,179 @@ describe("RPC completed records", () => {
     }
   });
 
+  for (const failure of ["command descriptor", "sent evidence"] as const) {
+    test(`RPC ${failure} write failures stay fatal through state, startup, prompt and abort-part callers`, () => {
+      for (const [name, caller] of [
+        ["state", "state=$(rpc_state)"],
+        ["settlement", "rpc_settled 1"],
+        ["startup", 'rpc_start_controller "$R/start.txt" 1700000030000'],
+        ["prompt", 'rpc_prompt "$R/start.txt" "$((SECONDS + 30))"'],
+        ["abort", "rpc_abort"],
+        ["part", 'rpc_part_done=(printf \'{"writes":7}\'); rpc_part 1 "$SECONDS"'],
+      ] as const) {
+        const run = framedRpcRun({
+          events:
+            heldFrame +
+            (name === "part" ? '{"ms":10,"got":{"type":"agent_start"}}\n' : endedFrames) +
+            '{"got":{"type":"response","id":"state-1700000000000000","data":{"isStreaming":false}}}\n' +
+            '{"got":{"type":"response","id":"prompt-1700000000000000","success":true}}\n',
+          response: [
+            'printf "%s\\n" "$command" >>"$R/accepted.jsonl"',
+            'printf . >&"$append_done"',
+            "continue",
+          ].join("\n"),
+          script: [
+            "unset EPOCHREALTIME; EPOCHREALTIME=1700000000.000000",
+            'printf start >"$R/start.txt"',
+            ...(failure === "command descriptor"
+              ? ["exec {rpc_fd}>&-", 'exec {rpc_fd}<"$R/commands"']
+              : ['mv "$R/rpc-sent.jsonl" "$R/sent-before.jsonl"', 'mkdir "$R/rpc-sent.jsonl"']),
+            `status=0; { ${caller}; } || status=$?`,
+            'printf "status=%s\\n" "$status"',
+            '[ "$status" != 0 ] || echo exit=0 >>"$R/out.txt"',
+            ...(failure === "sent evidence" ? ['read -r -N 1 -u "$append_done" _'] : []),
+          ].join("\n"),
+        });
+        expect({ name, code: run.code, stdout: run.stdout }).toEqual({
+          name,
+          code: 0,
+          stdout: "status=2\n",
+        });
+        expect(run.stderr).toContain(
+          failure === "command descriptor"
+            ? "could not write RPC command"
+            : `could not append ${run.R}/rpc-sent.jsonl`
+        );
+        expect(readFileSync(path.join(run.R, "out.txt"), "utf8")).toBe("");
+        if (failure === "command descriptor") {
+          expect(readFileSync(path.join(run.R, "rpc-sent.jsonl"), "utf8")).toBe("");
+          expect(existsSync(path.join(run.R, "accepted.jsonl"))).toBe(false);
+        } else {
+          expect(readFileSync(path.join(run.R, "sent-before.jsonl"), "utf8")).toBe("");
+          const accepted = readFileSync(path.join(run.R, "accepted.jsonl"), "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line) as { type: string });
+          expect(accepted.map(({ type }) => type)).toEqual([
+            name === "part" || name === "abort"
+              ? "abort"
+              : name === "state" || name === "settlement"
+                ? "get_state"
+                : "prompt",
+          ]);
+        }
+      }
+    });
+  }
+
+  test("rpc_bound refuses failed held and out writes before final merging or a clean marker", () => {
+    for (const file of ["held.txt", "out.txt"]) {
+      const run = framedRpcRun({
+        events: '{"ms":10,"got":{"type":"agent_start"}}\n',
+        script: [
+          ...(file === "out.txt" ? ['rm "$R/out.txt"'] : []),
+          `mkdir "$R/${file}"`,
+          "status=0; rpc_bound 30 1 || status=$?; echo status=$status",
+          '[ "$status" != 0 ] || echo exit=0 >"$R/clean.txt"',
+        ].join("\n"),
+      });
+      expect({ file, code: run.code, stdout: run.stdout }).toEqual({
+        file,
+        code: 0,
+        stdout: "status=2\n",
+      });
+      expect(run.stderr).toContain(
+        `could not ${file === "held.txt" ? "write" : "append"} ${run.R}/${file}`
+      );
+      expect(existsSync(path.join(run.R, "rpc.jsonl"))).toBe(false);
+      expect(existsSync(path.join(run.R, "clean.txt"))).toBe(false);
+      if (file === "held.txt") expect(readFileSync(path.join(run.R, "out.txt"), "utf8")).toBe("");
+    }
+  });
+
+  test("rpc_bound propagates a final merge failure through its conditional caller without a clean marker", () => {
+    const run = framedRpcRun({
+      events: '{"ms":10,"got":{"type":"agent_start"}}\n',
+      script: [
+        'printf "{}" >"$R/rpc-sent.jsonl"',
+        "status=0; rpc_bound 30 1 || status=$?; echo status=$status",
+        '[ "$status" != 0 ] || echo exit=0 >>"$R/out.txt"',
+      ].join("\n"),
+    });
+    expect({ code: run.code, stdout: run.stdout }).toEqual({
+      code: 0,
+      stdout: "status=2\n",
+    });
+    expect(run.stderr).toContain(`could not merge ${run.R}/rpc-sent.jsonl`);
+    expect(readFileSync(path.join(run.R, "out.txt"), "utf8")).toBe("exit=bound\n");
+  });
+
+  test("optional daemon and card evidence behind a nonsearchable ancestor is fatal under a non-root identity", () => {
+    const run = framedRpcRun({
+      events: endedFrames,
+      script: [
+        'mkdir -p "$R/denied/card" "$R/denied/daemon"',
+        'printf \'{"woke":1}\\n\' >"$R/denied/card/card-wake.jsonl"',
+        'printf \'{"path":"/legion/v1/claims/ready","status":204}\\n\' >"$R/denied/daemon/daemon.log"',
+        'chmod 600 "$R/denied"',
+        'cd "$R"',
+        'RPC_PERMISSION_SCRIPT="$(declare -p rpc_framing rpc_ms); $(declare -f)"',
+        `RPC_PERMISSION_SCRIPT+='
+test "$EUID" != 0 || exit 9
+echo nonroot
+R=. rpc_card_wakes=denied/card/card-wake.jsonl evidence=denied/daemon rpc_reports_activity=1
+status=0; rpc_woke || status=$?; echo woke=$status
+status=0; rpc_claim_ready || status=$?; echo ready=$status
+status=0; activity=$(rpc_activity 1) || status=$?; echo activity=$status
+rpc_controller_start=start
+status=0; rpc_settled 1 || status=$?; echo settled=$status
+rpc_controller_start=""
+status=0; rpc_bound 30 1 || status=$?; echo bound=$status
+'`,
+        "export RPC_PERMISSION_SCRIPT",
+        "status=0",
+        'if [ "$EUID" = 0 ]; then',
+        `  "$bun_bin" -e 'process.setgroups([]); process.setgid(65534); process.setuid(65534); const child = Bun.spawnSync(["/bin/bash", "-c", process.env.RPC_PERMISSION_SCRIPT], { stdout: "inherit", stderr: "inherit" }); process.exit(child.exitCode);' || status=$?`,
+        'else "$BASH" -c "$RPC_PERMISSION_SCRIPT" || status=$?; fi',
+        'chmod 700 denied; exit "$status"',
+      ].join("\n"),
+    });
+    expect({ code: run.code, stdout: run.stdout }).toEqual({
+      code: 0,
+      stdout: "nonroot\nwoke=2\nready=2\nactivity=2\nsettled=2\nbound=2\n",
+    });
+    expect(run.stderr).toContain(
+      "could not read completed records from denied/card/card-wake.jsonl"
+    );
+    expect(run.stderr).toContain("could not read completed records from denied/daemon/daemon.log");
+    expect(readFileSync(path.join(run.R, "rpc-sent.jsonl"), "utf8")).toBe("");
+    expect(readFileSync(path.join(run.R, "out.txt"), "utf8")).toBe("");
+  });
+
+  test("dangling optional evidence symlinks are fatal rather than absent in predicates and bound diagnostics", () => {
+    const run = framedRpcRun({
+      events: endedFrames,
+      script: [
+        'ln -s "$R/missing" "$rpc_card_wakes"',
+        'ln -s "$evidence/missing" "$evidence/daemon.log"',
+        "status=0; rpc_woke || status=$?; echo woke=$status",
+        "status=0; rpc_claim_ready || status=$?; echo ready=$status",
+        "rpc_reports_activity=1",
+        "status=0; rpc_bound 30 1 || status=$?; echo bound=$status",
+      ].join("\n"),
+    });
+    expect({ code: run.code, stdout: run.stdout }).toEqual({
+      code: 0,
+      stdout: "woke=2\nready=2\nbound=2\n",
+    });
+    expect(run.stderr).toContain(`could not read completed records from ${run.R}/card-wake.jsonl`);
+    expect(run.stderr).toContain(
+      `could not read completed records from ${run.evidence}/daemon.log`
+    );
+    expect(existsSync(path.join(run.R, "held.txt"))).toBe(false);
+    expect(readFileSync(path.join(run.R, "out.txt"), "utf8")).toBe("");
+  });
+
   test("missing initialized RPC evidence and unreadable existing daemon or card evidence are fatal, not pending", () => {
     for (const [name, prepare, caller] of [
       ["RPC", 'rm "$R/rpc-events.jsonl"', 'rpc_wait 1 "$((SECONDS + 30))"'],
@@ -563,11 +736,13 @@ describe("RPC completed records", () => {
         "status=0; rpc_claim_ready || status=$?; echo ready=$status",
         "rpc_controller_start=start",
         "status=0; rpc_settled 1 || status=$?; echo woke=$status",
+        "rpc_controller_start=''",
+        "status=0; rpc_bound 30 1 || status=$?; echo bound=$status",
       ].join("\n"),
     });
     expect({ code: run.code, stdout: run.stdout, stderr: run.stderr }).toEqual({
       code: 0,
-      stdout: "activity=3\nready=1\nwoke=3\n",
+      stdout: "activity=3\nready=1\nwoke=3\nbound=0\n",
       stderr: "",
     });
   });
@@ -644,7 +819,7 @@ describe("RPC completed records", () => {
       events: '{"got":{}}',
       script: 'rpc_end || exit $?; echo exit=0 >>"$R/out.txt"',
     });
-    expect(run.code).toBe(1);
+    expect(run.code).toBe(2);
     expect(run.stderr).toContain(`could not merge ${run.R}/rpc-sent.jsonl`);
     expect(readFileSync(path.join(run.R, "out.txt"), "utf8")).toBe("");
   });
@@ -723,7 +898,7 @@ describe("launch_rpc", () => {
       refusal: run.stderr.trimEnd().split("\n").at(-1),
       out: run.out,
     }).toEqual({
-      code: 1,
+      code: 2,
       refusal: `skill-scenarios: could not merge ${run.R}/rpc-sent.jsonl and ${run.R}/rpc-events.jsonl into ${run.R}/rpc.jsonl`,
       out: "",
     });
