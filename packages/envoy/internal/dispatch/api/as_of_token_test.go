@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,17 +88,21 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	for _, row := range asOfEqualityRows {
 		rows[row.route] = row
 	}
-	answers := 0
 	reads := declaredReads()
+	var names []string
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != asOfAnswers {
-			continue
+		if reads[name].AsOf == asOfAnswers {
+			names = append(names, name)
 		}
-		answers++
+	}
+	if len(names) == 0 {
+		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
+	}
+	probe := func(name string) {
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
-			continue
+			return
 		}
 		t.Run(name, func(t *testing.T) {
 			for _, read := range row.reads(world) {
@@ -119,9 +124,16 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 			}
 		})
 	}
-	if answers == 0 {
-		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
+	const workers = 2
+	var running sync.WaitGroup
+	for first := range workers {
+		running.Go(func() {
+			for index := first; index < len(names); index += workers {
+				probe(names[index])
+			}
+		})
 	}
+	running.Wait()
 }
 
 func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
