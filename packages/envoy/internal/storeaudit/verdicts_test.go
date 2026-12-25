@@ -2,6 +2,7 @@ package storeaudit_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/token"
 	"os"
@@ -178,6 +179,22 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		if named := namingLines(s.beforeStop(), stores); !slices.Equal(named, []string{served}) {
 			t.Fatalf("the start's lines before its stop that name a store are %q, want only %q", named, served)
+		}
+	})
+	t.Run("an account problem fails a storeaudit run too", func(t *testing.T) {
+		judged := &errorsOf{TB: t}
+		judgeRun(judged, &result{Process: storesites.WebhookListener, Build: storeaudit, Account: "RUN01", AccountProblems: []string{"a connection in RUN02"}})
+		if !slices.ContainsFunc(judged.errors, func(e string) bool { return strings.Contains(e, "a connection in RUN02") }) {
+			t.Fatalf("the storeaudit run's judgment is %q, which names no account problem", judged.errors)
+		}
+	})
+	t.Run("a run of the added-settings pair that requests no store fails the pair", func(t *testing.T) {
+		none, some := &result{}, &result{requested: map[storeVerb]bool{{store: "KV_envoy_sessions"}: true}}
+		if problems := addedSettingsProblems("webhook-listener", none, none); len(problems) != 2 {
+			t.Fatalf("two runs that request no store fail with %q, want both runs named", problems)
+		}
+		if problems := addedSettingsProblems("webhook-listener", some, some); len(problems) != 0 {
+			t.Fatalf("two runs that request the same store fail with %q", problems)
 		}
 	})
 	t.Run("persisted retry evidence", func(t *testing.T) {
@@ -424,3 +441,16 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 	})
 }
+
+// errorsOf is a test whose Error and Errorf calls are kept rather than reported, so a check can
+// show which failures a judgment reports.
+type errorsOf struct {
+	testing.TB
+	errors []string
+}
+
+func (e *errorsOf) Errorf(format string, args ...any) {
+	e.errors = append(e.errors, fmt.Sprintf(format, args...))
+}
+
+func (e *errorsOf) Error(args ...any) { e.errors = append(e.errors, fmt.Sprint(args...)) }

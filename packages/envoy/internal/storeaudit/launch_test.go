@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -466,8 +467,10 @@ type readinessReads struct {
 }
 
 // readiness reads l's production readiness probe, as the register records it, every 100 ms until
-// stop is closed, and sends what the reads showed, each read that does not pass as production's
-// probe passes it within the probe's timeout, any answer or a 2xx answer, as failed.
+// stop is closed, each read on a goroutine of its own, so a read that waits for its answer delays
+// none after it, as production's prober keeps its period; once the reads in flight have ended, it
+// sends what they showed, each read that does not pass as production's probe passes it within the
+// probe's timeout, any answer or a 2xx answer, as failed.
 func (l *launch) readiness(t testing.TB, s *started, stop <-chan struct{}) <-chan readinessReads {
 	t.Helper()
 	reads := make(chan readinessReads, 1)
@@ -481,29 +484,40 @@ func (l *launch) readiness(t testing.TB, s *started, stop <-chan struct{}) <-cha
 		t.Fatalf("the register's readiness timeout of %s, %q: %v", l.name, r.Timeout, err)
 	}
 	go func() {
-		var read readinessReads
+		var (
+			mu       sync.Mutex
+			read     readinessReads
+			inFlight sync.WaitGroup
+		)
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
 		for {
 			select {
 			case <-stop:
+				inFlight.Wait()
 				reads <- read
 				return
 			case <-tick.C:
 			}
 			began := time.Now()
+			mu.Lock()
 			if read.count == 0 {
 				read.first = began
 			}
 			read.count, read.last = read.count+1, began
+			mu.Unlock()
 			at := began.Sub(s.began).Round(time.Millisecond)
-			status, err := s.probe(r.Path, "", timeout)
-			switch {
-			case err != nil:
-				read.failed = append(read.failed, fmt.Sprintf("%s at %s: %v", r.Path, at, err))
-			case r.Pass == "2xx" && (status < 200 || status > 299):
-				read.failed = append(read.failed, fmt.Sprintf("%s at %s: %d", r.Path, at, status))
-			}
+			inFlight.Go(func() {
+				status, err := s.probe(r.Path, "", timeout)
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case err != nil:
+					read.failed = append(read.failed, fmt.Sprintf("%s at %s: %v", r.Path, at, err))
+				case r.Pass == "2xx" && (status < 200 || status > 299):
+					read.failed = append(read.failed, fmt.Sprintf("%s at %s: %d", r.Path, at, status))
+				}
+			})
 		}
 	}()
 	return reads
