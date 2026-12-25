@@ -72,6 +72,25 @@ func (s *Service) countReadMiss(reader ReadMissReader, outcome ReadMissOutcome) 
 	s.readMisses.Inc(readMissLabels(reader, outcome)...)
 }
 
+// persistingMiss is err, which ended a read of reader's: a message that the stream's leader holds
+// and twice answers as none (bus.ErrUnreadableSubject) counts as a miss of reader's that persisted,
+// and is errReadMissPersisting too.
+func (s *Service) persistingMiss(reader ReadMissReader, err error) error {
+	if !errors.Is(err, bus.ErrUnreadableSubject) {
+		return err
+	}
+	s.countReadMiss(reader, ReadMissPersisting)
+	return fmt.Errorf("%w: %w", err, errReadMissPersisting)
+}
+
+// nextStored is the first message at or after sequence from on a subject of stream that filter
+// matches, read at the stream's leader on conn for a scan of reader's (bus.Client.NextBySubject),
+// whose bus.ErrNoMessage is the scan's end and whose other errors are persistingMiss's.
+func (s *Service) nextStored(ctx context.Context, conn *bus.Client, stream, filter string, from uint64, reader ReadMissReader) (bus.SubjectMessage, error) {
+	msg, err := conn.NextBySubject(ctx, stream, filter, from)
+	return msg, s.persistingMiss(reader, err)
+}
+
 // readMissLabels are the labels of ReadMissesSeries for reader and outcome.
 func readMissLabels(reader ReadMissReader, outcome ReadMissOutcome) [][2]string {
 	return [][2]string{{"reader", string(reader)}, {"outcome", string(outcome)}}
@@ -172,8 +191,8 @@ type owedReading struct {
 // one names no cursor of this stream, so the stream counts from its first item; a position under
 // another pair than the resolved one names no cursor of this registration, so its read_seq counts as
 // 0 and it has not passed the activation point. Each item is found by leader-routed reads of
-// ENVOY_MAILBOXES on conn (bus.Client.NextBySubject), one for each item passed over and each a
-// predecessor's re-read makes (chainStep), never by a reader, so a tail check still makes none.
+// ENVOY_MAILBOXES on conn (firstOwed), one for each item passed over and each a predecessor's
+// re-read makes (chainStep), never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair native.ContextRetirementPair, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, conn, h.sid, h.cid)
 	if err != nil {
@@ -230,7 +249,7 @@ func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading
 	}
 	links := newMailboxChain(r.identity, 0, false)
 	for next := uint64(1); next <= position.ReadSeq; {
-		msg, err := conn.NextBySubject(ctx, native.MailboxStream, mailbox, next)
+		msg, err := s.nextStored(ctx, conn, native.MailboxStream, mailbox, next, ReadMissMailbox)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return false, nil
 		}
@@ -261,13 +280,20 @@ func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading
 
 // firstOwed is the first data copy on filter after sequence after and at or below the reading's
 // tail that view admits (admits), every data copy where view is nil, read forward on conn at the
-// leader of ENVOY_MAILBOXES one item at a time, each item's predecessor checked (chainStep), and
-// nil when there is none. An item the frame builder refuses is no data copy any frame carries, and
-// is passed over with every marker and gap.
+// leader of ENVOY_MAILBOXES one item at a time through the newest (mailboxEnd), each item's
+// predecessor checked (chainStep), and nil when there is none. An item the frame builder refuses is
+// no data copy any frame carries, and is passed over with every marker and gap.
 func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading, filter string, after uint64, view *mergedView) (*bus.SubjectMessage, error) {
+	if after >= r.tail {
+		return nil, nil
+	}
+	end, err := s.mailboxEnd(ctx, conn, r.identity, filter, r.tail)
+	if err != nil {
+		return nil, err
+	}
 	links := newMailboxChain(r.identity, after, false)
-	for next := after + 1; next <= r.tail; {
-		msg, err := conn.NextBySubject(ctx, native.MailboxStream, filter, next)
+	for next := after + 1; next <= end; {
+		msg, err := s.nextStored(ctx, conn, native.MailboxStream, filter, next, ReadMissMailbox)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return nil, nil
 		}

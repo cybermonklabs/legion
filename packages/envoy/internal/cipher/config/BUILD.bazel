@@ -52,6 +52,7 @@ go_test(
     name = "config_test",
     size = "small",  # keep
     srcs = [
+        "catchup_services_test.go",
         "config_test.go",
         "edge_test.go",
         "file_refusal_test.go",

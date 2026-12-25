@@ -740,7 +740,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 					return
 				}
 				s.transferLatchWrittenBack.Inc()
-				s.logger.Error("catch-up wrote back a moved session's activation latch that its slot record lacked: envoy_context_records was restored without envoy_transfers, or envoy_transfers was restored to before the transfer key's end after the collector deleted the slot record",
+				s.logger.Error("catch-up wrote back a moved session's activation latch that its slot record lacked, which has one of these causes: a restore of envoy_context_records that envoy_transfers did not share, a restore of envoy_transfers to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, or an operator's write or a fault",
 					"session", sid, "transfer_id", keyLatch.Transfer, "place", keyLatch.Place, "confirmed", answer == nil)
 			}
 		}

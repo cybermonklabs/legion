@@ -82,7 +82,7 @@ func TestUnavailableAnswersKeepTheirRetryAndCountTheirReason(t *testing.T) {
 }
 
 func TestAQueuedChangeGetsItsWholeActiveRequestTime(t *testing.T) {
-	s := &Service{settings: Values{RequestTime: 30 * time.Second}}
+	s := &Service{settings: Values{RequestTime: 40 * time.Second}}
 	release, err := s.takeContextTurn(testwait.Context(t), "one")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestAQueuedChangeGetsItsWholeActiveRequestTime(t *testing.T) {
 			return
 		}
 		defer next()
-		active, cancel := headWriteContext(s.headWriteBound(ctx))
+		active, cancel := headWriteContext(s.headWriteBound(context.WithoutCancel(ctx)))
 		defer cancel()
 		deadline, _ := active.Deadline()
 		done <- time.Until(deadline)
@@ -110,7 +110,7 @@ func TestAQueuedChangeGetsItsWholeActiveRequestTime(t *testing.T) {
 		return n, n == 2
 	})
 	release()
-	if remaining := testwait.Receive(t, "the new active deadline", done); remaining < 29*time.Second || remaining > 30*time.Second {
-		t.Fatalf("active request has %s left, want a fresh 30s rather than its queue deadline", remaining)
+	if remaining := testwait.Receive(t, "the new active deadline", done); remaining < 39*time.Second || remaining > 40*time.Second {
+		t.Fatalf("active request has %s left, want a fresh 40s rather than its queue deadline", remaining)
 	}
 }

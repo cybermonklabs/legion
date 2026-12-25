@@ -130,11 +130,11 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		}, []string{catchup.RequestTimeSetting}})
 	}
 	rows = append(rows,
-		row{catchup.DrainLimitSetting + "=44s", set(catchup.DrainLimitSetting, "44s"), []string{catchup.DrainLimitSetting}},
+		row{catchup.DrainLimitSetting + "=44s", set(catchup.DrainLimitSetting, "44s"), []string{catchup.DrainLimitSetting, catchup.RequestTimeSetting}},
 		row{catchup.DrainLimitSetting + "=45s beside request_time=41s", func(environ map[string]string) {
 			environ[catchup.DrainLimitSetting] = "45s"
 			environ[catchup.RequestTimeSetting] = "41s"
-		}, []string{catchup.DrainLimitSetting}},
+		}, []string{catchup.DrainLimitSetting, catchup.RequestTimeSetting}},
 		row{catchup.IdentitySetting + " unset", func(environ map[string]string) { delete(environ, catchup.IdentitySetting) }, []string{catchup.IdentitySetting}},
 		row{catchup.IdentitySetting + "=", set(catchup.IdentitySetting, ""), []string{catchup.IdentitySetting}},
 		row{catchup.IdentitySetting + "=a.b", set(catchup.IdentitySetting, "a.b"), []string{catchup.IdentitySetting}},
