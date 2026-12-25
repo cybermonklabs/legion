@@ -309,7 +309,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`example.com/or/x or y`, `example.com/or/x or y`, ``, []string{}},
 		{`or/x or y`, `or/x or y`, ``, []string{}},
 		{`or/x foo`, `or/x foo`, ``, []string{}},
-		{`or@theorem.dev`, `or@theorem.dev`, ``, []string{}},
+		{`or@example.com`, `or@example.com`, ``, []string{}},
 		{`or.example.com`, `or.example.com`, ``, []string{}},
 		{`foo OR or.example.com`, `foo or.example.com`, `'foo' | 'or.example.com'`, []string{"or"}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
@@ -457,7 +457,7 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RPLAINOR", "Plain or survey", "")
 	harbor := searchComment(t, handler, issue.Key, "alice", "the harbor froze")
 	lantern := searchComment(t, handler, issue.Key, "alice", "the lantern lit")
-	address := searchComment(t, handler, issue.Key, "alice", "write to or@theorem.dev")
+	address := searchComment(t, handler, issue.Key, "alice", "write to or@example.com")
 	path := searchComment(t, handler, issue.Key, "alice", "lives at or/x")
 	host := searchComment(t, handler, issue.Key, "alice", "or.example.com is down")
 	for _, c := range []struct {
@@ -472,7 +472,7 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 		{"the harbor froze in a day or two", []string{}, []string{harbor}, nil},
 		{"or", []string{}, nil, []string{lantern, harbor}},
 		{"-or", []string{}, nil, []string{lantern, harbor}},
-		{"or@theorem.dev", []string{}, []string{address}, nil},
+		{"or@example.com", []string{}, []string{address}, nil},
 		{"or/x", []string{}, []string{path}, nil},
 		{"or.example.com", []string{}, []string{host}, nil},
 		{"lantern OR or.example.com", []string{"or"}, []string{lantern, host}, []string{harbor}},

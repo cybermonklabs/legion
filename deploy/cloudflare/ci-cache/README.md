@@ -27,7 +27,7 @@ An object uploaded with the CI key under one of these prefixes shows its expiry 
 
 ## Running it
 
-It runs from the owner's machine, with the AWS CLI profile `personal` for the stack's state and its KMS key (as `deploy/aws/ci-cache` does), and a GitHub token that can write cybermonklabs/legion's Actions secrets:
+Run from the owner's machine with the AWS CLI profile for the stack's state and Key Management Service key, and a GitHub token that can write cybermonklabs/legion's Actions secrets:
 
 ```sh
 cd deploy/cloudflare/ci-cache
@@ -46,7 +46,7 @@ Deploys come only from `main`.
 
 ## State and secrets
 
-The stack's state is in the same S3 state bucket as `deploy/aws/ci-cache`, under its own project name, and its config is encrypted with the same KMS key, `alias/pulumi-secrets`.
+The stack's state is in the account's S3 state bucket, under its own project name, and its config is encrypted with the account's Pulumi Key Management Service key.
 The account id, the bucket's name and the CI key are encrypted leaves of the `unpublished` config object in `Pulumi.prod.yaml`; the ciphertext is safe to publish, since only that key decrypts it.
 `pulumi config get --path unpublished.<leaf>` prints one.
 

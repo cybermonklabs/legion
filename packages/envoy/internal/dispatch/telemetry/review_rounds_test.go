@@ -162,7 +162,7 @@ func TestOneIssuesReviewRoundsReadItsOwnPullRequests(t *testing.T) {
 	store, _ := reviewRoundsStore(t, migratedStoreWith(t, options))
 	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(t.Context(), `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
-SELECT concat('github.r', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number % 50)), 'review', 'submitted',
+SELECT concat('github.r', toString(number)), toString(number), '', concat('example/proofs-', toString(number % 50)), 'review', 'submitted',
     1 + intDiv(number, 50) % 400, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
     concat('{"review_id":"', toString(100000 + number), '","author":"legion-reviewer[bot]","state":"commented","submitted_at":"2026-11-02T00:00:00Z","body":"', repeat('review text ', 50), '"}'),
     '', '', now64(3)

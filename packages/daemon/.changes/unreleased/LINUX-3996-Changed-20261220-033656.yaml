@@ -2,7 +2,7 @@ kind: Changed
 body: |-
     The worker image pins the shared public leak check at `leak-check-v54`, replacing
     `leak-check-v53`. `legion gh`'s read rule is proven against the new tag.
-    When both of the check's gh reads of a theorem-labs push target's visibility fail, as they do
+    When both of the check's gh reads of a push target in the deployment's organization fail, as they do
     in a pod whose role token lists only its tree's repositories and so cannot see a new private
     or internal repository, the check now reads the visibility once through the secrets broker
     with a `GITHUB_READ` token narrowed to that repository. A private or internal answer lets the
