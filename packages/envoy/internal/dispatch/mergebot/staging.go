@@ -305,7 +305,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
 	if errors.Is(err, errPeerReadPending) {
-		moved, err = false, nil
+		return false, nil
 	}
 	if moved {
 		return moved, err

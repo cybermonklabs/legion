@@ -24,13 +24,18 @@ const windowReadinessStagedMembers = `select (member->>'number')::int as number,
 
 const windowReadinessUnknownRetry = 10 * time.Second
 
-const windowReadinessStagedUnknown = `s.number is not null and h.base_ref = w.default_branch
-	and f.github_readiness->>'conflict' = 'UNKNOWN'`
+const windowReadinessStagedUnresolved = `s.number is not null and h.base_ref = w.default_branch
+	and (f.github_readiness->>'base' is distinct from w.base_sha or f.github_readiness->>'conflict' = 'UNKNOWN')`
 
 const windowReadinessReadAt = `coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')`
 
+const windowReadinessAttempt = `left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = f.number and a.head_sha = h.head_sha`
+
+const windowReadinessTriedAt = `greatest(` + windowReadinessReadAt + `, coalesce(a.attempted_at, '-infinity'))`
+
 type windowReadinessRepair struct {
 	number  int
+	head    string
 	landing bool
 	trunk   string
 }
@@ -84,10 +89,10 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	cost := windowPassCost{lane: githubapp.GraphQLTargeted, queryShare: windowReadinessEventShare}
-	var due time.Time
+	var deadline time.Time
 	owe := func(d time.Duration) {
-		if at := r.clock.Now().Add(max(d, windowWakeGap)); due.IsZero() || at.Before(due) {
-			due = at
+		if at := r.clock.Now().Add(max(d, windowWakeGap)); deadline.IsZero() || at.Before(deadline) {
+			deadline = at
 		}
 	}
 	cutoff, err := r.windowClock(ctx)
@@ -103,15 +108,15 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 			continue
 		}
 		rows, err := r.pool.Query(ctx, `with staged as (`+windowReadinessStagedMembers+`)
-			select f.number, coalesce(s.landing, false), coalesce(w.default_branch, '') from pull_request_window_facts f
+			select f.number, h.head_sha, coalesce(s.landing, false), coalesce(w.default_branch, '') from pull_request_window_facts f
 			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			left join merge_window_repositories w on w.repo = f.repo
 			left join staged s on s.number = f.number and s.head = h.head_sha
+			`+windowReadinessAttempt+`
 			where f.repo = $1 and (
 				f.github_readiness_invalidated_at >= `+windowReadinessReadAt+`
 				or f.github_readiness_fence->>'retry' = 'true'
-				or s.number is not null and h.base_ref = w.default_branch and f.github_readiness->>'base' is distinct from w.base_sha
-				or `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` < $3)
+				or `+windowReadinessStagedUnresolved+` and `+windowReadinessTriedAt+` < $3)
 			order by coalesce(s.landing, false) desc, s.number is not null desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number
 			limit $2`, full, windowRepairReads+1, retried)
 		if err != nil {
@@ -120,7 +125,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 		}
 		due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 			var p windowReadinessRepair
-			err := row.Scan(&p.number, &p.landing, &p.trunk)
+			err := row.Scan(&p.number, &p.head, &p.landing, &p.trunk)
 			return p, err
 		})
 		if err != nil {
@@ -128,6 +133,21 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 			continue
 		}
 		n := min(len(due), windowRepairReads)
+		if n > 0 {
+			tried, heads := make([]int, n), make([]string, n)
+			for i, p := range due[:n] {
+				tried[i], heads[i] = p.number, p.head
+			}
+			if _, err := r.pool.Exec(ctx, `insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
+				select distinct on (target.number) $1, target.number, target.head, clock_timestamp()
+				from unnest($2::integer[], $3::text[]) as target(number, head)
+				order by target.number
+				on conflict (repo, number) do update set head_sha = excluded.head_sha, attempted_at = excluded.attempted_at`,
+				full, tried, heads); err != nil {
+				errs = append(errs, fmt.Errorf("%s: record readiness attempts: %w", full, err))
+				continue
+			}
+		}
 		more := len(due) > n
 		var numbers [windowReadinessCheckBatch]int
 		for start := 0; start < n; start += windowReadinessCheckBatch {
@@ -152,24 +172,23 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 		var wait *float64
 		if err := r.pool.QueryRow(ctx, `with staged as (`+windowReadinessStagedMembers+`), n as materialized (select clock_timestamp() as at)
 			select extract(epoch from (
-				select min(case when f.github_readiness->>'base' is not distinct from w.base_sha and `+windowReadinessReadAt+` >= $2
-					then `+windowReadinessReadAt+` else n.at end)
+				select min(`+windowReadinessTriedAt+`)
 				from pull_request_window_facts f
 				join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 				join merge_window_repositories w on w.repo = f.repo
 				join staged s on s.number = f.number and s.head = h.head_sha
-				where f.repo = $1 and h.base_ref = w.default_branch
-					and (f.github_readiness->>'base' is distinct from w.base_sha or f.github_readiness->>'conflict' = 'UNKNOWN')
-			) + make_interval(secs => $3) - n.at) from n`,
-			full, retried, windowReadinessUnknownRetry.Seconds()).Scan(&wait); err != nil {
+				`+windowReadinessAttempt+`
+				where f.repo = $1 and `+windowReadinessStagedUnresolved+`
+			) + make_interval(secs => $2) - n.at) from n`,
+			full, windowReadinessUnknownRetry.Seconds()).Scan(&wait); err != nil {
 			errs = append(errs, err)
 		} else if wait != nil {
 			owe(time.Duration(*wait * float64(time.Second)))
 		}
 	}
 	r.logUnread(&cost)
-	if due.IsZero() {
+	if deadline.IsZero() {
 		return 0, errors.Join(errs...)
 	}
-	return max(due.Sub(r.clock.Now()), windowWakeGap), errors.Join(errs...)
+	return max(deadline.Sub(r.clock.Now()), windowWakeGap), errors.Join(errs...)
 }

@@ -50,7 +50,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		return nil, false, false, false
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	wait := false
+	peerWait, ownWait := false, false
 	for _, member := range s.Members {
 		var pr mergewindow.PullRequest
 		leaves := func(fact string) {
@@ -80,14 +80,14 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, bases[pr.BaseRef])
 		switch {
 		case err == errPeerReadPending:
-			wait = true
+			peerWait = true
 		case err == errNoWindowAdmission:
 			leaves(err.Error())
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable")
 		case awaitsMergeabilityRead(r):
-			wait = true
+			ownWait = true
 		case !r.Ready:
 			leaves(readinessFact(r))
 		}
@@ -95,7 +95,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	if !b.readinessCurrent(s.Repo, &seen) {
 		return nil, false, false, false
 	}
-	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
+	waits := peerWait || ownWait
+	return notReady, !waits && len(notReady) == 0, !waits || len(notReady) > 0, peerWait && len(notReady) == 0
 }
 
 func awaitsMergeabilityRead(r Readiness) bool {
