@@ -9,6 +9,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool with the delivery
+// relay's pool opened beside it, as the boot opens it before it builds the outbox. The shared pool
+// here holds four connections rather than systemPoolSize's, as
+// TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store: what these tests read is
+// the relay's own pool, which is the same at any shared size. Holding every shared
+// connection per test while other packages share the server would exceed its test budget
+// (testlimits.SuiteHeadroom).
 func openRelayTestStore(t *testing.T) *Store {
 	t.Helper()
 	config := openTestStore(t).Pool.Config().Copy()

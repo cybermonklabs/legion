@@ -11,9 +11,9 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
-		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub_carol', 'PUB');
-		insert into session_owners (session_id, login) values ('ses_priv', 'carol@example.com'), ('ses_pub_carol', 'carol@example.com');
+		insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+			('ses_priv', 'PRIV', true, 'carol@example.com', array['PRIV']),
+			('ses_pub_carol', 'PUB', true, 'carol@example.com', array['PUB']);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('PRIV-1', 'PRIV', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U');
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -42,8 +42,8 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 	want := map[string]map[string]bool{
 		"spec":  {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"notes": {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"plan":  {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"shot":  {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"plan":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"shot":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
 	}
 	read := func(viewer model.Viewer) map[string][2]bool {
 		t.Helper()

@@ -187,7 +187,7 @@ var cutPublicationQuery = `
 		    )
 		    when x.type = 'comment.created' then exists (
 		      select 1 from comments c` + postOwnerJoins("c", true) + `
-		      where c.id::text = x.id and ` + readablePost("$4", true) + `
+		      where c.id::text = x.id and ` + readableComment("$4", true) + `
 		    )
 		    when x.type in ('message.created', 'message.answered') then exists (
 		      select 1 from messages m` + issueOwnerJoin("m", true) + `
@@ -330,22 +330,28 @@ func postOwnerJoins(post string, atCut bool) string {
 	return join
 }
 
-func readablePost(viewer string, atCut bool) string {
-	project := "coalesce(i.project_key, ar.project_key)"
-	session := "ar.session_id"
-	if atCut {
-		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
-		session = "coalesce(ar.session_id, current_artifact.session_id)"
+func rowReadable(table, alias, viewer string) string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
+		Projects: "array(select jsonb_array_elements_text(" + viewer + "::jsonb->'sees'))",
+		Open:     access.ViewerFlag(viewer, "open"),
+		Parties:  "array['person:' || " + access.ViewerPerson(viewer) + "]",
+	})
+	if err != nil {
+		panic(err)
 	}
-	return access.ConversationFilePostClause(project, session, viewer)
+	return "(" + access.ViewerFlag(viewer, "all") + " or (" + predicate + "))"
+}
+
+func readablePost(viewer string, atCut bool) string {
+	return rowReadable("asks", "a", viewer)
+}
+
+func readableComment(viewer string, atCut bool) string {
+	return rowReadable("comments", "c", viewer)
 }
 
 func readableMessage(viewer string, atCut bool) string {
-	project := "i.project_key"
-	if atCut {
-		project = "coalesce(i.project_key, current_issue.project_key)"
-	}
-	return `(m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)`
+	return rowReadable("messages", "m", viewer)
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
@@ -385,7 +391,7 @@ func itemRows(viewer string, atCut bool) string {
 	join comments c on c.id::text = x.id
 	left join asks a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
-	  and ` + readablePost(viewer, atCut) + `
+	  and ` + readableComment(viewer, atCut) + `
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,

@@ -609,6 +609,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_task_progress_rules.issue_key": {
+		meets:   "the stamp requires a present issue without a foreign key",
+		literal: "(select min(key) from issues)",
+	},
 	"item_person_mentions": {
 		meets: "item_person_mentions_check, a comment's mention and a message's",
 		rows: []map[string]string{

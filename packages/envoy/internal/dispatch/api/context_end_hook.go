@@ -11,10 +11,11 @@ import (
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
 
 func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
+	handler := route.Handler
 	if s.deps.TestHooksEnabled {
-		return s.reportsContextEnd(route.Handler)
+		handler = s.reportsContextEnd(handler)
 	}
-	return route.Handler
+	return handler
 }
 
 func (s *server) withRouteOwnerRules(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -25,7 +26,7 @@ func (s *server) withRouteOwnerRules(route apiRoute, handler http.HandlerFunc) h
 	}
 }
 
-var everyRouteOwnerRules = []store.OwnerRule{store.OwnerReadsAccess, store.OwnerFiltersIssueKeys}
+var everyRouteOwnerRules = []store.OwnerRule{store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse, store.OwnerMaintainsRequestKeys}
 
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
