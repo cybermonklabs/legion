@@ -304,6 +304,21 @@ describe("a relay socket", () => {
     ]);
   });
 
+  test("closed 4401 opens again and takes its subject again with the clock moved 1 ms", async () => {
+    const server = standIn();
+    const logs: string[] = [];
+    await onFakeClock(async () => {
+      const relay = await opened(server, "ses_a", { logs });
+      relay.subscribe(standInDeliverSubject("ses_a"));
+      await turnsUntil("the first subscription", () => server.subs.length === 1);
+      server.close(4401, "credential_expired");
+      await turnsUntil("the 4401 close", () => logs.some((line) => line.includes("4401")));
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the reopen after the 4401 close", () => opens(server).length === 2);
+      await turnsUntil("the subject taken again", () => server.subs.length === 2);
+    });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("closed 1008 bad_frame reopens after 1 s, then 2 s, on the token it holds, the close logged", async () => {
     const server = standIn();
