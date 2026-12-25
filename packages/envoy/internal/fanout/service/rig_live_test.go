@@ -8,6 +8,7 @@
 package service_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -52,21 +53,26 @@ type world struct {
 }
 
 // startWorld starts a rig of options whose fan-out user reads through the durables of partitions
-// partitions, on ENVOY_NOTIFICATIONS and on both reader buckets, makes fan-out's stores,
-// envoy_context_records and its source, and each durable as provisioning does
-// (scan.ConsumerConfig, scan.ReaderConsumerConfig), and starts the stand-in of Cipher.
+// partitions, on ENVOY_NOTIFICATIONS and on both reader buckets, each member keeping its store in
+// memory under /dev/shm (fanouttest.RequireStoresInMemory), since no test of the package rests on a
+// store that outlives its server; makes fan-out's stores, envoy_context_records and its source, and
+// each durable as provisioning does (scan.ConsumerConfig, scan.ReaderConsumerConfig), and starts the
+// stand-in of Cipher.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
 	return startWorldOf(t, fanouttest.RigConfig{}, partitions, options)
 }
+
+const storeRoom = 16 << 20
 
 func startWorldOf(t *testing.T, config fanouttest.RigConfig, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
 	for p := range partitions {
 		config.Durables = append(config.Durables, scan.Durable(p))
 	}
-	config.Partitions, config.StoreRoom = partitions, options.StoreRoom
+	config.Partitions, config.StoreRoom = partitions, cmp.Or(options.StoreRoom, storeRoom)
 	rig := fanouttest.StartRig(t, config)
+	fanouttest.RequireStoresInMemory(t, rig)
 	ops := rig.ConnectOperators(t, 0)
 	options.Partitions = partitions
 	fanouttest.Stores(t, ops, options)
