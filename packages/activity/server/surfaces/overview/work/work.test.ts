@@ -88,7 +88,12 @@ async function modelWith(snapshots: Snapshot[], comments: unknown[] = []) {
   const cut = { from, to, observedAt: generationObservedAt, previous: null };
   try {
     for (const step of workRefresh(store)) {
-      const write = await step.prepare(cut, AbortSignal.timeout(1_000));
+      const result = await step.prepare(cut, AbortSignal.timeout(1_000), {
+        db: model.db,
+        last: null,
+        budgetEndsAt: Date.now() + 1_000,
+      });
+      const write = typeof result === "function" ? result : result.write;
       model.db.transaction(() => write(model.db, "sample"))();
     }
     const latest = new Map<string, Snapshot>();

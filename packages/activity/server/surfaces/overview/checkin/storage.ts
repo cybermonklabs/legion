@@ -188,18 +188,23 @@ function dispatchRow(raw: unknown) {
  * Prepares the check-in's Dispatch records. Issue states, asks, credit and deployments are few, and
  * earlier states and asks decide what is open at the cut, so a refresh reads them for all recorded
  * time. It reads comments and documents only for the retained window, a day of issue times per
- * store read so that a full read stays inside the store's time limit. It reads only new receipts
- * after a refresh of its own in the same process; any other refresh reads everything again,
- * because a new writer or a prepare that did not commit cannot know what the database holds.
+ * store read so that a full read stays inside the store's time limit. After a kept write whose
+ * window starts at or before this cut's, it reads only receipts since that write's own stamp, so a
+ * failed refresh loses nothing.
  */
 export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
-  let preparedThrough: number | undefined;
   return [
     {
-      async prepare(cut, signal) {
+      surface: "overview",
+      async prepare(cut, signal, { db }) {
         const observedAt = cut.observedAt ?? cut.to;
-        const incremental = preparedThrough !== undefined && preparedThrough === cut.previous;
-        const lower = incremental ? (preparedThrough ?? 0) - 120_000 : 0;
+        const kept = db
+          .query<{ observed: number; retained_from: number }, []>(
+            "SELECT observed, retained_from FROM checkin_publication"
+          )
+          .get();
+        const incremental = kept !== null && kept.retained_from <= cut.from;
+        const lower = incremental ? kept.observed - 120_000 : 0;
         const dispatch: ReturnType<typeof dispatchRow>[] = [];
         for await (const row of store(
           checkinHistorySql,
@@ -241,7 +246,6 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
             observedAt,
             cut.from,
           ]);
-          preparedThrough = observedAt;
           return undefined;
         };
       },

@@ -1,12 +1,14 @@
+import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { errorSchema, pageSize, type Selection } from "../../../../shared/contract";
 import { createHandler } from "../../../http";
-import { openModel } from "../../../model";
+import { openModel, type RefreshStep } from "../../../model";
 import { withSelection } from "../../../selection";
 import type { StoreReader } from "../../../sources/store";
+import type { ReadCut } from "../../../sources/types";
 import { workMigrations } from "../work";
 import { type Checkin, type CheckinInput, checkinPageSchema, checkinSchema } from "./contract";
 import {
@@ -18,6 +20,15 @@ import {
 } from "./index";
 import { dispatchLink } from "./links";
 import { checkinHistorySql, checkinWindowSql, windowKinds, windowSliceMs } from "./storage";
+
+async function prepared(step: RefreshStep, cut: ReadCut, db: Database, timeoutMs = 5_000) {
+  const result = await step.prepare(cut, AbortSignal.timeout(timeoutMs), {
+    db,
+    last: null,
+    budgetEndsAt: Date.now() + timeoutMs,
+  });
+  return typeof result === "function" ? result : result.write;
+}
 
 const epoch = Date.parse("2026-12-23T00:00:00Z");
 const iso = (offset: number) => new Date(epoch + offset).toISOString();
@@ -110,7 +121,7 @@ async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader = noPul
     ('VLX-5500', 'VLX', 'Outside', 'todo')`);
   const started = performance.now();
   for (const step of checkinRefresh(sourceReader(dispatchRows))) {
-    const write = await step.prepare({ ...cut, previous: null }, AbortSignal.timeout(5000));
+    const write = await prepared(step, { ...cut, previous: null }, db);
     write(db, "first");
   }
   const refreshMs = performance.now() - started;
@@ -669,9 +680,10 @@ test("a full refresh reads comments a day at a time from the retained window's s
         .filter((read) => read.startsWith("window "))
         .map((read) => read.slice("window ".length).split("-").map(Number) as [number, number]);
     (
-      await step.prepare(
+      await prepared(
+        step,
         { from: epoch, to: epoch + 200, observedAt: epoch + 300, previous: null },
-        AbortSignal.timeout(2000)
+        db
       )
     )(db, "first");
     expect(reads.filter((read) => read === "history")).toHaveLength(1);
@@ -693,9 +705,10 @@ test("a full refresh reads comments a day at a time from the retained window's s
     ).toEqual({ text: "spec" });
     reads.length = 0;
     (
-      await step.prepare(
+      await prepared(
+        step,
         { from: epoch + 100, to: epoch + 400, observedAt: epoch + 500, previous: epoch + 300 },
-        AbortSignal.timeout(2000)
+        db
       )
     )(db, "second");
     expect(reads.filter((read) => read === "history")).toHaveLength(1);

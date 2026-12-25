@@ -53,6 +53,7 @@ const openStatuses = new Set([
 export function workRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
+      surface: "overview",
       async prepare(cut, signal) {
         const observedAt = cut.observedAt ?? cut.to;
         const params = { to: cut.to, observedAt };
