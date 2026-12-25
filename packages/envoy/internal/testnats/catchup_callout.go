@@ -322,10 +322,17 @@ func writeToken(t testing.TB, path, token string) {
 
 // RenewToken writes a fresh token, expiring TokenLife from now, into TokenFile in place of the
 // token it held, as the kubelet rewrites a projected token; the callout admits only the new one
-// from then on, and connections the old one admitted keep the users they have.
+// from then on, and connections the old one admitted keep the users they have. A token names its
+// expiry in whole seconds and a keeper moves a connection only to a token that expires later
+// (natscred.ServiceAs), so RenewToken first waits until a token written now would not expire in
+// the same second as the one it replaces, as a rewrite minutes later never does.
 func (c *CatchupCluster) RenewToken(t testing.TB) {
 	t.Helper()
-	expiry := time.Now().Add(c.tokenLife)
+	_, replaced := c.token()
+	expiry := until(t, boundOf(t), "a token written now to expire in another second than the token it replaces", func() (time.Time, bool) {
+		expiry := time.Now().Add(c.tokenLife)
+		return expiry, expiry.Unix() != replaced.Unix()
+	})
 	c.WriteToken(t, CatchupToken(t, expiry), expiry)
 }
 

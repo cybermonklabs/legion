@@ -595,7 +595,7 @@ func (s *Service) generationSeen(ctx context.Context, conn *bus.Client, generati
 	if err != nil {
 		return time.Time{}, err
 	}
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
 	msg, held, err := s.keyValue(attempt, conn, contextRecordsStream, keyPrefix()+key)
 	if err != nil {

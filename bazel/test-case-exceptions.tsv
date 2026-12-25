@@ -1,9 +1,4 @@
 public_target	runner	case_id	cap_seconds	from
-//bazel/release:release_concurrency_test	go	["TestProductionPushAndDispatchOverlap"]	300	["//.github/scripts:release_concurrency_test","go",["TestProductionPushAndDispatchOverlap"]]
-//bazel/release:release_concurrency_test	go	["TestProductionSlotCoversAllPublishersBeforeAnyBuild"]	300	["//.github/scripts:release_concurrency_test","go",["TestProductionSlotCoversAllPublishersBeforeAnyBuild"]]
-//bazel/release:release_concurrency_test	go	["TestRealLatestGuardRejectsLateOlderAndDivergentImages"]	300	["//.github/scripts:release_concurrency_test","go",["TestRealLatestGuardRejectsLateOlderAndDivergentImages"]]
-//bazel/release:release_concurrency_test	go	["TestRealOffMainCandidateReceiverHasNoProductionSlot"]	300	["//.github/scripts:release_concurrency_test","go",["TestRealOffMainCandidateReceiverHasNoProductionSlot"]]
-//bazel/release:release_concurrency_test	go	["TestTakenTagRefusalAndFreshVersionUseGitState"]	300	["//.github/scripts:release_concurrency_test","go",["TestTakenTagRefusalAndFreshVersionUseGitState"]]
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/answers-claude.test.ts","compaction: after `/compact` in stream-json, the next Messages request carries the list"]	240	-
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real mod link: a configuration directory too deep for the socket links under the home, and a NATS Send's row reaches the router"]	150	-
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference"]	150	-

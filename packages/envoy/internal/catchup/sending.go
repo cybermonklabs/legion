@@ -58,7 +58,15 @@ func (s *Service) startSending(ctx context.Context) {
 	s.goTracked(func() {
 		defer cancel()
 		for ctx.Err() == nil {
-			if !s.causeHolds(servingStartWait) || !s.causeHolds(servingRecordForm) || !s.checkHub(ctx) {
+			if !s.causeHolds(servingStartWait) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.startWaitEnded:
+				}
+				continue
+			}
+			if !s.causeHolds(servingRecordForm) || !s.checkHub(ctx) {
 				if !sendingPause(ctx, storeRetryWait, nil) {
 					return
 				}

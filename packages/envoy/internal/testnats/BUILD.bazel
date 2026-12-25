@@ -339,7 +339,7 @@ go_tagged_test(
     deadline = 60,
     env = {"LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS[_HUB_NATS]},
     images = [_HUB_NATS],
-    shards = 2,
+    shards = 6,
     tag = "natslive",
     tags = ["requires-docker"],
 )
@@ -347,8 +347,5 @@ go_tagged_test(
 # keep
 test_suite(
     name = "testnats_natslive_test",
-    tests = [
-        ":testnats_natslive_sharded_test",
-        ":testnats_natslive_sharded_test_shard_2",
-    ],
+    tests = [":testnats_natslive_sharded_test"] + [":testnats_natslive_sharded_test_shard_%d" % n for n in range(2, 7)],
 )

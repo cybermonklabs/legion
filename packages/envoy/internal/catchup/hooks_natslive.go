@@ -31,6 +31,13 @@ func SetSlotClock(cfg *Config, clock interface {
 	cfg.hooks.slotClock = clock
 }
 
+// SlotClockRateBound is the rate a clock given to SetSlotClock must stay below, relative to the
+// process's clock: the bound on a slot read's or write's answer runs on the process's clock, and a
+// faster slot clock would bring the next renewal due before that bound ends.
+func SlotClockRateBound() float64 {
+	return float64(slotRenewal) / float64(slotAnswerWait)
+}
+
 // SetPinnedURLsForTest lets a natslive program put only the non-reconnecting storage connection
 // behind a fault proxy, without redirecting the replica's other clients.
 func SetPinnedURLsForTest(cfg *Config, urls []string) {
@@ -53,6 +60,15 @@ func SetHoldTimes(cfg *Config, ttl, renewal time.Duration) {
 	cfg.hooks.holdTTL, cfg.hooks.holdRenewal = ttl, renewal
 }
 
+// SetKeySightingTimes runs cfg's missing-key sightings with window as the time after a sighting at
+// which its confirming read comes, and after a failed read at which it reads again, R2's 25
+// seconds, and drop as the time after which an uncounted sighting that is no counted sighting's
+// replacement is dropped, and between the reads of a held counted sighting, R2's 10 minutes; each
+// zero keeps R2's value. SetHooks sets every point anew, so call it after SetHooks.
+func SetKeySightingTimes(cfg *Config, window, drop time.Duration) {
+	cfg.hooks.keyWindow, cfg.hooks.keyDrop = window, drop
+}
+
 // SetCollectionAttemptTimes runs cfg's collection with attempt as T_a, R7's 120 seconds, which
 // bounds the attempt of a collection record and a held attempt; readAgain as the time after which
 // a pass reads again the hold of a context it set aside, R7's 150 seconds; and bound as the time
@@ -60,6 +76,22 @@ func SetHoldTimes(cfg *Config, ttl, renewal time.Duration) {
 // keeps R7's value. SetHooks sets every point anew, so call it after SetHooks.
 func SetCollectionAttemptTimes(cfg *Config, attempt, readAgain, bound time.Duration) {
 	cfg.hooks.attemptLimit, cfg.hooks.readAgain, cfg.hooks.contextLimit = attempt, readAgain, bound
+}
+
+// SetRecordAttemptWait runs cfg's writes of envoy_context_records, of a predecessor's progress and
+// of a dead-letter record with wait as the time each waits for the stream's acknowledgement, the
+// 3 seconds of recordAttemptWait, zero for that, so a test runs that wait below its landing_wait.
+// SetHooks sets every point anew, so call it after SetHooks.
+func SetRecordAttemptWait(cfg *Config, wait time.Duration) {
+	cfg.hooks.recordWait = wait
+}
+
+// SetTextRestoreAge runs cfg's changes with age as the age past which step 2 stores again each
+// text, index key or part it relies on, the 24 hours of textRestoreAge, zero for that, so a test
+// whose hours are seconds keeps that age between its skip window with S and its refresh age.
+// SetHooks sets every point anew, so call it after SetHooks.
+func SetTextRestoreAge(cfg *Config, age time.Duration) {
+	cfg.hooks.textRestore = age
 }
 
 // SetStoredReadWaitBound runs cfg's stored and daemon reads with bound as the service's bound on

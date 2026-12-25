@@ -277,7 +277,7 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 		after, failedAtOnce := last, true
 		write := func(ctx context.Context, expected uint64) (uint64, error) {
 			after = expected
-			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
 			seq, err := conn.PublishIfLastSubjectSequence(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, "", expected)
 			failedAtOnce = attempt.Err() == nil

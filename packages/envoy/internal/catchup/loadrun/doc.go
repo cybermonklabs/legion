@@ -23,11 +23,11 @@
 // from an invented wire field. Per-second service admission counters and exact slot transitions
 // stay separate from successful-page counts. Each CPU sample belongs to one member process.
 //
-// The named manual Bazel target is //packages/envoy/internal/catchup/loadrun:loadrun_test, tagged
-// catchupload. Full workloads run through legion/remote-test/legion-remote-test.sh in builds Jobs,
-// never through a wildcard test invocation. The full follows fixture keeps N=10,000 and 10N;
-// 2 GiB of /dev/shm is a provisional capacity request, not a measured requirement. Reports hold
-// per-member store bytes at every measurement edge so a setup sample can size the final Job.
+// Full workloads run with go test -tags catchupload through legion/remote-test/legion-remote-test.sh
+// in builds Jobs, never through a wildcard test invocation. The full follows fixture keeps N=10,000
+// and 10N; 2 GiB of /dev/shm is a provisional capacity request, not a measured requirement.
+// Reports hold per-member store bytes at every measurement edge so a setup sample can size the
+// final Job.
 // The 32 MiB preflight store-room request is also provisional, not a sampled fit guarantee;
 // each artifact states that basis beside the requested bytes.
 package loadrun

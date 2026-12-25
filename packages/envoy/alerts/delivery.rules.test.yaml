@@ -795,27 +795,114 @@ tests:
     alert_rule_test:
       - {eval_time: 1m, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: []}
 
+  # The gauge at 0 from the start, then 1 at the count beside the counter's rise, held for 15
+  # minutes, past the 10-minute range of the longest increase rule and three times 5 minutes, then
+  # back at 0: the alert fires at the count, stays firing while the gauge holds 1, and resolves.
   - name: transfer_key_missing
     interval: 30s
     input_series:
+      - series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1x30 0x2'
       - series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
-        values: '0 0 1'
+        values: '0 0 1x32'
     promql_expr_test:
-      - {expr: &key_missing 'sum(increase(envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+      - {expr: &key_missing_held 'max(envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+      - {expr: *key_missing_held, eval_time: 16m, exp_samples: [{labels: '{}', value: 1}]}
+      - {expr: *key_missing_held, eval_time: 16m30s, exp_samples: [{labels: '{}', value: 0}]}
     alert_rule_test:
       - {eval_time: 0s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
       - {eval_time: 30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
-      - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: [{exp_annotations: {owner: catchup, summary: A moved session's registration was refused because its transfer key is missing or names another transfer or place than its newest move.}}]}
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: &key_missing_alert [{exp_annotations: {owner: catchup, summary: "A confirming read found a moved session's transfer key missing, naming another transfer or standing at another place than its newest move."}}]}
+      - {eval_time: 6m30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: *key_missing_alert}
+      - {eval_time: 11m30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: *key_missing_alert}
+      - {eval_time: 16m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: *key_missing_alert}
+      - {eval_time: 16m30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
 
+  # Two replicas' gauges, one at 1 and one at 0: the alert fires on the one at 1.
+  - name: transfer_key_missing_two_replicas
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1'
+      - series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x2'
+    promql_expr_test:
+      - {expr: *key_missing_held, eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: *key_missing_alert}
+
+  # Both clauses at their thresholds: the gauge at 0 and the latch-place counter flat at 0.
   - name: transfer_key_missing_threshold
     interval: 30s
     input_series:
+      - series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x2'
+      - series: 'envoy_catchup_transfer_key_latch_place_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x2'
       - series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
         values: '0x2'
     promql_expr_test:
-      - {expr: *key_missing, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *key_missing_held, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: &latch_place 'max(increase(envoy_catchup_transfer_key_latch_place_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
     alert_rule_test:
       - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+
+  # A count of the holding-latch case on one of two replicas, which raises the latch-place counter
+  # and the missing-key counter there with both gauges at 0: the alert fires at the count and is
+  # resolved at the count plus 5 minutes. Nothing is asserted between 4 and 5 minutes after the
+  # count, where the left-open range can already leave the rise out.
+  - name: transfer_key_latch_place
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_transfer_key_latch_place_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1x12'
+      - series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1x12'
+      - series: 'envoy_catchup_transfer_key_latch_place_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x14'
+      - series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x14'
+      - series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x14'
+      - series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}'
+        values: '0x14'
+    promql_expr_test:
+      - {expr: *latch_place, eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+      - {expr: *key_missing_held, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *latch_place, eval_time: 6m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: *key_missing_alert}
+      - {eval_time: 3m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: *key_missing_alert}
+      - {eval_time: 6m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 7m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+
+  # A count of a refused case: the missing-key counter rises with the gauge, which falls back to 0 a
+  # minute later, while the latch-place counter stays at 0: the alert fires at the count and
+  # resolves when the gauge falls, though the missing-key counter's rise stays within 5 minutes.
+  - name: transfer_key_missing_refused_count
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1x10'
+      - series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1 1 0x8'
+      - series: 'envoy_catchup_transfer_key_latch_place_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x12'
+    promql_expr_test:
+      - {expr: *key_missing_held, eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+      - {expr: *key_missing_held, eval_time: 2m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *latch_place, eval_time: 2m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: *key_missing_alert}
+      - {eval_time: 2m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 3m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 5m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
 
   - name: session_hold_901_without_catchup_deployment
     interval: 30s
@@ -1398,7 +1485,8 @@ tests:
       - {series: 'envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",stream="ENVOY_MAILBOXES"}', values: '1x4'}
       - {series: 'envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",read="merged",cause="no_line"}', values: '721x4'}
       - {series: 'envoy_catchup_transfer_latch_written_back_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
-      - {series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_transfer_key_latch_place_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
     alert_rule_test: *all_catchup_quiet
 
   - name: stack_catchup_series_and_deployment_in_another_project
@@ -1425,7 +1513,8 @@ tests:
       - {series: 'envoy_catchup_stream_lost_messages{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",stream="ENVOY_MAILBOXES"}', values: '1x4'}
       - {series: 'envoy_catchup_visibility_wait_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",read="inherited",cause="identity"}', values: '721x4'}
       - {series: 'envoy_catchup_transfer_latch_written_back_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
-      - {series: 'envoy_catchup_transfer_key_missing_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_transfer_key_missing_held{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_transfer_key_latch_place_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
     alert_rule_test: *all_catchup_quiet
 
   - name: session_hold_other_namespace

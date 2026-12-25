@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Catch-up's Dispatch unfollow first reads the session's transfer key in `envoy_transfers` at the
+  stream's leader. Where the key is `activated`, it reads the session's verified current profile
+  through the registration's transition-history read, and answers `unavailable` with its
+  one-second retry, committing nothing, where that profile is legacy or the read fails: a move
+  back's window between the compensating transition and `aborted`. Every other unfollow whose key
+  read answers, an absent key included, is served as before with no profile read, and a failed key
+  read, a lost bucket's included, answers `unavailable`.
+time: 2026-12-25T01:48:59Z
+custom:
+    Issue: INFRA-8632

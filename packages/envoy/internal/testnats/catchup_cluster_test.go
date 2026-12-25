@@ -885,3 +885,76 @@ func requireCatchupPublishTaken(t *testing.T, conn *natsgo.Conn, subject string)
 		t.Fatalf("after the publish on %s the connection's last error is %v, want none", subject, err)
 	}
 }
+
+// A cluster's start returns once every member holds its whole pool of routes to every other member,
+// with no duplicate, so a three-copy stream is placed at its first create.
+func TestAClusterStartsOnEveryRouteUpAndPlacesAThreeCopyStreamAtOnce(t *testing.T) {
+	c := StartCluster(t, 3)
+	if _, err := c.routeSet(memberRoutes); err != nil {
+		t.Fatalf("the cluster's start returned before its routes were up: %v", err)
+	}
+	if _, err := c.JetStream(t).AddStream(&natsgo.StreamConfig{Name: "ROUTES_UP", Subjects: []string{"routes.up"}, Replicas: 3}); err != nil {
+		t.Fatalf("the first create of a three-copy stream right after the cluster's start: %v", err)
+	}
+}
+
+// The route condition holds only where each member holds its whole pool of routes to each other
+// member and no more, and each pinned route once each way.
+func TestTheRouteConditionRefusesAMissingOrADuplicateRoute(t *testing.T) {
+	members := []string{"n1", "n2", "n3"}
+	pools := map[string]int{"n1": 3, "n2": 3, "n3": 3}
+	whole := func() map[string][]RouteConn {
+		routes := map[string][]RouteConn{}
+		var rid uint64
+		for _, member := range members {
+			for _, peer := range members {
+				if peer == member {
+					continue
+				}
+				for _, account := range []string{"", "", "", "$SYS"} {
+					rid++
+					routes[member] = append(routes[member], RouteConn{Rid: rid, Peer: peer, Account: account})
+				}
+			}
+		}
+		return routes
+	}
+	withoutOne := func(routes []RouteConn, peer, account string) []RouteConn {
+		i := slices.IndexFunc(routes, func(r RouteConn) bool { return r.Peer == peer && r.Account == account })
+		if i < 0 {
+			t.Fatalf("no route to %s pinned to %q to take away", peer, account)
+		}
+		return slices.Delete(slices.Clone(routes), i, i+1)
+	}
+	if _, err := routesUp(members, pools, whole()); err != nil {
+		t.Fatalf("the whole route set is not up: %v", err)
+	}
+	for _, row := range []struct {
+		name, want string
+		change     func(routes map[string][]RouteConn)
+	}{
+		{"a pool route missing", "holds 2 of its 3 pool routes", func(routes map[string][]RouteConn) {
+			routes["n1"] = withoutOne(routes["n1"], "n2", "")
+		}},
+		{"no route to a member", "holds 0 of its 3 pool routes", func(routes map[string][]RouteConn) {
+			routes["n3"] = slices.DeleteFunc(routes["n3"], func(r RouteConn) bool { return r.Peer == "n1" })
+		}},
+		{"a duplicate pool route", "a duplicate route", func(routes map[string][]RouteConn) {
+			routes["n2"] = append(routes["n2"], RouteConn{Rid: 100, Peer: "n3"})
+		}},
+		{"a duplicate pinned route", "a duplicate route", func(routes map[string][]RouteConn) {
+			routes["n3"] = append(routes["n3"], RouteConn{Rid: 101, Peer: "n1", Account: "$SYS"})
+		}},
+		{"a pinned route one way", "pinned to accounts", func(routes map[string][]RouteConn) {
+			routes["n1"] = withoutOne(routes["n1"], "n2", "$SYS")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			routes := whole()
+			row.change(routes)
+			if set, err := routesUp(members, pools, routes); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("the route condition answered %q, %v; want an error naming %q", set, err, row.want)
+			}
+		})
+	}
+}

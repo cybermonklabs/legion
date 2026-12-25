@@ -123,13 +123,13 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		SessionContexts:    config.bound,
 		StoreRoom:          config.storeRoom,
 	})
-	for _, store := range catchuptest.Stores() {
+	stores := catchuptest.Stores()
+	for i := range stores {
 		if config.store != nil {
-			config.store(&store)
+			config.store(&stores[i])
 		}
-		catchuptest.Create(t, cluster, store)
 	}
-	catchuptest.Create(t, cluster, catchuptest.RoleLeases())
+	catchuptest.CreateAll(t, cluster, append(stores, catchuptest.RoleLeases())...)
 	operator := cluster.Connect(t, 0, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	js, err := jetstream.New(operator, testnats.RequestTimeout(t))
 	if err != nil {

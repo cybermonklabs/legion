@@ -70,7 +70,7 @@ go_test(
             },
         ],
     })},  # keep
-    shards = 12,
+    shards = 4,
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
@@ -105,5 +105,5 @@ go_test(
 # keep
 test_suite(
     name = "catchup_test",
-    tests = [":catchup_sharded_test"] + [":catchup_sharded_test_shard_%d" % n for n in range(2, 13)],
+    tests = [":catchup_sharded_test"] + [":catchup_sharded_test_shard_%d" % n for n in range(2, 5)],
 )

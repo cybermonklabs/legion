@@ -4,7 +4,6 @@
 //:release_push_test	medium	long	-	//.github/scripts:release_push_test
 //bazel/go:check_go_work_sum	medium	moderate	-
 //bazel/go:shard_fixture_test	small	short	-
-//bazel/release:release_concurrency_test	medium	moderate	-	//.github/scripts:release_concurrency_test
 //bazel/tools:defs_test	medium	moderate	-
 //docs/site:build	medium	long	800
 //packages/claude-envoy:bun_test_alone	large	long	-

@@ -55,18 +55,20 @@ func readyz(service *catchup.Service) int {
 	return recorder.Code
 }
 
-// startPassing starts service on cluster and fails t unless its hub check passed at its start,
-// which /readyz reports as soon as Start returns, then waits until every member holds the
-// interest of each of its endpoints. A service whose check refuses never adds them, so the wait
-// starts only once the check has passed.
+// startPassing starts service on cluster and fails t unless its hub check passes: /readyz answers
+// 200 once the start's facts hold and every serving cause holds, which Start may report after it
+// returns (waitAtStart), and which a refusing hub check never gives. It then waits until every
+// member holds the interest of each of its endpoints. A service whose check refuses never adds them,
+// so the wait starts only once the check has passed.
 func startPassing(t *testing.T, cluster *testnats.CatchupCluster, service *catchup.Service) {
 	t.Helper()
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the catch-up service: %v", err)
 	}
-	if code := readyz(service); code != http.StatusOK {
-		t.Fatalf("after its start the replica's /readyz answers %d, want 200: its hub check refused the test server", code)
-	}
+	testwait.Until(t, "the replica's /readyz to answer 200 after its start, which a refusing hub check never gives", func() (int, bool) {
+		code := readyz(service)
+		return code, code == http.StatusOK
+	})
 	for _, subject := range catchuptest.EndpointSubjects() {
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}

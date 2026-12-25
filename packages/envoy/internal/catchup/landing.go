@@ -337,7 +337,7 @@ func (s *Service) sync(ctx context.Context, conn *bus.Client) (uint64, error) {
 		if err != nil {
 			return 0, err
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		revision, err := conn.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
 		cancel()
 		if errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil {
@@ -435,7 +435,7 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
 			var err error
 			stored, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, expected)
@@ -621,7 +621,7 @@ func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value
 		if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
 			return err
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		var err error
 		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)

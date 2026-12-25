@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // dispatchIdentity is the Dispatch identity of these tests: a dotted machine id, as a fully
@@ -770,20 +771,212 @@ func TestDispatchsRemovalMatchesEachFormOfANamedTopic(t *testing.T) {
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
 	a, histories, logs := startGate(r)
 	g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}
+	c, _ := issueActivation(g)
+	request := removal(rigSession, newChangeID(), issueProjectForm)
+	removedFrom(t, "the removal of the project form", request, gateDispatch(g).remove(request), 1,
+		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{issueOldForm}, nil))
+}
+
+func gateDispatch(g *gate) *dispatchCase {
+	g.t.Helper()
+	return &dispatchCase{t: g.t, r: g.r, a: g.a, logs: g.logs, dispatch: g.r.cluster.Connect(g.t, 2, g.r.cluster.Dispatch(g.t, dispatchIdentity))}
+}
+
+func issueActivation(g *gate) (*contextClient, native.Transfer) {
+	g.t.Helper()
 	transferID := id.New()
-	histories.Set(rigSession, moved(t, transferID))
+	g.histories.Set(g.sid, moved(g.t, transferID))
 	key := g.key(native.TransferOpen, transferID, "")
-	key.Commit.Topics = topicDigests(t, []string{issueOldForm})
+	key.Commit.Topics = topicDigests(g.t, []string{issueOldForm})
 	g.putFollowing(key, []string{issueOldForm})
 	c, answer := g.register(0, nil)
-	admitted(t, "the activation", answer)
-	if !following(t, c, issueOldForm) {
-		t.Fatalf("the activation does not follow the old form %s of its transfer's topic key", issueOldForm)
+	admitted(g.t, "the activation", answer)
+	if !following(g.t, c, issueOldForm) {
+		g.t.Fatalf("the activation does not follow the old form %s of its transfer's topic key", issueOldForm)
 	}
-	d := &dispatchCase{t: t, r: r, a: a, logs: logs, dispatch: r.cluster.Connect(t, 2, r.cluster.Dispatch(t, dispatchIdentity))}
+	return c, key
+}
+
+func fencedOff(t *testing.T, d *dispatchCase, what string, request listenerwire.CatchupDispatchUnfollowRequest, answer listenerwire.CatchupDispatchUnfollowAnswer, c *contextClient, head catchuptest.StoredHead, last uint64, topic string) {
+	t.Helper()
+	if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != head.Revision || !following(t, c, topic) {
+		t.Errorf("%s moved the head of %s from %d to %d, want it still following %s at %d", what, c.ctx, head.Revision, h.Revision, topic, head.Revision)
+	}
+	if after := d.bucketLast(); after != last {
+		t.Errorf("%s moved the bucket's last sequence from %d to %d, want no write", what, last, after)
+	}
+	refusedRemoval(t, what, request.RequestID, answer, listenerwire.CatchupRefusalUnavailable)
+}
+
+func servedAnswer(t *testing.T, what string, answer listenerwire.CatchupDispatchUnfollowAnswer) listenerwire.CatchupDispatchUnfollowAnswer {
+	t.Helper()
+	if answer.Result == nil {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s was answered %s, want its result", what, raw)
+	}
+	return answer
+}
+
+// (D14) Dispatch's removal of a follow of a session whose transfer key is activated reads the
+// session's verified current profile, as its registrations do, and answers unavailable with its
+// retry, committing nothing, where that profile is legacy, the move back's window between the
+// compensating transition and aborted. S, moved under T1, activates C0 under T1's open key and,
+// with T1's key then activated, registers C1, which follows beta, while native; once S's profile is
+// legacy, the removal of beta answers unavailable, C1 still follows beta and the bucket's stream
+// does not move, and once T1's key is aborted the removal sent again is served and answers one
+// context. A session R with no transfer key, whose every history read fails, has its removal
+// served: no profile is read where the key is not activated.
+func TestDispatchsRemovalAtAnActivatedKeyWaitsOutALegacyProfile(t *testing.T) {
+	const movedSession, unkeyedSession = "ses_fence_moved", "ses_fence_unkeyed"
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}, sessions: []string{movedSession, unkeyedSession}})
+	a, histories, logs := startGate(r)
+
+	t.Run("a legacy profile at an activated key", func(t *testing.T) {
+		g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: movedSession, keyState: native.TransferOpen}
+		transferID := id.New()
+		histories.Set(movedSession, moved(t, transferID))
+		key := g.put(g.key(native.TransferOpen, transferID, ""))
+		c0, answer := g.register(0, nil)
+		g.activation(c0, answer, key)
+		key.State = native.TransferActivated
+		g.r.writer.Transfer(key)
+		c1, answer := g.register(1, nil)
+		g.ordinary(c1, answer)
+		histories.Set(movedSession, movedBack(t, transferID))
+		d := gateDispatch(g)
+		head, last := g.r.writer.Head(c1.sid, c1.ctx), d.bucketLast()
+		request := removal(movedSession, newChangeID(), betaTopic)
+		fencedOff(t, d, "the removal at T1's activated key under a legacy profile", request, d.remove(request), c1, head, last, betaTopic)
+		g.r.writer.Transfer(g.key(native.TransferAborted, transferID, ""))
+		retry := again(request)
+		what := "the removal sent again once T1's key is aborted"
+		removedFrom(t, what, retry, servedAnswer(t, what, d.remove(retry)), 1,
+			unfollowedBy(t, c1, derivedOf(t, request.Change, c1), []string{betaTopic}, nil))
+	})
+
+	t.Run("no transfer key while every history read fails", func(t *testing.T) {
+		rt := r.on(t)
+		c := rt.contextOf(1, unkeyedSession, 0)
+		c.registered(alphaTopic)
+		histories.Fail(unkeyedSession, errors.New("the chain's store does not answer"))
+		d := &dispatchCase{t: t, r: rt, a: a, logs: logs, dispatch: rt.cluster.Connect(t, 2, rt.cluster.Dispatch(t, dispatchIdentity))}
+		request := removal(unkeyedSession, newChangeID(), alphaTopic)
+		what := "the removal of R, which has no transfer key"
+		removedFrom(t, what, request, servedAnswer(t, what, d.remove(request)), 1,
+			unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
+	})
+}
+
+// (D14) D10 runs again at its session's activated transfer key: under a native profile the removal
+// of the project form is served and answers one context, and with the profile read failing it
+// answers unavailable and commits nothing. With its transfer key read failing through a seam of the
+// pinned connection's reads, D10's removal answers unavailable and commits nothing, having read the
+// key once and never taken the failed read as no key.
+func TestDispatchsRemovalOfAMovedSessionReadsItsTransferKeyFirst(t *testing.T) {
+	sessions := []string{"ses_fence_native", "ses_fence_unread", "ses_fence_key_failed"}
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}, sessions: sessions})
+	a, histories, logs := startGate(r)
+	activated := func(t *testing.T, sid string) (*gate, *contextClient) {
+		t.Helper()
+		g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: sid, keyState: native.TransferOpen}
+		c, key := issueActivation(g)
+		key.State = native.TransferActivated
+		g.r.writer.Transfer(key)
+		return g, c
+	}
+
+	t.Run("an activated key and a native profile", func(t *testing.T) {
+		g, c := activated(t, sessions[0])
+		request := removal(g.sid, newChangeID(), issueProjectForm)
+		what := "the removal at an activated key under a native profile"
+		removedFrom(t, what, request, servedAnswer(t, what, gateDispatch(g).remove(request)), 1,
+			unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{issueOldForm}, nil))
+	})
+
+	t.Run("an activated key and a failing profile read", func(t *testing.T) {
+		g, c := activated(t, sessions[1])
+		histories.Fail(g.sid, errors.New("the chain's store does not answer"))
+		d := gateDispatch(g)
+		head, last := g.r.writer.Head(c.sid, c.ctx), d.bucketLast()
+		request := removal(g.sid, newChangeID(), issueProjectForm)
+		fencedOff(t, d, "the removal at an activated key whose profile read fails", request, d.remove(request), c, head, last, issueOldForm)
+	})
+
+	t.Run("a failing transfer key read", func(t *testing.T) {
+		g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: sessions[2], keyState: native.TransferOpen}
+		c, _ := issueActivation(g)
+		subject, err := native.TransferKeySubject(g.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failed atomic.Int64
+		answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if read.Stream == "KV_"+native.TransfersBucket && read.Subject == subject {
+				failed.Add(1)
+				return bus.SubjectMessage{}, errors.New("the leader of envoy_transfers did not answer")
+			}
+			return leader()
+		})
+		d := gateDispatch(g)
+		head, last := g.r.writer.Head(c.sid, c.ctx), d.bucketLast()
+		request := removal(g.sid, newChangeID(), issueProjectForm)
+		fencedOff(t, d, "the removal whose transfer key read fails", request, d.remove(request), c, head, last, issueOldForm)
+		if n := failed.Load(); n != 1 {
+			t.Errorf("the removal read the session's transfer key %d times, want once", n)
+		}
+	})
+}
+
+// (D14) Catch-up started on a cluster with no envoy_transfers stays starting, naming the bucket,
+// stores no served key and subscribes no endpoint; once the test creates the bucket it serves. Once
+// the test then deletes the bucket's stream, D10's removal answers unavailable and commits nothing:
+// a lost bucket is a failed key read, never no transfer.
+func TestDispatchsRemovalWaitsForEnvoyTransfersAndFailsOnceItIsLost(t *testing.T) {
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+	transfers := slices.IndexFunc(catchuptest.Stores(), func(store topology.Store) bool {
+		return store.Bucket != nil && store.Bucket.Bucket == native.TransfersBucket
+	})
+	if transfers < 0 {
+		t.Fatalf("the rig declares no store %s", native.TransfersBucket)
+	}
+	deleteTransfers := func() {
+		t.Helper()
+		if err := r.js.DeleteStream(testnats.Context(t), "KV_"+native.TransfersBucket); err != nil {
+			t.Fatalf("delete the stream of %s: %v", native.TransfersBucket, err)
+		}
+	}
+	deleteTransfers()
+	histories, logs := catchuptest.NewHistories(), &logLines{}
+	a := r.made("a", 0, replicaConfig{histories: histories, logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	started := launched(t, a)
+	health := testwait.Until(t, "the starting replica to name "+native.TransfersBucket+", or to report healthy", func() (listenerwire.Health, bool) {
+		health := a.service.Health()
+		return health, health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && strings.Contains(health.Error, "bucket "+native.TransfersBucket)
+	})
+	if health.Status != listenerwire.HealthStarting {
+		t.Fatalf("the replica started with no %s reports %+v, want it starting, naming the bucket", native.TransfersBucket, health)
+	}
+	if msg := servedRecord(t, r); msg != nil {
+		t.Errorf("while %s does not exist the served key holds the message at %d, want none", native.TransfersBucket, msg.Sequence)
+	}
+	requireNoAnswer(t, r, "while "+native.TransfersBucket+" does not exist")
+	catchuptest.Create(t, r.cluster, catchuptest.Stores()[transfers])
+	if err := testwait.Receive(t, "the replica's start once "+native.TransfersBucket+" exists", started); err != nil {
+		t.Fatalf("the replica did not start once %s existed: %v", native.TransfersBucket, err)
+	}
+	testwait.Until(t, "the replica to serve its endpoints", func() (bool, bool) {
+		serving := catchup.ServingForTest(a.service)
+		return serving, serving
+	})
+	awaitServes(t, r)
+
+	g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}
+	c, _ := issueActivation(g)
+	d := gateDispatch(g)
+	deleteTransfers()
+	head, last := r.writer.Head(c.sid, c.ctx), d.bucketLast()
 	request := removal(rigSession, newChangeID(), issueProjectForm)
-	removedFrom(t, "the removal of the project form", request, d.remove(request), 1,
-		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{issueOldForm}, nil))
+	fencedOff(t, d, "the removal once "+native.TransfersBucket+" is lost", request, d.remove(request), c, head, last, issueOldForm)
 }
 
 func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T) {

@@ -80,6 +80,13 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 		return
 	}
 	gate.notHolding[cause] = !holds
+	if cause == servingStartWait && holds && s.startWaitEnded != nil {
+		select {
+		case <-s.startWaitEnded:
+		default:
+			close(s.startWaitEnded)
+		}
+	}
 	if !holds {
 		s.logger.Warn("catch-up serves nothing while a cause does not hold", "cause", cause.String(), "reason", reason)
 	}
