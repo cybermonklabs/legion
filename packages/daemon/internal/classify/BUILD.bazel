@@ -107,9 +107,10 @@ filegroup(
     visibility = ["//tests/models:__pkg__"],
 )
 
-_README_FAULT = "classify-readme-stampedruns-row-deleted"
-
-_GO_FAULTS = go_fault_binaries(
+# Each Go fault, by the Go test of the manifest whose run it breaks: the five source faults break
+# the fuzzed comparison, and the README fault breaks the README check, which reads the patched copy
+# of the README in place of the file.
+_FAULTS = go_fault_binaries(
     name = "classify_fault",
     baseline = ":classify_leanlink",
     faults = {
@@ -122,19 +123,20 @@ _GO_FAULTS = go_fault_binaries(
             "classify-go-verdict-kept-on-move",
         ]
     },
+    go_test = "comparison",
+)
+
+_FAULTS.update(go_fault_binaries(
+    name = "classify_fault",
+    baseline = ":classify_leanlink",
+    go_test = "readme",
     runfile_faults = {
-        _README_FAULT: [
-            "testdata/mutants/%s.patch" % _README_FAULT,
+        "classify-readme-stampedruns-row-deleted": [
+            "testdata/mutants/classify-readme-stampedruns-row-deleted.patch",
             "//packages/daemon/internal/classify/lean:README.md",
         ],
     },
-)
-
-# The README's rows are what the readme test reads, so its fault runs that test's own binary with
-# the patched copy of the README in place of the file.
-_FAULTS = dict(_GO_FAULTS)
-
-_FAULTS[_README_FAULT] = dict(_GO_FAULTS[_README_FAULT], baseline = "readme")
+))
 
 # Each Lean fault of the manifest, by the property it violates; every one of them is a theorem of
 # namespace Classify.
