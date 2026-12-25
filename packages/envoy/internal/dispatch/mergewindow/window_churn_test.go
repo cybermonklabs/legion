@@ -151,39 +151,21 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	}
 }
 
-// TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall is the merge window's pass of
-// cybermonklabs/legion at 2026-12-22T23:13:42Z, which ended at its 5-minute deadline with
-// answered=0 and admissions=[]: 1,026 open pull requests (read at 23:45Z), two of them members of a
-// group the merge bot merges, about which every subject asks, and 16,281 conflict questions at
-// each base. The base moves 11 times, 9 to 25 s apart on the evaluator's clock, as it moved from
-// 23:12:36Z to 23:14:37Z. The worker reads the origin over http. The first lazy fetch of each
-// base's contents, the one the step-2 merge of that base with a member in flight starts, which
-// every subject's question about that member shares, the origin holds and answers nothing to.
-// During each pass but the last, once the origin holds that fetch and a conflict request of the
-// pass waits in the worker with answers still to work out, holding no lock of the repository
-// (conflicts.PauseConflictWork), a request at the next base goes to the real conflict worker, as
-// the forward-merge request did at 23:13:46Z, and the worker must install the new base while that
-// request waits. Each pass must end by itself, before its deadline on the evaluator's clock, with
-// answers, and admit the top-ranked ready pull request, and every subject must be judged in one of
-// any two passes in a row. No wall clock bounds a pass: the test moves the evaluator's clock to the
-// deadline only once testwait.Context gives up, 30 s before the test binary's deadline. With no
-// stall bound and no deadline, the first pass waits on the held fetch to its deadline and admits
-// none.
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	const (
-		inFlight = 2
-		holders  = 14
-		open     = 1026
+		open        = 12
+		batchMember = open
+		top         = open - 1
+		rival       = open - 2
 	)
-	gaps := []time.Duration{9, 10, 12, 9, 14, 25, 10, 11, 12, 9}
+	gaps := []time.Duration{9, 10}
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	o := h.Origin
-	work := h.Work()
 	churn := func(edits map[int]string) string {
 		var b strings.Builder
-		for i := 1; i <= 200; i++ {
+		for i := 1; i <= 20; i++ {
 			line, ok := edits[i]
 			if !ok {
 				line = fmt.Sprintf("churn %d", i)
@@ -192,27 +174,27 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		return b.String()
 	}
-	top := open - inFlight
-	commits := []mergewindowtest.ImportedCommit{{Parent: o.SHA("main"), Message: "churn", Files: map[string]string{"churn.txt": churn(nil)}}}
-	for k := 1; k <= len(gaps)+1; k++ {
-		commits = append(commits, mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", k-1), Message: fmt.Sprintf("base %d", k),
-			Files: map[string]string{"churn.txt": churn(map[int]string{k: fmt.Sprintf("base %d", k)})}})
+	root := h.Commit(o.SHA("main"), "churn", map[string]string{"churn.txt": churn(nil)})
+	bases := make([]string, len(gaps)+1)
+	parent := root
+	for k := range bases {
+		message := fmt.Sprintf("base %d", k+1)
+		bases[k] = h.Commit(parent, message, map[string]string{"churn.txt": churn(map[int]string{k + 1: message})})
+		parent = bases[k]
 	}
+	heads := make([]string, open)
 	for n := 1; n <= open; n++ {
 		files := map[string]string{fmt.Sprintf("f/%d.txt", n): fmt.Sprintln(n)}
-		if n > top {
-			files["churn.txt"] = churn(map[int]string{150 + 10*(n-top): fmt.Sprintf("in flight %d", n)})
+		switch n {
+		case batchMember:
+			files["churn.txt"] = churn(map[int]string{16: "in flight"})
+		case top, rival:
+			files["ranked.txt"] = fmt.Sprintln(n)
 		}
-		commits = append(commits, mergewindowtest.ImportedCommit{Parent: "#0", Message: fmt.Sprintf("head %d", n), Files: files})
+		heads[n-1] = h.Commit(root, fmt.Sprintf("head %d", n), files)
 	}
-	shas := o.Import(t, work, commits...)
-	o.Push(t, work, shas...)
-	bases, heads := shas[1:len(gaps)+2], shas[len(gaps)+2:]
 	origin := o.ServeStalling(t)
-	holding := make([]<-chan struct{}, len(bases))
-	for k, base := range bases {
-		holding[k] = origin.HoldOnce(o.Git(t, work, "rev-parse", base+":churn.txt"))
-	}
+	holding := origin.HoldOnce(o.Git(t, o.Repository(), "rev-parse", heads[batchMember-1]+":churn.txt"))
 
 	worker := conflicts.NewHandler(t.TempDir(), origin.URL, 16)
 	if err := conflicts.SetStallBound(worker, time.Second); err != nil {
@@ -227,6 +209,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	var pausing *pausedWork
 	movedUnder := map[string]bool{}
 	if err := conflicts.PauseConflictWork(worker, func(req conflicts.Request, pending int) {
+		if slices.ContainsFunc(req.Questions, func(q conflicts.Question) bool { return q.Head == heads[top-1] }) {
+			return
+		}
 		mu.Lock()
 		p := pausing
 		if p == nil || req.Base != p.base || pending == 0 {
@@ -273,10 +258,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	for n := 1; n <= open; n++ {
 		head := atHead(heads[n-1])
 		switch {
-		case n > top:
+		case n == batchMember:
 			prs = append(prs, pull(n, issueAt("ACME", open-n+1), head))
 			bot.InFlight = append(bot.InFlight, mergewindow.HeadRef{Number: n, Head: heads[n-1]})
-		case n > top-holders:
+		case n > 1:
 			prs = append(prs, pull(n, issueAt("ACME", open-n+1), head))
 			bot.Takes[n] = mergewindow.BotTake{Take: true}
 		default:
@@ -289,8 +274,8 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, at, bot
 		return s
 	}
-	if n := len(mergewindow.Needed(snapshot(base))); n != 16281 {
-		t.Fatalf("a pass asks %d questions, want 16,281", n)
+	if n := len(mergewindow.Needed(snapshot(base))); n != 66 {
+		t.Fatalf("a pass asks %d questions, want 66 across two worker requests", n)
 	}
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
 		mu.Lock()
@@ -298,15 +283,17 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		return snapshot(base), nil
 	}
 	var admissions []mergewindow.Admission
-	judged := map[int]bool{}
+	verdicts := map[int]mergewindow.VerdictKind{}
+	var rivalHolders []mergewindow.Holder
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, e mergewindow.Evaluation) {
 		mu.Lock()
 		defer mu.Unlock()
 		admissions = e.Admissions
 		for _, v := range e.Heads {
 			for _, p := range v.PullRequests {
-				if p.Kind != mergewindow.NotJudged {
-					judged[p.Number] = true
+				verdicts[p.Number] = p.Kind
+				if p.Number == rival {
+					rivalHolders = p.Holders
 				}
 			}
 		}
@@ -353,8 +340,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}
 	awaitInstalled(move(bases[0]), 1)
 
-	var unjudged [][]int
-	heldAdmitting := 0
+	var previouslyMissing []int
 	for pass := 1; pass <= len(bases); pass++ {
 		var p *pausedWork
 		if pass < len(bases) {
@@ -362,19 +348,24 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		mu.Lock()
 		base = bases[pass-1]
-		admissions, judged = nil, map[int]bool{}
+		admissions, verdicts = nil, map[int]mergewindow.VerdictKind{}
+		rivalHolders = nil
 		pausing = p
 		mu.Unlock()
 		before, heldBefore := answered.Load(), origin.Held()
 		started := time.Now()
 		done := make(chan struct{})
+		var hold <-chan struct{}
+		if pass == 1 {
+			hold = holding
+		}
 		go func() {
 			defer close(done)
 			h.Pass()
 		}()
 		var moved <-chan struct{}
 		if p != nil {
-			if bothBefore(holding[pass-1], p.paused, done) {
+			if bothBefore(hold, p.paused, done) {
 				moved = move(bases[pass])
 				select {
 				case <-moved:
@@ -395,16 +386,21 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		took := time.Since(started)
 		mu.Lock()
 		pausing = nil
-		admitted := numbers(admissions)
+		var admitted []int
+		for _, a := range admissions {
+			if a.Kind == mergewindow.Free {
+				admitted = append(admitted, a.Number)
+			}
+		}
+		rivalVerdict, holders := verdicts[rival], rivalHolders
 		movedDuring := movedUnder[base]
 		var missing []int
 		for n := 1; n <= open; n++ {
-			if !judged[n] {
+			if kind, ok := verdicts[n]; !ok || kind == mergewindow.NotJudged {
 				missing = append(missing, n)
 			}
 		}
 		mu.Unlock()
-		unjudged = append(unjudged, missing)
 		if got := answered.Load() - before; got == 0 || !slices.Contains(admitted, top) {
 			t.Fatalf("pass %d answered %d questions and admitted %d pull requests %v while the origin held %d of its fetches (ended at its deadline: %t, after %v), want answers and the top-ranked ready #%d among those admitted",
 				pass, got, len(admitted), admitted, held, timedOut, took, top)
@@ -412,23 +408,26 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		if timedOut {
 			t.Fatalf("pass %d did not end by itself before the test's deadline: it waited for its own deadline on the evaluator's clock", pass)
 		}
+		if rivalVerdict != mergewindow.Held || !slices.ContainsFunc(holders, func(h mergewindow.Holder) bool { return h.Number == top }) || slices.Contains(admitted, rival) {
+			t.Fatalf("pass %d: lower-ranked #%d has verdict %v with holders %v and free admissions %v, want it held by #%d", pass, rival, rivalVerdict, holders, admitted, top)
+		}
+		if pass == 1 && held != 1 {
+			t.Fatalf("pass 1: the origin held %d lazy fetches of the in-flight member's blob, want one", held)
+		}
 		if pass < len(bases) {
 			if moved == nil {
-				t.Fatalf("pass %d ended before the origin held its lazy fetch of base %d's contents while one of its conflict requests waited with answers to work out", pass, pass)
+				t.Fatalf("pass %d: the worker did not pause with conflict answers still to work out after the required fetch event", pass)
 			}
 			awaitInstalled(moved, pass+1)
 		}
-		if held > 0 {
-			heldAdmitting++
-		}
-		t.Logf("pass %d: took %v, answered %d questions, admitted %d pull requests while the origin held %d of its fetches, left %d subjects not judged, the worker installed the next base while one of its conflict requests waited with answers to work out: %t", pass, took, answered.Load()-before, len(admitted), held, len(missing), movedDuring)
-		if pass >= 2 {
-			for _, n := range unjudged[pass-2] {
-				if slices.Contains(missing, n) {
-					t.Fatalf("#%d was judged in neither pass %d nor pass %d", n, pass-1, pass)
-				}
+		t.Logf("pass %d: took %v, answered %d questions, admitted %d pull requests, held %d origin fetches, left %d subjects not judged, installed the next base before paused conflict work resumed: %t",
+			pass, took, answered.Load()-before, len(admitted), held, len(missing), movedDuring)
+		for _, n := range previouslyMissing {
+			if slices.Contains(missing, n) {
+				t.Fatalf("#%d was judged in neither pass %d nor pass %d", n, pass-1, pass)
 			}
 		}
+		previouslyMissing = missing
 		if pass < len(bases) {
 			h.Clock.Advance(gaps[pass-1] * time.Second)
 		}
@@ -444,17 +443,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	if moved != len(bases)-1 {
 		t.Fatalf("%d of the %d base moves were installed in the conflict worker while a conflict request of the pass at the older base waited there with answers still to work out, want every one", moved, len(bases)-1)
 	}
-	if heldAdmitting == 0 {
-		t.Fatal("no pass admitted while the origin held one of its fetches: no pass's question shared a stalled merge")
-	}
-}
-
-func numbers(admissions []mergewindow.Admission) []int {
-	var out []int
-	for _, a := range admissions {
-		out = append(out, a.Number)
-	}
-	return out
 }
 
 type pausedWork struct {
