@@ -129,10 +129,10 @@ export function CorrectTitle({
   );
 }
 
-export function removalIsOffered(artifact: Artifact): boolean {
+export function removalIsOffered(artifact: Artifact, documentDelete = false): boolean {
   return (
     artifact.kind === "doc" &&
-    artifact.issue_key !== null &&
+    (documentDelete ? artifact.session_id === null : artifact.issue_key !== null) &&
     !artifact.primary &&
     (artifact.role ?? "") === ""
   );
@@ -144,17 +144,23 @@ export function correctionIsOffered(artifact: Artifact): boolean {
 
 export function RemoveDocument({
   artifact,
+  documentDelete = false,
   onRemoved,
   refusal = null,
 }: {
   readonly artifact: Artifact;
+  readonly documentDelete?: boolean;
   readonly onRemoved?: (removed: Artifact) => void;
   readonly refusal?: string | null;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const [confirming, setConfirming] = useState(false);
-  const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
+  const [unsettledOf, holdThrough] = useListReadBound(
+    artifact.issue_key === null
+      ? ["project", artifact.project, "artifacts"]
+      : ["artifacts", artifact.issue_key]
+  );
   const remove = useKeyedWrite({
     inline: true,
     label: ({ name }: Artifact) => `Delete ${name}`,
@@ -200,7 +206,11 @@ export function RemoveDocument({
       )}
       {confirming ? (
         <ConfirmDialog
-          body={REMOVAL_IS_PERMANENT}
+          body={
+            documentDelete
+              ? "Comments, asks and links on it stay, and Restore brings it back."
+              : REMOVAL_IS_PERMANENT
+          }
           busyLabel={busy}
           confirmLabel="Delete"
           onCancel={() => setConfirming(false)}
@@ -211,6 +221,48 @@ export function RemoveDocument({
           title={`Delete ${artifact.name}?`}
         />
       ) : null}
+    </div>
+  );
+}
+
+export function RestoreDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
+  const queryClient = useQueryClient();
+  const submitGuard = useSubmitGuard();
+  const restore = useKeyedWrite({
+    inline: true,
+    label: ({ name }: Artifact) => `Restore ${name}`,
+    method: "POST",
+    write: ({ id }, bounds) => api.restoreArtifact(id, bounds),
+    onSettled: () => submitGuard.release(),
+    onSuccess: (_result, restored) => refreshArtifact(queryClient, restored),
+  });
+  const problem = restore.isError
+    ? endedStopped(restore)
+      ? stoppedWriteNote(`the restore of “${(restore.variables ?? artifact).name}”`, "made", {
+          again: "Restore",
+          method: restore.method,
+          stopped: restore.error,
+        })
+      : apiErrorMessage(restore.error, "Could not restore the document.")
+    : undefined;
+
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <RefusableButton
+        busy={restore.isPending ? "Restoring…" : undefined}
+        look="secondary-compact"
+        onPress={() =>
+          submitGuard.guard(() => (restore.isError ? restore.retry() : restore.mutate(artifact)))
+        }
+        refusal={null}
+      >
+        Restore
+      </RefusableButton>
+      {problem === undefined ? null : (
+        <p className={`text-sm ${dangerText}`} role="alert">
+          {problem}
+        </p>
+      )}
     </div>
   );
 }

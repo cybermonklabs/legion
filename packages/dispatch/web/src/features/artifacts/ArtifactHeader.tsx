@@ -88,6 +88,7 @@ export function ArtifactHeader({
   const shown = version === undefined ? "" : String(version);
   const agentRoute = documentRoute(artifact);
   const agentSession = agentRoute.kind === "agent-artifact" ? agentRoute.session : undefined;
+  const documentDelete = toolbar?.documentDelete === true && toolbar.artifactId === artifact.id;
   const drawn = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -148,7 +149,6 @@ export function ArtifactHeader({
               Project {artifact.project}
             </Link>
           ) : null}
-          {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
               className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
@@ -161,7 +161,6 @@ export function ArtifactHeader({
           </div>
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
-              {}
               <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
             </div>
           )}
@@ -228,16 +227,17 @@ export function ArtifactHeader({
                     refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
                   />
                 )}
-                {!removalIsOffered(artifact) ? null : (
+                {!removalIsOffered(artifact, documentDelete) ? null : (
                   <RemoveDocument
                     artifact={artifact}
+                    documentDelete={documentDelete}
                     key={artifact.id}
                     onRemoved={(removed) => {
                       if (drawn.current === removed.id) {
                         navigate(buildReferencePath(documentRoute(removed)), { replace: false });
                       }
                     }}
-                    refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
+                    refusal={isClosed && !documentDelete ? CLOSED_ISSUE_DELETE_REFUSAL : null}
                   />
                 )}
                 {version === undefined ? null : nameVersion}

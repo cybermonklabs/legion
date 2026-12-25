@@ -240,7 +240,7 @@ test("shows Document not found with a way back for an unknown slug", async () =>
   }
 });
 
-test("a project's document offers no Delete, and a marked one draws the deleted page with no Restore", async () => {
+test("a project document without the flag hides Delete but a marked document offers Restore", async () => {
   const deleted: Artifact = {
     ...artifact,
     deleted_at: "2026-11-30T10:00:00Z",
@@ -280,8 +280,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
       unlinked: true,
     });
     expect(page.textContent).toContain("Deleted by alice at ");
-    expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
-    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(within(page).getByRole("button", { name: "Restore" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Document editor" })).toBeNull();
   } finally {
     marked.view.unmount();

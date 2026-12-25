@@ -2010,6 +2010,10 @@ export class DispatchApiClient {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
   }
 
+  restoreArtifact(id: string, bounds: WriteBounds) {
+    return this.post("/api/v1/artifacts/{id}/restores", { id }, undefined, bounds);
+  }
+
   getArtifact(id: string) {
     return this.read("/api/v1/artifacts/{id}", { id });
   }
