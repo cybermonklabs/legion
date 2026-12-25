@@ -82,9 +82,6 @@ type asksCensus struct {
 	References  *referenceCensus              `json:"references"`
 }
 
-// censusValue decodes the counts-only format. Every declared field is required (including
-// numeric zeros), spelling is exact, and only the references field can be null, for planning
-// before those measurements arrive. This is not a general-purpose JSON decoder.
 func censusValue(raw json.RawMessage, dst reflect.Value, path string, allowUnmeasured bool) error {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		if allowUnmeasured && path == "references" {
@@ -203,7 +200,6 @@ func decodeAsksCensus(body []byte, allowUnmeasured bool) (asksCensus, error) {
 
 func rankAt(pct, n int) int { return (pct*n + 99) / 100 }
 
-// censusDistributionOf summarizes a population in ascending rank order.
 func censusDistributionOf(sorted []int) censusDistribution {
 	n := len(sorted)
 	if n == 0 {
@@ -236,8 +232,6 @@ func (d censusDistribution) validate() error {
 	return nil
 }
 
-// censusRanks anchors the quantiles on nearest ranks and interpolates by integer division.
-// Anchor rank zero's end separately so rounding the interpolation never invents extra zeros.
 func censusRanks(d censusDistribution, n int) ([]int, error) {
 	if n == 0 {
 		return nil, nil
@@ -257,8 +251,6 @@ func censusRanks(d censusDistribution, n int) ([]int, error) {
 		return nil
 	}
 	zeros := (n*d.WithNone + d.Members/2) / d.Members
-	// A rounded share can be at most half a rank from a zero quantile after scaling.
-	// Pin its side of the boundary first, to keep the exact observed quantiles.
 	for i, count := range d.counts() {
 		rank := rankAt(censusPercentiles[i], n)
 		if count == 0 {

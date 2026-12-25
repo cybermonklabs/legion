@@ -154,7 +154,6 @@ func (r *registrar) register(ctx context.Context, i int) error {
 
 func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 	if p := st.cfg.listenerPopulation; p != nil {
-		// Each stable row has distinct issue topics in addition to its own inbox.
 		n := len(st.ids)
 		start, end := i*p.extraTopics/n, (i+1)*p.extraTopics/n
 		topics := make([]string, 0, end-start)
@@ -270,8 +269,6 @@ func readListenerPopulation(path string, live int, duration time.Duration) (*lis
 		return nil, fmt.Errorf("%s: invalid ends_per_minute %g for ended rows %+v", path, census.EndsPerMinute, r.EndedRows)
 	}
 	if census.EndsPerMinute > 0 {
-		// A rotating session lives for about three minutes: long enough to heartbeat, but
-		// shorter than InterestRefreshAge. Its inbox-only row can be reaped without being kept.
 		churn := math.Ceil(census.EndsPerMinute * (2 * contracts.SessionHeartbeat).Minutes())
 		if churn >= float64(live) {
 			return nil, fmt.Errorf("%s: %g ends/minute needs %g rotating slots, but there are only %d live sessions", path, census.EndsPerMinute, churn, live)
@@ -282,8 +279,6 @@ func readListenerPopulation(path string, live int, duration time.Duration) (*lis
 			return nil, fmt.Errorf("%s: ends_per_minute %g cannot be used as a timer interval", path, p.endsPerMinute)
 		}
 	}
-	// Each registration automatically gets its own inbox topic. A stopped row instead
-	// keeps its one public topic. Put the remaining topics on sessions that do not rotate.
 	p.extraTopics = listenerMidpoint(r.Topics) - listed - listenerMidpoint(r.EndedRows) - p.stopped
 	if p.extraTopics < 0 {
 		return nil, fmt.Errorf("%s: the topic range does not accommodate the session rows", path)
@@ -311,9 +306,6 @@ func (p *listenerPopulation) checkCounts(c listenerCounts) error {
 	return nil
 }
 
-// censusRegistrar holds the registrations that aren't assigned a delivery-measurement slot.
-// Serializing rotation with the pair of reads keeps a stopped session from appearing live in
-// one list and gone in the other solely because the generator changed it between the reads.
 type censusRegistrar struct {
 	plan     *listenerPopulation
 	listener *listenerclient.Client
@@ -355,8 +347,6 @@ func (r *censusRegistrar) start(ctx context.Context, stoppedTopic string) error 
 		go r.rotate(ctx, slots)
 	}
 	if p.stopped != 0 {
-		// Leave these sessions without another heartbeat. After the gone horizon and one
-		// five-minute sweep their public topic, but not their inbox, is kept in a stopped row.
 		warmup = max(warmup, envoysession.GoneHorizon+6*time.Minute)
 	}
 	stall := time.Duration(0)

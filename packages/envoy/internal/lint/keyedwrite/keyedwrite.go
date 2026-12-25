@@ -437,8 +437,6 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			case "CopyFrom", "SendBatch":
 				refuse(fn, statement.At, "%s, which writes outside a transaction", what)
 			case "SendBatchInOneTrip":
-				// At a cut the store sends the batch in a read-only transaction of its own, which no
-				// keyed write's context carries.
 				if !statement.BatchKnown {
 					refuse(fn, statement.At, "%s of a batch whose SQL the rule cannot read, so cannot tell from a write: declare a local batch with no value and queue each statement into it directly", what)
 					continue

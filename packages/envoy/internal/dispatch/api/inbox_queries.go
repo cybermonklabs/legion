@@ -57,8 +57,6 @@ func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
 	return edit, nil
 }
 
-// scanListedAskFollowers reads inboxsql.AskFollowers' rows keyed by ask id; an ask nobody follows
-// gets an empty slice.
 func scanListedAskFollowers(rows pgx.Rows, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))
 	for _, askID := range askIDs {
@@ -278,8 +276,6 @@ func queueAskReaches(b *pgx.Batch, askIDs []string, reaches *map[string]askReach
 	})
 }
 
-// readAskReaches reads inboxsql.AskReaches' rows keyed by ask id; an ask the statement does not
-// find keeps the zero askReach.
 func readAskReaches(rows pgx.Rows, askIDs []string) (map[string]askReach, error) {
 	reaches := make(map[string]askReach, len(askIDs))
 	for rows.Next() {

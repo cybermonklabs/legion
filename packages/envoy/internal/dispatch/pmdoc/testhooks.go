@@ -9,9 +9,6 @@ import (
 	"sync/atomic"
 )
 
-// createStaged is whether this process creates the elements its manifest stages for the next
-// version (CreateStagedForTest). It is apart from the manifest, so the store's installer, which
-// installs the manifest again at each wake, leaves it as it is.
 var createStaged atomic.Bool
 
 // CreateStagedForTest makes this process create each element its manifest reads but stages for

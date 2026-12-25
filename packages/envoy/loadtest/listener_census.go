@@ -25,8 +25,6 @@ type listenerCensusSample struct {
 	ended  map[string]struct{}
 }
 
-// listenerCensus counts one pair of lists. Topics are counted once per interest row, even on
-// stopped rows; session rows repeat some of those topics and aren't another source of them.
 func listenerCensus(sessions []listenerwire.SessionInfo, interests []listenerwire.InterestRow) (listenerCensusSample, error) {
 	var sample listenerCensusSample
 	listed := make(map[string]struct{}, len(sessions))
@@ -168,8 +166,6 @@ func runListenerCensus(args []string) (err error) {
 	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}); err != nil {
 		return err
 	}
-	// A listener can put the bearer in a response, including a malformed state or redirect.
-	// Never pass it through to main's error output.
 	defer func() { err = redactToken(err, token) }()
 	client := &listenerclient.Client{
 		URL: strings.TrimRight(*listener, "/"), Token: token,

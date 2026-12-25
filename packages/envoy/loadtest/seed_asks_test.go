@@ -250,7 +250,6 @@ func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 			t.Fatalf("got %v, want refusal naming %s", err, want)
 		}
 	}
-	// JSON framing is more than 27 bytes by itself. It must not hide three one-byte texts.
 	err = verifySeedAsks(context.Background(), newAPI(srv.URL, "test", 1), []askSeedCheck{{
 		Member: "ask-largest", Path: "/api/v1/asks/ask-largest", TextBytes: 30,
 		Counts: []seedCount{{Population: "ask_replies", Field: "replies", Want: 2}},

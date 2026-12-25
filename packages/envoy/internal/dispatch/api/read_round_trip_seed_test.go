@@ -40,11 +40,6 @@ type roundTripSeed struct {
 	copies                 map[string][]roundTripUnit
 }
 
-// roundTripCorpusParts fill the corpus, each part a template that copies the one before
-// (openRoundTripCorpusPart), so each of the cut part's first cases pays one part of the 1,000-item
-// fill and stays well under the per-case limit. The parts keep the order of each issue's and
-// document's writes; the wordings come before the copies of the asks of other issues and of the
-// document, so the first two parts take about the same time.
 var roundTripCorpusParts = []func(t *testing.T, handler http.Handler, served *server, database *store.Store, n int){
 	func(t *testing.T, handler http.Handler, served *server, database *store.Store, n int) {
 		seed := newRoundTripSeed(t, handler, served, database, n)
@@ -93,7 +88,6 @@ func newRoundTripSeed(t *testing.T, handler http.Handler, served *server, databa
 	s.heavyComments = "/api/v1/issues/" + s.heavy + "/comments"
 	issueComments := "/api/v1/issues/" + issue + "/comments"
 	artifactPath := "/api/v1/artifacts/" + artifact.ID
-	// The comment thread belongs to Bob, so it does not add to Alice's personal page.
 	comment := createThreadComment(t, handler, s.heavy, map[string]any{"body": body("root", 0)}, "bob")
 	s.c.comment = comment.ID
 	block, _ := commentBlockLayout(t, database, comment.ID)
@@ -178,8 +172,6 @@ func (s *roundTripSeed) secondPart(t *testing.T, handler http.Handler, database 
 func (s *roundTripSeed) thirdPart(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	n, body := s.n, s.body
-	// Use the existing bulk thread fixtures for the personal pages, which never serve a cut.
-	// Both use the same age progression, so the mixed-kind page includes both even at n=1,000.
 	personalThreads := &dismissedScaleShape{database: database, issue: s.heavy}
 	if n == 1 {
 		dismissedScaleCommentPairs(t, personalThreads, s.prefix+" personal", 1, 2)
@@ -188,8 +180,6 @@ func (s *roundTripSeed) thirdPart(t *testing.T, handler http.Handler, database *
 		dismissedScaleMessagePairs(t, personalThreads, s.prefix+" direct", n, 2)
 		s.agentCount = n
 	}
-	// The large read has 1,000 reply bodies, 1,000 previous wordings and 100 answer
-	// bodies. The 1,000 answers are distinct events even where their words recur.
 	answerText := func(i int) string { return body("answer", i%100) }
 	answerRoundTripAsk(t, handler, s.askID, 0, s.handled, answerText)
 	copyRoundTripAnswers(t, database, s.askID, s.handled, n, answerText)
@@ -306,10 +296,6 @@ func requireRoundTripInboxHolds(t *testing.T, handler http.Handler, n int, at fu
 	}
 }
 
-// seedDocumentAskAlone opens RDOC, whose Inbox holds one document ask with no reply and no issue
-// ask. Its read sends the stages of an Inbox of issue asks with replies, its gate, reply side
-// tables and cut omissions over empty lists, since at a cut each statement is an exchange of its
-// own.
 func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	t.Helper()
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RDOC", "name": "RDOC project"}, "alice")
@@ -326,8 +312,6 @@ func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	}
 }
 
-// Replies cannot carry anchors on create. Seed the stored row and its event to exercise
-// a pinned anchor, an anchor without a block, and an empty body on a comment that's not deleted.
 func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor *model.Anchor) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
@@ -449,7 +433,7 @@ func testRoundTripReplyBlockKinds(t *testing.T, rig readWireRig, corpus threadCo
 	for _, fixture := range []struct{ label, id string }{{"one kind", corpus.oneKind}, {"both kinds", corpus.bothKinds}} {
 		t.Run(fixture.label, func(t *testing.T) {
 			row := ask
-			row.query = "" // Both forms read the same route, against different stored replies.
+			row.query = ""
 			target := targetAt(t, "/api/v1/asks/"+fixture.id)
 			stages, status, code := row.expected(when)
 			var first readCounts
@@ -524,8 +508,6 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	if deref(warm.RouteStatus) != "live" || len(warm.Replies) != 1 || len(warm.Replies[0].Mentions) == 0 || len(warm.Replies[0].Deliveries) == 0 {
 		t.Fatalf("the routed ask needs a fresh live roster, a reply, a mention and a delivery: reach=%+v replies=%+v", warm.askReach, warm.Replies)
 	}
-	// The unconfigured server gives the base unknown-route answer. A failed roster read
-	// may change no byte of that answer, including the already-read reply side tables.
 	unknown := dispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
 	requireRoundTripSeedResponse(t, unknown, http.StatusOK, "read the route without a configured listener")
 	rig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
@@ -571,15 +553,6 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}
 }
 
-// runDisplayTreeRow reads row again at when with Dispatch-Trees: 1, twice: cold, with the process
-// holding no display tree (pmdoc.ForgetDisplayTreesForTest, safe here since the round-trip tests
-// run alone), then warm. A read with the header resolves the trees of the stored texts it answers
-// after its own stages, in one read of the stored trees (texttrees.ReadStatement) for every text
-// this process holds no tree of, whatever the number of texts. So the cold read sends the row's
-// stages and then that one statement as a last stage of its own, in a read-only transaction of its
-// own at a cut, and none for a row that registers no stored text (routesThatReadNoStoredTree) or
-// that the route refuses; the warm read sends the row's stages alone. Each is compared at 1 and at
-// 1,000 items. An answer that holds rows carries at least one tree.
 func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
@@ -615,9 +588,4 @@ func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, ro
 	}
 }
 
-// routesThatReadNoStoredTree are the routes whose read over the seeded corpus registers no stored
-// text, so a read of them with Dispatch-Trees: 1 reads no stored tree: the Reply reads build the
-// trees of each thread's subject and its reply's first line where they stand (shapeBuilt), since
-// each is a cut of a stored text that no writer stores a tree of, and register only the reasons of
-// approval gates, which no issue of the corpus has.
 var routesThatReadNoStoredTree = map[string]bool{myRepliesRoute: true, myThreadsRoute: true}

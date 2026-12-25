@@ -75,10 +75,6 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 
 const inboxViewer = "(select arg from ask_visibility)"
 
-// inboxRowsQuery is the Inbox's rows: $1 to $3 its filters, $4 the caller's credential, whose
-// visibility the statement resolves in its own snapshot (access.ResolveArgumentSQL), and $5 the
-// caller's login, whose snoozes a read at the present joins; a read at a cut joins none and binds
-// no $5.
 func inboxRowsQuery(atCut bool) string {
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
@@ -134,8 +130,6 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	asks := shapeInboxAsks(reads, s.askRouteReachReader(ctx), reader)
 	reader.resolve()
-	// At a cut the read has left out what the records at the cut do not give of each ask and its
-	// thread (queueAskListDetails, completeListedAskThreads).
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		at := elementsOf("")
 		for index := range asks {
@@ -173,10 +167,7 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, trees bool, reader *displayTreeReader) ([]inboxAskRead, error) {
 	_, atCut := asof.CutFrom(ctx)
-	// A one-trip batch binds each argument by its Go type's text encoding, so the credential's
-	// JSON goes as text: as []byte it would bind as bytea.
 	args := []any{project, assigneeMode, assigneeLogin, string(credential), caller.ID}
-	// Bind no snooze login for an as-of read, because it has no snooze join.
 	if atCut {
 		args = args[:4]
 	}

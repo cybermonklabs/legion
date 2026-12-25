@@ -115,7 +115,6 @@ var approvedSpecTextsQuery = `
 		order by covered.issue_key, covered.id
 	`
 
-// A parent approval covers the child's work, not shared definitions.
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {

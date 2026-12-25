@@ -75,8 +75,6 @@ unwrap:
 			break unwrap
 		}
 	}
-	// Tx.Conn does not check whether the transaction (or savepoint) has ended. pgx checks
-	// that in Tx.SendBatch even with an empty batch, which sends nothing on the wire.
 	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
 	}
@@ -99,8 +97,6 @@ type oneTripRewrite struct {
 	by    pgx.QueryRewriter
 }
 
-// Check all options before acquiring a connection or opening a transaction. Neither needs to
-// run if a later statement asks for a result format we cannot send.
 func oneTripStatements(batch *pgx.Batch) ([]cutStatement, []oneTripRewrite, error) {
 	statements := make([]cutStatement, batch.Len())
 	var rewrites []oneTripRewrite
@@ -159,8 +155,6 @@ func prepareOneTrip(ctx context.Context, conn *pgx.Conn, statements []cutStateme
 	return nil
 }
 
-// oneTripWire reads results from a pipeline already sent at the present, or sends the next
-// statement when the caller asks for its result at a cut.
 type oneTripWire struct {
 	ctx     context.Context
 	conn    *pgx.Conn
@@ -183,8 +177,6 @@ func startOneTrip(ctx context.Context, batch *pgx.Batch, statements []cutStateme
 	wire := &oneTripWire{ctx: ctx, conn: conn, pooled: target.pooled, release: target.release, tracer: tracer}
 	results := &cutBatchResults{ctx: ctx, tx: target.ownTx, own: target.ownTx != nil, statements: statements, wire: wire}
 	if tracer != nil {
-		// The batch timer needs each statement, but the argument releaser must not mark
-		// this connection: only this call's builder holds the encoded arguments.
 		queries := make([]pgx.QueuedQuery, batch.Len())
 		traced := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, batch.Len())}
 		for i, queued := range batch.QueuedQueries {
@@ -274,8 +266,6 @@ func (w *oneTripWire) close(err error) error {
 	return err
 }
 
-// pgx's row adapter decodes the result but does not trace it; as with pgx rows, report the tag
-// and the error (including a scan error) when the rows close.
 type oneTripRows struct {
 	pgx.Rows
 	wire      *oneTripWire

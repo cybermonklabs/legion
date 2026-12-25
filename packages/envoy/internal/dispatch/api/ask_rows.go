@@ -65,9 +65,6 @@ func askSearchPiecesOf(ask string) string {
 	select array_agg(value order by section, n, part) from pieces where value is not null)`
 }
 
-// askReadFromByKey has the joins of inboxsql.AskReadFrom, each a lateral probe of one key: the
-// activity page reads a page of asks by id, and a probe per ask reads no whole owner or document
-// table, as a hash of the plain joins would.
 var askReadFromByKey = `from asks a
 	left join lateral (select id, slug, is_primary from artifacts where id = a.block_artifact_id limit 1) ba on true
 	left join lateral (select project_key, slug, name, is_primary from artifacts where id = ` + inboxsql.AskAnchorArtifactID + ` limit 1) aa on true
@@ -155,9 +152,6 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 	return func() error { return apply(asks) }
 }
 
-// queueAskDetailsByID is queueAskDetails for a read that knows its asks' ids before it holds
-// their rows, so it queues their details beside the statement that reads the rows; the apply
-// takes the rows once the batch is closed.
 func queueAskDetailsByID(ctx context.Context, b *pgx.Batch, who model.Actor, askIDs []string) func([]*model.Ask) error {
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
@@ -170,10 +164,6 @@ func queueAskDetailsByID(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 	}
 }
 
-// queueAskCountsAndParts queues in b the inbound graph-edge count of each listed ask and the part
-// ids of its options and of its answer with its part revision, the details beside its identity
-// event, which the single-ask read takes from its row's own statement (askRowStatement). A read
-// at a cut queues neither and its apply stamps nothing (queueAskDetails).
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, askIDs []string) func([]*model.Ask) error {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return func([]*model.Ask) error { return nil }

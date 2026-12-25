@@ -376,7 +376,6 @@ func TestTreeRootCommentWindows(t *testing.T) {
 	issue := createAtCutIssue(t, handler, "TRWN", "Two comment windows", nil)
 	var want []string
 	for n := range 255 {
-		// Explicit UUIDs make the expected times and membership independent of tree sorting.
 		want = append(want, fmt.Sprintf("00000000-0000-4000-8000-%012d", n))
 	}
 	seedExec(t, database, "write 255 visible root comments in order", `

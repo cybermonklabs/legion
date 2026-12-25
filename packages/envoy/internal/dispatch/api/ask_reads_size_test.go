@@ -221,7 +221,7 @@ func (b *readSize) v2AskPage(call askSizeCall, form string, read askV2Read, limi
 
 func (b *readSize) askDetails(call askSizeCall, ids []string) {
 	if len(ids) == 0 {
-		return // No detail stage until the row read has drawn an ask.
+		return
 	}
 	var batch pgx.Batch
 	events.QueueOpenedEventIDs(b.t.Context(), &batch, ids, nil)
@@ -302,8 +302,6 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 	}
 }
 
-// credential is call.who's credential argument as a request binds it (requestCredentialArgument),
-// a credential that lists no project.
 func (b *readSize) credential(call askSizeCall) []byte {
 	b.t.Helper()
 	who := call.who
@@ -324,12 +322,9 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		filtered.route += "?assignee=me"
 		b.stage(filtered, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "login", login, string(credential), login)
 	}
-	// The census size is independent of the selected project's exact count. A small smoke
-	// seed uses all its open asks; a production-size seed supplies all 158.
 	call.subject = fmt.Sprintf("%d sampled open asks", len(open))
 	b.askDetails(call, open)
 	b.listedAskThreads(call, open, false)
-	// The Inbox reads the approval gates of its rows' issues in the same stage.
 	keys := b.ids("the open asks' issues",
 		`select distinct issue_key from asks where id = any($1::uuid[]) and issue_key is not null`, open)
 	var gates pgx.Batch
@@ -345,12 +340,11 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		}
 		b.stage(call, name, q.SQL, q.Arguments...)
 	}
-	// The roster is optional and shared by all threads. Bind a cold server's empty cached stamp.
 	b.stage(call, "routeRosterQuery", routeRosterQuery, (*time.Time)(nil))
 
 	for _, mode := range []string{"all", "me"} {
 		if mode == "me" && call.reader != "person" {
-			continue // waiting_on=me requires the person scope.
+			continue
 		}
 		call.route = v2AsksRoute + "?state=open&include=thread"
 		call.subject = "first page"
@@ -397,8 +391,6 @@ func (b *readSize) commentThread(call askSizeCall) {
 	b.stage(call, "refs.BlockEmbeddingStatesQuery", embedding.SQL, embedding.Arguments...)
 }
 
-// Personal reads normally require a person. The statement benchmark also binds a session
-// and nobody as the negative controls, which have no personal rows in the seed.
 func (b *readSize) personalReplies(call askSizeCall) {
 	s := &server{}
 	ctx := b.t.Context()
@@ -411,7 +403,6 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	}
 	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(viewer)}
 	b.stage(call, "myRepliesCountQuery", myRepliesCountQuery, countArgs...)
-	// The unpaged v1 form binds a NULL limit; the paged v1 and v2 forms bind 50 (offset 0).
 	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, myRepliesPageArgs(countArgs, nil, nil)...)
 	reach := 50
 	call.route += "?kind=reply,agent&limit=50"

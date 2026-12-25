@@ -857,8 +857,6 @@ cmd_setup() {
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
-  # seed-asks stores the questions over the create's cap through dispatch-seed's --stored-questions,
-  # so it is built from the harness's tree, as loadgen is, and a base run seeds as the head's does.
   note "building envoy-listener, dev-oidc-issuer, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
@@ -1137,7 +1135,6 @@ cmd_restart_dispatch() {
   if [ "$command" = cold-restart ]; then
     stats=$(jq -r 'if .pg_stat_statements then 1 else 0 end' "$STACK")
     stop_one postgres
-    # find propagates a failing batch; don't report a cold start after a failed eviction.
     find "$PGDATA" -type f -exec bash -c '
       for file; do dd "if=$file" iflag=nocache count=0 status=none || exit; done
     ' bash {} + || die "cold-restart: failed to evict $PGDATA from page cache"

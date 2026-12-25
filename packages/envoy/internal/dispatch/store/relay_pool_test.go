@@ -10,13 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool with the delivery
-// relay's pool opened beside it, as the boot opens it before it builds the outbox. The shared pool
-// here holds four connections rather than sharedPoolSize's, as
-// TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store: what these tests read is
-// the relay's own pool, which is the same at any shared size. Holding every shared
-// connection per test while other packages share the server would exceed its test budget
-// (testlimits.SuiteHeadroom).
 func openRelayTestStore(t *testing.T) *Store {
 	t.Helper()
 	config := openTestStore(t).Pool.Config().Copy()
@@ -33,9 +26,6 @@ func openRelayTestStore(t *testing.T) *Store {
 	return database
 }
 
-// backendOf is the application_name of the connection the pool ran one statement of ctx on: how a
-// test says which pool served it, since the relay's connections name themselves
-// relayApplicationName and no other pool's do.
 func backendOf(t *testing.T, database *Store, ctx context.Context) string {
 	t.Helper()
 	var name string
@@ -152,8 +142,6 @@ func TestTheRelayAnswersWhileRequestsHoldEverySharedConnection(t *testing.T) {
 		t.Fatalf("end the relay's transaction: %v", err)
 	}
 
-	// The same statement unmarked waits for a connection the held ones never give back, so its
-	// own deadline is what ends it: this is what the relay was doing before it had a pool.
 	requestCtx, cancelRequest := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancelRequest()
 	if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {

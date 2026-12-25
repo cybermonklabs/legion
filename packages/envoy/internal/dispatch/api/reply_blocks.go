@@ -218,8 +218,6 @@ func statusProjectSight(ctx context.Context) func(string) bool {
 	return nil
 }
 
-// queueCommentReplyBlocks sends both comment-thread item kinds in order, even when one
-// has no replies naming its blocks.
 func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
 	var ids [len(kinds)][]string

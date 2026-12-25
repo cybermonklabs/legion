@@ -104,8 +104,6 @@ func (s *server) commentsAtTheCut(ctx context.Context, comments []model.Comment,
 	return undatedBlocks, nil
 }
 
-// queueCommentsAtTheCut queues each absence read, even when no comment needs it.
-// The caller applies the result after the side tables have filled deliveries and reply blocks.
 func queueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.Comment, at func(int) string, trees bool) func() map[string]bool {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {

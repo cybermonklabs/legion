@@ -129,8 +129,6 @@ func newDriveKeys(t *testing.T) driveKeys {
 	}
 }
 
-// newDriveRig builds a drive on its own database with fresh credentials (newDriveRigOn), and mints
-// the four tokens; it seeds nothing else.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -140,13 +138,6 @@ func newDriveRig(t *testing.T) *driveWorld {
 	return world
 }
 
-// newDriveRigOn installs the same stand-ins on a supplied database without minting credentials:
-// the server, traced whole where trace says, with a GitHub, a listener of samples sessions, a merge
-// window serving samples repositories (driveWindowRepository), the test hooks, a sign-in that holds
-// a verified principal for P at a browser (onePrincipalIdentity) and the App's OAuth client of the
-// account link, at the stand-in GitHub. Its server is one whose process runs the search items
-// worker (searchItemsWorkerRuns), as production's is, so a search on it makes no write of
-// search_items_queue or search_items, which no read may make.
 func newDriveRigOn(t *testing.T, raw *store.Store, keys driveKeys, samples int, trace bool) *driveWorld {
 	t.Helper()
 	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, resultIssues: map[string]string{}, entries: clocktest.New(time.Now())}
@@ -268,8 +259,6 @@ func (w *driveWorld) mintTokens(t *testing.T, expiry time.Time) driveMachineToke
 
 func (w *driveWorld) machineTokens(t *testing.T, expiry time.Time) driveMachineTokens {
 	t.Helper()
-	// The narrowed token expires past the run (pastTheRun), staged state: one that lapsed in the
-	// middle of the run would be refused as expired.
 	answer := ciphertokentest.NarrowedAnswers(t, w.caller.jkt, driveSession, expiry.Unix())["machine-login"]
 	if answer.Person != drivePerson || answer.AsOf != "" {
 		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, drivePerson)
@@ -286,8 +275,6 @@ func (w *driveWorld) stageMachineTokens(tokens driveMachineTokens) {
 	w.readOnly, w.writer = tokens.ReadOnly, tokens.Writer
 	w.rig.broker.Says(w.readOnly, tokens.ReadOnlyAnswer)
 	w.rig.broker.Says(w.writer, tokens.WriterAnswer)
-	// The untied token is the read-only answer for another session, said and never verified here:
-	// a verification ties its session, so its first request would hold no tie to see.
 	untied := tokens.ReadOnlyAnswer
 	untied.Session = driveUntiedSession
 	w.untiedReadOnly = "the-drive-untied-read-only-token"
@@ -427,15 +414,11 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	windowOwner, windowName := driveWindowRepository(i)
 	windowRepo := windowOwner + "/" + windowName
 	w.values["windowOwner"], w.values["windowRepo"] = windowOwner, windowName
-	// The relay's history names a session by a UUID (agentStreamSessionID), which no sample's
-	// session is, so each sample names one of its own; the first keeps the planner's.
 	w.values["historySession"] = plannerSessionID
 	if i != 0 {
 		w.values["historySession"] = fmt.Sprintf("01a0e090-4848-7473-acc5-%012x", i)
 	}
 
-	// The drive project has a default repository and assignee and reads its architecture from
-	// legion/arch. The related projects have no work and no term statistics.
 	for _, key := range []string{project, related, precheck} {
 		if key != "" {
 			w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
@@ -637,7 +620,6 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	w.as(t, alice, http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
 }
 
-// serveDriveResults restores what GitHub knew about the recorded checks at seed time.
 func (g *driveGitHub) serveDriveResults(issues map[string]string) {
 	issues = maps.Clone(issues)
 	g.answersPulls(func(repo, sha string) string {

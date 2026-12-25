@@ -205,9 +205,6 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 	}
 }
 
-// requireUnnamedPlansRun holds a statement the connection holds no prepared statement of, which
-// requirePlansRun takes for one the store sent unnamed, to what it can read of its runs: values
-// bound for it, the connection's plan_cache_mode, and at least runs calls of it since warm began.
 func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement prioritiesReadStatement, runs int) {
 	t.Helper()
 	if len(statement.arguments) == 0 {
@@ -464,8 +461,6 @@ func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []pr
 	t.Helper()
 	ctx := context.Background()
 	requirePgStatStatements(t, database)
-	// The EXPLAIN is sent by the simple protocol, which carries the statement's text and its
-	// placeholders as they are, where a prepared EXPLAIN would take them for its own parameters.
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("cannot read the database's time of the read: take a connection: %v", err)

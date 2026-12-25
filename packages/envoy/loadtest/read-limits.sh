@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run the judged Dispatch read step on the local stack.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -17,9 +16,6 @@ usage() {
 
 routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); print }' "$1"; }
 
-# rate_of MIX prints the generator's requests/s: for each # route= block, ten times its baseline
-# (the sum of its requests_per_day over 8640), or 1 where that gives fewer than 1,000 requests in 30
-# minutes. read-limits-verdict computes the same rate (readVerdictMix) and refuses a run at another.
 rate_of() {
   LC_ALL=C awk -F= '
     /^# route=/ { route = substr($0, 9) }
@@ -37,8 +33,6 @@ run_preflight() {
   "$command" "$stack" pg-statements create
 }
 
-# The hook runs on the reset database. Keep its 200s and report-only listener refusals beside
-# that step, plus every seed verification result. Neither request stream enters the timed window.
 if [ "${1:-}" = --preflight ]; then
   [ "$#" = 5 ] || die "preflight needs MIX READERS SUBSCRIBERS STEP_DIR"
   exec >"$5/preflight.log" 2>&1
@@ -122,7 +116,6 @@ route_indexes() {
   file_command "$run/routes-v2.json" "$ROOT/bin/envoy-dispatch" routes --version 2
 }
 
-# run-step.sh adds its output directory to the preflight command. Its own reset runs first.
 step_args() {
   local name=$1 route_mix=$2 requests=$3 dir=$4
   step=("$here/run-step.sh" "$name" --events 0 --sessions "$sessions" --requests "$requests"
@@ -166,7 +159,6 @@ fi
 check_cpu_pinning
 lock_root "$ROOT"
 prepare_stack --asks-census "$asks"
-# The step inherits the lock and uses the checked build and seed.
 export LOADTEST_SERIES_BUILD=$BUILD
 mkdir -- "$run"
 route_indexes

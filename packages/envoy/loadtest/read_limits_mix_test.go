@@ -19,9 +19,6 @@ import (
 
 func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	t.Parallel()
-	// The GET rows of the baseline day's mix (2026-11-30), with
-	// the census's three absent rows. Count trees from caller_kind=user, not from
-	// whether the route needs a person credential in order to answer.
 	inventory := map[string]struct {
 		daily, user float64
 		queries     []string
@@ -52,8 +49,6 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	for i := 1; i <= 20; i++ {
 		heaviest[fmt.Sprintf("{largest_ref_%d}", i)] = 412485. / 1000
 	}
-	// The verdict itself is tested against captured route indexes. This test has the
-	// independent read-limits route inventory that the cut captures do not have.
 	mux := http.NewServeMux()
 	for pattern := range inventory {
 		if err := registerVerdictPattern(mux, pattern); err != nil {
@@ -65,8 +60,6 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Eleven routes have fewer than 4,800 baseline requests a day, so fewer than 1,000 in 30
-	// minutes at ten times; the other eight total 885,780 a day.
 	if judged.Floor != 11 || math.Abs(judged.Baseline-885780./8640) > 1e-10 {
 		t.Errorf("baseline %g plus %d routes at the floor, want 885780/8640 plus 11", judged.Baseline, judged.Floor)
 	}
@@ -122,8 +115,6 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 			t.Errorf("%s had no baseline row but declares a positive daily rate", route.Name)
 		}
 		if want.daily < 4800 {
-			// A route at the floor splits 8640 over its lines by their baseline; each route with no
-			// baseline request has one line.
 			weight = 8640
 			if want.daily > 0 {
 				weight = 8640 * dailyRows[i] / want.daily
@@ -186,10 +177,6 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	}
 }
 
-// floorMix holds three routes about the floor: GET /api/v1/asks/open at 4,799 requests a day,
-// 999.79 in 30 minutes at ten times, driven at 1 request/s with its two lines' weights split
-// 4,000:799; GET /api/v1/comments/{id} at 4,800 a day, 1,000 in 30 minutes, at ten times its
-// baseline; and GET /api/v2/asks/{id}, with no baseline request, at 1 request/s split equally.
 const floorMix = `# route=GET /api/v1/asks/open
 # requests_per_day=4000
 7201.500313 agent agent GET /api/v1/asks/open?project={project}

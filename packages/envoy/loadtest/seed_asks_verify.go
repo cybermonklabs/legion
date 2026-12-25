@@ -102,7 +102,6 @@ func verifySeedAsks(ctx context.Context, a *api, checks []askSeedCheck) error {
 			selected[indices[i]] = true
 		}
 	}
-	// Read the largest cases first. Refuse a short maximum before spending requests on the sample.
 	for _, largest := range []bool{true, false} {
 		var phase []int
 		for i, check := range checks {
@@ -175,8 +174,6 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 	}
 }
 
-// Count only text and containers the seed checks. For example, an ask's answers
-// carry text, but a comment's answers is an ID and contributes no bytes.
 func seedAnswerTextBytes(value any) int {
 	var n int
 	switch value := value.(type) {
@@ -266,7 +263,6 @@ func seedFieldCount(answer any, field string) (int, error) {
 		if nodeKind == kind {
 			count++
 		} else if itemBlock && nodeKind == "block" {
-			// The API calls every block "block"; its parent names the kind of an item block.
 			parent, _ := node["parent"].(map[string]any)
 			if parent["kind"] == parentKind {
 				count++

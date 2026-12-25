@@ -530,7 +530,7 @@ type routeSummary struct {
 	Scheduled          int            `json:"scheduled"`
 	DroppedInflightCap int            `json:"dropped_inflight_cap"`
 	Failures           int            `json:"failures"`
-	Answered           int            `json:"answered"` // received an HTTP status, even if the body read failed
+	Answered           int            `json:"answered"`
 	Tolerated          int            `json:"tolerated,omitempty"`
 	LatencyMs          stat           `json:"latency_ms"`
 	Status             map[string]int `json:"status"`
@@ -782,7 +782,6 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		if !cfg.allowForeign {
-			// Follow the processes serving the window, not the ones the command replaced.
 			stack, err := loadStack(cfg.ep.stack)
 			if err != nil {
 				cancel()

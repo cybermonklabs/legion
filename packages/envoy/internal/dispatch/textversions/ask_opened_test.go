@@ -88,9 +88,6 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 	t.Run("the change waits for the fill's first batch, which read the cut question", func(t *testing.T) {
 		t.Parallel()
 		database := openAsk(t)
-		// An uncommitted row under the opening's key holds the fill's first batch at its insert, after
-		// it created its cursor row and read the cut question. The batch's lock_timeout (5 s) bounds
-		// that hold, so the test rolls the row back as soon as the change waits behind the batch.
 		held, err := database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)

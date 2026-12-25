@@ -20,8 +20,6 @@ const (
 	threadFloorPattern  = "GET /api/v2/me/threads"
 )
 
-// verdictWitness drives both commands with the same files a step supplies. The only server
-// input a test constructs is a request line, with the field names and order of the capture.
 type verdictWitness struct {
 	t                                               *testing.T
 	mix, readers, v1, v2, window, log, latency, sum string
@@ -70,14 +68,10 @@ func newVerdictWitness(t *testing.T) *verdictWitness {
 	return v
 }
 
-// mixLine adds one line to the mix whose weight is its baseline share, as on a route driven at ten
-// times its baseline.
 func (v *verdictWitness) mixLine(name string, day float64, trees bool) {
 	v.weightedMixLine(name, day, day, trees)
 }
 
-// weightedMixLine adds one line to the mix with its baseline share and a weight of its own, as on a
-// route at the floor; the generator drives it at weight/8640 requests/s.
 func (v *verdictWitness) weightedMixLine(name string, day, weight float64, trees bool) {
 	caller, template, _ := strings.Cut(name, " GET ")
 	option := ""
@@ -124,7 +118,6 @@ func (v *verdictWitness) run(mode string) (int, string) {
 	writeLatencyInput(v.t, v.mix, v.mixText)
 	writeLatencyInput(v.t, v.window, v.windowText.String())
 	writeLatencyInput(v.t, v.log, v.logText.String())
-	// The verdict reads the report whatever the reduction's own verdict was.
 	_ = serverLatency([]string{"--log", v.log, "--window", v.window, "--out", v.latency}, io.Discard, io.Discard)
 	var output strings.Builder
 	code := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
@@ -176,7 +169,6 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		}, "judged", 2, []string{"no verdict", "dropped", askMixName}},
 		{"sent fewer than scheduled", func(v *verdictWitness) {
 			good(v)
-			// Two arrivals reached the generator; only one became a sent request.
 			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}}, 0,
 				map[string]routeSchedule{askMixName: {scheduled: 2}}, 1, readLimitsWindowS)
 		}, "judged", 2, []string{"no verdict", "sent 1 of 2 scheduled", askMixName}},
@@ -192,7 +184,6 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		{"fast 400", func(v *verdictWitness) { ask(v, 2, 400, 1) }, "judged", 2, []string{"no verdict", "4xx", askPattern}},
 		{"arrival at 07:59:59.999 with server start and end past 08:00:00", func(v *verdictWitness) {
 			v.request(askMixName, askPattern, 200, 1, false, false)
-			// The driver's window contains sequence 1. Its server start is 08:00:00.001Z.
 			v.logRequestAt("2026-12-03T08:00:00.002Z", v.n, askPattern, 200, 1, 0)
 		}, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1 | 1"}},
 		{"outside sequence left out", func(v *verdictWitness) { good(v); v.logRequest(2, askPattern, 503, 1001) }, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1"}},

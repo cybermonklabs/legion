@@ -35,7 +35,6 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 			listenerCounts{LiveSessions: 3, ListedRows: 2, EndedRows: 2, Topics: 9}},
 		{"stack at 03:07:19Z", stackSessions, stackEnded,
 			listenerCounts{LiveSessions: 1, UnresponsiveSessions: 1, ListedRows: 2, EndedRows: 1, Topics: 9}},
-		// At 04:06:21Z only c3 (the second session of the earlier listing) was still listed.
 		{"stack at 04:06:21Z", stackSessions[1:], stackStopped,
 			listenerCounts{LiveSessions: 1, ListedRows: 1, StoppedRows: 2, Topics: 7}},
 		{"empty lists", []listenerwire.SessionInfo{}, []listenerwire.InterestRow{}, listenerCounts{}},
@@ -57,10 +56,7 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 			interests []listenerwire.InterestRow
 		}{
 			{0, productionSessions, productionInterests},
-			// One ended row persists, one disappears and b2 appears: the count of ended rows
-			// stays the same but one session newly ended.
 			{3 * time.Minute, stackSessions, append(stackEnded, productionInterests[2])},
-			// a1 is now unlisted but already stopped; neither stopped row is a new end.
 			{8 * time.Minute, stackSessions[1:], stackStopped},
 		} {
 			sample, err := listenerCensus(read.sessions, read.interests)

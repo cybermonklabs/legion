@@ -663,8 +663,6 @@ func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testin
 	sent := &SentStatements{}
 	recorded := SentStore(t, Open(t), sent)
 	const query = "select repeat('s', n), case when n = 2 then repeat('é', 632) || 'x' end from generate_series(1, $1::int) n"
-	// The result has a NULL and the longest value in the second column, and that value has
-	// 633 characters but 1,265 bytes.
 	conn, err := recorded.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)

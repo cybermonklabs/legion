@@ -13,7 +13,6 @@ const firstLineRunes = 160
 
 const excerptRunes = 240
 
-// The extra rune tells HeadRefs whether the body continues beyond its lookahead.
 const itemExcerptWindowRunes = excerptRunes + mentions.LongestWholeReferenceRunes + 1
 
 const BlockExcerptRunes = 480

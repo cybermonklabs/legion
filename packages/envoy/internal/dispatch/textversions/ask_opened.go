@@ -9,13 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lockFillTableQuery takes the fill's cursor table in exclusive mode. Every batch of the fill and of
-// the pass locks the cursor row for update first, or creates it where none is (lockCursor), and
-// either waits behind this lock; a plain read of the row does not.
 const lockFillTableQuery = `lock table public.search_text_versions_fill in exclusive mode`
 
-// rewriteAskOpenedVersionQuery rewrites the version of ask $1's ask.opened event from the event's
-// payload, with the body and the vector the fill makes of it (askBodySQL, itemVectorSQL).
 const rewriteAskOpenedVersionQuery = `
 	update public.search_text_versions v
 	   set body = r.body, search = ` + itemVectorSQL + `

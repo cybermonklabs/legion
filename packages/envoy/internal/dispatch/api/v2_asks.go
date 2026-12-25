@@ -208,9 +208,6 @@ func askV2RowsQuery(read askV2Read, page *pageQuery) (string, []any) {
 	return statement, read.arguments
 }
 
-// askV2Rows reads the rows read lists, in its order, one page of them where page is given and
-// every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
-// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	statement, args := askV2RowsQuery(read, page)
 	rows, err := q.Query(ctx, statement, args...)
@@ -272,8 +269,6 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 	return s.finishAsksV2Read(ctx, rows, threads, trees)
 }
 
-// readAsksV2Details reads the rows' details and, where thread is set, their threads
-// (readAskListDetails).
 func (s *server) readAsksV2Details(ctx context.Context, tx pgx.Tx, who model.Actor, rows []askV2, thread, trees bool) (*listedAskThreadRows, error) {
 	var threads *listedAskThreadRows
 	if thread {
@@ -514,10 +509,6 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 	return held
 }
 
-// queueIssueHeldV2 is requireIssueV2 for a batch: it queues the read of whether issue key exists,
-// whose callback refuses a missing one with ISSUE_NOT_FOUND (issueNotFoundV2) before any later
-// result of its stage applies. An issue the request's caller does not read (hidesIssue) is
-// refused at once and queues nothing, so the batch b never names it.
 func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
 	if hidesIssue(ctx, key) {
 		return issueNotFoundV2(key)
@@ -579,8 +570,6 @@ func askSource(source string) (kind, id string, err error) {
 
 const askSnapshotV2Query = `select statement_timestamp()`
 
-// countsQuery counts the asks read lists, and the open ones by whose turn it is, by the state
-// each row shows, its node's (asks.NodeStateOf), as the rows of a question map count it.
 func (read askV2Read) countsQuery() string {
 	return `select count(*),
 				count(*) filter (where ` + asks.NodeStateOf("a") + ` = 'open' and ` + inboxsql.WaitingOnExpression + ` = 'human'),
@@ -661,9 +650,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var threads *listedAskThreadRows
 	var asOf time.Time
 	ctx, trees := r.Context(), wantsDisplayTrees(r)
-	// The rows, their details and their threads are read in one snapshot, so a reply written once
-	// a project turned private is not read under an ask listed while it was public. The routes'
-	// reach is read once that snapshot has ended (listedAskThreadRows.resolveRoutes).
 	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var b pgx.Batch
 		readSnapshotTime := func(row pgx.Row) error {
@@ -692,11 +678,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
-			// As text: the batch binds a []byte as bytea (store.Pool.SendTxBatchInOneTrip).
 			read.where(inboxsql.InboxAskVisible(read.argument(string(access.VisibilityArgument(viewer)))))
 		} else {
-			// The counts and rows statements resolve the credential themselves, in the
-			// transaction's snapshot, so the visibility costs no exchange of its own.
 			credential, err := access.CredentialArgument(actor)
 			if err != nil {
 				return err
@@ -707,7 +690,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		var page *pageQuery
 		if questions == nil {
 			page = &query.pageQuery
-			// Count by the state the row shows, as the question-map loop does below.
 			b.Queue(read.countsQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
 				if err := row.Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 					return fmt.Errorf("count the asks: %w", err)
@@ -775,7 +757,6 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includes := v2Query[askReadV2Query](r).Include
-	// The mark form checks the root before resolving the person whose mark it reads.
 	heldChecked := slices.Contains(includes, "mark")
 	if heldChecked && !s.requireAskV2(w, r, id) {
 		return
@@ -993,7 +974,6 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	query := v2Query[issueAsksV2Query](r)
-	// Refuse a missing issue before checking for the person a mark requires.
 	heldChecked := slices.Contains(query.Include, "mark")
 	if heldChecked && !s.requireIssueV2(w, r, key) {
 		return

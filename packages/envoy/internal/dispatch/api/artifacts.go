@@ -820,8 +820,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file that becomes a document has no file text: search reads its Markdown from here
-		// (file_text holds a row for each artifact of kind file alone).
 		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -891,12 +889,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file's text is written here, from the bytes the upload holds, after the insert whose
-		// trigger owes it (migration 20261224024627) and in the same transaction, so a reader of
-		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
-		// the extractor reads the versions the release before this one inserts. An image has none,
-		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
-		// search reads the files of issues and projects alone.
 		if kind == "file" && target.Session == "" {
 			state, text := store.FileTextColumns(input.content)
 			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
@@ -2080,8 +2072,6 @@ func queueArtifactVersions(b *pgx.Batch, ids []string) map[string][]model.Versio
 	return versions
 }
 
-// The version count is kept separately from the bounded set of version rows.
-// Probe the primary key for the latest and most recently reviewed versions.
 var latestArtifactVersionsStatement = `
 	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
@@ -2578,10 +2568,6 @@ func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string,
 	`, parsed), targets...)
 }
 
-// seenArtifactID is id in canonical form for a read of the artifact it names by its id, or the 404
-// of an id no artifact has: for anything that is no uuid (parseArtifactID) and for the document ctx
-// marks as one its request's caller does not read (hidesID). Each such read starts with it, before
-// it sends or queues anything naming the id, so a hidden document's row is never read.
 func seenArtifactID(ctx context.Context, id string) (string, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
@@ -2593,7 +2579,6 @@ func seenArtifactID(ctx context.Context, id string) (string, error) {
 	return parsed, nil
 }
 
-// artifactByIDStatement reads one artifact's own row, $1 its id, with its deleted mark.
 const artifactByIDStatement = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where id = $1

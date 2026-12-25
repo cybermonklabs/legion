@@ -8,8 +8,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// Each paragraph is a separate graph block and contributes one inbound edge. Do not substitute
-// repeats in one paragraph: the index keys those by the block and the destination together.
 func seedReferenceMarkdown(refs []string) string {
 	var body strings.Builder
 	for i, ref := range refs {
@@ -60,7 +58,6 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 		}
 		for _, edge := range node.Edges {
 			if edge.Kind == "block" {
-				// The wire kind "block" includes blocks owned by items, too.
 				edge.Count += itemBlocks
 			}
 			counts = append(counts, seedCount{Population: "references_" + edge.Kind, Field: "edges:" + edge.Kind, Want: edge.Count})
@@ -71,7 +68,6 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 		return err
 	}
 	var batches []referenceWriteBatch
-	// Queue the largest targets' edges first: the independent small batches can fill the tail.
 	for i, target := range targets {
 		for _, edge := range p.largestRefs[i].Edges {
 			batches = append(batches, s.referenceBatch(target, edge))
@@ -94,9 +90,6 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 	return writeReferenceBatches(ctx, batches)
 }
 
-// The structural edge kinds have different target types. A document is the clean default: its
-// own parts do not appear in the default inbound read, and comments and asks may be owned by it.
-// An issue receives child issues and attached documents; a message receives other messages.
 func largestRefTargetKind(node referenceCensusNode) (string, error) {
 	var target string
 	for _, edge := range node.Edges {
@@ -139,7 +132,7 @@ func referenceRequests(node referenceCensusNode) (int, error) {
 		case "ask":
 			requests += 2 * edge.Count
 		case "artifact":
-			requests += edge.Count - 1 // the issue's spec is the first attached document
+			requests += edge.Count - 1
 		default:
 			requests += edge.Count
 		}

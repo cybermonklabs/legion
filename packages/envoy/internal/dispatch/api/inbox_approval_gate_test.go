@@ -375,8 +375,6 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 		trips, batched := counter.takeBatched()
 		return decodeBody[displaymodel.MyRepliesResponse](t, response), trips, batched
 	}
-	// details is the last batch's statements, which must be want, with the title statement last;
-	// trips holds that batch and the page's, and the title statement never runs on its own.
 	details := func(trips, batched, want []string) []string {
 		t.Helper()
 		if len(batched) < len(want)+1 || !slices.Equal(batched[len(batched)-len(want)-1:len(batched)-1], want) ||
@@ -548,10 +546,6 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	requireSeededGate(t, "next read", seeded, read())
 }
 
-// batchedCommitBetweenReads is commits on the statements of a batch too: the replies read sends
-// its page as a batch (readMyReplies), whose statements a pool reports to a batch tracer alone,
-// one by one as their results are read, so the commit lands once the page is read and before the
-// batch of its details is sent.
 type batchedCommitBetweenReads struct{ *storetest.CommitBetweenReads }
 
 func (batchedCommitBetweenReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {

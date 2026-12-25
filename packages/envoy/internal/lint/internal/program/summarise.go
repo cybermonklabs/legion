@@ -578,8 +578,6 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
 }
 
-// oneTripBatch reads a batch whole only where nothing else can queue a statement in it or replace
-// the SQL queued: a local batch declared with no value, used only by direct Queue calls.
 func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, known bool) {
 	address, ok := ast.Unparen(argument).(*ast.UnaryExpr)
 	if !ok || address.Op != token.AND {
@@ -625,8 +623,6 @@ func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, kn
 	return statements, true
 }
 
-// directBatchQueue accepts a Queue whose result is discarded or only registers a callback, so the
-// SQL queued cannot be replaced.
 func directBatchQueue(stack []ast.Node) *ast.CallExpr {
 	if len(stack) < 3 {
 		return nil

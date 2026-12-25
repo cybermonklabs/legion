@@ -167,8 +167,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runStoredQuestions is the --stored-questions run, which takes the database and nothing else, so
-// it refuses every other flag, one added later included.
 func runStoredQuestions(ctx context.Context, flags *flag.FlagSet, urlFlag, databaseURL string, stdout, stderr io.Writer) int {
 	refused := false
 	flags.Visit(func(f *flag.Flag) {

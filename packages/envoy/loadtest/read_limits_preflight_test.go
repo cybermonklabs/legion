@@ -60,8 +60,6 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
-	// The loadgen guard checks a listener token. Dispatch itself has no listener configured,
-	// so the real subscriber routes return their own unavailability error.
 	mux.HandleFunc("GET "+listenerclient.SessionsRoute, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+listenerToken {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -82,9 +80,6 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 			dismissWrites.Add(1)
 		}
 		mux.ServeHTTP(w, r)
-		// A served Dispatch's keyword fill reads an ask's opening once its create commits. Running
-		// the fill before the create answers stores the cut question's version before seed-asks'
-		// dispatch-seed step writes the whole question over it, as production's fill does.
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/asks") {
 			if err := textversions.FillToHorizonUnpaced(r.Context(), database, horizon, versions.HeadForm); err != nil {
 				t.Errorf("keyword fill after %s: %v", r.URL.Path, err)
@@ -182,7 +177,6 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		} else if !strings.HasPrefix(keyword, ask.question+" ") {
 			t.Errorf("the keyword version of ask %s's opening reads %d bytes, want it to start with the %d-byte whole question", ask.id, len(keyword), len(ask.question))
 		}
-		// The create numbers the question b1 and the one option b2 at revision 1.
 		if !slices.Equal(ask.blocks, []string{"b1", "b2"}) {
 			t.Errorf("revision 1 of ask %s holds parts %v, want the create's b1 and b2", ask.id, ask.blocks)
 		}

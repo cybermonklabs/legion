@@ -53,7 +53,6 @@ func For(st *store.Store) Table {
 	return New(st.Pool)
 }
 
-// errNoPool is every method's answer on a table with no pool behind it.
 var errNoPool = errors.New("texttrees: no database pool")
 
 // Key is one row's key in text_trees at this build's parser version: the text's sum and the
@@ -213,17 +212,11 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with,
-// a named method so keyedwrite's Allowed list names the write itself.
 func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
 	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
 	return err
 }
 
-// storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
-// keeping a row already stored. The version is bound, as ReadStatement's is: an INSERT ... ON
-// CONFLICT DO NOTHING locks only the partition it routes to, whether the version is bound or
-// written out.
 const storeTreesQuery = `
 	insert into text_trees (sum, mode, version, tree)
 	select stored.sum, stored.mode, $1, stored.tree
@@ -273,7 +266,6 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	for index := range keys {
 		key := &keys[index]
 		mode := int16(key.Mode)
-		// A mode outside the column's range has no row. Do not look up its truncated value.
 		if pmdoc.DisplayMode(mode) != key.Mode {
 			continue
 		}
@@ -302,16 +294,10 @@ func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
-		// The tree is scanned as the driver's own bytes, which are good only until the next row,
-		// and copied by append: an append's array is as long as the allocation the runtime rounds
-		// it up to, where the scan into a []byte would make one exactly the tree's length. The
-		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
-		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
 			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
-		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}

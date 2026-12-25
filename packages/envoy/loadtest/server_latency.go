@@ -275,24 +275,17 @@ func readLatencyLog(r io.Reader, from, to time.Time, window *requestWindow) (lat
 	return out, nil
 }
 
-// latencyStats is one route's row of the report's data block.
 type latencyStats struct {
 	Count, P50, P95, P99, Max, Slow                    int
 	ServerErrors, Unavailable, Throttled, ClientErrors int
 }
 
-// latencyWindowRoute is one mix line of the window: the requests it sent, including those that got
-// no HTTP answer, how many of them matched a line of each route pattern, and its first request with
-// no line (zero where each had one). The matches are kept by mix line as well as the timings by
-// pattern, so that two lines of one pattern cannot hide a missing or misrouted request of either.
 type latencyWindowRoute struct {
 	Sent    int
 	Matched map[string]int
 	Missing uint64
 }
 
-// latencyReport is the report's data block: the step the window's lines name, each route's row by
-// `<METHOD> <pattern>`, each mix line of the window, and the run's pool waits.
 type latencyReport struct {
 	Step      string
 	Routes    map[string]latencyStats
@@ -300,11 +293,8 @@ type latencyReport struct {
 	PoolWaits poolWaits
 }
 
-// poolWaitMs is the wait for a pooled connection from which the report counts a request.
 const poolWaitMs = 100
 
-// poolWaits is the run's waits for a pooled connection: how many requests waited poolWaitMs or
-// more and the longest wait, or, where NoDBWait request lines carry no db_wait_ms, neither.
 type poolWaits struct {
 	Waited    int
 	LongestMs int64
@@ -319,7 +309,6 @@ func (p poolWaits) String() string {
 		plural(p.Waited, "request"), poolWaitMs, num(float64(p.LongestMs), 0))
 }
 
-// poolWaits is the log's figure of pool waits, which a line with no db_wait_ms leaves out.
 func (lg latencyLog) poolWaits() poolWaits {
 	if n := len(lg.noDBWait); n > 0 {
 		return poolWaits{NoDBWait: n}
@@ -329,7 +318,6 @@ func (lg latencyLog) poolWaits() poolWaits {
 
 const latencyDataBlock = "\n```json\n"
 
-// readLatencyReport reads the data block of a report server-latency wrote with --window.
 func readLatencyReport(path string) (latencyReport, error) {
 	var report latencyReport
 	b, err := os.ReadFile(path)
@@ -347,22 +335,17 @@ func readLatencyReport(path string) (latencyReport, error) {
 	return report, nil
 }
 
-// requestWindow is a step's window-requests.txt as the reduction matches request lines to it:
-// each request by its sequence number, the step its lines name and each mix line's matches.
 type requestWindow struct {
 	requests map[uint64]windowRequest
 	step     string
 	lines    map[string]latencyWindowRoute
 }
 
-// windowRequest is one request of the window: the mix line that sent it, `<caller> GET
-// <template>`, and whether a request line matched it.
 type windowRequest struct {
 	name string
 	seen bool
 }
 
-// readLatencyWindow reads a window-requests.txt: one `<sequence> <caller> GET <template>` a line.
 func readLatencyWindow(path string) (*requestWindow, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -390,9 +373,6 @@ func readLatencyWindow(path string) (*requestWindow, error) {
 	return w, s.Err()
 }
 
-// match reports whether req is a request of the window, by the sequence number of its user agent,
-// and counts its pattern under the mix line that sent it. A second line of one request, or a line
-// of a step other than the one the window's earlier lines name, is an error.
 func (w *requestWindow) match(req requestLine) (bool, error) {
 	rest, ok := strings.CutPrefix(req.agent, "loadgen/1 ")
 	if !ok {
@@ -422,7 +402,6 @@ func (w *requestWindow) match(req requestLine) (bool, error) {
 	return true, nil
 }
 
-// finish counts each mix line's requests and finds its first one with no line, once the log is read.
 func (w *requestWindow) finish() {
 	for n, r := range w.requests {
 		wr := w.lines[r.name]
@@ -434,8 +413,6 @@ func (w *requestWindow) finish() {
 	}
 }
 
-// missing names the window's first mix line, by name, that has a request with no line, and "" where
-// every request had one.
 func (w *requestWindow) missing() string {
 	for _, name := range slices.Sorted(maps.Keys(w.lines)) {
 		if n := w.lines[name].Missing; n != 0 {
@@ -445,7 +422,6 @@ func (w *requestWindow) missing() string {
 	return ""
 }
 
-// report is the window's data block over the routes of lg.
 func (w *requestWindow) report(lg latencyLog) latencyReport {
 	out := latencyReport{Step: w.step, Routes: make(map[string]latencyStats, len(lg.routes)), Window: w.lines, PoolWaits: lg.poolWaits()}
 	for key, rl := range lg.routes {
@@ -456,8 +432,6 @@ func (w *requestWindow) report(lg latencyLog) latencyReport {
 
 func validSubscriberMode(mode string) bool { return mode == "judged" || mode == "reported" }
 
-// reportOnly reports whether route, `<METHOD> <pattern>`, is reported and not judged under
-// --subscribers mode.
 func reportOnly(route, mode string) bool {
 	if mode != "reported" {
 		return false

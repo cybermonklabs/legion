@@ -1040,10 +1040,6 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	return list, err
 }
 
-// oneTripTx is a transaction of pool that also sends a batch on itself in one round trip
-// (store.Pool.SendTxBatchInOneTrip), as refs' node loads send each of their stages on a queryer
-// that can. The closure's transaction is not one: each of its loads runs alone, after the budget
-// its statement takes (closureBudget).
 type oneTripTx struct {
 	pgx.Tx
 	pool *store.Pool

@@ -43,7 +43,6 @@ type plannedAsk struct {
 
 func (a *plannedAsk) textBytes() int {
 	n := a.question*(1+a.edits.count) + sumCounts(a.replyBytes) + sumCounts(a.answerBytes)
-	// The current answer is present both on the ask and in the answer history.
 	if len(a.answerBytes) > 0 {
 		n += a.answerBytes[len(a.answerBytes)-1]
 	}
@@ -58,16 +57,12 @@ func (a *plannedAsk) writeRequests() int {
 	if a.answers.count == 0 && a.turn == "" {
 		n++
 	}
-	// The read that stores the display tree of a question over the create's cap
-	// (askSeedWriter.storeQuestion).
 	if a.overCap() {
 		n++
 	}
 	return n
 }
 
-// overCap says the ask's question is longer than a create takes, so the seed stores it below the
-// route (askSeedWriter.storeQuestion).
 func (a *plannedAsk) overCap() bool { return a.question > asks.InputUnits }
 
 type plannedCommentThread struct {
@@ -216,7 +211,7 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 			openIndex++
 		}
 	}
-	p.requests += c.Open.People // register the readers
+	p.requests += c.Open.People
 	p.stats = append(p.stats, askPlanStat{"open_asks_waiting_on_human", c.Open.Total, c.Open.Human, c.Open.Human},
 		askPlanStat{"open_asks_waiting_on_agent", c.Open.Total, c.Open.Agent, c.Open.Agent})
 	p.stats = append(p.stats, askPlanStat{"open_asks", len(p.asks), c.Open.Total, c.Open.Total})
@@ -224,8 +219,6 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	if err != nil {
 		return p, err
 	}
-	// The seed stores a question over the create's cap below the route, as data written before
-	// the cap, and no write ever took a question and its option past the event body's bound.
 	if largest := slices.Max(questionBytes); largest+len(seedAnswerOption) > contracts.DispatchEventBodyMax {
 		return p, fmt.Errorf("ask_question_bytes: a %d-byte question and its option exceed the %d units Dispatch ever took for an ask's wording", largest, contracts.DispatchEventBodyMax)
 	}
@@ -249,12 +242,9 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	if err != nil {
 		return p, err
 	}
-	// One-byte minima are necessary for legacy empty bodies that the write API no longer accepts.
 	for i, n := range askReplyText {
 		askReplyText[i] = max(1, n)
 	}
-	// Length and thread-size ranks are independent. Feeding the upper tail to every reply of
-	// the largest thread would create a much bigger answer than production's.
 	rng.Shuffle(len(askReplyText), func(i, j int) { askReplyText[i], askReplyText[j] = askReplyText[j], askReplyText[i] })
 	for _, a := range p.asks {
 		a.replyBytes, askReplyText = askReplyText[:a.replies.count], askReplyText[a.replies.count:]
@@ -314,8 +304,6 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	if err != nil {
 		return p, err
 	}
-	// comment_body_bytes describes all comment posts, including ask replies. Its rank plan is
-	// recorded alongside the two disjoint body populations used to choose the actual lengths.
 	if _, err := ranks("comment_body_bytes", threadPosts+replyTotal); err != nil {
 		return p, err
 	}
@@ -398,8 +386,6 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	return p, nil
 }
 
-// GET /me/replies shows a capped first line, not the stored body. Our text is ASCII and
-// contains no reference that could cause the server to cut the excerpt earlier.
 func seedReplyExcerptBytes(bodyBytes int) int { return min(bodyBytes, 160) }
 
 func padSeedQuestion(a *plannedAsk, deficit int) int {

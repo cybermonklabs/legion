@@ -38,8 +38,6 @@ type v1AnswerState struct {
 	ControlReply                     string
 }
 
-// Body is encoded as base64 by encoding/json. The comparison must keep even non-JSON bytes,
-// and must not round numbers, reorder JSON keys or change whitespace around a masked value.
 type v1AnswerLine struct {
 	Row        string            `json:"row"`
 	Target     string            `json:"target"`
@@ -93,12 +91,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 			continue
 		}
 		rows = append(rows, route)
-		// GET /api/v1/issues/{key}/results reconciles CI results on a non-read-only call and
-		// records an event on the issue at the replay's clock, advancing issues.last_seq that
-		// GET /api/v1/priorities later reads as work.newest_event_at. Give it a clone too so
-		// later reads see the seeded events alone.
 		if route.Read.Writes == readWritesState || route.Pattern == "/api/v1/issues/{key}/results" {
-			// CREATE DATABASE ... TEMPLATE requires that our source has no open sessions.
 			writeDBs[route.Pattern] = testdb.DatabaseOn(t, adminURL, cfg.Database, "v1_same")
 		}
 	}
@@ -274,9 +267,6 @@ func seedV1DeploysAndResults(t *testing.T, w *driveWorld, i int) {
 	}
 }
 
-// Grow the first sample, rather than assigning a large case a second set of unrelated bindings.
-// The thread shapes are the round-trip corpus: a long ask, two replies per issue ask, an
-// unlinked document's own asks, a long comment and the caller with both kinds of thread.
 func seedV1LargeSample(t *testing.T, w *driveWorld) (string, map[string]string) {
 	t.Helper()
 	h, values := w.rig.handler, w.values
@@ -304,7 +294,6 @@ func seedV1LargeSample(t *testing.T, w *driveWorld) (string, map[string]string) 
 		created := w.asSession(t, driveSession, http.MethodPost, document+"/asks", map[string]any{"question": text + " document ask"}, http.StatusCreated)
 		sessionComment(t, h, document+"/comments", map[string]any{"body": text + " document reply", "ask_id": idOf(t, "document ask", created)})
 	}
-	// The first answer closes the ask to edits. Write every wording before its answers.
 	var previous *string
 	for i := range v1CorpusSize {
 		answer := decodeBody[model.Ask](t, w.as(t, drivePerson, http.MethodPost, askPath+"/answer", map[string]any{
@@ -319,8 +308,6 @@ func seedV1LargeSample(t *testing.T, w *driveWorld) (string, map[string]string) 
 	personal := &dismissedScaleShape{database: w.raw, issue: values["issue"]}
 	dismissedScaleCommentPairs(t, personal, "Comparison personal", v1CorpusSize, 2)
 	dismissedScaleMessagePairs(t, personal, "Comparison direct", v1CorpusSize, 2)
-	// The bulk fixture uses Alice. Move the caller-owned root authors and their projection to
-	// the first sample's person, so the largest caller is the same object in every caller row.
 	for _, statement := range []string{
 		`update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where issue_key = $2 and body like 'Comparison personal root %'`,
 		`update user_threads set login = $1 where thread_id in (select id from comments where issue_key = $2 and body like 'Comparison personal root %')`,
@@ -334,12 +321,9 @@ func seedV1LargeSample(t *testing.T, w *driveWorld) (string, map[string]string) 
 			t.Fatalf("bind the largest caller's threads: %v", err)
 		}
 	}
-	// Keep the fan-in on a separate root: the scalar references read must see all its edges,
-	// but the issue's closure has another limit and its drive expects a successful answer.
 	root := decodeBody[model.Issue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": values["project"], "title": "Reference comparison target",
 	}, http.StatusCreated)).Key
-	// Long comment and message sources exercise both excerpt loaders in the same batch.
 	ref := " dispatch://" + root
 	long := strings.Repeat("é", 230) + " `" + strings.Repeat("x", 1023) + "`" + ref
 	createThreadComment(t, h, root, map[string]any{"body": long}, "bob")
@@ -364,8 +348,6 @@ func seedV1LargeSample(t *testing.T, w *driveWorld) (string, map[string]string) 
 	}
 }
 
-// A query key not named here selects an object. A literal added to a drive cannot silently
-// turn 30 samples into 30 reads of one object.
 var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/changes":                         {"from": "source version", "to": "destination version"},
 	"/api/v1/search-records":                                 {"from": "window start", "to": "window end", "real_callers": "caller form"},
@@ -411,8 +393,6 @@ var v1AnswerPathParts = map[string]string{
 
 var v1Binding = regexp.MustCompile(`^\$([A-Za-z][A-Za-z0-9]*)$`)
 
-// v1AnswerNestedReads are query keys whose every value is a read of another route: the $names
-// written anywhere in such a read select the objects.
 var v1AnswerNestedReads = map[string]string{"/api/v1/reference-reads": "read"}
 
 var v1NestedBinding = regexp.MustCompile(`\$([A-Za-z][A-Za-z0-9]*)`)
@@ -471,8 +451,6 @@ func v1AnswerTargets(t *testing.T, world *driveWorld, state v1AnswerState, patte
 			}
 		}
 	}
-	// A definition answers its own person alone, and seedSample writes each sample's $definition
-	// as its $person, so the definition is read as that person.
 	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
 		pattern == "/api/v1/definitions/{id}/stream" ||
 		query.Get("approver") == "me" || query.Get("assignee") == "me"
@@ -620,9 +598,6 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 
 func v1HeaderIdentity(person string) string { return "header identity: " + person }
 
-// v1AnswerPrincipalStatus is the status a row answers P's header identity where it differs from
-// what the row's drive answers its tokens: P's sign-in holds a verified browser principal
-// (drivePrincipal, onePrincipalIdentity), and every other person's names none.
 var v1AnswerPrincipalStatus = map[string]int{"/api/v1/me/github-account": http.StatusOK}
 
 func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, credential driveSend, path string, cut bool, response *httptest.ResponseRecorder) {
@@ -641,7 +616,6 @@ func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, credentia
 			code, _ = renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 		}
 	}
-	// The live socket's credential boundary refuses read-only tokens before checking the query.
 	if drive.readOnlyRefused && credential.readOnly {
 		want, code = http.StatusForbidden, contracts.DispatchReadOnlyToken
 	}
@@ -691,8 +665,6 @@ func maskV1Answer(t *testing.T, body []byte, members []volatileMember) ([]byte, 
 	return result.Bytes(), masked
 }
 
-// The decoder supplies offsets into the original JSON. Copy every byte outside the selected
-// values verbatim instead of re-encoding the answer.
 func v1FindMaskedSpans(d *json.Decoder, body []byte, path []string, name string, spans *[]v1MaskedSpan) error {
 	start := int(d.InputOffset())
 	for start < len(body) && bytes.IndexByte([]byte(" \n\r\t,:"), body[start]) >= 0 {

@@ -42,8 +42,6 @@ var AliasedVerificationRole = DocumentRolePredicate("a", documentwire.ArtifactRo
 // project does not remove the issue from its own project's gate.
 const IssueGateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
-// gateStoredSteps is the project's stored list without the retired `decisions` step, as every
-// read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
 // kept for one release: check-narrowings
 const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsStep + `']::text[] then array['` + model.GatedStepSpec + `']::text[] ` +
 	`else array_remove(p.gated_steps, '` + RetiredDecisionsStep + `') end`
@@ -102,8 +100,6 @@ var GateVersions = GateArtifactsTerms + `
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
 
-// openApprovalAsksSelect is the select list shared by the present and historical request reads,
-// in scanOpenApprovalRequests order.
 const openApprovalAsksSelect = `
 		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression
 

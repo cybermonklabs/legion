@@ -91,10 +91,6 @@ func queueCommentBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, id s
 	return read
 }
 
-// queueEmbedding queues the read of the comment's blocks' embedding states, which names the
-// comment, for the stage after the one queueCommentBlocks filled: QueueCommentNode has refused a
-// comment the reader may not see by then, so nothing more naming it is sent, as itemBlocks reads
-// the states only after refs.Node found the comment.
 func (read *queuedCommentBlocks) queueEmbedding(b *pgx.Batch) {
 	if read == nil {
 		return
@@ -117,9 +113,6 @@ func (read *queuedCommentBlocks) answer() (*displaymodel.ItemBlocks, error) {
 	return &answer, nil
 }
 
-// buildItemBlocks is the answer of the blocks of item id of kind, the node item, from stored, its
-// stored body, block state and block rows, without the blocks' embedding states
-// (applyBlockEmbeddings).
 func buildItemBlocks(kind refs.ItemKind, id string, stored storedItemBlocks, item model.GraphNode) (displaymodel.ItemBlocks, error) {
 	answer := displaymodel.ItemBlocks{Item: item, Blocks: []displaymodel.ItemBlock{}}
 	if kind == refs.ItemComment {

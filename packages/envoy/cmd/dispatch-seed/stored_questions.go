@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// storedQuestion is one line of --stored-questions: an ask a create took with its question cut to
-// the create's cap, and the whole question to store over it.
 type storedQuestion struct {
 	ID       string `json:"id"`
 	Question string `json:"question"`
@@ -108,7 +106,6 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if !windowed {
 		return errors.New("its parts do not split into the blocks its index holds, so no window was written")
 	}
-	// Last, so the fill's cursor table is held in exclusive mode only until the commit.
 	if err := textversions.RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
 		return err
 	}

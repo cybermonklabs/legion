@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// embeddingStateReads counts the batches a server sends that hold the read of a comment's blocks'
-// embedding states (refs.QueueBlockEmbeddingStates), as each batch is sent, before any of its
-// results is read: a stage a refusal ends reads no later result, so a trace of results alone would
-// not see a statement the stage sent after the refusing one.
 type embeddingStateReads struct {
 	mu    sync.Mutex
 	sql   string

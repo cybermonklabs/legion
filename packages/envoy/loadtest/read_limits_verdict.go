@@ -131,8 +131,6 @@ func routeTemplatePath(template string) string {
 
 func verdictRoutePattern(mux *http.ServeMux, template string) (string, error) {
 	path := routeTemplatePath(template)
-	// Use a single path segment per hole; leave literal segments intact so ServeMux gets
-	// the same precedence as Dispatch's own mux.
 	u, err := url.ParseRequestURI(verdictHole.ReplaceAllString(path, "loadgen-placeholder"))
 	if err != nil || !strings.HasPrefix(u.Path, "/") {
 		return "", fmt.Errorf("invalid GET template %q", template)
@@ -144,9 +142,6 @@ func verdictRoutePattern(mux *http.ServeMux, template string) (string, error) {
 	return pattern, nil
 }
 
-// readLimitsPattern is one server pattern of the mix: the requests per second the mix drives it at,
-// ten times its baseline requests per second, whether it is driven at the floor instead, and the
-// delivered load reconcileReadLimits adds to it.
 type readLimitsPattern struct {
 	Rate, TenTimes       float64
 	Floor                bool
@@ -154,10 +149,10 @@ type readLimitsPattern struct {
 }
 
 type readLimitsMix struct {
-	Lines    map[string]string // mix name to the server's method and pattern
+	Lines    map[string]string
 	Patterns map[string]readLimitsPattern
-	Baseline float64 // ten times the baseline requests per second of the patterns not at the floor
-	Floor    int     // the patterns at the floor, each driven at 1 request per second
+	Baseline float64
+	Floor    int
 }
 
 func (m readLimitsMix) rate() float64 { return m.Baseline + float64(m.Floor) }
@@ -165,22 +160,11 @@ func (m readLimitsMix) rate() float64 { return m.Baseline + float64(m.Floor) }
 const dailyRatePrefix = "# requests_per_day="
 
 const (
-	// tenTimesDay is the requests_per_day that ten times the baseline turns into 1 request/s (a
-	// day's 86,400 s over ten); a line's weight over it is the requests per second it is driven at.
-	tenTimesDay = 8640
-	// floorRequests is the fewest requests a route's ten-times rate may give in the 30-minute
-	// window. A route under it is driven at 1 request/s instead, so that its p99 is a percentile of
-	// 1,800 requests and not its slowest few.
-	floorRequests = 1000
-	// mixWeightTolerance allows for a weight written to six decimal places, as a floor line's share is.
+	tenTimesDay        = 8640
+	floorRequests      = 1000
 	mixWeightTolerance = 1e-6
 )
 
-// readVerdictMix reads the judged mix and maps each line to its server pattern, a route. A route is
-// driven at ten times its baseline, each line at the weight of its requests_per_day, unless that
-// gives it fewer than floorRequests requests in the window: then it is driven at 1 request/s, its
-// lines' weights summing to tenTimesDay in proportion to their requests_per_day (equally where its
-// baseline is 0). A line whose weight is not that is refused.
 func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 	out := readLimitsMix{Lines: make(map[string]string), Patterns: make(map[string]readLimitsPattern)}
 	b, err := os.ReadFile(path)
@@ -239,8 +223,6 @@ func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 		for _, l := range lines {
 			baseline += l.daily
 		}
-		// Multiplying before dividing keeps a whole baseline of 4,800 a day at exactly 1,000, as
-		// read-limits.sh's rate_of computes it.
 		windowRequests := baseline * readLimitsWindowS / tenTimesDay
 		p := readLimitsPattern{Rate: baseline / tenTimesDay, TenTimes: baseline / tenTimesDay, Floor: windowRequests < floorRequests}
 		if p.Floor {
@@ -273,7 +255,6 @@ func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 }
 
 func checkReadLimitsConfig(s summaryConfig, mix, readers string, rate float64) error {
-	// The wrapper can pass the derived rate rounded to four decimal places.
 	if math.Abs(s.RequestsPerS-rate) > 0.00005+1e-12 || s.RequestsPerS <= 0 {
 		return fmt.Errorf("config requests_per_s is %g, want %.6f from the mix", s.RequestsPerS, rate)
 	}
@@ -351,8 +332,6 @@ func reconcileReadLimits(sum summary, report latencyReport, mix readLimitsMix, m
 			}
 			return fmt.Errorf("%s answered %d but has %d request lines", name, r.Answered, n)
 		}
-		// A request without an HTTP answer must have failed in transport. Transport may also
-		// fail after response headers, in which case the driver counts both answer and failure.
 		if n < 0 || n > w.Sent || r.TransportErrors < w.Sent-n || r.TransportErrors > w.Sent || (w.Missing != 0) != (n < w.Sent) {
 			return fmt.Errorf("%s: %d in-window requests, %d matched lines, %d transport failures; first unmatched request %d", name, w.Sent, n, r.TransportErrors, w.Missing)
 		}
@@ -417,9 +396,6 @@ func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]lat
 	return failed
 }
 
-// deliveredLatencyDecision judges one server pattern of the delivered load: the limits of
-// server-latency (latencyRow.judge), with failures the requests that failed of attempts it was
-// scheduled to answer.
 func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, failures, attempts int) string {
 	switch {
 	case onlyReport:

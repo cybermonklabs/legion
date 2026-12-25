@@ -178,8 +178,6 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	registerChosenLabels(reader, a.Answer)
 }
 
-// askContentOf is the content of ask that the walk of its stored texts reads: its question, its
-// options, its answer's text and its resolution's reason.
 func askContentOf(ask model.Ask) texttrees.AskContent[model.AskOption] {
 	content := texttrees.AskContent[model.AskOption]{Question: ask.Question, Options: ask.Options}
 	if ask.Answer != nil && ask.Answer.Text != nil {
@@ -191,8 +189,6 @@ func askContentOf(ask model.Ask) texttrees.AskContent[model.AskOption] {
 	return content
 }
 
-// askEditPreviousContent is the content an edit replaced: the question and the options as they
-// stood, which the ask's row no longer holds and every read of its history is shown.
 func askEditPreviousContent(previous model.AskEditPrevious) texttrees.AskContent[model.AskOption] {
 	return texttrees.AskContent[model.AskOption]{Question: previous.Question, Options: previous.Options}
 }

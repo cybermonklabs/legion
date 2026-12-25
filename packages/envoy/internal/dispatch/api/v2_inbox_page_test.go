@@ -83,8 +83,6 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 
 func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names map[string]string, filter string, pageIDs []string) {
 	t.Helper()
-	// The sight gate reads the caller's viewer first, on any connection; the snapshot's stages
-	// then run on one connection.
 	wantStages := slices.Concat(sightGateStages, v2InboxStages(filter))
 	counts := "askV2Read.countsQuery(" + filter + ")"
 	reads := map[string]int{
@@ -157,8 +155,6 @@ func seedV2InboxPage(t *testing.T, database *store.Store) []v2InboxPageAsk {
 		insert into projects (key, name, default_assignee)
 		values ('IPGA', 'Inbox A', 'bob'), ('IPGB', 'Inbox B', 'bob')`)
 
-	// The parent and the P1 issue fill the first page. Using the parent's priority for
-	// the P2 child would put it before the P1 issue rather than start the second page.
 	const unprioritized = 4
 	var seed []v2InboxPageAsk
 	origin := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -204,7 +200,6 @@ func seedV2InboxPage(t *testing.T, database *store.Store) []v2InboxPageAsk {
 				if agentTurn {
 					turn = "agent"
 				}
-				// Replies reverse creation order in groups of six and tie within a group.
 				activity = origin.Add(24*time.Hour + time.Duration((issue.size-1-i)/6)*time.Minute)
 				repliedIDs, turns, repliedAt = append(repliedIDs, id), append(turns, turn), append(repliedAt, activity)
 			}

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// queueSingleAskAtTheCut uses the path's id: the anchor statement itself selects
-// only an anchor with no recorded block at the cut.
 func queueSingleAskAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(*model.Ask) bool {
 	apply := queueAsksAtTheCut(ctx, b, ids, trees)
 	if apply == nil {
@@ -102,11 +100,6 @@ func (s *server) meInboxAtTheCut(ctx context.Context, rows []inboxAsk, trees boo
 	return err
 }
 
-// threadsAtTheCut names what a past-time answer leaves out of each of threads, the thread at
-// places[index]: the reach of the ask's route, and of each reply what commentsAtTheCut names.
-// trees is whether the answer carries display trees. One call of commentsAtTheCut reads the
-// replies of every thread, as messagesAtTheCut reads every message of its threads, so a list of
-// threads costs the statements of one.
 func (s *server) threadsAtTheCut(ctx context.Context, threads []*askThread, places []string, trees bool) error {
 	var replies []model.Comment
 	var at []string

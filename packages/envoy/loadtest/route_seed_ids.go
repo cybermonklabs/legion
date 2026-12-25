@@ -13,7 +13,6 @@ import (
 
 const routeSeedIDsFile = "seed-ask-ids.json"
 
-// routeSeedIDs holds the route targets that don't come from seed.json's issue rows.
 type routeSeedIDs struct {
 	AskIDs            []string       `json:"ask_ids"`
 	CommentIDs        []string       `json:"comment_ids"`
@@ -46,7 +45,6 @@ type routeSeedPlaceholder struct {
 	escape bool
 }
 
-// The per-request cache uses the same indices as the placeholder table.
 const drawnRouteSeedIDs = len(routeSeedPlaceholders)
 
 var baseRouteSeedPlaceholders = [...]routeSeedPlaceholder{

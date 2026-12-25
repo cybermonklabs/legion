@@ -65,7 +65,6 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 	var query string
 	switch kind {
 	case ItemAsk:
-		// An ask has no body of its own: its blocks are its parts, read from its row.
 		return planAskIfOwed(ctx, q, itemID, origins)
 	case ItemComment:
 		query = `
@@ -246,7 +245,6 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	return scanReplyBlocks(rows, kind, seesStatusProject)
 }
 
-// scanReplyBlocks reads ReplyBlocksStatement(kind)'s rows, keyed by reply id.
 func scanReplyBlocks(rows pgx.Rows, kind ItemKind, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
 	blocks := make(map[string]*model.ReplyBlock)
 	for rows.Next() {

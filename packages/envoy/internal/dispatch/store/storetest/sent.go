@@ -67,8 +67,8 @@ type SentStatement struct {
 	Failed          bool
 	Code            string
 	ResultBytes     int
-	Rows            int // Number of DataRow answers, even for a statement that later fails.
-	MaxColumnBytes  int // Largest non-null column value in any of those rows, in wire bytes.
+	Rows            int
+	MaxColumnBytes  int
 	ConnectionFirst bool
 	oids            []uint32
 	formats         []int16
@@ -104,9 +104,6 @@ func (s SentStatement) Int8(index int) (int64, bool) {
 	return number, err == nil
 }
 
-// Some clients (including pgx's Exec mode) send neither a parameter OID nor a statement
-// Describe. For a text Bind in that case, an explicit $n::text[] or $n::uuid[] cast gives
-// the type. Braces alone cannot distinguish an array from a scalar string.
 var sentArrayCast = regexp.MustCompile(`(?i)\$([1-9][0-9]*)\s*::\s*(?:pg_catalog\.)?(?:text|uuid)\s*\[\s*\]`)
 
 var sentTypeMaps = sync.Pool{New: func() any { return pgtype.NewMap() }}
@@ -127,7 +124,6 @@ func (s SentStatement) Strings(index int) ([]string, bool) {
 		return nil, false
 	}
 	if format == pgtype.TextFormatCode {
-		// Both types have the same text array syntax. Keep the UUID strings as sent.
 		oid = pgtype.TextArrayOID
 	}
 	var array pgtype.Array[pgtype.Text]
@@ -315,7 +311,7 @@ type sendingConn struct {
 	prepared       map[string]sentPrepared
 	portals        map[string]sentPortal
 	trip           RoundTrip
-	rows           int // DataRow answers to the statement at the head of waiting.
+	rows           int
 	maxColumn      int
 	nextPreparedID uint64
 	listedPrepared []uint64

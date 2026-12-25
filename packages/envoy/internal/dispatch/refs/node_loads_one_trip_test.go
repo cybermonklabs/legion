@@ -23,11 +23,8 @@ func TestEveryNodeKindLoadsAlikeInOneTrip(t *testing.T) {
 		if edge.otherKind == "artifact" {
 			id = scanFixture(t, tx, "look up the artifact's store address", `select ref_key from artifacts where id = $1::uuid`, id)
 		}
-		// The store keys a finding as a block (StoredKindOf), and its predicate reads that row.
 		kind := StoredKindOf(edge.otherKind)
 		reserveForAuthor(t, tx, kind, id)
-		// The census creates some store nodes as the system. Give each reserved fixture row
-		// the same author so the three credentials exercise every kind.
 		execFixture(t, tx, "set the fixture author", `update graph_nodes
 			set made_by = '{"kind":"user","id":"alice"}' where kind = $1 and id = $2`, kind, id)
 	}
@@ -42,7 +39,6 @@ func TestEveryNodeKindLoadsAlikeInOneTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Release()
-	// Erase the sender's method, leaving the same Query and QueryRow used by the closure.
 	sequential := struct{ store.Queryer }{database.Pool}
 	for _, test := range []struct {
 		name string

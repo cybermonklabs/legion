@@ -43,7 +43,6 @@ func TestTheCensusDrawsEveryKindTheRouteAddresses(t *testing.T) {
 		"lens_block": "dispatch://lens/" + id + "#b-finding", "lens_kind": "dispatch://lens_kind/pre-mortem",
 		"result": "dispatch://result/" + id, "risk": "dispatch://risk/" + id,
 		"person": "dispatch://person/alice@example.com", "session": "dispatch://agent/" + id, "role": "dispatch://role/planner",
-		// These registry kinds do not have a dispatch:// spelling.
 		"page": "", "supertag": "", "attribute": "",
 	}
 	addressable := []string{}
@@ -123,9 +122,6 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_edges where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' and to_id = $2`, publicReply, root).Scan(&graphRows); err != nil || graphRows != 2 {
 		t.Fatalf("graph replies_to and answers rows: got %d, err %v; want 2", graphRows, err)
 	}
-	// A comment is never reserved for its author (graphstore.AdmitAuthorOnly), so the private
-	// source is a constraint, which is. No pointer rule holds changed_by_run, so it may point at
-	// the comment.
 	privateTarget := comment("another root with a private source", nil)
 	const privateSource = "31313131-3131-4131-8131-313131313131"
 	author := model.Actor{Kind: "user", ID: "alice"}
@@ -206,7 +202,6 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 		})
 	}
 	t.Run("replace refusals and retry the same target", func(t *testing.T) {
-		// Only the first request for root is interrupted. All other requests reach the real API.
 		var attempts atomic.Int32
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("to") == address(root) && attempts.Add(1) == 1 {
@@ -244,8 +239,6 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	})
 
 	t.Run("largest stops only after proving the twentieth", func(t *testing.T) {
-		// The first candidate has the loosest bound but no edges. The rest have one each,
-		// so the last candidate (bound 1) cannot beat twentieth place even if it ties.
 		var candidates strings.Builder
 		candidates.WriteString("# unlisted_upper_bound\t1\n")
 		fmt.Fprintf(&candidates, "3\t%s\n", zero)

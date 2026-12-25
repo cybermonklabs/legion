@@ -79,8 +79,6 @@ func queueAskEditsAndRewrite(ctx context.Context, b *pgx.Batch, askID string, ed
 	})
 }
 
-// scanAskEditsAndRewrite reads askEditsAndRewriteStatement's rows for the ask askID, judging its
-// rewrite's run by bound (askRewriteRow.textRewrite).
 func scanAskEditsAndRewrite(rows pgx.Rows, askID string, bound time.Duration) ([]model.AskEdit, *model.TextRewrite, error) {
 	edits := []model.AskEdit{}
 	var rewrite *model.TextRewrite

@@ -11,238 +11,79 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Every read of the graph answers only the nodes the acting person may see. A node carries that
-// in `graph_nodes.visibility`: `project`, which everyone who may read the project reads and which
-// every node of most kinds holds, or `author`, which reserves the node for whoever wrote it and
-// which the store takes only for a kind the registry flags (nodeKind.authorOnly). A node
-// reserved for its author is absent from the list of its kind, from the edges of every other
-// node, from the backlink counts, from search, and from a read of its own `dispatch://` address,
-// which answers exactly what an address nobody holds answers.
-//
-// The predicate of each standing kind - a lens, a finding of a lens, a risk, a constraint - also
-// holds its node to not stale (StaleSQL): a lens whose recorded row no longer stands at its
-// document's address, and every node whose part_of walk reaches one, is answered as a gone node
-// is, absent from every list, chain and count and 404 NOT_FOUND by its own address. It rides in
-// the kind's predicate rather than beside each read's test of `state <> 'gone'`, so no read of
-// those kinds can leave it out. A predicate over a node whose kind is a column binds it only where
-// that column can hold a standing kind (NodeKinds), since the planner charges it to every row the
-// predicate filters, whatever that row's kind.
-//
-// The test is bound into the SQL of each read and never applied in Go, so a count and the list
-// behind it cannot disagree: a row the count includes is a row the list shows.
-//
-// nodeRegistry (below) is the registry: one entry per node kind, carrying that kind's predicate
-// beside the loader that reads its nodes, and every read binds its predicate through
-// VisibleKind, VisibleEnd, VisibleNode, VisibleRow or VisibleKindRow rather than writing a test of
-// its own. Every kind answers the same rule - the store's row for the node says whether the
-// acting person may see it (visibleWhere) - and an entry states only what its kind's rule
-// compares and the kind the store keys its nodes under (nodeVisibility). The loader and the
-// predicate live in one value so a kind cannot be registered with a loader and no predicate: every
-// constructor states one, and an entry written as a literal past the constructors is refused at
-// init, where the kind is named (the three lines nodeKind states). Beside its rule, an artifact
-// differs in how the from side of an edge spells it, which VisibleEnd rewrites
-// (artifactStoreAddress).
-// TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
-// store resolves, in both directions, and holds every read's own SQL to predicates this file
-// rendered.
-
-// nodeLoader reads the nodes of one kind whose ids are ids into nodes, for the person or
-// session who the read acts for: a loader binds its kind's visibility predicate into its own
-// SQL, so a node reserved for another author is one the read never answers. Artifact ids are
-// uuids on the from side of an edge and ref_keys on the to side; byRefKey says which the ids
-// are.
-//
-// The block, ask, comment and message loaders join issues, artifacts and artifact_versions by
-// lateral probes by key that each stop at their first row, so however many ids a read passes, the
-// planner cannot hash-join a sequential read of a whole table, as it did for a plain join to
-// issues from about 80 ids with 12,000 issues. Each of those loaders names its probes.
 type nodeLoader func(read nodeRead, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
 
-// nodeKind is one node kind's entry in the registry below: the loader that reads the kind's
-// nodes, and the predicate that decides which of them the acting person may see
-// (nodeVisibility). The two are one value because a kind that resolves with no predicate is a
-// read that answers a node its author reserved.
-//
-// Three lines keep a kind from reaching a read unguarded, and each one sees what the others
-// cannot:
-//
-//   - The constructors below state the predicate, each the one its name says: resolvedKind and
-//     unresolvedKind the rule most kinds take, the zero value of nodeVisibility, which compares
-//     the author a credential proved and keys the store under the kind's own name, and
-//     authoredKind and credentialAuthoredKind their own. No constructor makes an entry without a
-//     predicate, so this is the line a kind added the way every kind here was added meets.
-//   - init refuses an entry no constructor made: a hand-written literal such as
-//     {load: loadIssueNodes} compiles, and its predicate is the zero value nobody chose
-//     rather than none at all, so the kind would run on a rule no one wrote. The process does
-//     not start instead, naming the kind. A compiler cannot tell that literal from a stated
-//     predicate; this can.
-//   - TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds
-//     the store itself resolves. A kind the store resolves that the registry never heard of is
-//     in no literal and in no call, so neither of the other two lines can see it.
 type nodeKind struct {
-	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
-	// (unresolvedKind), and such a kind is no key of nodeKinds.
-	load nodeLoader
-	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
+	load       nodeLoader
 	visibility nodeVisibility
-	// authorOnly says every read of the kind binds its predicate, so the kind may hold a node
-	// reserved for its author: init hands every kind flagged so to the store, which refuses such
-	// a node of any other kind (graphstore.AdmitAuthorOnly). It is set by authoredKind and
-	// credentialAuthoredKind alone, the constructors of the kinds cybermonklabs/legion#4193 adds that
-	// take `author` - interaction, lens, lens_block, risk and constraint - each called in the
-	// commit that registers its kind; a lens_kind is always project-visible and takes neither.
-	// The reads that leave a predicate out for a kind that can hold no such node read the store's
-	// list back (authorOnlyGate).
 	authorOnly bool
-	// stated is true of an entry one of the constructors made, which is every entry whose
-	// predicate someone stated: the zero value of nodeVisibility is a predicate in its own
-	// right, the rule most kinds take, so the entry carries whether it was chosen rather than
-	// defaulted. init refuses the registry over an entry whose stated is false.
-	stated bool
+	stated     bool
 }
 
-// resolvedKind registers a node kind the graph addresses: the loader that reads its nodes, under
-// the rule most kinds take (the zero value of nodeVisibility), which every read of the kind binds.
-// The kind takes no node reserved for its author.
 func resolvedKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, stated: true}
 }
 
-// unresolvedKind registers a node kind the store holds rows of that no read of the graph
-// resolves into a node. It answers the predicate resolvedKind states, like every other kind, and
-// carries no loader.
 func unresolvedKind() nodeKind {
 	return nodeKind{stated: true}
 }
 
-// authoredKind registers a node kind that may hold a node reserved for its author and whose
-// predicate compares the author a credential proved (comparesAuthor), the one rule every kind
-// cybermonklabs/legion#3178 registers compares too: the loader that reads its nodes, every one of
-// which binds that predicate. A lens, a block of a lens's finding (lens_block), a risk and a
-// constraint are registered by it (the spec's R19), so a person's cookie, her
-// personal token and a session the broker verified as hers read what any of them wrote.
 func authoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesAuthor}, authorOnly: true, stated: true}
 }
 
-// credentialAuthoredKind registers an author-private kind that compares the whole credential.
-// Command-bar run interactions compare the person and scope instead.
 func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
 }
 
-// nodeRegistry is every node kind this build knows: how each one resolves, and the visibility
-// predicate every read of it binds. These are node kinds, the ends of an edge, not edge kinds:
-// a node kind a newer build adds to the graph is addressable, listed and counted only once it
-// has an entry here. The keys are the kinds graph_edges stores; an ask's, a comment's or a
-// message's block is stored as ask_block, comment_block or message_block and resolves to a
-// node of kind block, as a document's block does. A finding of a lens is stored there as
-// lens_block and resolves to a node of that kind, since no document and no item holds it; the
-// store keys it as a block (nodeVisibility.storedKind).
-//
-// It is filled in init rather than in its own declaration because the loaders it holds render,
-// through VisibleKind, the predicates this same registry answers: as the initializer of the
-// variable, that reference is an initialization cycle the compiler refuses, while at init it
-// is what it is at a read - a loader that reads the registry long after it is built.
 var nodeRegistry map[string]nodeKind
 
-// nodeKinds is every node kind nodeRegistry resolves, sorted, as the reads that filter
-// graph_edges in SQL bind it. BacklinkCounts binds it on its mention arm alone, the one arm
-// whose from_kind is a column; every other arm it reads fixes from_kind as a literal, or a list
-// of literals, this list holds, so the filter would drop nothing there. A kind the registry
-// carries no loader for is the address of no node a read of the graph answers, so it is none of
-// these.
 var nodeKinds []string
 
-// credentialComparedKinds is every node kind of nodeRegistry whose predicate compares the whole
-// credential (comparesCredential), sorted: what a predicate over a node whose kind is a column
-// reads to pick the comparison of each node's own kind (authorIsOfRow).
 var credentialComparedKinds []string
 
-// registrySQL is the SQL the predicates over a node whose kind is a column splice from the
-// registry's own lists, rendered once the registry is built (deriveRegistryLists) rather than on
-// every call of those predicates, which every read of the graph makes. Every kind this package
-// writes into a statement as a literal (store.QuoteLiterals), here and in every other read, is a
-// constant of this build, never a value a request carried.
 var registrySQL struct {
-	// kinds is every kind the registry holds a predicate for, as the literals of an `in` list
-	// (VisibleNode).
-	kinds string
-	// credentialCompared is credentialComparedKinds as the literals of an `in` list
-	// (authorIsOfRow).
+	kinds              string
 	credentialCompared string
-	// storedRewrites is the `when` arm of storedKindSQL's case for each entry the store keys
-	// under another kind, empty where no entry is.
-	storedRewrites string
+	storedRewrites     string
 }
 
 func init() {
 	nodeRegistry = map[string]nodeKind{
-		// The kinds the projection tables hold, whose nodes the graph addresses by the id
-		// their own loader reads.
-		"issue":         resolvedKind(loadIssueNodes),
-		"artifact":      resolvedKind(loadArtifactNodes),
-		"ask":           resolvedKind(loadAskNodes),
-		"comment":       resolvedKind(loadCommentNodes),
-		"message":       resolvedKind(loadMessageNodes),
-		"component":     resolvedKind(loadComponentNodes),
-		"block":         resolvedKind(loadBlockNodes),
-		"ask_block":     resolvedKind(loadAskBlockNodes),
-		"comment_block": resolvedKind(loadCommentBlockNodes),
-		"message_block": resolvedKind(loadMessageBlockNodes),
-		ResultNodeKind:  resolvedKind(loadResultNodes),
-		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three
-		// siblings, loadStoreNodes). None of them carries a `dispatch://` address, so the
-		// artifact's address rewrite does not reach them.
-		graphstore.KindPerson:  resolvedKind(loadStoreNodes),
-		graphstore.KindSession: resolvedKind(loadStoreNodes),
-		graphstore.KindRole:    resolvedKind(loadStoreNodes),
-		graphstore.KindPage:    resolvedKind(loadStoreNodes),
-		// The kinds of cybermonklabs/legion#4193 the store holds alone, each registered in the commit
-		// that first writes a node of it (migration 20261123174710 writes the first two, the
-		// reasoning write of api the next three, and the going POST of api the last). A lens kind
-		// is a node of the catalogue, always project-visible, so its entry takes no node reserved
-		// for its author; a constraint, a lens, a finding of a lens and a risk may each be reserved
-		// for its author, and each one's predicate compares the author a credential proved, as
-		// every kind cybermonklabs/legion#3178 registers does. A finding is stored as a node of kind
-		// block at its own id, `lens/<uuid>#<block id>`, so its entry reads the store under that
-		// kind (storedAsBlock). A lens, a finding and a risk are read by one loader, which takes the
-		// kind it reads (loadReasoningNodes). An interaction, one run of the command bar, is
-		// always reserved for its author, and its predicate compares the whole credential, as the
-		// going stream compares its reader with the run's author.
+		"issue":                    resolvedKind(loadIssueNodes),
+		"artifact":                 resolvedKind(loadArtifactNodes),
+		"ask":                      resolvedKind(loadAskNodes),
+		"comment":                  resolvedKind(loadCommentNodes),
+		"message":                  resolvedKind(loadMessageNodes),
+		"component":                resolvedKind(loadComponentNodes),
+		"block":                    resolvedKind(loadBlockNodes),
+		"ask_block":                resolvedKind(loadAskBlockNodes),
+		"comment_block":            resolvedKind(loadCommentBlockNodes),
+		"message_block":            resolvedKind(loadMessageBlockNodes),
+		ResultNodeKind:             resolvedKind(loadResultNodes),
+		graphstore.KindPerson:      resolvedKind(loadStoreNodes),
+		graphstore.KindSession:     resolvedKind(loadStoreNodes),
+		graphstore.KindRole:        resolvedKind(loadStoreNodes),
+		graphstore.KindPage:        resolvedKind(loadStoreNodes),
 		graphstore.KindLensKind:    resolvedKind(loadLensKindNodes),
 		graphstore.KindConstraint:  authoredKind(loadConstraintNodes),
 		graphstore.KindLens:        authoredKind(loadReasoningNodes),
 		graphstore.KindLensBlock:   authoredKind(loadReasoningNodes).storedAsBlock(),
 		graphstore.KindRisk:        authoredKind(loadReasoningNodes),
 		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes),
-		// The block schema's own nodes, which a type is (migration 20261109051232). Nothing
-		// writes one outside a migration, every one of them is project-visible and no read of
-		// the graph resolves one, so neither has a loader; but they are nodes of the store like
-		// any other, so the registry answers for them rather than leaving the one read that lists
-		// them (pmdoc/schemanodes, through graphstore.NodesOfKind) with no predicate to bind the
-		// day a type is reserved for whoever drafted it.
-		"supertag":  unresolvedKind(),
-		"attribute": unresolvedKind(),
+		"supertag":                 unresolvedKind(),
+		"attribute":                unresolvedKind(),
 	}
 	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
 		if !nodeRegistry[kind].stated {
-			// Nothing of this build runs rather than one read of this kind answering under a
-			// rule nobody wrote: the entry was written as a literal instead of through one of
-			// the constructors, and took the zero predicate by default.
 			panic("refs: the node kind " + kind + " is registered with no visibility predicate: " +
 				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
 		}
 	}
 	deriveRegistryLists()
-	// The store takes a node reserved for its author of the kinds flagged here and of no other,
-	// so this is the one place that decides which kinds those are (graphstore.AdmitAuthorOnly).
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
-// deriveRegistryLists sets what is read off nodeRegistry once it is built: the kinds it resolves
-// (nodeKinds), the kinds whose predicate compares the whole credential (credentialComparedKinds),
-// and the SQL rendered from them (registrySQL).
 func deriveRegistryLists() {
 	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
 	credentialComparedKinds = registryKinds(func(entry nodeKind) bool { return entry.visibility.compares == comparesCredential })
@@ -257,13 +98,10 @@ func deriveRegistryLists() {
 	registrySQL.storedRewrites = rewrites.String()
 }
 
-// authorOnlyKinds is every kind of nodeRegistry flagged as one that may hold a node reserved for
-// its author (nodeKind.authorOnly), sorted.
 func authorOnlyKinds() []string {
 	return registryKinds(func(entry nodeKind) bool { return entry.authorOnly })
 }
 
-// registryKinds is the registry's keys whose entry keep holds of, sorted.
 func registryKinds(keep func(nodeKind) bool) []string {
 	var kinds []string
 	for _, kind := range VisibilityKinds() {
@@ -274,24 +112,13 @@ func registryKinds(keep func(nodeKind) bool) []string {
 	return kinds
 }
 
-// comparison is what a kind's predicate compares the author of a node reserved for that author
-// with (nodeVisibility.compares).
 type comparison uint8
 
 const (
-	// comparesAuthor compares the author the acting credential proved with the author the node's
-	// `made_by` records, the one rule of cybermonklabs/legion#3178 (graphstore.AuthorIsSQL): the
-	// person a cookie, a personal token or a session the broker verified proves, else the
-	// credential's own id, which counts for a session only where the broker proved that session
-	// (model.Actor's Proven), else its workload. It is every kind cybermonklabs/legion#3178 registers,
-	// and a lens, a block of a lens's finding, a risk and a constraint (authoredKind).
 	comparesAuthor comparison = iota
-	// comparesCredential compares the whole acting credential with the one that wrote the node
-	// (graphstore.AuthorCredentialIsSQL): an interaction.
 	comparesCredential
 )
 
-// authorIs compares the author in the row at alias with the credential bound at param.
 func (c comparison) authorIs(alias, param string) string {
 	column := alias + `.made_by`
 	proved := graphstore.AuthorIsSQL(column, param)
@@ -304,26 +131,11 @@ func (c comparison) authorIs(alias, param string) string {
 		graphstore.AuthorCredentialIsSQL(column, param) + ` end)`
 }
 
-// nodeVisibility is one node kind's visibility rule, the half of its registry entry that says
-// who may see its nodes.
 type nodeVisibility struct {
-	// storedKind is the kind `graph_nodes` keys the kind's nodes by, and is empty for every kind
-	// the store keys under its own name. Only a finding of a lens differs: graph_edges and every
-	// reference name it lens_block, at its own id `lens/<uuid>#<block id>`, and the store holds
-	// it as a node of kind block at that same id (graphstore.KindLensBlock), so a predicate keyed
-	// on lens_block would find no row and answer the finding to everyone (storedAsBlock).
 	storedKind string
-	// compares is what the predicate compares the author of a node reserved for that author
-	// with: the author the acting credential proved, the zero value, which resolvedKind,
-	// unresolvedKind and authoredKind state; or the whole acting credential, which
-	// credentialAuthoredKind states.
-	compares comparison
+	compares   comparison
 }
 
-// storedAsBlock is the entry k with its nodes keyed in `graph_nodes` under BlockNodeKind rather
-// than under the registry's own key (nodeVisibility.storedKind): a finding of a lens, registered
-// as lens_block and stored as a block. Every predicate the registry renders for the entry reads
-// the store's row under that kind, at the id the kind is addressed by.
 func (k nodeKind) storedAsBlock() nodeKind {
 	k.visibility.storedKind = BlockNodeKind
 	return k
@@ -339,10 +151,6 @@ func StoredKindOf(kind string) string {
 	return kind
 }
 
-// storedKindSQL is StoredKindOf over a kind that is the SQL kindExpr rather than a literal: the
-// kind expression itself where no entry is stored under another kind, and a case over the
-// entries that are otherwise (registrySQL.storedRewrites). A node already named by its stored
-// kind - a finding as the store's block - passes through it unchanged.
 func storedKindSQL(kindExpr string) string {
 	if registrySQL.storedRewrites == "" {
 		return kindExpr
@@ -350,11 +158,6 @@ func storedKindSQL(kindExpr string) string {
 	return `(case ` + kindExpr + registrySQL.storedRewrites + ` else ` + kindExpr + ` end)`
 }
 
-// artifactStoreAddress is the ref_key of the artifact whose uuid expr names: the one rewrite of
-// the id the from side of an edge carries into the id `graph_nodes` keys the node by, which every
-// other kind spells the same. Only an artifact differs: an edge names it by uuid where it writes
-// one and by ref_key where it is written at, and the store holds it under the ref_key its
-// `dispatch://` address spells.
 func artifactStoreAddress(expr string) string {
 	return `(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = ` + expr + `)`
 }
@@ -427,44 +230,16 @@ func VisibleKind(kind, address, param string) string {
 // predicate the registry rendered.
 const StoredNodeMarker = "/* the node's stored state and visibility */"
 
-// storedNodeAlias is the alias of the lateral join StoredNodeJoin adds to a statement's from list.
 const storedNodeAlias = "stored_row"
 
 // StoredState is the stored state StoredNodeJoin's join answers, as a statement beside that join
 // names the column: null where the store holds no row of the node.
 const StoredState = storedNodeAlias + ".stored_state"
 
-// storedNode is what every loader of kind adds to its statement to answer the stored state and
-// visibility of the node whose id address names, as `graph_nodes` keys it - the address that
-// kind's predicate reads (VisibleKind): StoredNodeJoin of the kind the store keys kind by.
-//
-// It is a join that answers the row a read's own filters kept and nothing else: one more probe
-// of the `graph_nodes` primary key for each node a read answers, beside the predicate's own probe
-// of the same row. That is a choice for a loader that answers a handful of nodes. The block
-// loader answers thousands - every block of an 8,001-block document, the 5,000 blocks a list of
-// links points from - where the second probe cost a read of 5,001 blocks a fifth of its time
-// (check c-read-cost), so it reads both from one probe (visibleStoredKind), as the loaders of an
-// item's and a message's blocks do.
 func storedNode(kind, address string) (join, columns string) {
 	return StoredNodeJoin(`'`+StoredKindOf(kind)+`'`, address)
 }
 
-// visibleStoredKind is VisibleKind and storedNode of the node of kind whose id address names,
-// read in one probe of the node's `graph_nodes` row rather than two, for a loader that answers
-// many nodes at once: the block loader (loadBlockNodes), the loader of an item's blocks
-// (itemBlockNodes) and the loader of a message's blocks (loadMessageBlockNodes). It answers the
-// lateral join over that row the loader adds to its from list, after every relation address
-// names; the two columns that answer storedNode's state and visibility from it (StoredRowOf),
-// null where the store holds no row; and the predicate over it, VisibleKind's test of the same row
-// under the same key with the same comparison of its author (VisibleKindRow), and true where the
-// store holds no row, as VisibleKind reads such a node. So the loader answers the same nodes with
-// the same state and visibility as the pair it replaces, and the join reads `visibility` once
-// under each of the two markers, as that pair does.
-//
-// The join ends in `offset 0`, which keeps it a probe of the primary key per row, as VisibleKind's
-// scalar sub-plan is (visibleWhere): a lateral subquery Postgres may pull up is a join it may hash
-// from a scan of the whole store. A kind the registry does not hold joins nothing and answers
-// false, as VisibleKind does.
 func visibleStoredKind(kind, address, param string) (join, columns, predicate string) {
 	if _, held := nodeRegistry[kind]; !held {
 		return "", "null::text, null::text", "false"
@@ -529,7 +304,6 @@ func StoredStateAndVisibility(stored StoredNode) (state, visibility string) {
 	return state, visibility
 }
 
-// setStored gives node the state and visibility storedNode read for it (StoredStateAndVisibility).
 func setStored(node *model.GraphNode, stored StoredNode) {
 	node.State, node.Visibility = StoredStateAndVisibility(stored)
 }
@@ -565,8 +339,6 @@ func KindsOf(kinds ...string) NodeKinds {
 	return NodeKinds{kinds: slices.Clone(kinds)}
 }
 
-// mayBeStanding is whether an end of these kinds can be a node of a standing kind (standingKinds),
-// which the predicate over it then tests for stale.
 func (k NodeKinds) mayBeStanding() bool {
 	return k.any || slices.ContainsFunc(k.kinds, func(kind string) bool { return slices.Contains(standingKinds, kind) })
 }
@@ -589,9 +361,6 @@ func VisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	return visibleEnd(kinds, kindExpr, idExpr, byRefKey, param, false)
 }
 
-// visibleEnd is VisibleEnd, with its read of `graph_nodes` behind the gate (authorOnlyGate),
-// tested on the end's own kind, where gated says so (gatedEnd). The staleness test stays
-// beside the gate.
 func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string, gated bool) string {
 	address := idExpr
 	if !byRefKey {
@@ -608,9 +377,6 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	return VisibilityMarker + `every kind */(` + visible + stale + `)`
 }
 
-// gatedEnd is VisibleEnd's predicate over an end of any kind (AnyKind), the far end of a graph
-// read's edge, with its read of `graph_nodes` behind the gate (authorOnlyGate) in SQL, tested on
-// the end's own kind.
 func gatedEnd(kindExpr, idExpr string, byRefKey bool, param string) string {
 	return visibleEnd(AnyKind, kindExpr, idExpr, byRefKey, param, true)
 }
@@ -674,7 +440,6 @@ func VisibleKindRow(kind, alias, param string) string {
 		` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
 }
 
-// rowAloneRefuses reports whether a kind's visibility can be decided from its node row alone.
 func rowAloneRefuses(kind string) bool {
 	_, held := nodeRegistry[kind]
 	return held && !slices.Contains(standingKinds, kind)
@@ -697,17 +462,6 @@ func MayBeRefusedRow(kind, alias string) string {
 	return VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `'`
 }
 
-// unhiddenKind is VisibleKind's predicate of kind at address, read off graph_nodes_hidden, the
-// store's rows that MayBeRefusedRow keeps, rather than off the node's own row: true unless the
-// store holds a row of the node that MayBeRefusedRow keeps and VisibleKindRow refuses. VisibleKind
-// refuses a node of a kind that is not standing only where its row reserves it for an author the
-// reader is not, and every such row is one MayBeRefusedRow keeps, so the two answer alike for every
-// node, one the store holds no row for among them. Each test reads that small index, where
-// VisibleKind's reads the store's primary key and a page of its heap. Closure binds this for every
-// single-kind visibility test in both reference statements, including tests of the issue's own
-// content, link target blocks and their asks, and source blocks from other issues. A standing kind,
-// whose stale nodes are refused whatever their visibility, and a kind the registry does not hold,
-// which is refused whole, are each VisibleKind's, since MayBeRefusedRow keeps every row of them.
 func unhiddenKind(kind, address, param string) string {
 	if !rowAloneRefuses(kind) {
 		return VisibleKind(kind, address, param)
@@ -717,32 +471,15 @@ func unhiddenKind(kind, address, param string) string {
 		alias + `.id = ` + address + ` and ` + MayBeRefusedRow(kind, alias) + ` and not ` + VisibleKindRow(kind, alias, param) + `)`
 }
 
-// visibleHeldRow is the body both of those render: the row itself says whether the acting
-// person may see the node, with no read of the table to find it. authorIs is the comparison of
-// the row's author with the acting credential that its kind states.
 func visibleHeldRow(alias, authorIs string) string {
 	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `)`
 }
 
-// visibleWhere is the body every rendered predicate shares: the store's row for the node, if it
-// holds one, says whether the acting person may see it. authorIs is the comparison of that row's
-// author, visible_node.made_by, with the acting credential that the node's kind states.
-//
-// It is a scalar subquery and not an `exists`, so the planner keeps it a sub-plan over the
-// `graph_nodes` primary key rather than flattening it into an anti-join that reads the whole
-// table: every read that binds this is keyed on an index of its own, and a count that gained a
-// sequential scan of the store would be paid on every list.
 func visibleWhere(kindExpr, address, authorIs string) string {
 	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
 }
 
-// authorIsOfRow is the comparison of the author of the `graph_nodes` row alias names with the
-// acting credential bound at param, by the row's own kind: the whole credential for a kind whose
-// entry compares that (credentialComparedKinds), with a block's kind read off its id
-// (graphstore.AddressKindSQL), and the author the credential proved for every other kind. While
-// no kind compares the whole credential it is the one rule's comparison alone, with no test of
-// the kind.
 func authorIsOfRow(alias, param string) string {
 	proved := graphstore.AuthorIsSQL(alias+`.made_by`, param)
 	if len(credentialComparedKinds) == 0 {
@@ -752,51 +489,16 @@ func authorIsOfRow(alias, param string) string {
 		comparesCredential.authorIs(alias, param) + ` else ` + proved + ` end)`
 }
 
-// storeAdmitsAuthor is the kinds the store takes a node reserved for its author of
-// (graphstore.AuthorOnlyKinds), the kinds this registry flags (nodeKind.authorOnly) and hands it at
-// init (graphstore.AdmitAuthorOnly), and those kinds as the literals of an `in` list, read once, by
-// the first read that gates a predicate on them (authorOnlyGate, gateKeeps): after every init has
-// run, so after this registry's own has handed them over. The gate reads the store's own list and
-// keeps none of its own, so the gate and the store's refusal are one definition and cannot drift
-// apart.
 var storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
 	kinds := graphstore.AuthorOnlyKinds()
 	return kinds, store.QuoteLiterals(kinds)
 })
 
-// authorOnlyGate is visible, a test of whether the acting person may see the node whose kind and
-// id are the SQL kindExpr and idExpr, made only where that node can be reserved for its author:
-// true, reading nothing, of a node whose kind as the graph addresses it
-// (graphstore.AddressKindSQL: a block whose id names a lens is a lens_block) is none of the kinds
-// the store admits `author` for (storeAdmitsAuthor), and visible of every other node.
-//
-// It answers what visible answers, row for row, because the store refuses `author` on a node of
-// every other kind before any node write (graphstore.CheckVisibilityAdmitted): visible holds of
-// every such node there is, so the gate spares the read visible's probe of `graph_nodes` for each
-// of them and changes no answer. This is the one statement of that reason, and every read that
-// binds a predicate only where its node can be reserved for its author binds it through this gate:
-// in SQL, here, for a node whose kind is a column of the read (gatedEnd), and in Go for one
-// whose kind is a literal of the build (gateKeeps). The staleness test of a standing kind
-// (staleOfKindSQL) is no visibility test, and no part of the gate: every caller keeps it beside
-// the gate.
 func authorOnlyGate(kindExpr, idExpr, visible string) string {
 	_, admitted := storeAdmitsAuthor()
 	return `(` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` not in (` + admitted + `) or ` + visible + `)`
 }
 
-// gateKeeps is the gate (authorOnlyGate) decided in Go, for the predicate of kind, a kind of the
-// registry a read writes as a literal (gatedKind): whether a read that binds its predicates
-// through the gate binds kind's.
-//
-// It keeps the predicate wherever a row the predicate reads can be one the store admitted
-// `author` on. The predicate reads the store's row under the kind the store keys kind by
-// (StoredKindOf), at whatever id the read names, and the store addresses that row by that stored
-// kind, or by lens_block where it is a block whose id names a lens (graphstore.AddressKind),
-// which the kind alone cannot tell: so a document's block keeps its predicate, since the store
-// keys a finding as a block. It keeps too the predicate of a kind the registry does not hold,
-// which answers false and so is no test the gate may spare, and the predicate of a standing kind,
-// which holds its node to not stale (notStaleOfLiteralKind): every standing kind is one the store
-// admits `author` for, and this keeps that test bound should one ever not be.
 func gateKeeps(kind string) bool {
 	if !rowAloneRefuses(kind) {
 		return true
@@ -806,9 +508,6 @@ func gateKeeps(kind string) bool {
 	return slices.ContainsFunc(admitted, func(other string) bool { return StoredKindOf(other) == stored })
 }
 
-// gatedKind is VisibleKind's predicate of kind, a literal of the build, at address, where the
-// gate keeps it (gateKeeps), and true, reading nothing, where it does not: a node of a kind the
-// store reserves for nobody is one every reader may see (authorOnlyGate).
 func gatedKind(kind, address, param string) string {
 	if !gateKeeps(kind) {
 		return "true"

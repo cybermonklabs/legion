@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// sentStoreWithoutPing keeps pgx from pinging a pooled connection that sat idle over a second
-// before it hands the connection out: the ping is an exchange of its own, and these tests count
-// exchanges.
 var sentStoreWithoutPing storetest.SentStoreOption = func(config *pgxpool.Config) {
 	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 }
@@ -41,7 +38,6 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 	conn.Release()
 	before := len(recorder.RoundTrips())
 
-	// Reverse the input and repeat it: the sends are sorted by kind, and each key is bound once.
 	slices.Reverse(edges)
 	input := slices.Concat(edges, edges, []edgeRow{
 		{otherKind: "supertag", otherID: "not-loaded"},
@@ -56,8 +52,6 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 		t.Fatalf("resolved %d nodes, want %d", len(nodes), len(edges))
 	}
 	slices.Reverse(edges)
-	// The reader is alice, whom the run is reserved for; her credential names her, so it is left
-	// out of the count of the arguments that bind a key, which the person alice is too.
 	credential, _ := VisibilityArg(privateAuthor).(json.RawMessage)
 	trips := recorder.RoundTrips()[before:]
 	requireNodeLoadExchanges(t, trips, edges)
@@ -90,8 +84,6 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 	}
 }
 
-// requireNodeLoadExchanges holds the node loaders to one exchange, including loads of the
-// parents and retired documents' issues that only the database can name from the given ids.
 func requireNodeLoadExchanges(t *testing.T, trips []storetest.RoundTrip, edges []edgeRow) {
 	t.Helper()
 	if len(trips) != 1 || len(trips[0].Statements) != len(edges) {
@@ -190,8 +182,6 @@ func TestALensNamesItsParentAsItsParentsLoaderAnswersIt(t *testing.T) {
 	for _, on := range lenses {
 		parents[[2]string{StoredKindOf(on.kind), on.toID}] = true
 	}
-	// The census writes some of these nodes as the system. Each parent is made its author's, so a
-	// node its kind reserves for its author - an interaction - reaches her in the first read.
 	madeTheAuthors := func(tx pgx.Tx) {
 		for parent := range parents {
 			execFixture(t, tx, "make the parent the author's", `update graph_nodes set made_by = '{"kind":"user","id":"alice"}'
@@ -275,10 +265,6 @@ func TestALensNamesItsParentAsItsParentsLoaderAnswersIt(t *testing.T) {
 	t.Run("parents reserved for their author", func(t *testing.T) { requireParents(t, true) })
 }
 
-// nodeLoadFixture supplies one real row per loader, and checks the inventory against the registry
-// so adding a kind cannot silently leave it out of the wire tests. The store's own kinds come from
-// the census seed (SeedStoreThroughItsWriters), and the result from a check result recorded here;
-// a read resolves a result only once it opts in (WithResultNodes).
 func nodeLoadFixture(t *testing.T) (*store.Store, []edgeRow) {
 	t.Helper()
 	database := newBacklinkFixture(t).database

@@ -24,8 +24,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// These are the registry kinds the route can address, in alphabetical order. The inventory
-// test checks this list against refs.VisibilityKinds and the reference grammar.
 var refsCensusKinds = [...]string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component", "constraint", "interaction", "issue",
 	"lens", "lens_block", "lens_kind", "message", "message_block", "result", "risk",
@@ -218,8 +216,6 @@ func readRefsCensusDraws(path string, n int) ([]refsCensusDraw, error) {
 			return nil, errors.New("total live row count overflows uint64")
 		}
 	}
-	// Start with the floor of each kind's share. Give the unassigned slots to the kinds
-	// with the largest fractional remainders, breaking ties by kind, so the quotas sum to n.
 	remaining := n
 	for i := range draws {
 		d := &draws[i]
@@ -270,14 +266,10 @@ func readRefsCensusCandidates(path string) ([]refsCensusCandidate, int, error) {
 	return candidates, unlisted, nil
 }
 
-// The response carries the edge's relation (edges[].kind) and its far end (edges[].node).
-// Decode only the far-end kind; the census keeps no node identities, texts or excerpts.
 type refsCensusEdge struct {
 	Node struct{ Kind string } `json:"node"`
 }
 
-// get returns status zero for a request or body transport failure. Redirects and other
-// non-200 responses are never decoded or included in diagnostics.
 func (c *refsCensusClient) get(ctx context.Context, path, query string, dst any) (int, error) {
 	u := c.base.JoinPath(path)
 	u.RawQuery = query
@@ -295,7 +287,6 @@ func (c *refsCensusClient) get(ctx context.Context, path, query string, dst any)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		// Allow reuse for small API refusals without reading an unbounded error body.
 		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
 		return resp.StatusCode, nil
 	}
@@ -310,8 +301,6 @@ func (c *refsCensusClient) get(ctx context.Context, path, query string, dst any)
 	return resp.StatusCode, nil
 }
 
-// edges makes at most four attempts at a target. The loops call it serially, so one
-// request at a time is in flight, including retries and the identity read.
 func (c *refsCensusClient) edges(ctx context.Context, address string, statuses map[string]int) ([]refsCensusEdge, int, error) {
 	query := url.Values{"to": {address}}.Encode()
 	for attempt := 1; ; attempt++ {
@@ -417,7 +406,7 @@ func (c *refsCensusClient) largest(ctx context.Context, candidates []refsCensusC
 		}
 		full := len(top) == largestReferenceCount
 		if total == 0 || (full && total <= top[len(top)-1].total) {
-			continue // the seed census expects twenty nodes with positive totals
+			continue
 		}
 		byKind := make(map[string]int)
 		for _, edge := range edges {
@@ -435,7 +424,6 @@ func (c *refsCensusClient) largest(ctx context.Context, candidates []refsCensusC
 		} else {
 			top = append(top, entry)
 		}
-		// Keep the first verified node on a tie. The bounds certify totals, not tie order.
 		slices.SortStableFunc(top, func(a, b ranked) int { return cmp.Compare(b.total, a.total) })
 	}
 	if len(top) < largestReferenceCount {

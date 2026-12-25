@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Compare real Dispatch replies from the two builds against copies of one seeded database.
 set -eu
 
 control=0
@@ -28,9 +27,6 @@ snapshot() {
 }
 snapshot "$base" "$run/base"
 snapshot "$head" "$run/head"
-# Share the test and its updated drives, never the server code. The base holds the server rig,
-# cut declarations, and the write and thread helpers that these files call. The v2 drive file is
-# shared too: rows served at both versions take their one drive from it.
 for fixture in v1_same_answers_test.go read_class_drive{,_seed,_rig,_v2}_test.go; do
   cp -- "$run/head/$api/$fixture" "$run/base/$api/$fixture"
 done
@@ -39,8 +35,6 @@ pgdata=$run/postgres
 socket=$run/socket
 mkdir -- "$socket"
 "$pg_bin/initdb" -D "$pgdata" --auth=trust --username=v1_compare --no-locale --encoding=UTF8 > "$run/initdb.log"
-# The server has no TCP listener. Each run has its own socket directory, so the default
-# PostgreSQL port never races another server. In the config, a quote is doubled.
 config_socket=${socket//\'/\'\'}
 printf "\nlisten_addresses = ''\nunix_socket_directories = '%s'\ntimezone = 'UTC'\n" "$config_socket" >> "$pgdata/postgresql.conf"
 "$pg_bin/pg_ctl" -D "$pgdata" -l "$run/postgres.log" -w start

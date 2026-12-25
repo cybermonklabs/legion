@@ -454,8 +454,6 @@ func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor,
 	return s.hydrateCommentSideTables(ctx, q, who, replies)
 }
 
-// queueCommentThreadReplies queues commentThreadRepliesQuery for the comment id names, appending
-// its replies to replies, whose first element is that comment's row.
 func queueCommentThreadReplies(b *pgx.Batch, id string, replies *[]model.Comment) {
 	b.Queue(commentThreadRepliesQuery, id).Query(func(rows pgx.Rows) error {
 		var err error
@@ -658,10 +656,6 @@ func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Commen
 	return nil
 }
 
-// queueCommentSides queues in b the one statement of comments' mentions and delivery attempts
-// (inboxsql.CommentSideTablesAtCut, held to ctx's cut), and answers the apply that stamps them
-// onto comments once b's results are read. The batched and the unbatched reads both queue it, so
-// a rule of that statement holds for both.
 func queueCommentSides(ctx context.Context, b *pgx.Batch, comments []model.Comment) func() {
 	ids := make([]string, len(comments))
 	for index := range comments {
@@ -688,9 +682,6 @@ func queueCommentSides(ctx context.Context, b *pgx.Batch, comments []model.Comme
 	}
 }
 
-// queueCommentSideTables queues in b the reads hydrateCommentSideTables makes, the side tables'
-// statement (queueCommentSides) and the blocks the replies answer, and answers the apply that
-// stamps them onto comments once the stage has released its connection.
 func queueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, comments)
 	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)

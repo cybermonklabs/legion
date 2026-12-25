@@ -34,7 +34,6 @@ import (
 //nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the access-log row.
 func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	ctx := testwait.Context(t)
-	// The store package has its own TestMain, not storetest.Main.
 	dsn := os.Getenv(storetest.DatabaseURLEnv)
 	if dsn == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
@@ -149,7 +148,6 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer conn.Release()
-				// Populate the cache first so the reset has a named statement to drop.
 				if _, err := conn.Exec(ctx, "select $1::int", 1); err != nil {
 					t.Fatal(err)
 				}
@@ -239,8 +237,6 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			if err := row.Scan(&one); err != nil {
 				return err
 			}
-			// Without the guard the only connection is still busy. Cancel the
-			// nested call so a missing guard fails without waiting for that connection.
 			nested, cancel := context.WithCancel(tracked)
 			cancel()
 			if err := pool.QueryRow(nested, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -478,7 +474,6 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	})
 }
 
-// Seed a comment edited after the cut and the history row that the edit wrote.
 func seedOneTripComment(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	const id = "00000000-0000-0000-0000-000000000001"

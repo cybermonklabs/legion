@@ -144,8 +144,6 @@ type queuedRouteRoster struct {
 	readTime time.Duration
 }
 
-// Queue the stored row only when using the shared roster. Queue it last so its failure
-// cannot prevent the side-table reads. Finish after the batch releases its connection.
 func (s *server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	if s.deps.Envoy == nil {
 		return nil

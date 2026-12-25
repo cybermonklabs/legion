@@ -203,13 +203,11 @@ type Statement struct {
 }
 
 type Pool struct {
-	At       Pos
-	Receiver string
-	Method   string
-	ReadOnly bool
-	SQL      *SQL
-	// Batch is each statement a SendBatchInOneTrip queues, where BatchKnown says the summary read
-	// the batch whole (oneTripBatch).
+	At         Pos
+	Receiver   string
+	Method     string
+	ReadOnly   bool
+	SQL        *SQL
 	Batch      []SQL
 	BatchKnown bool
 }

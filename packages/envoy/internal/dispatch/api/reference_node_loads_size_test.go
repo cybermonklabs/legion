@@ -80,8 +80,6 @@ func TestReferenceNodeLoadsAtProductionSize(t *testing.T) {
 	b.finish()
 }
 
-// referenceLoadCapture delegates only the edge read. Each loader sees zero rows after it
-// supplies its SQL and arguments, so neither its explain nor another loader's is pre-warmed.
 type referenceLoadCapture struct {
 	edgeQueryer refs.BatchQueryer
 	loads       []benchtime.Statement
@@ -124,8 +122,6 @@ func (r emptyLoadBatch) Close() error {
 	return nil
 }
 
-// Loaders mark the kind they check, including the graph-store loader, which checks the row's
-// own kind. The block loader has separate SQL for one and many IDs, so report them apart.
 func referenceLoaderName(t *testing.T, statement benchtime.Statement) string {
 	t.Helper()
 	_, predicate, _ := strings.Cut(statement.SQL, refs.VisibilityMarker)
@@ -163,8 +159,6 @@ var readSizeReaders = []struct {
 
 const readSizeExplain = "explain (analyze, buffers, settings, format json) "
 
-// readSize measures one pass per invocation. The cold pass starts on a restarted server;
-// sampling and earlier calls can fill the cache, so each call also records its buffer reads.
 type readSize struct {
 	t               *testing.T
 	pool            *store.Pool
@@ -216,7 +210,6 @@ func openReadSize(t *testing.T) *readSize {
 	if err != nil {
 		t.Fatalf("read %s: %v", benchtime.DatabaseURLEnv, err)
 	}
-	// Use benchtime.Open's connection settings without drawing its unrelated search subjects.
 	config.MaxConns = 1
 	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 	config.ConnConfig.RuntimeParams["jit"] = "off"
@@ -356,7 +349,6 @@ func readSizeTopNodes(root readSizePlan) []string {
 }
 
 func (b *readSize) loaderGroup(subject, reader string, loads []benchtime.Statement) {
-	// Attach the group time to its last custom explain. The generic explain, if present, follows it.
 	index := len(b.measurements) - 1
 	if b.pass == "warm" {
 		index--
@@ -412,8 +404,6 @@ func (b *readSize) finish() {
 			k.statement, k.id, b.pass, k.mode, len(times), readSizePercentile(times, .50), p95, readSizePercentile(times, .99), highest, verdict)
 	}
 	if len(b.groups) > 0 {
-		// Replay groups only after all statements have been explained, so the extra reads
-		// cannot warm the cold statements. These are client times, not EXPLAIN times.
 		times := make([]float64, 0, len(b.groups))
 		for _, group := range b.groups {
 			elapsed := b.replayLoaderGroup(group)

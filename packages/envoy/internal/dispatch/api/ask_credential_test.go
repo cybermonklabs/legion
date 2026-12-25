@@ -38,9 +38,6 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 		t.Fatalf("read document node: held=%t err=%v", held, err)
 	}
 	author := model.Actor{Kind: "user", ID: "alice", Proven: true}
-	// The store's writer takes no document reserved for its author (graphstore.AdmitAuthorOnly),
-	// while the backlink count's read of a citing document binds the predicate all the same, so
-	// the document is seeded reserved as a writer would have stored it.
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
 			return err
@@ -63,7 +60,6 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 		{"no proved author", "", model.Actor{}, 0},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
-			// The sequential read is the oracle for the credential's count.
 			counts, err := refs.BacklinkCounts(ctx, database.Pool, reader.actor, "ask", []string{ask.ID}, refs.AskBacklinkExclusions)
 			if err != nil || counts[ask.ID] != reader.backlinks {
 				t.Fatalf("sequential backlink count: got %v, %v, want %d", counts, err, reader.backlinks)

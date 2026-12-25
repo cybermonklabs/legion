@@ -65,8 +65,6 @@ func readWire(t *testing.T, name string) []wireChunk {
 	return chunks
 }
 
-// replayWire preserves the captured order of the two directions. A positive split adds one
-// read or write boundary at that byte offset in the capture.
 func replayWire(name string, chunks []wireChunk, split int) (*SentStatements, error) {
 	sent := &SentStatements{}
 	conn := newSendingConn(nil, sent)
@@ -98,8 +96,7 @@ type wantTrip struct {
 	executed []string
 	closes   int
 	refused  []RefusedStatement
-	// An empty code means success. These codes, when given, follow executed in order.
-	codes []string
+	codes    []string
 }
 
 func checkTrip(t *testing.T, split, index int, got RoundTrip, want wantTrip) {
@@ -169,8 +166,6 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			chunks := readWire(t, tc.name)
-			// Offset 0 is the intact capture. Boundaries between chunks
-			// already exist, so only offsets inside a chunk add a new one.
 			splits := []int{0}
 			offset := 0
 			for _, chunk := range chunks {
@@ -223,7 +218,7 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 					statement := flat[recorded-1]
 					wantBytes := 9000
 					if tc.name == "batch-execute-fails" {
-						wantBytes = 4 // The binary int4 answered before division by zero.
+						wantBytes = 4
 					}
 					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes {
 						t.Fatalf("split at %d: got %d rows, longest column %d bytes; want 1 row and %d bytes", split, statement.Rows, statement.MaxColumnBytes, wantBytes)
@@ -236,8 +231,7 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		t.Parallel()
 		const name = "wide-value"
 		chunks := readWire(t, name)
-		// The final two reads are the end of the server answer and the client's Terminate.
-		chunks = chunks[:len(chunks)-2] // Leave only the first read of the wide DataRow.
+		chunks = chunks[:len(chunks)-2]
 		if _, err := replayWire(name, chunks, 0); err == nil || !strings.Contains(err.Error(), name+": capture ends inside a message") {
 			t.Fatalf("truncated %s: got %v, want an incomplete message error naming the capture", name, err)
 		}
@@ -251,7 +245,7 @@ func TestSentStatementsWireFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const count = 6 // startup, prepare, refusal, close, prepare, refusal
+	const count = 6
 	if got := sent.RoundTripCount(); got != count {
 		t.Fatalf("recorded %d exchanges, want %d", got, count)
 	}

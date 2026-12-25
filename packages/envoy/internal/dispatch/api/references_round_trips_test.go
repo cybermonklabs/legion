@@ -82,8 +82,6 @@ func resetReferenceReadConnection(t *testing.T, rig readWireRig) {
 	}
 }
 
-// requireReferenceFarBatch keeps prepare-only and close-only exchanges in the count. Edge reads
-// prepare on first use, but between the edge read and the next stage no second exchange may run.
 func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.RoundTrip, want []string, inbound, large bool) {
 	t.Helper()
 	var stages []string
@@ -96,7 +94,6 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 		for _, statement := range trip.Statements {
 			switch {
 			case statement.SQL == access.VisibleProjectsSQL:
-				// The sight gate's read of the caller's viewer, before the handler (holdToSight).
 				runs = append(runs, "viewer")
 			case strings.Contains(statement.SQL, "as e (kind, other_kind, other_id,"):
 				edge = i
@@ -118,8 +115,6 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 				runs = append(runs, "excerpts")
 				after = i
 			case statement.SQL == "rollback":
-				// The end of the list read's own transaction (inReferencesListRead), the exchange
-				// after its last stage, the stored excerpts on an inbound read.
 				runs = append(runs, "rollback")
 				after = min(after, i)
 			case referenceNodeLoadKind(statement.SQL) != "":
@@ -146,16 +141,12 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 		t.Errorf("edge exchange %d, far-end exchange %d = %v, want the next exchange of %v", edge, far, kinds, want)
 	}
 	for i := far + 1; i < after; i++ {
-		// The unchanged stored-excerpts stage may prepare after the far-end batch.
 		trip := trips[i]
 		if len(trip.Statements) != 0 || len(trip.Prepared) == 0 || trip.Closes != 0 ||
 			!slices.ContainsFunc(trip.Prepared, func(sql string) bool { return strings.Contains(sql, "r.excerpt_text") }) {
 			t.Errorf("unexpected exchange %d after far-end batch: kind=%s statements=%d prepares=%d closes=%d", i, trip.Kind, len(trip.Statements), len(trip.Prepared), trip.Closes)
 		}
 	}
-	// The sight gate reads the caller's viewer before the handler. The list read runs in a
-	// transaction of its own whose first statement sets jit off (inReferencesListRead), so its
-	// begin, that setting and its rollback are exchanges of their own.
 	edgeStage := "store.SaveStatementTimeout,store.StatementTimeoutConfig,edges,store.RestoreStatementTimeout"
 	wantStages := []string{"viewer", "root issue", "begin", "set local jit = off", edgeStage, strings.Join(want, ","), "excerpts", "rollback"}
 	if inbound && !slices.Equal(stages, wantStages) {
@@ -315,8 +306,6 @@ func TestTheClosureKeepsItsBoundForEachNodeLoad(t *testing.T) {
 	}
 }
 
-// The first load uses 1.5 s of the closure's clock. Either load would fit on its own: the
-// other load needs 1 s, but PostgreSQL now gives it only the 500 ms left after the first load.
 type closureLoadClock struct{ fake *clocktest.Fake }
 type closureLoadClockKey struct{}
 

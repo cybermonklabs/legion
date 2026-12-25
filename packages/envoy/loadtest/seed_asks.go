@@ -140,16 +140,11 @@ func runSeedAsks(args []string) error {
 	return os.WriteFile(idsPath, append(b, '\n'), 0o644)
 }
 
-// askSeedWriter writes the seed through Dispatch's routes, and a question over the cap a create
-// takes through dispatchSeed's --stored-questions on the database databaseURLFile names
-// (storeQuestion).
 type askSeedWriter struct {
 	api                           *api
 	dispatchSeed, databaseURLFile string
 }
 
-// writeDatabaseURLFile writes url to a file of its own under dir, readable by its owner alone, and
-// answers its path, so no password reaches dispatch-seed's command line.
 func writeDatabaseURLFile(dir, url string) (string, error) {
 	f, err := os.CreateTemp(dir, "seed-asks-database-url-*")
 	if err != nil {
@@ -213,7 +208,6 @@ type seedWrittenAsk struct {
 
 func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensus, p askSeedPlan) (routeSeedIDs, error) {
 	for _, r := range p.readers[len(p.readers)-c.Open.People:] {
-		// The stack's identity header signs the reader in before handAskOn checks that login.
 		if err := s.request(ctx, "GET", "/api/v1/me/replies?state=inbox", who{person: r.login}, nil, nil); err != nil {
 			return routeSeedIDs{}, err
 		}
@@ -225,7 +219,7 @@ func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensu
 	for i, owner := range owners {
 		work[i].index = i
 		if owner.name != "" {
-			work[i].requests++ // the project document
+			work[i].requests++
 		}
 		for _, ask := range owner.asks {
 			work[i].requests += ask.writeRequests()
@@ -265,7 +259,6 @@ func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensu
 		return ids, err
 	}
 	threads := make([]string, len(p.threads))
-	// The plan stores threads in ascending reply-count order.
 	if err := parallelSeedWrites(ctx, len(p.threads), func(ctx context.Context, i int) error {
 		i = len(p.threads) - 1 - i
 		var err error
@@ -437,13 +430,6 @@ func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk
 	return seedWrittenAsk{id: id, links: p.links.count, largest: p.largest}, nil
 }
 
-// storeQuestion stores question, longer than a create takes, over the cut one the create took, as
-// an ask written before the server capped questions holds it: dispatch-seed's --stored-questions
-// writes it, through the server's own index of the ask's parts (cmd/dispatch-seed's
-// StoreQuestions). Production still serves such questions, and the census's question sizes
-// include them; the rewordings after it are writes of the route, which takes them at any length. A
-// read with display trees then stores the question's tree, which production holds for each
-// question, written with it or by the fill.
 func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) error {
 	line, err := json.Marshal(map[string]string{"id": id, "question": question})
 	if err != nil {
@@ -470,12 +456,10 @@ func seedText(n, variation int) string {
 	b.Grow(n)
 	b.WriteByte(byte('A' + variation%26))
 	if n > 1 {
-		// The first two bytes distinguish the rewordings even at short lengths.
 		b.WriteByte(byte('a' + variation/26%26))
 	}
 	paragraphStart := 0
 	for b.Len() < n {
-		// Long calls carry multiple blocks; Dispatch bounds each block, not the whole comment.
 		if b.Len()-paragraphStart >= 8000 && n-b.Len() >= 3 {
 			b.WriteString("\n\n")
 			paragraphStart = b.Len()
@@ -532,7 +516,7 @@ func (s askSeedWriter) dismissThreads(ctx context.Context, login string, ids []s
 		for i, id := range batch {
 			row := "reply:" + id
 			rows[i] = row
-			seen[row] = seenReply{Version: 0} // A new thread's mark starts at version zero.
+			seen[row] = seenReply{Version: 0}
 		}
 		var result struct {
 			Dismissed int `json:"dismissed"`

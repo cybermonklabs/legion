@@ -658,11 +658,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	// The ask's own references are read from the text its refs rows hold, before the edit and
-	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
-	// nothing for one a block holds, whose text this edit wrote into the document itself
-	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
-	// read from the document's block index (refs.AskBlockHeld).
 	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
@@ -804,10 +799,6 @@ func openAsksStatement(atCut bool) string {
 	if atCut {
 		clock = `$5::timestamptz`
 	}
-	// mine names the ask columns active and the count read: a.* would compute every column for
-	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
-	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
-	// open test reads the ask's node where its row names one (askOpenOf).
 	return `
 		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
@@ -1079,8 +1070,6 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
-	// An ask its caller does not read (hidesID) answers as an id no ask has, the 404 of
-	// scanAskRowRead's pgx.ErrNoRows, before the batch queues anything naming it.
 	if hidesID(ctx, id) {
 		s.writeHandlerError(w, r, pgx.ErrNoRows)
 		return
@@ -1154,9 +1143,6 @@ const askAnswersPresentStatement = `
 
 const askAnswerColumns = `e.payload->>'id', e.payload->'answer', e.id`
 
-// askAnswersStatement reads every real answer to the asks whose ids $1 holds (text[]) from their
-// ask.answered events, at the time ctx carries: at a cut from the cut's own events
-// (inboxsql.AskEventsSource).
 func askAnswersStatement(ctx context.Context) string {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		from, filter := inboxsql.AskEventsSource(ctx)
@@ -1165,10 +1151,6 @@ func askAnswersStatement(ctx context.Context) string {
 	return askAnswersPresentStatement
 }
 
-// loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
-// events, oldest first, keyed by ask id; an ask nobody answered gets an empty slice, in one
-// query on q (askAnswersStatement). An ask thread queues the same statement in its stage
-// (queueAskAnswersByAsk).
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	if len(askIDs) == 0 {
 		return map[string][]model.AskAnswer{}, nil

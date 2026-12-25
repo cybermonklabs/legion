@@ -59,10 +59,6 @@ const (
 var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
-// ruleJoin is the join's condition, which finds a copy anywhere: a read uses it apart from the join
-// (inboxsql's AskOwnerProject), and a copy spelled there, or under another join, would pass a match
-// of the whole join. ruleJoinWhole is the spelling the rule file holds, so a join there that is no
-// left join, which drops every ask whose project nothing reaches, is reported too.
 var (
 	ruleJoin      = regexp.MustCompile(`p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
 	ruleJoinWhole = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)

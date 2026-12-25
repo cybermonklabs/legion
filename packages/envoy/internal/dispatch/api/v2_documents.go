@@ -530,7 +530,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[artifactAsksV2Query](r)
-	// Validate the document owner before checking for the person a mark requires.
 	if slices.Contains(query.Include, "mark") {
 		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 			s.writeHandlerError(w, r, err)

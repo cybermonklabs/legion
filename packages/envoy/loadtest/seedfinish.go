@@ -30,14 +30,10 @@ const (
 const searchCoveragePath = "/api/v1/search/coverage"
 
 const (
-	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"
-	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
-	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
-	sqlVacuumAnalyze     = "vacuum analyze"
-	// Dispatch's migration gives the role the server signs in as a default statement_timeout
-	// of 30 s in its database (store.RoleStatementTimeout), and seed-finish signs in as that
-	// role in the load-test stack (stack.sh), where a vacuum of the whole seed can pass it.
-	// The connection is seed-finish's alone and closes when it ends, so the setting goes with it.
+	sqlUnpublishedEvents  = "select count(*) from public.events where published_at is null"
+	sqlBlockIndexTables   = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
+	sqlBlockIndexOwed     = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
+	sqlVacuumAnalyze      = "vacuum analyze"
 	sqlNoStatementTimeout = "set statement_timeout = 0"
 	sqlRequestKeysTable   = "select to_regclass('public.request_keys') is not null"
 	sqlRequestKeysDel     = "delete from public.request_keys"

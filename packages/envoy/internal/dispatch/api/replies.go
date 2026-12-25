@@ -407,7 +407,6 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		if forward {
 			pageQuery = myRepliesDismissedForwardQuery(from)
 		}
-		// As text: the page's batch binds a []byte as bytea (store.Pool.SendTxBatchInOneTrip).
 		args := []any{login, read.issue, read.artifact, string(visibility)}
 		if counted {
 			first.Queue(countQuery, args...).QueryRow(func(row pgx.Row) error {

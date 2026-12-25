@@ -201,8 +201,6 @@ func openRoundTripCorpus(t *testing.T, n int) (*store.Store, threadCorpus) {
 	return database, corpus
 }
 
-// openRoundTripCorpusPart opens the corpus of n items of each kind filled through its part-th part,
-// a template that copies the template of the part before (storetest.Filled.From).
 func openRoundTripCorpusPart(t *testing.T, n, part int) *store.Store {
 	t.Helper()
 	var filled *storetest.Filled
@@ -213,8 +211,6 @@ func openRoundTripCorpusPart(t *testing.T, n, part int) *store.Store {
 			Fill: func(_ context.Context, database *store.Store) error {
 				handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, settle: time.Hour})
 				defer stop()
-				// The stop ends the boot mark's wait but not its batch, whose connection would still be
-				// held when the Fill returns (Horizon.Mark), so the Fill waits for the mark first.
 				defer testwait.Receive(t, "the server's boot mark", served.bootMark)
 				served.suggestionTimeout = spentRelatedAllowance
 				fill(t, handler, served, database, n)
@@ -225,9 +221,6 @@ func openRoundTripCorpusPart(t *testing.T, n, part int) *store.Store {
 	return storetest.OpenFilled(t, *filled)
 }
 
-// openRoundTripCorpusPartAtACut opens the corpus as openRoundTripCorpusPart does, and answers a
-// server on it, the items its first part made, and a function that reads a path at a cut taken
-// after the fill.
 func openRoundTripCorpusPartAtACut(t *testing.T, n, part int) (http.Handler, threadCorpus, func(path string) string) {
 	t.Helper()
 	database := openRoundTripCorpusPart(t, n, part)
@@ -262,7 +255,6 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 			}
 			names, descriptions := roundTripStatementNames(t, cut)
 			rig := newReadWireRig(t, database, 2, testServerOptions{})
-			// Start both connections before taking any readings; each has its own pgx cache.
 			first, second := rig.acquire(t), rig.acquire(t)
 			first.Release()
 			second.Release()

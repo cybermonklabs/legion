@@ -52,11 +52,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
-// queueDocumentAskOwner queues the read of the document r's path names by its id, deleted or not,
 // which refuses one that is no project document (refuseNoProjectDocument), as
-// documentOwnerFromRequest refuses it for a read, and answers the id. It refuses the id first as
-// loadArtifactRowByID does (seenArtifactID), queueing nothing, so no statement naming a document
-// hidden from the request's caller is sent.
 func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
 	id, err := seenArtifactID(r.Context(), r.PathValue("id"))
 	if err != nil {
