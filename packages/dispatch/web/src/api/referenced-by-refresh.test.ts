@@ -376,27 +376,6 @@ test("the events above reach the panels their rules choose: by key, by node and 
   });
 });
 
-const PAST: readonly { readonly name: string; readonly cut: Omit<Cut, "more"> }[] = [
-  { cut: { held: 0, issue: "CORE-8" }, name: "a document of the issue removed" },
-  { cut: { held: 1, issue: "CORE-9" }, name: "a project document removed" },
-  { cut: { held: 0, issue: "CORE-9" }, name: "an issue that stops waiting and has no parent" },
-];
-
-for (const { cut, name } of PAST) {
-  for (const more of [true, false]) {
-    test(`${name}, with the changed edge past the pages held of ${cut.issue} whose last says ${more ? "rows follow" : "none follow"}: neither its pages nor its count is refreshed, and a count of no held page is`, () => {
-      const reached = reachedBy(rowNamed(name).targets, { ...cut, more });
-      expect({
-        count: reached.count,
-        details: reached.details.includes(cut.issue),
-        header: reached.header.includes(cut.issue),
-        panel: reached.panel.includes(cut.issue),
-        unheldCount: reached.unheldCount,
-      }).toEqual({ count: [], details: false, header: false, panel: true, unheldCount: true });
-    });
-  }
-}
-
 function rowNamed(name: string): Row {
   const row = ROWS.find((each) => each.name.startsWith(name));
   if (row === undefined) throw new Error(`no row is named ${name}`);

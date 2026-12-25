@@ -86,21 +86,24 @@ function drawnTimes(panel: Locator): Promise<(string | null)[]> {
 interface HeldCount {
   readonly count: Promise<unknown>;
   readonly release: () => void;
+  readonly sent: () => boolean;
 }
 
 async function holdTheCount(page: Page): Promise<HeldCount> {
   const released = Promise.withResolvers<void>();
   const counted = Promise.withResolvers<unknown>();
+  let sent = false;
   await page.route(
     (url) => url.pathname === COUNT_ROUTE,
     async (route) => {
+      sent = true;
       const response = await route.fetch();
       counted.resolve((await response.json()).count);
       await released.promise;
       await route.fulfill({ response });
     }
   );
-  return { count: counted.promise, release: () => released.resolve() };
+  return { count: counted.promise, release: () => released.resolve(), sent: () => sent };
 }
 
 async function firstPageAndNext(
@@ -143,11 +146,19 @@ async function firstPageAndNext(
       .poll(() => drawnTimes(panel), { message: `${what} draws other rows than its first page` })
       .toEqual(rows.slice(0, PAGE_ROWS).map((edge) => edge.created_at));
     const more = panel.locator(LIST_SHOW_MORE[surface]);
-    await expect(
-      more,
-      `${what}: Show more names a count before the count's read answers`
-    ).toHaveText(CONTROL_LABELS.show_more);
-    if (held !== undefined) {
+    if (held === undefined) {
+      await expect(
+        more,
+        `${what}: Show more names a count, though the header reads none`
+      ).toHaveText(CONTROL_LABELS.show_more);
+    } else {
+      await expect
+        .poll(held.sent, { message: `${what}: the new page sent no count read` })
+        .toBe(true);
+      await expect(
+        more,
+        `${what}: Show more names a count before the count's read answers`
+      ).toHaveText(CONTROL_LABELS.show_more);
       await expect(
         control,
         `${what}: the margin's control names a count before the count's read answers`
