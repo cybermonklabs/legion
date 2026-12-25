@@ -74,7 +74,11 @@ func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
 	checkTimelineRefreshCompletions(t, store, before, 0)
 }
 
-func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []string) {
+type timelineCheckRefreshEvent struct {
+	queryID, kind, exceptionCode, exception string
+}
+
+func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []timelineCheckRefreshEvent) {
 	t.Helper()
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -90,7 +94,7 @@ func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []string) {
 	}
 	t.Logf("the held timeline views stopped and drained in %s", time.Since(started))
 	requireTimelineCheckViewsStopped(t, store)
-	return store, timelineCheckRefreshIDs(t, store)
+	return store, timelineCheckRefreshEvents(t, store)
 }
 
 func requireTimelineCheckViewsStopped(t *testing.T, store *telemetrytest.Store) {
@@ -126,30 +130,46 @@ func refreshCheckTimeline(t *testing.T, store *telemetrytest.Store) {
 	requireTimelineCheckViewsStopped(t, store)
 }
 
-func timelineCheckRefreshIDs(t *testing.T, store *telemetrytest.Store) []string {
+func timelineCheckRefreshEvents(t *testing.T, store *telemetrytest.Store) []timelineCheckRefreshEvent {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatalf("flush timeline refresh completions: %v", err)
+		t.Fatalf("flush timeline refresh events: %v", err)
 	}
-	return strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT query_id FROM system.query_log "+
-		"WHERE type = 'QueryFinish' AND exception_code = 0 AND query_kind = 'Insert' "+
-		"AND has(tables, 'events."+timelineRefresh+"') "+
-		"AND startsWith(log_comment, 'refresh of events."+timelineRefresh+"') ORDER BY query_id"))
+	rows := store.Query(t, telemetrytest.Admin, "SELECT DISTINCT query_id, type, exception_code, exception FROM system.query_log "+
+		"WHERE startsWith(log_comment, 'refresh of events."+timelineRefresh+"') "+
+		"AND ((type = 'QueryFinish' AND exception_code = 0 AND query_kind = 'Insert' "+
+		"AND has(tables, 'events."+timelineRefresh+"')) "+
+		"OR type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')) ORDER BY query_id, type, exception_code, exception")
+	var events []timelineCheckRefreshEvent
+	for line := range strings.Lines(rows) {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 4)
+		if len(fields) != 4 || fields[0] == "" {
+			t.Fatalf("invalid timeline refresh event: %q", line)
+		}
+		events = append(events, timelineCheckRefreshEvent{queryID: fields[0], kind: fields[1], exceptionCode: fields[2], exception: fields[3]})
+	}
+	return events
 }
 
-func checkTimelineRefreshCompletions(t *testing.T, store *telemetrytest.Store, before []string, want int) {
+func checkTimelineRefreshCompletions(t *testing.T, store *telemetrytest.Store, before []timelineCheckRefreshEvent, want int) {
 	t.Helper()
-	baseline := make(map[string]struct{}, len(before))
-	for _, id := range before {
-		baseline[id] = struct{}{}
+	baseline := make(map[[2]string]struct{}, len(before))
+	for _, event := range before {
+		baseline[[2]string{event.queryID, event.kind}] = struct{}{}
 	}
 	var completed []string
-	for _, id := range timelineCheckRefreshIDs(t, store) {
-		if _, existed := baseline[id]; !existed {
-			completed = append(completed, id)
+	for _, event := range timelineCheckRefreshEvents(t, store) {
+		if _, existed := baseline[[2]string{event.queryID, event.kind}]; existed {
+			continue
 		}
+		if event.kind != "QueryFinish" {
+			t.Errorf("timeline refresh failed after the Disabled barrier: %s, query ID %s, exception code %s: %s",
+				event.kind, event.queryID, event.exceptionCode, event.exception)
+			continue
+		}
+		completed = append(completed, event.queryID)
 	}
-	t.Logf("timeline refresh completions after the Disabled barrier: %d, query IDs %v; baseline query IDs %v", len(completed), completed, before)
+	t.Logf("timeline refresh completions after the Disabled barrier: %d, query IDs %v; baseline refresh events %v", len(completed), completed, before)
 	if len(completed) != want {
 		t.Errorf("timeline refresh completions after the Disabled barrier: got %d, want %d", len(completed), want)
 	}

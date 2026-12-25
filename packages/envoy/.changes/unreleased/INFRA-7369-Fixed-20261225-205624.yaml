@@ -5,7 +5,8 @@ body: |-
   The existing fixtures, assertions, controls and deadlines are unchanged.
   Four independent timeline check scenarios now use separate migrated stores and container targets.
   Each stops and drains the held refresh views before publishing fixtures, runs only its requested
-  timeline refreshes, and checks completed refresh identities against the stopped-store baseline.
+  timeline refreshes, checks successful completion identities against the stopped-store baseline,
+  and rejects new failed refresh attempts even when a later retry succeeds.
 time: 2026-12-25T20:56:24Z
 custom:
   Issue: INFRA-7369
