@@ -37,6 +37,7 @@ type CatchupMemberProcess struct {
 	process    *Process
 }
 
+// MemberProcessInfo is every member that KillMemberProcess has not killed.
 func (c *CatchupCluster) MemberProcessInfo() []CatchupMemberProcess {
 	return slices.Clone(c.processMembers)
 }
@@ -104,12 +105,37 @@ func (c *CatchupCluster) startMemberProcesses(t testing.TB, authorization string
 	}
 }
 
+func (c *CatchupCluster) memberProcess(t testing.TB, member int) *Process {
+	t.Helper()
+	i := slices.IndexFunc(c.processMembers, func(m CatchupMemberProcess) bool { return m.Name == memberName(member) })
+	if i < 0 {
+		t.Fatalf("member %d is not a running member process", member)
+	}
+	return c.processMembers[i].process
+}
+
+// KillMemberProcess ends member with SIGKILL, so it hands over the leadership of no group it leads,
+// and returns once the process is gone. The cluster runs without it until the test ends.
+func (c *CatchupCluster) KillMemberProcess(t testing.TB, member int) {
+	t.Helper()
+	process := c.memberProcess(t, member)
+	if err := process.cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill member %d: %v", member, err)
+	}
+	bound := boundOf(t)
+	if !receivedBy(process.reaped, bound) {
+		t.Fatalf("member %d had not ended by %s after its kill", member, bound)
+	}
+	if status, ok := process.cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("member %d ended with %v, want SIGKILL's end", member, process.cmd.ProcessState)
+	}
+	_, _ = process.shutdown(t, bound)
+	c.processMembers = slices.DeleteFunc(c.processMembers, func(m CatchupMemberProcess) bool { return m.Name == memberName(member) })
+}
+
 func (c *CatchupCluster) PauseMemberProcess(t testing.TB, member int) func() {
 	t.Helper()
-	if member < 0 || member >= len(c.processMembers) {
-		t.Fatalf("member %d is not an owned member process", member)
-	}
-	process := c.processMembers[member].process.cmd.Process
+	process := c.memberProcess(t, member).cmd.Process
 	if err := process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("pause member %d: %v", member, err)
 	}
