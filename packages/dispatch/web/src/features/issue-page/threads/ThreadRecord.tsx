@@ -16,6 +16,7 @@ import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { documentItemPath } from "../../refs/routes";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
@@ -84,12 +85,14 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 export function OpenedRecord({
   addressActs,
+  defaultPage = false,
   focus,
   issue,
   record,
   thread,
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly defaultPage?: boolean;
   readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
@@ -142,6 +145,12 @@ export function OpenedRecord({
   const askOpen = record.kind === "ask" && record.root.state === "open";
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
+  const anchor = defaultPage && record.kind === "comment" ? record.root.anchor : undefined;
+  const document = issue.artifacts?.find((artifact) => artifact.id === anchor?.artifact_id);
+  const documentLink =
+    document?.kind === "doc" && record.kind === "comment"
+      ? documentItemPath(document, { id: record.root.id, kind: "comment" })
+      : undefined;
   const footKey = useMemo<MutationKey>(
     () =>
       record.kind === "message"
@@ -305,6 +314,11 @@ export function OpenedRecord({
             {THREADS_WORDS.open_in_conversation}
           </Link>
         </p>
+      )}
+      {documentLink === undefined ? null : (
+        <Link className={`text-sm ${ROW_LINK}`} to={documentLink} {...pageChrome}>
+          {THREADS_WORDS.open_in_document}
+        </Link>
       )}
       <ol className="min-w-0 space-y-3">
         {record.kind === "ask" ? (

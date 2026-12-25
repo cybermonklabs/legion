@@ -20,6 +20,7 @@ export const THREADS_WORDS = freeze({
   },
   daemon: "Legion daemon",
   open_in_conversation: "Open in Conversation",
+  open_in_document: "Open in document",
   chooser: "Agent",
   chooser_filter: "Filter agents",
   message_box: "Message",
