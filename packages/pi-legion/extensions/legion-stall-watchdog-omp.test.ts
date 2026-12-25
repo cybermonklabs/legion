@@ -79,7 +79,7 @@ test.skipIf(skip)(
       `Foreground call ${String(started.toolCallId)} and child ${child} survived the old ladder.`
     );
   },
-  GUARD_MS
+  55_000
 );
 
 test.skipIf(skip)(
@@ -124,5 +124,5 @@ test.skipIf(skip)(
     expect(pane.running()).toBe(true);
     console.error(`The native Bash call ended on its own timeout: ${JSON.stringify(end.result)}`);
   },
-  GUARD_MS
+  55_000
 );

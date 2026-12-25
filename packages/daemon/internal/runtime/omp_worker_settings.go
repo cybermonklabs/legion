@@ -4,10 +4,16 @@ import "github.com/sjawhar/legion/daemon/internal/claim"
 
 const (
 	OMPWorkerSettingsFile = "omp-worker-settings.yml"
-	OMPWorkerSettingsYAML = "eval:\n  autoBackground:\n    enabled: true\n"
+	OMPWorkerSettingsYAML = `bash:
+  autoBackground:
+    enabled: true
+eval:
+  autoBackground:
+    enabled: true
+`
 )
 
-// UsesOMPWorkerSettings identifies issue roles whose Oh My Pi may background Python calls.
+// UsesOMPWorkerSettings identifies issue roles that receive Oh My Pi's background settings.
 func (s SpawnSpec) UsesOMPWorkerSettings() bool {
 	return s.Role != claim.RoleController && Of(s.Backend) == BackendOmp
 }

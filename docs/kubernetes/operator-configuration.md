@@ -877,11 +877,10 @@ each issue's pod (every role of it alike) and the image probe's.
   all overlay files take precedence over a repository's `.omp/config.yml`.
   The list starts with the operator's files, then the role's own files, then the unit's experiment
   or memory overlays. For Oh My Pi issue roles, the runtime stages a worker settings file and lists
-  it last, even on a launch in a kept pod. The file enables `eval.autoBackground.enabled` and
-  overrides explicit `false` in any earlier file. The shim passes the list through unchanged.
+  it last, even on a launch in a kept pod. The file sets `bash.autoBackground.enabled` and
+  `eval.autoBackground.enabled` to `true`, overriding any earlier values. The shim passes the list through.
   The controller and Claude Code launches receive no worker settings file.
-  Oh My Pi's defaults still govern other unset keys, including `async.enabled` and
-  `bash.autoBackground.enabled`.
+  Oh My Pi's defaults still govern other unset keys, including `async.enabled`.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`: an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).
   Legion's runtime sets `OMP_SESSION_EXCLUSIVE=1` on every launch that resumes a recorded Oh My Pi session ([Resume](session-store.md#resume)), and an operator's pod may not set it either, since it holds that resume to the session the daemon recorded.

@@ -1614,8 +1614,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   other role's get (`role_config_files: {implementer: [/etc/legion-operator/fallback.yml]}`, the
   controller's pane under `controller: daemon` too). The runtime lists `pi_config_files` first,
   then the role's own files, then any experiment overlays. For an Oh My Pi issue role, it stages
-  a pane-readable settings file and lists it last. That file sets `eval.autoBackground.enabled`
-  to `true`, including when an earlier overlay explicitly sets it to `false`. Each configured
+  a pane-readable settings file and lists it last. The file sets `bash.autoBackground.enabled`
+  and `eval.autoBackground.enabled` to `true`, overriding any earlier values. Each configured
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file a pane can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it.

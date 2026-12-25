@@ -29,6 +29,11 @@ func TestPodLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := testbin.NewOMPSettingsProbe(t, "LEGION_TEST_SANDBOX_LEGION", podsafety.ScratchVariables...)
 			spec := tc.spec(t)
+			if tc.want {
+				if err := os.WriteFile(probe.Role, []byte("eval:\n  autoBackground:\n    enabled: false\nbash:\n  autoBackground:\n    enabled: false\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.Pod.Env = map[string]string{"PI_CONFIG_FILES": probe.Operator}
 				o.RoleConfigFiles = map[claim.Role][]string{spec.Role: {probe.Role}}
@@ -83,7 +88,7 @@ func TestPodLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {
 			configured := []string{probe.Operator, probe.Role}
 			t.Run("launch", func(t *testing.T) { probe.Check(t, argv, env, tc.want, true, configured...) })
 			t.Run("without runtime overlay", func(t *testing.T) {
-				probe.Check(t, argv, probe.WithoutRuntimeOverlay(env, configured...), false, true, configured...)
+				probe.Check(t, argv, probe.WithoutRuntimeOverlay(env, configured...), false, !tc.want, configured...)
 			})
 		})
 	}

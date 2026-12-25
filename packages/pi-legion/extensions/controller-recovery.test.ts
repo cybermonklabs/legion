@@ -151,7 +151,7 @@ test.skipIf(skip).each([
     expect((await session.state()).sessionId).toBe(before);
     expect(writes).toEqual([]);
   },
-  HELD_CALL_GUARD_MS
+  55_000
 );
 
 test.skipIf(skip)(

@@ -89,5 +89,5 @@ test.skipIf(skip)(
     expect(foregroundEnds()).toEqual([end]);
     expect(await runs(worker)).toBe(true);
   },
-  GUARD_MS
+  55_000
 );

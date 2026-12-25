@@ -37,5 +37,5 @@ test.skipIf(skip)(
     expect(pane.publishes()).toEqual([]);
     expect(pane.running()).toBe(true);
   },
-  GUARD_MS
+  55_000
 );

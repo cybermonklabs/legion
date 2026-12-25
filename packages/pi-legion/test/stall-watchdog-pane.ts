@@ -35,13 +35,11 @@ const ASSIGNMENT = `Implement ${ISSUE}. WATCH-ROLE-ASSIGNMENT.`;
 
 const LEGACY_BASH_GRACE_MS = 1_000;
 
-const COLD_PANE_GUARD_MS = 55_000;
-
 export function useWatchdogPane() {
   const cleanup: Cleanup = [];
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step();
-  }, COLD_PANE_GUARD_MS);
+  }, 55_000);
   const launch = startPane.bind(undefined, cleanup);
   const child = childOf.bind(undefined, cleanup);
   return {

@@ -91,7 +91,7 @@ bash:
 			}
 			_, env := newWindow(t, f, spec)
 			argv := []string{"/bin/sh", "-c", f.paneCommand(t)}
-			t.Run("launch", func(t *testing.T) { probe.Check(t, argv, env, tc.want, !tc.want, configured...) })
+			t.Run("launch", func(t *testing.T) { probe.Check(t, argv, env, tc.want, true, configured...) })
 			t.Run("without runtime overlay", func(t *testing.T) {
 				probe.Check(t, argv, probe.WithoutRuntimeOverlay(env, configured...), false, !tc.want, configured...)
 			})
