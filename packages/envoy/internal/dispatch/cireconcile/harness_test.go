@@ -312,6 +312,13 @@ func (h *harness) replica() *Reconciler {
 	}
 }
 
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	h.reconciler = fresh
+}
+
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
 func (h *harness) databaseTime(ago time.Duration) time.Time {
