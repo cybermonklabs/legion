@@ -412,7 +412,6 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 			if err := json.Unmarshal([]byte(envelopeOf(t, raw[0]).Payload), &marker); err != nil || marker.BodyOmitted == "" || marker.BodyBytes != len(body) {
 				t.Fatalf("oversized delivery did not become a marker: %+v, %v", marker, err)
 			}
-			// File framing with NATS headers is 34 bytes. The broker bounds headers and data, not the subject.
 			t.Logf("COPY_CEILING family=%s topic_bytes=%d broker_payload_bytes=%d file_ceiling_bytes=%d oversized_raw_bytes=%d marker_stored_bytes=%d",
 				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream))
 		})
