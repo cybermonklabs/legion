@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
-import { link, lstat, open, rename, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, open, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   handedConfigFile,
@@ -618,6 +618,23 @@ async function waitRemote(
   throw new UnknownEvidence("the controller did not answer");
 }
 
+const captureTemporary =
+  /^(?:stdout|receipt\.json)\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
+
+async function removeStaleCaptures(directory: string, outputSlug: string) {
+  const prefix = `${outputSlug}.`;
+  for (const name of await readdir(directory)) {
+    if (!name.startsWith(prefix) || !captureTemporary.test(name.slice(prefix.length))) continue;
+    const path = join(directory, name);
+    try {
+      const file = await lstat(path);
+      if (file.isFile() && file.uid === process.getuid?.()) await unlink(path);
+    } catch (error) {
+      if (!record(error) || error.code !== "ENOENT") throw error;
+    }
+  }
+}
+
 async function saveCaptured(
   directory: string,
   outputSlug: string,
@@ -627,9 +644,11 @@ async function saveCaptured(
 ) {
   const receipt = readReceipt(captured.receipt, request, attempt);
   const repair = captured.artifactSha256 !== null;
-  await saveCapturedFile(join(directory, `${outputSlug}.stdout`), captured.raw, repair);
+  await saveCapturedFile(directory, outputSlug, "stdout", captured.raw, repair);
   await saveCapturedFile(
-    join(directory, `${outputSlug}.receipt.json`),
+    directory,
+    outputSlug,
+    "receipt.json",
     Buffer.from(
       `${JSON.stringify({ attempt, receipt, artifactSha256: captured.artifactSha256 }, null, 2)}\n`
     ),
@@ -638,7 +657,14 @@ async function saveCaptured(
   return receipt;
 }
 
-async function saveCapturedFile(path: string, bytes: Buffer, repair: boolean) {
+async function saveCapturedFile(
+  directory: string,
+  outputSlug: string,
+  suffix: "stdout" | "receipt.json",
+  bytes: Buffer,
+  repair: boolean
+) {
+  const path = join(directory, `${outputSlug}.${suffix}`);
   const saved = await readPrivateFile(path, bytes.length).catch(() => undefined);
   if (saved?.equals(bytes)) return;
 
@@ -653,6 +679,7 @@ async function saveCapturedFile(path: string, bytes: Buffer, repair: boolean) {
     }
     if (repair) {
       await rename(temporary, path);
+      await removeStaleCaptures(directory, outputSlug);
     } else {
       try {
         await link(temporary, path);
@@ -769,20 +796,23 @@ async function main() {
       coordinationOrigin === (config?.route.origin ?? null),
     "the coordination issue or origin changed after the read request"
   );
-  if (config === undefined) {
-    const receipt = await saveCaptured(
-      directory,
-      outputSlug,
-      request,
-      await readLocal(request, sql),
-      1
-    );
-    requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
-    return;
-  }
-
   const lock = await lockProgress(directory);
   try {
+    if (!resend) await removeStaleCaptures(directory, outputSlug);
+    if (config === undefined) {
+      const receipt = await saveCaptured(
+        directory,
+        outputSlug,
+        request,
+        await readLocal(request, sql),
+        1
+      );
+      requireEvidence(
+        receipt.psqlStatus === 0,
+        `psql did not succeed (exit ${receipt.psqlStatus})`
+      );
+      return;
+    }
     const progress = await readProgress(
       directory,
       request,

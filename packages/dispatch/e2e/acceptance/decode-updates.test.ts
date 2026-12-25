@@ -1,6 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1198,6 +1206,9 @@ test("wait and decode use the saved request without a slug and refuse invalid ha
     rmSync(finalPath);
   };
   try {
+    const flock = Bun.which("flock");
+    if (flock === null) throw new Error("the test-stack reader needs flock");
+    symlinkSync(flock, join(directory, "flock"));
     writeFileSync(
       psql,
       [

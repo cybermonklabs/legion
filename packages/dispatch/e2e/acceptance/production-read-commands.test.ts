@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import { match } from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { exportPsqlArgs } from "./production-read-fence";
 import {
@@ -968,6 +977,77 @@ protocol.push([
       });
       expect(sentSessions(f.calls())).toHaveLength(1);
       expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  },
+]);
+
+protocol.push([
+  "remove only this run's stale capture files after a kill before rename",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const name = requested.stdout;
+      const output = "fixture verified stdout\n".repeat(1_500);
+      const reply = {
+        FIXTURE_RECEIPTS: JSON.stringify({ 1: { psqlStatus: 0, retry: null, stdout: output } }),
+      };
+      const child = f.start("wait", [name], { ...reply, FIXTURE_PAUSE_CAPTURE_RENAME: "1" });
+      const pipe = child.stdout.getReader();
+      try {
+        const ready = await pipe.read();
+        expect(new TextDecoder().decode(ready.value)).toBe("fixture capture synced\n");
+      } finally {
+        pipe.releaseLock();
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+      expect(child.signalCode).toBe("SIGKILL");
+      const orphans = readdirSync(f.directory).filter((entry) => entry.endsWith(".tmp"));
+      expect(orphans).toHaveLength(1);
+      const [orphan] = orphans;
+      expect(orphan).toStartWith(`${name}.stdout.`);
+      expect(lstatSync(join(f.directory, orphan)).mode & 0o777).toBe(0o600);
+      expect(f.file(orphan)).toBe(output);
+      expect(existsSync(join(f.directory, `${name}.stdout`))).toBe(false);
+
+      const late = `${name}.receipt.json.${crypto.randomUUID()}.tmp`;
+      const otherRun = `another-output.stdout.${crypto.randomUUID()}.tmp`;
+      const similar = `${name}.stdout.not-a-uuid.tmp`;
+      const directory = `${name}.stdout.${crypto.randomUUID()}.tmp`;
+      const symlink = `${name}.receipt.json.${crypto.randomUUID()}.tmp`;
+      f.put("symlink-target", "keep target");
+      symlinkSync("symlink-target", join(f.directory, symlink));
+      mkdirSync(join(f.directory, directory), { mode: 0o700 });
+      f.put(otherRun, "keep another run");
+      f.put(similar, "keep similar name");
+
+      const recovered = await f.run("wait", [name], {
+        ...reply,
+        FIXTURE_ORPHAN_AT_LOOKUP: orphan,
+        FIXTURE_ADD_CAPTURE_AT_LOOKUP: late,
+      });
+      expect(recovered.status, recovered.stderr).toBe(0);
+      expect(f.file(`${name}.stdout`)).toBe(output);
+      expect(JSON.parse(f.file(`${name}.receipt.json`)).receipt).toMatchObject({
+        stdoutBytes: Buffer.byteLength(output),
+        stdoutSha256: digest(output),
+      });
+      expect(f.file("orphan-at-lookup")).toBe("false");
+      expect(existsSync(join(f.directory, late))).toBe(false);
+      expect(
+        readdirSync(f.directory)
+          .filter((entry) => entry.endsWith(".tmp"))
+          .sort()
+      ).toEqual([otherRun, similar, directory, symlink].sort());
+      expect(lstatSync(join(f.directory, symlink)).isSymbolicLink()).toBe(true);
+      expect(f.file("symlink-target")).toBe("keep target");
+      expect(f.file(otherRun)).toBe("keep another run");
+      expect(f.file(similar)).toBe("keep similar name");
+      expect(sentSessions(f.calls())).toHaveLength(1);
     } finally {
       f.close();
     }

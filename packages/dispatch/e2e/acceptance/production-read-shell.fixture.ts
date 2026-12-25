@@ -161,7 +161,10 @@ exec "$FIXTURE_BUN" --no-env-file --preload "$FIXTURE_CLOCK" "$@"`,
         : reader;
     return Bun.spawn(argv, {
       env: { ...env, ...override },
-      stdin: override.FIXTURE_PAUSE_WAIT === "1" ? "pipe" : "ignore",
+      stdin:
+        override.FIXTURE_PAUSE_WAIT === "1" || override.FIXTURE_PAUSE_CAPTURE_RENAME === "1"
+          ? "pipe"
+          : "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });

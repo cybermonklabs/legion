@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureRoute } from "./production-route.fixture";
 
@@ -70,6 +70,13 @@ switch (command) {
     if (!response || at < (response.availableAt ?? 0)) {
       console.log(`document "${slug}" not found by slug`);
       process.exit(1);
+    }
+    if (env.FIXTURE_ORPHAN_AT_LOOKUP && env.FIXTURE_ADD_CAPTURE_AT_LOOKUP) {
+      writeFileSync(
+        join(dir, "orphan-at-lookup"),
+        String(existsSync(join(dir, env.FIXTURE_ORPHAN_AT_LOOKUP)))
+      );
+      writeFileSync(join(dir, env.FIXTURE_ADD_CAPTURE_AT_LOOKUP), "late orphan", { mode: 0o600 });
     }
     const raw = response.psqlStatus === 0 ? (response.stdout ?? "fixture stdout bytes\n") : "";
     const body = JSON.stringify({

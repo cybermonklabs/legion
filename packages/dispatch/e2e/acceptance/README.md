@@ -51,7 +51,7 @@ bash e2e/acceptance/production-read-request.sh --resend "$DISPATCH_CHECK_DIR/sce
 ```
 
 A nonzero PostgreSQL receipt that reports a connection limit or statement timeout can start a fresh read, up to three retries across the run. A connection-limit retry waits at least 30 seconds. If a receipt arrives too late to retry, or the retry has not had a full wait, rerun command 3 without `--resend`. Command 3 does not extend its 15-minute deadline for a new attempt.
-Production read commands use `flock` to serialize access to the saved request. An interrupted command releases the lock when its process exits.
+Production read commands and test-stack waits use `flock` so two readers cannot write or clean up the same run at once. An interrupted command releases the lock when its process exits.
 If message delivery was not confirmed, run command 3 again. It can recover the reply for that attempt without sending another message. If SQL publication was not confirmed, start a new run directory.
 
 The reader persists each attempt's number, publication and delivery status, verified receipt and whether a retry consumed it. It also records the attempt that received a full wait and whether the run used its one manual resend.
@@ -72,6 +72,7 @@ The last receipt lookup and the send are separate operations: a receipt that app
 
 The request and receipt bind the SHA-256 of the whole SQL file. Only the two run documents are queried.
 The production reader syncs each result file before renaming it into place. If saving fails, run command 3 again. It replaces any local copy that does not match the same verified controller receipt. A fresh test-stack read cannot replace an existing result.
+Command 3 clears abandoned temporary result files for the current run before it reads. The production reader also clears them after publishing a result file. It leaves symlinks, directories and other filenames alone.
 The export reads a checkpoint's position, never its contents.
 The decoder requires the complete, consecutive range retained by PostgreSQL between the two bound reads. That range may include a compacted first row.
 It must end at the run's last acknowledged write, with no extra versions.

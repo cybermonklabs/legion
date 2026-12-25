@@ -15,6 +15,19 @@ Bun.plugin({
       loader: "ts",
       contents: 'export const productionReadIssue = "SDCHECK-3";',
     }));
+    if (process.env.FIXTURE_PAUSE_CAPTURE_RENAME === "1") {
+      build.onLoad({ filter: /\/production-read\.ts$/u }, ({ path: source }) => {
+        const contents = readFileSync(source, "utf8");
+        const rename = "await rename(temporary, path);";
+        if (contents.split(rename).length !== 2) throw new Error("no unique capture rename");
+        const pause = `const { promise: ended, resolve: release } = Promise.withResolvers<void>();
+process.stdin.once("end", release);
+process.stdin.resume();
+console.log("fixture capture synced");
+await ended;`;
+        return { loader: "ts", contents: contents.replace(rename, `${pause}\n${rename}`) };
+      });
+    }
   },
 });
 
