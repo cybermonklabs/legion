@@ -2668,11 +2668,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           sessionStateDirectory,
-          readResponseId: async () => {
-            if (!claude.connected()) return undefined
-            const { lastResponseId } = await claude.stopState()
-            return lastResponseId
-          },
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
@@ -2966,6 +2961,30 @@ export async function runEnvoyChannelServer(): Promise<void> {
           },
           observe: (event, paneCard) => {
             claude.observe(event)
+            if (
+              phaseHook !== undefined &&
+              event.kind === "turn-complete" &&
+              event.stopReason === "answer"
+            ) {
+              const response = event.response
+              if (
+                typeof response?.id === "string" &&
+                response.id !== "" &&
+                typeof response.text === "string"
+              ) {
+                void phaseHook
+                  .completed(response)
+                  .then(async (text) => {
+                    if (text === undefined) return
+                    await claude.show({ text, content: [{ type: "text", text }] })
+                  })
+                  .catch((error: unknown) => {
+                    phaseLog.warn("legion: could not continue the completed Claude Code turn", {
+                      error: messageFor(error),
+                    })
+                  })
+              }
+            }
             if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
               live.observe(event)
             }

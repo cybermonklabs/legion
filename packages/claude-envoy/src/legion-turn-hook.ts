@@ -50,7 +50,6 @@ const HOOK_EVENTS = [
 
 const hookArguments = z.object({
   event: z.enum(HOOK_EVENTS),
-  lastAssistantMessage: z.string().optional(),
   stopHookActive: z.string().optional(),
   backgroundTasks: z.string().optional(),
   toolName: z.string().optional(),
@@ -71,13 +70,15 @@ export function phaseHookToolDefinition() {
 }
 
 export interface PhaseHookAnswer {
-  readonly decision?: "block"
-  readonly reason?: string
   readonly error?: string
 }
 
 export interface PhaseHookEndpoint {
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  readonly completed: (response: {
+    readonly id: string
+    readonly text: string
+  }) => Promise<string | undefined>
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
@@ -91,7 +92,6 @@ export interface PhaseHookDeps {
   readonly claim: () => ClaimCapability | undefined
   readonly booted: Promise<void>
   readonly sessionStateDirectory: () => string
-  readonly readResponseId: () => Promise<string | undefined>
   readonly readOwed: ReadOwed
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
@@ -408,6 +408,15 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   armOwedBound()
 
   return {
+    async completed(response) {
+      const claim = deps.claim()
+      if (closed || claim === undefined) return undefined
+      return await workerTurnEnd.settle(claim, response.text, {
+        current: () => !closed && deps.claim() === claim,
+        completing: !updateAnswered && !reportedWork(readingOf(claim)),
+        responseId: response.id,
+      })
+    },
     bridgeStopSettled(outcome) {
       if (outcome !== "stopped" || closed) return
       const claim = deps.claim()
@@ -477,22 +486,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             backgroundWork,
             unreported: unreported.map((task) => task.id),
           })
-          const completing = !updateAnswered && !backgroundWork
-          const responseId = completing
-            ? await deps.readResponseId().catch((error: unknown) => {
-                deps.log.warn("legion: could not identify the completed Claude Code response", {
-                  error: messageFor(error),
-                })
-                return undefined
-              })
-            : undefined
-          const prompt = await workerTurnEnd.settle(claim, event.lastAssistantMessage ?? "", {
-            current: () => !closed,
-            responseId,
-            completing,
-          })
+          await waitNews.flush()
           await sendActivity(claim, backgroundWork, reportActivityWithin)
-          return prompt === undefined ? {} : { decision: "block", reason: prompt }
+          return {}
         }
         case "StopFailure": {
           const backgroundWork = retainBackgroundReading(claim)

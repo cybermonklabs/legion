@@ -15,7 +15,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
 import { waitFor } from "./channel-session-harness"
-import { startFakeMod } from "./fake-mod"
+import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedToServer } from "./mcp-connect"
 import { sessionModSocket } from "./mod-socket-scratch"
@@ -54,7 +54,7 @@ interface LegionPane {
   readonly notices: readonly unknown[]
   readonly stderr: () => string
   readonly transcript: string
-  setResponseId(id: string | undefined): void
+  readonly mod: FakeMod | undefined
 }
 
 async function withLegionPane(
@@ -212,7 +212,6 @@ async function withLegionPane(
     stderr: "pipe",
   })
   let stderr = ""
-  let responseId: string | undefined
   const modLifetime = new AbortController()
   transport.stderr?.on("data", (chunk: Buffer | string) => {
     stderr += String(chunk)
@@ -301,21 +300,19 @@ async function withLegionPane(
     ])
     expect(advertised.length).toBeGreaterThan(0)
     for (const modes of advertised) expect(modes).toEqual(["aside", "steer"])
-    if (work !== undefined) {
-      await startFakeMod(sessionModSocket(SESSION, { XDG_RUNTIME_DIR: root }), {
-        sessionId: SESSION,
-        signal: modLifetime.signal,
-        wrote: () => stderr,
-        answers: {
-          "session.state": () => ({
-            interactive: true,
-            idle: false,
-            unread: [],
-            ...(responseId === undefined ? {} : { lastResponseId: responseId }),
-          }),
-        },
-      })
-    }
+    const mod =
+      work === undefined
+        ? undefined
+        : await startFakeMod(sessionModSocket(SESSION, { XDG_RUNTIME_DIR: root }), {
+            sessionId: SESSION,
+            signal: modLifetime.signal,
+            wrote: () => stderr,
+            answers: {
+              "session.state": () => {
+                throw new Error("turn-end counting must not read session state")
+              },
+            },
+          })
 
     await run({
       client,
@@ -325,9 +322,7 @@ async function withLegionPane(
       notices,
       stderr: () => stderr,
       transcript,
-      setResponseId: (id) => {
-        responseId = id
-      },
+      mod,
     })
   } finally {
     modLifetime.abort()
@@ -407,20 +402,23 @@ describe("a Legion worker's turn end", () => {
     return JSON.parse(content[0].text) as Record<string, unknown>
   }
 
-  test("continues immediately once, then addresses the issue architect at the next stop", async () => {
-    await withLegionPane(async ({ client, daemonCalls, inboxLines, notices, setResponseId }) => {
-      await call(client, "legion_phase_hook", {
-        event: "UserPromptSubmit",
-        prompt: "Implement LEGION-208.",
-      })
-      setResponseId("msg_first")
-      const firstStop = {
-        event: "Stop",
-        lastAssistantMessage: "I pushed the branch.",
-        stopHookActive: "false",
-      }
-      const first = await call(client, "legion_phase_hook", firstStop)
-      expect(first).toMatchObject({ decision: "block", reason: expect.stringMatching(/\S/) })
+  test("an earlier Stop replay cannot count a newer accepted response", async () => {
+    await withLegionPane(async ({ client, daemonCalls, notices, mod, stderr }) => {
+      if (mod === undefined) throw new Error("the native hook did not connect")
+      const first = {
+        kind: "turn-complete",
+        turnId: "turn-a",
+        stopReason: "answer",
+        response: { id: "msg_first", text: "I pushed the branch." },
+      } as const
+      const stop = { event: "Stop", lastAssistantMessage: first.response.text }
+      expect(await call(client, "legion_phase_hook", stop)).toEqual({})
+      await mod.send(first)
+      await waitFor(
+        async () => mod.madeOf("session.message").length === 1,
+        "the continuation of the identified reply",
+        stderr,
+      )
       expect(daemonCalls).toContainEqual({
         path: "/legion/v1/claims/owed",
         body: {
@@ -430,23 +428,40 @@ describe("a Legion worker's turn end", () => {
         },
       })
       expect(notices).toEqual([])
-      expect(inboxLines).toEqual([])
-      expect(await call(client, "legion_phase_hook", { ...firstStop })).toEqual({})
+      await mod.send({ kind: "turn-start", turnId: "turn-b" })
+      await mod.send({
+        kind: "append",
+        uuid: "msg_second",
+        door: "response",
+        origin: { kind: "model" },
+        message: {
+          type: "assistant",
+          content: [{ type: "text", text: "I still owe the report." }],
+        },
+      })
+      expect(await call(client, "legion_phase_hook", { ...stop })).toEqual({})
+      await mod.send(first)
       expect(notices).toEqual([])
-
-      setResponseId("msg_second")
       expect(
         await call(client, "legion_phase_hook", {
           event: "Stop",
           lastAssistantMessage: "I still owe the report.",
-          stopHookActive: "true",
         }),
       ).toEqual({})
-      expect(inboxLines).toEqual([])
+      await mod.send({
+        kind: "turn-complete",
+        turnId: "turn-b",
+        stopReason: "answer",
+        response: { id: "msg_second", text: "I still owe the report." },
+      })
+      await waitFor(async () => notices.length === 1, "the notice for the second reply", stderr)
+      expect(mod.madeOf("session.message")).toHaveLength(1)
+      expect(mod.madeOf("session.state")).toEqual([])
       expect(notices).toEqual([
         expect.objectContaining({
           topic: "notifications.role.legion-legion-legion-208-architect",
           source_session: SESSION,
+          payload: expect.stringContaining("I still owe the report."),
           message: expect.stringMatching(/\S/),
         }),
       ])
@@ -475,31 +490,49 @@ describe("a Legion worker's turn end", () => {
     }, "open")
   })
 
-  test("a native hook with no response ID reports activity without advancing an open turn sequence", async () => {
-    await withLegionPane(async ({ client, daemonCalls, notices, setResponseId }) => {
+  test("an unidentified completion reports activity without advancing an open turn sequence", async () => {
+    await withLegionPane(async ({ client, daemonCalls, notices, mod, stderr }) => {
+      if (mod === undefined) throw new Error("the native hook did not connect")
       const stop = { event: "Stop", lastAssistantMessage: "Awaiting the report." }
-      setResponseId("identified-first-reply")
-      expect(await call(client, "legion_phase_hook", stop)).toMatchObject({ decision: "block" })
-
-      setResponseId(undefined)
+      expect(await call(client, "legion_phase_hook", stop)).toEqual({})
+      await mod.send({
+        kind: "turn-complete",
+        turnId: "first",
+        stopReason: "answer",
+        response: { id: "identified-first-reply", text: stop.lastAssistantMessage },
+      })
+      await waitFor(
+        async () => mod.madeOf("session.message").length === 1,
+        "the continuation of the identified reply",
+        stderr,
+      )
       const requestStart = daemonCalls.length
       expect(await call(client, "legion_phase_hook", stop)).toEqual({})
+      await mod.send({ kind: "turn-complete", turnId: "unidentified", stopReason: "answer" })
       expect(await call(client, "legion_phase_hook", { ...stop })).toEqual({})
       expect(notices).toEqual([])
       const reports = daemonCalls
         .slice(requestStart)
         .filter(({ path }) => path === "/legion/v1/claims/activity")
       expect(reports).toHaveLength(2)
-
-      setResponseId("identified-second-reply")
-      expect(await call(client, "legion_phase_hook", stop)).toEqual({})
-      expect(notices).toHaveLength(1)
+      await mod.send({
+        kind: "turn-complete",
+        turnId: "second",
+        stopReason: "answer",
+        response: { id: "identified-second-reply", text: "The second identified reply." },
+      })
+      await waitFor(async () => notices.length === 1, "the notice for the second reply", stderr)
+      expect(notices[0]).toMatchObject({
+        payload: expect.stringContaining("The second identified reply."),
+      })
+      expect(mod.madeOf("session.message")).toHaveLength(1)
     }, "open")
   })
 
   for (const state of ["reported", "waiting"] as const) {
     test(`a worker whose current work is ${state} ends without a prompt or notice`, async () => {
-      await withLegionPane(async ({ client, inboxLines, notices, setResponseId }) => {
+      await withLegionPane(async ({ client, daemonCalls, mod, notices, stderr }) => {
+        if (mod === undefined) throw new Error("the native hook did not connect")
         await call(client, "legion_phase_hook", {
           event: "UserPromptSubmit",
           prompt: "Implement LEGION-208.",
@@ -513,7 +546,6 @@ describe("a Legion worker's turn end", () => {
           expect(result).toMatchObject({ wait: { id: "wait-for-ci" } })
         }
 
-        setResponseId(`msg_${state}`)
         expect(
           await call(client, "legion_phase_hook", {
             event: "Stop",
@@ -521,7 +553,18 @@ describe("a Legion worker's turn end", () => {
             stopHookActive: "false",
           }),
         ).toEqual({})
-        expect(inboxLines).toEqual([])
+        await mod.send({
+          kind: "turn-complete",
+          turnId: `turn-${state}`,
+          stopReason: "answer",
+          response: { id: `msg_${state}`, text: "I pushed the branch." },
+        })
+        await waitFor(
+          async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/owed"),
+          "the completed reply to read what the worker owes",
+          stderr,
+        )
+        expect(mod.madeOf("session.message")).toEqual([])
         expect(notices).toEqual([])
       }, state)
     })

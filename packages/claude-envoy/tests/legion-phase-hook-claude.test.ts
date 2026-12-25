@@ -14,6 +14,7 @@ import { legionSessionStateFile } from "../src/legion-turn-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
+import { modSocketScratch } from "./mod-socket-scratch"
 
 type Block =
   | { readonly type: "text"; readonly text: string }
@@ -125,7 +126,6 @@ const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const ISSUE = "LEGION-208"
 const CLAIM_TOKEN = `legion-legion-${ISSUE.toLowerCase()}-implementer`
 const WORK = `the implementing phase of ${ISSUE}`
-const continuation = { decision: "block", reason: expect.stringMatching(/\S/) }
 const REGISTRATION_SECRET = fixtureSecret("reg")
 const BOOT_TOKEN = fixtureSecret("boot")
 
@@ -280,6 +280,7 @@ async function runWorker(options: {
   readonly replies: readonly (readonly Block[])[]
   readonly runs?: number
   readonly onResult?: (ended: number) => void
+  readonly expectNotice?: boolean
   readonly role?: Role
   readonly prepare?: (workspace: string) => Promise<void>
   readonly holdReply?: {
@@ -292,6 +293,8 @@ async function runWorker(options: {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const runtimeDir = await modSocketScratch("ce-turn-")
+  cleanup.push(() => rm(runtimeDir, { recursive: true, force: true }))
   const configDir = join(root, "claude")
   const workspace = join(root, "work")
   await mkdir(configDir, { recursive: true })
@@ -329,6 +332,17 @@ async function runWorker(options: {
         return Response.json(
           { type: "error", error: { type: "invalid_request_error", message: "no reply scripted" } },
           { status: 400 },
+        )
+      }
+      if (index === 0 && options.prompts.length > 1) {
+        await until(
+          "the worker claim and native mod to be ready before the seed reply",
+          () =>
+            ready &&
+            requests.some(({ body }) => {
+              const capabilities = body["capabilities"]
+              return Array.isArray(capabilities) && capabilities.includes("btw")
+            }),
         )
       }
       const hold = options.holdReply
@@ -437,6 +451,7 @@ async function runWorker(options: {
       env: {
         PATH: process.env["PATH"] ?? "",
         HOME: root,
+        XDG_RUNTIME_DIR: runtimeDir,
         CLAUDE_CONFIG_DIR: configDir,
         CLAUDE_CODE_DISABLE_CRON: "1",
         ANTHROPIC_BASE_URL: base,
@@ -496,12 +511,22 @@ async function runWorker(options: {
       const next = options.prompts[sent]
       sent += 1
       if (next === undefined) {
-        if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
+        if (ended >= (options.runs ?? options.prompts.length)) {
+          if (options.expectNotice === true) {
+            await until("the architect notice after the final native completion", () =>
+              requests.some(({ path }) => path === "/v1/messages/publish"),
+            )
+          }
+          child.stdin.end()
+        }
         continue
       }
       await until(
         "the pane's ready report to the daemon stand-in (POST /legion/v1/claims/ready), which its legion MCP server sends once the claim boots",
         () => ready,
+      )
+      await until("the seed completion to read its own owed status before assigning work", () =>
+        requests.some(({ path }) => path === "/legion/v1/claims/owed"),
       )
       assigned = true
       prompt(next)
@@ -563,33 +588,23 @@ function userText(request: Request): string {
   )
 }
 
-function syntheticMessages(run: WorkerRun): string[] {
-  return run.events.flatMap((event) => {
-    if (event["type"] !== "user" || event["isSynthetic"] !== true) return []
-    const message = event["message"] as { content?: unknown }
-    const content = Array.isArray(message.content) ? message.content : []
-    return content.flatMap((block: unknown) =>
-      typeof block === "object" && block !== null && "text" in block ? [String(block.text)] : [],
-    )
-  })
-}
-
-function expectModelContinuation(stop: HookRun | undefined, request: Request | undefined): string {
-  const reason = stop?.answer["reason"]
-  if (typeof reason !== "string" || request === undefined) {
-    throw new Error("the Stop continuation did not supply a reason and a model request")
-  }
-  expect(userText(request)).toContain(JSON.stringify(reason).slice(1, -1))
-  return reason
+function expectModelContinuation(request: Request | undefined): void {
+  if (request === undefined) throw new Error("the native completion did not start a new turn")
+  const text = userText(request)
+  expect(text).toContain(WORK)
+  expect(text).toContain("handoff_complete")
+  expect(text).toContain("declare_wait")
 }
 
 test.skipIf(skipped)(
-  "the generated hook entries arm on the real binary: a Stop answered with a block carries the reminder into one more turn of the same session",
+  "the real binary reports Stop activity and prompts the same session after native completion",
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
+      runs: 3,
+      expectNotice: true,
       replies: [
         [{ type: "text", text: "Seeded." }],
         [{ type: "text", text: "I have started." }],
@@ -605,6 +620,7 @@ test.skipIf(skipped)(
       "Stop",
       "UserPromptSubmit",
       "Stop",
+      "UserPromptSubmit",
       "Stop",
     ])
 
@@ -617,13 +633,18 @@ test.skipIf(skipped)(
     ])
     expect(init?.["tools"]).toContain("mcp__legion__legion_phase_hook")
 
-    const stop = run.hooks.at(-2)
-    expect(stop?.answer).toEqual(continuation)
+    expect(run.hooks.filter(({ event }) => event === "Stop").map(({ answer }) => answer)).toEqual([
+      {},
+      {},
+      {},
+    ])
+    expect(run.stopHookActive).toEqual(["false", "false", "false"])
     expect(run.turns).toHaveLength(3)
-    const reason = expectModelContinuation(stop, run.turns[2])
-    expect(syntheticMessages(run)).toEqual([expect.stringContaining(reason)])
-    expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
-    expect(run.hooks.at(-1)?.answer).toEqual({})
+    expectModelContinuation(run.turns[2])
+    expect(run.published).toHaveLength(1)
+    expect(JSON.parse(String(run.published[0]?.body["payload"]))).toMatchObject({
+      lastMessage: "Still going.",
+    })
 
     expect(run.hooks.filter(({ event }) => event === "PostToolUse")).toEqual([])
     expect(run.record).toEqual({})
@@ -641,6 +662,8 @@ test.skipIf(skipped)(
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
+      runs: 3,
+      expectNotice: true,
       replies: [
         [{ type: "text", text: "Seeded." }],
         [{ type: "text", text: "I have started." }],
@@ -654,6 +677,7 @@ test.skipIf(skipped)(
       "Stop",
       "UserPromptSubmit",
       "Stop",
+      "UserPromptSubmit",
       "PostToolUse",
       "Stop",
     ])
@@ -661,9 +685,9 @@ test.skipIf(skipped)(
       run.hooks.filter(({ event }) => event === "PostToolUse").map(({ matcher }) => matcher),
     ).toEqual(["PostToolUse:Bash"])
     expect([...new Set(run.mcpHookCalls)]).toEqual(["legion/legion_phase_hook"])
-    expect(run.mcpHookCalls).toHaveLength(6)
+    expect(run.mcpHookCalls).toHaveLength(7)
     expect(run.record).toEqual({})
-    expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
+    expect(run.stopHookActive.slice(-2)).toEqual(["false", "false"])
   },
   ROW_TIMEOUT_MS,
 )
@@ -677,7 +701,8 @@ test.skipIf(skipped)(
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
-      runs: 3,
+      runs: 4,
+      expectNotice: true,
       onResult: (ended) => {
         if (ended === 2) background.finish()
       },
@@ -698,20 +723,12 @@ test.skipIf(skipped)(
       "Stop",
       "UserPromptSubmit",
       "Stop",
+      "UserPromptSubmit",
       "Stop",
     ])
     expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
-    expect(run.hooks.map(({ answer }) => answer)).toEqual([
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      continuation,
-      {},
-    ])
-    expect(run.stopHookActive.slice(-3)).toEqual(["false", "false", "true"])
+    expect(run.hooks.every(({ answer }) => Object.keys(answer).length === 0)).toBe(true)
+    expect(run.stopHookActive.slice(-3)).toEqual(["false", "false", "false"])
     expect(run.turns).toHaveLength(5)
     const notification = run.events.find(
       (event) => event["type"] === "system" && event["subtype"] === "task_notification",
@@ -724,8 +741,7 @@ test.skipIf(skipped)(
     expect(notification?.["status"]).toBe("completed")
     expect(userText(run.turns[3] as Request)).toContain(`<task-id>${taskId}</task-id>`)
     expect((await readFile(output, "utf8")).split("\n")[0]).toBe("background-done")
-    const reason = expectModelContinuation(run.hooks[6], run.turns[4])
-    expect(syntheticMessages(run)).toEqual([expect.stringContaining(reason)])
+    expectModelContinuation(run.turns[4])
     expect(run.published).toHaveLength(1)
     expect(run.published[0]?.body).toMatchObject({
       topic: "notifications.role.legion-legion-legion-208-architect",
@@ -733,7 +749,7 @@ test.skipIf(skipped)(
     expect(JSON.parse(String(run.published[0]?.body["payload"]))).toMatchObject({
       lastMessage: "I will finish the report.",
     })
-    expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
+    expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(4)
     expect(run.record).toEqual({})
   },
   60_000,
@@ -751,7 +767,8 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
       const run = await runWorker({
         binary: claude,
         prompts: ["Seed the session.", `Implement ${ISSUE}.`],
-        runs: 3,
+        runs: 4,
+        expectNotice: true,
         replies: [
           [{ type: "text", text: "Seeded." }],
           [
@@ -789,10 +806,10 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
       ])
       expect(run.turns).toHaveLength(5)
       expect(userText(run.turns[3] as Request)).toContain("task-notification")
-      expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
+      expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(4)
       const stops = run.hooks.filter(({ event }) => event === "Stop").slice(-3)
-      expect(stops.map(({ answer }) => answer)).toEqual([{}, continuation, {}])
-      expectModelContinuation(stops[1], run.turns[4])
+      expect(stops.map(({ answer }) => answer)).toEqual([{}, {}, {}])
+      expectModelContinuation(run.turns[4])
       expect(run.published).toHaveLength(1)
       expect(JSON.parse(String(run.published[0]?.body["payload"]))).toMatchObject({
         lastMessage: "I will complete the step.",

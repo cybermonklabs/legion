@@ -91,11 +91,16 @@ interface ModHost extends WriterHost {
   readonly listConfig: () => Promise<ConfigRow[]>
 }
 
+interface ResponseStep {
+  readonly turnId: string
+  responseId?: string
+}
+
 interface SessionLink {
   readonly begin: (host: ModHost, interactive: boolean) => Promise<void>
   readonly send: (event: ModEvent) => void
   readonly turnStarted: (turnId: string) => void
-  readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<void>
+  readonly turnEnded: (turnId: string, reason: ModTurnReason, answer: string) => Promise<void>
   readonly composerPrompt: (
     input: PromptSubmitInput,
     next: (input: PromptSubmitInput) => Promise<PromptSubmitResult>,
@@ -104,13 +109,17 @@ interface SessionLink {
     input: CommandRunInput,
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
-  readonly stepRequested: () => void
-  readonly row: (row: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }) => void
+  readonly stepRequested: (turnId: string) => void
+  readonly responseStep: () => ResponseStep | undefined
+  readonly row: (
+    row: {
+      readonly uuid: string
+      readonly door: ModAppendDoor
+      readonly origin: ModAppendOrigin
+      readonly message: ModAppendMessage
+    },
+    step?: ResponseStep,
+  ) => void
   readonly followSessionId: () => Promise<void>
   readonly effortNow: () => ModEffort | null
 }
@@ -173,7 +182,7 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
-  let lastResponseId: string | undefined
+  let responseStep: ResponseStep | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -482,7 +491,6 @@ function createLink(): SessionLink {
           idle: writer.idle() && composer === undefined,
           unread: writer.unread(),
           ...(turnId === undefined ? {} : { turnId }),
-          ...(lastResponseId === undefined ? {} : { lastResponseId }),
         }
       }
       case "session.withdraw":
@@ -612,7 +620,7 @@ function createLink(): SessionLink {
       }
       if (id !== currentSessionId) {
         currentSessionId = id
-        lastResponseId = undefined
+        responseStep = undefined
         send({ kind: "session-id", sessionId: id })
         return
       }
@@ -652,34 +660,39 @@ function createLink(): SessionLink {
   }
 
   const turnStarted = (turnId: string): void => {
-    lastResponseId = undefined
+    responseStep = undefined
     writer.turnStarted(turnId)
     send({ kind: "turn-start", turnId })
   }
 
-  const turnEnded = async (turnId: string, reason: ModTurnReason): Promise<void> => {
+  const turnEnded = async (
+    turnId: string,
+    reason: ModTurnReason,
+    answer: string,
+  ): Promise<void> => {
+    const responseId = responseStep?.turnId === turnId ? responseStep.responseId : undefined
+    if (responseStep?.turnId === turnId) responseStep = undefined
     const stop = await writer.turnEnded(turnId, reason)
     send({
       kind: "turn-complete",
       turnId,
       stopReason: reason,
+      ...(reason !== "answer" || responseId === undefined
+        ? {}
+        : { response: { id: responseId, text: answer } }),
       ...(stop === undefined ? {} : { stop }),
     })
     writer.pointAtTurnEnd(turnId)
   }
 
-  const row = (arrived: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }): void => {
+  const row: SessionLink["row"] = (arrived, step) => {
     if (
+      step !== undefined &&
       arrived.door === "response" &&
       arrived.message.type === "assistant" &&
       arrived.message.isMeta !== true
     ) {
-      lastResponseId = arrived.uuid
+      step.responseId = arrived.uuid
     }
     const armed = composer
     const recovery = armed?.recovery
@@ -734,8 +747,9 @@ function createLink(): SessionLink {
     turnEnded,
     composerPrompt,
     composerCommand,
-    stepRequested: () => {
-      lastResponseId = undefined
+    responseStep: () => responseStep,
+    stepRequested: (turnId) => {
+      if (writer.turn() === turnId) responseStep = { turnId }
       writer.stepRequested()
     },
     row,
@@ -791,9 +805,13 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
     if (e.door === "response" || (e.door === "prompt" && e.origin.kind === "composer")) {
+      const step = e.door === "response" ? link.responseStep() : undefined
       const stored = await next(e)
       if (stored.deny === undefined) {
-        link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
+        link.row(
+          { uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message },
+          step,
+        )
       }
       return stored
     }
@@ -849,7 +867,7 @@ export function register(on: On): void {
 
   on("turn.complete", async (_, e, next) => {
     if (ofSubagent(e)) return await next(e)
-    await link.turnEnded(e.turnId, e.reason)
+    await link.turnEnded(e.turnId, e.reason, e.answer)
     return await next(e)
   })
 
@@ -882,7 +900,7 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    link.stepRequested()
+    link.stepRequested(e.turnId)
     const stream = next(request)
     let snapshotAt = 0
     for await (const chunk of stream) {

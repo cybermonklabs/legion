@@ -114,7 +114,6 @@ const LEGION_HOOKS: readonly {
     event: "Stop",
     input: {
       event: "Stop",
-      lastAssistantMessage: "${last_assistant_message}",
       stopHookActive: "${stop_hook_active}",
       backgroundTasks: "${background_tasks}",
     },
@@ -122,7 +121,7 @@ const LEGION_HOOKS: readonly {
   },
   {
     event: "StopFailure",
-    input: { event: "StopFailure", lastAssistantMessage: "${last_assistant_message}" },
+    input: { event: "StopFailure" },
     timeout: 10,
   },
   {

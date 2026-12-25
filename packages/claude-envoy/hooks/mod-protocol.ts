@@ -255,6 +255,7 @@ export type ModEvent =
       readonly kind: "turn-complete"
       readonly turnId: string
       readonly stopReason: ModTurnReason
+      readonly response?: { readonly id: string; readonly text: string }
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
@@ -367,7 +368,6 @@ export type ComposerRecovery =
 export interface ModSessionState {
   readonly interactive: boolean
   readonly turnId?: string
-  readonly lastResponseId?: string
   readonly idle: boolean
   readonly unread: readonly string[]
 }

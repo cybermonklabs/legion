@@ -36,7 +36,7 @@ const implementer: ClaimCapability = {
 }
 
 const WORK = "the implementing phase of LEGION-208"
-const continuation = { decision: "block", reason: expect.stringMatching(/\S/) } as const
+const continuation = expect.stringMatching(/\S/)
 const owesWork = () => Response.json({ owes: true, work: WORK })
 const owesNothing = () => Response.json({ owes: false, work: "" })
 const owedReadWarning = expect.objectContaining({
@@ -57,6 +57,7 @@ function recorded(state: string, count: number, extra: Record<string, unknown> =
 
 interface Harness {
   readonly endpoint: PhaseHookEndpoint
+  readonly endTurn: (text: string, backgroundTasks?: string) => Promise<string | undefined>
   readonly file: string
   readonly record: () => Promise<unknown>
   readonly drained: () => Promise<void>
@@ -83,7 +84,6 @@ async function harness(
     readonly unlistedTaskSafetyBoundMs?: number
     readonly now?: () => number
     readonly claimAfterBoot?: boolean
-    readonly readResponseId?: () => Promise<string | undefined>
   } = {},
 ): Promise<Harness> {
   const directory = await directories()
@@ -144,7 +144,6 @@ async function harness(
     claim: () => (claimed ? options.claim : undefined),
     booted: booted.promise,
     sessionStateDirectory: () => stateDirectory,
-    readResponseId: options.readResponseId ?? (async () => `reply-${++responses}`),
     readOwed: (question, signal) => tracked(() => daemon.owed(question, { signal })),
     reportNews: (input, signal) => tracked(() => daemon.waitNews(input, { signal })),
     reportActivity: (input, signal) =>
@@ -192,6 +191,10 @@ async function harness(
   })
   return {
     endpoint,
+    endTurn: async (text, backgroundTasks) => {
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: text, backgroundTasks })
+      return await endpoint.completed({ id: `reply-${++responses}`, text })
+    },
     file,
     record,
     drained: async () => {
@@ -230,19 +233,13 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-test("a turn settling while the daemon says the claim owes work is blocked once and then notifies the architect", async () => {
-  const { endpoint, inbox, asked, daemonPaths, published, close } = await harness({
+test("one completed reply prompts the worker and the next notifies the architect", async () => {
+  const { endTurn, inbox, asked, daemonPaths, published, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
   })
   try {
-    expect(
-      await endpoint.handle({
-        event: "Stop",
-        lastAssistantMessage: "I pushed the branch.",
-        stopHookActive: "false",
-      }),
-    ).toEqual(continuation)
+    expect(await endTurn("I pushed the branch.")).toEqual(continuation)
     expect(asked).toEqual([
       { claimToken: implementer.claimToken, sessionId: SESSION, secret: implementer.secret },
     ])
@@ -251,13 +248,7 @@ test("a turn settling while the daemon says the claim owes work is blocked once 
       "/legion/v1/claims/owed",
     ])
 
-    expect(
-      await endpoint.handle({
-        event: "Stop",
-        lastAssistantMessage: "Still here.",
-        stopHookActive: "true",
-      }),
-    ).toEqual({})
+    expect(await endTurn("Still here.")).toBeUndefined()
     expect(inbox).toEqual([])
     expect(published).toEqual([
       expect.objectContaining({
@@ -272,31 +263,21 @@ test("a turn settling while the daemon says the claim owes work is blocked once 
       work: "the implementing phase of LEGION-208",
       lastMessage: "Still here.",
     })
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still idle." })).toEqual(
-      {},
-    )
+    expect(await endTurn("Still idle.")).toBeUndefined()
     expect(published).toHaveLength(1)
   } finally {
     await close()
   }
 })
 
-test("replaying a native Stop for the same response does not notify the architect early", async () => {
-  let responseId = "msg_first"
-  const { endpoint, published, close } = await harness({
-    claim: implementer,
-    readResponseId: async () => responseId,
-  })
-  const first = {
-    event: "Stop",
-    lastAssistantMessage: "Still working.",
-  }
+test("replaying an identified completion does not notify the architect early", async () => {
+  const { endpoint, published, close } = await harness({ claim: implementer })
+  const first = { id: "msg_first", text: "Still working." }
   try {
-    expect(await endpoint.handle(first)).toEqual(continuation)
-    expect(await endpoint.handle({ ...first })).toEqual({})
+    expect(await endpoint.completed(first)).toEqual(continuation)
+    expect(await endpoint.completed({ ...first })).toBeUndefined()
     expect(published).toEqual([])
-    responseId = "msg_second"
-    expect(await endpoint.handle({ ...first })).toEqual({})
+    expect(await endpoint.completed({ id: "msg_second", text: first.text })).toBeUndefined()
     expect(published).toHaveLength(1)
   } finally {
     await close()
@@ -308,13 +289,13 @@ test("a retired claim's owed answer writes no warning, unlike a live claim's 403
     [200, { owes: false, work: "" }, false],
     [403, { error: "Invalid session secret" }, true],
   ] as const) {
-    const { endpoint, warnings, close } = await harness({
+    const { endTurn, warnings, close } = await harness({
       record: recorded("active", 0),
       claim: implementer,
       owed: () => Response.json(body, { status }),
     })
     try {
-      expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
+      expect(await endTurn("Pushed.")).toBeUndefined()
       expect(warnings).toEqual(wantWarning ? [owedReadWarning] : [])
     } finally {
       await close()
@@ -322,21 +303,18 @@ test("a retired claim's owed answer writes no warning, unlike a live claim's 403
   }
 })
 
-test("a daemon that does not say what the claim owes blocks no Stop and sends no reminder", async () => {
+test("a daemon that does not say what the claim owes produces no continuation or notice", async () => {
   for (const [failure, answer] of [
     ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
     ["an answer the contract refuses", () => Response.json({ owes: true, work: "" })],
   ] as const) {
-    const { endpoint, inbox, reports, warnings, close } = await harness({
+    const { endTurn, inbox, reports, warnings, close } = await harness({
       record: recorded("active", 0),
       claim: implementer,
       owed: answer,
     })
     try {
-      expect(
-        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }),
-        failure,
-      ).toEqual({})
+      expect(await endTurn("Pushed."), failure).toBeUndefined()
       expect(reports).toHaveLength(1)
       expect(inbox, failure).toEqual([])
       expect(warnings, failure).toEqual([owedReadWarning])
@@ -1054,15 +1032,13 @@ test("a Stop report for a retired claim writes no warning", async () => {
 })
 
 test("a report the daemon refuses still leaves the worker its reminder", async () => {
-  const { endpoint, reports, daemonPaths, warnings, close } = await harness({
+  const { endTurn, reports, daemonPaths, warnings, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     activity: () => new Response(null, { status: 503 }),
   })
   try {
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual(
-      continuation,
-    )
+    expect(await endTurn("Pushed.")).toEqual(continuation)
     expect(reports).toHaveLength(1)
     expect(daemonPaths).toContain("/legion/v1/claims/activity")
     expect(warnings).toEqual([activityWarning])
@@ -1071,11 +1047,11 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
   }
 })
 
-test("a Stop finishes inside its bound when the daemon answers no route", async () => {
+test("activity and owed reads finish inside their bounds when the daemon answers neither", async () => {
   useRowGuard(OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000)
   const owed = answersNever()
   const activity = answersNever()
-  const { endpoint, inbox, warnings, close } = await harness({
+  const { endTurn, inbox, warnings, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owed.route,
@@ -1083,17 +1059,17 @@ test("a Stop finishes inside its bound when the daemon answers no route", async 
   })
   try {
     const started = performance.now()
-    const answer = await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    const answer = await endTurn("Pushed.")
     const elapsed = performance.now() - started
 
     expect(elapsed).toBeLessThan(7_000)
-    expect(answer).toEqual({})
+    expect(answer).toBeUndefined()
     expect(inbox).toEqual([])
     expect(owed.signals).toHaveLength(1)
     expect(owed.signals[0]?.aborted).toBe(true)
     expect(activity.signals).toHaveLength(1)
     expect(activity.signals[0]?.aborted).toBe(true)
-    expect(warnings).toEqual([owedReadWarning, activityWarning])
+    expect(warnings).toEqual([activityWarning, owedReadWarning])
   } finally {
     await close()
   }
@@ -1109,18 +1085,13 @@ test("a session holding no claim reports nothing", async () => {
   }
 })
 
-test("a settle with a WAITING line buys no quiet wait: the run's first reminder blocks its Stop", async () => {
-  const { endpoint, close } = await harness({
+test("a WAITING line without a declared wait still earns the first continuation", async () => {
+  const { endTurn, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
   })
   try {
-    expect(
-      await endpoint.handle({
-        event: "Stop",
-        lastAssistantMessage: "WAITING on CI to go green on the branch.",
-      }),
-    ).toEqual(continuation)
+    expect(await endTurn("WAITING on CI to go green on the branch.")).toEqual(continuation)
   } finally {
     await close()
     jest.useRealTimers()
@@ -1152,7 +1123,9 @@ test("a bridge stop that ends a worker's turn reports activity", async () => {
 })
 
 test("a stop answered nothing to stop, or one that did not take, changes nothing in the reminder", async () => {
-  const { endpoint, record, reports, asked, inbox, close } = await harness({ claim: implementer })
+  const { endpoint, endTurn, record, reports, asked, inbox, close } = await harness({
+    claim: implementer,
+  })
   try {
     await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
     const before = await record()
@@ -1164,9 +1137,7 @@ test("a stop answered nothing to stop, or one that did not take, changes nothing
     expect(asked).toEqual([])
     expect(inbox).toEqual([])
     jest.useRealTimers()
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual(
-      continuation,
-    )
+    expect(await endTurn("Pushed.")).toEqual(continuation)
   } finally {
     jest.useRealTimers()
     await close()
@@ -1175,7 +1146,7 @@ test("a stop answered nothing to stop, or one that did not take, changes nothing
 
 test("a ready_for_update answer blocks no Stop: the answering turn ends, and nothing is armed in the wait", async () => {
   jest.useFakeTimers()
-  const { endpoint, record, inbox, drained, close } = await harness({
+  const { endpoint, endTurn, record, inbox, drained, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
   })
@@ -1185,7 +1156,7 @@ test("a ready_for_update answer blocks no Stop: the answering turn ends, and not
     expect(await record()).toEqual(backgroundReading(false, true))
 
     const answered = "Pushed everything and answered; waiting for the new pod."
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: answered })).toEqual({})
+    expect(await endTurn(answered)).toBeUndefined()
     jest.advanceTimersByTime(200)
     await drained()
     expect(inbox).toEqual([])
@@ -1226,7 +1197,7 @@ test("UserPromptSubmit removes the update-answered marker, with or without a cla
 
 test("an update message sent to a role whose phase is closed produces no reminder", async () => {
   jest.useFakeTimers()
-  const { endpoint, inbox, asked, drained, close } = await harness({
+  const { endpoint, endTurn, inbox, asked, drained, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
@@ -1235,9 +1206,7 @@ test("an update message sent to a role whose phase is closed produces no reminde
     expect(
       await endpoint.handle({ event: "PostToolUse", toolName: "mcp__legion__legion" }),
     ).toEqual({})
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Handed off." })).toEqual(
-      {},
-    )
+    expect(await endTurn("Handed off.")).toBeUndefined()
 
     expect(
       await endpoint.handle({
@@ -1245,12 +1214,8 @@ test("an update message sent to a role whose phase is closed produces no reminde
         prompt: "Your pod is being updated: push what you keep.",
       }),
     ).toEqual({})
-    expect(
-      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Nothing of mine to push." }),
-    ).toEqual({})
-    expect(
-      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still nothing." }),
-    ).toEqual({})
+    expect(await endTurn("Nothing of mine to push.")).toBeUndefined()
+    expect(await endTurn("Still nothing.")).toBeUndefined()
     jest.advanceTimersByTime(200)
     await drained()
     expect(asked).toHaveLength(3)
@@ -1288,18 +1253,14 @@ test("the architect notice of a child goes to the architect the daemon names as 
     ["legion-legion-legion-208-architect", "notifications.role.legion-legion-legion-208-architect"],
     [undefined, "notifications.role.legion-legion-legion-208-architect"],
   ] as const) {
-    const { endpoint, published, close } = await harness({
+    const { endTurn, published, close } = await harness({
       claim: child,
       owed: () =>
         Response.json({ owes: true, work, ...(named === undefined ? {} : { architect: named }) }),
     })
     try {
-      expect(
-        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed the change." }),
-      ).toMatchObject({ decision: "block" })
-      expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
-        {},
-      )
+      expect(await endTurn("Pushed the change.")).toEqual(continuation)
+      expect(await endTurn("Still here.")).toBeUndefined()
       expect(published).toHaveLength(1)
       expect(published[0]?.topic, String(named)).toBe(topic)
       expect(JSON.parse(published[0]?.payload ?? "null")).toEqual({
@@ -1316,7 +1277,7 @@ test("the architect notice of a child goes to the architect the daemon names as 
 
 test("a resumed session whose standing wait only the daemon names ends quietly", async () => {
   jest.useFakeTimers()
-  const { endpoint, asked, inbox, boot, close } = await harness({
+  const { endTurn, asked, inbox, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: () =>
@@ -1333,9 +1294,7 @@ test("a resumed session whose standing wait only the daemon names ends quietly",
   try {
     boot()
     await turn()
-    expect(
-      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still waiting." }),
-    ).toEqual({})
+    expect(await endTurn("Still waiting.")).toBeUndefined()
     expect(inbox).toEqual([])
     expect(asked).toHaveLength(1)
   } finally {
@@ -1442,9 +1401,9 @@ test("a launcher that recreated nothing sends no notice and records no key", asy
 })
 
 test("a session holding no claim, as the bridge's seeding /rename turn does, is never reminded", async () => {
-  const { endpoint, record, close } = await harness({ record: recorded("active", 0) })
+  const { endTurn, record, close } = await harness({ record: recorded("active", 0) })
   try {
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Renamed." })).toEqual({})
+    expect(await endTurn("Renamed.")).toBeUndefined()
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
   } finally {
     await close()
@@ -1467,7 +1426,7 @@ test("a call naming no event, or one this endpoint does not know, is refused and
 })
 
 test("a running Claude background task defers the unreported turn until its result arrives", async () => {
-  const { endpoint, published, reports, close } = await harness({
+  const { endpoint, endTurn, published, reports, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesWork,
@@ -1475,33 +1434,15 @@ test("a running Claude background task defers the unreported turn until its resu
   try {
     const running = JSON.stringify([{ id: "own-build", status: "running" }])
     for (const reply of ["The build is running.", "The build still runs."]) {
-      expect(
-        await endpoint.handle({
-          event: "Stop",
-          lastAssistantMessage: reply,
-          backgroundTasks: running,
-        }),
-      ).toEqual({})
+      expect(await endTurn(reply, running)).toBeUndefined()
       expect(published).toEqual([])
       expect(reports.at(-1)?.activity.backgroundWork.running).toBe(true)
     }
     await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification("own-build") })
-    expect(
-      await endpoint.handle({
-        event: "Stop",
-        lastAssistantMessage: "The build finished.",
-        backgroundTasks: "[]",
-      }),
-    ).toEqual(continuation)
+    expect(await endTurn("The build finished.", "[]")).toEqual(continuation)
     expect(reports.at(-1)?.activity.backgroundWork.running).toBe(false)
     expect(published).toEqual([])
-    expect(
-      await endpoint.handle({
-        event: "Stop",
-        lastAssistantMessage: "Still unreported.",
-        backgroundTasks: "[]",
-      }),
-    ).toEqual({})
+    expect(await endTurn("Still unreported.", "[]")).toBeUndefined()
     expect(published).toHaveLength(1)
   } finally {
     await close()
