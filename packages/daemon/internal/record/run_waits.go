@@ -121,13 +121,15 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 			return cause, err
 		}
 	}
-	rows, err := records.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return "", err
-	}
-	row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
-	if row.Completed() {
-		return "completed", nil
+	if run.Ref.Kind() != PlaceMerge {
+		rows, err := records.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
+		if row.Completed() {
+			return "completed", nil
+		}
 	}
 	session, _, err := records.ClaimSession(ctx, tx, run.Claim)
 	if err != nil {
