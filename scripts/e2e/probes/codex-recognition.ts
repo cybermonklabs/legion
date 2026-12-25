@@ -67,10 +67,11 @@ function setupHome(root: string, name: string, modelUrl: string) {
   json(join(path, "app-server-daemon/settings.json"), { updater: { autoUpdateEnabled: false } });
   const catalog = join(path, "models.json");
   json(catalog, { models: [{
-    slug: model, display_name: "Recognition fixture", base_instructions: "You are a scripted probe.",
+    slug: model, display_name: model, base_instructions: "You are a scripted probe.",
     supported_in_api: true, visibility: "list", priority: 1, default_reasoning_level: "medium",
     supported_reasoning_levels: [{ effort: "medium", description: "Medium" }],
     shell_type: "unified_exec", support_verbosity: false, tool_mode: "direct",
+    experimental_supported_tools: [],
     truncation_policy: { mode: "tokens", limit: 10_000 }, context_window: 64_000,
   }] });
   writeFileSync(join(path, "config.toml"), [
@@ -178,6 +179,10 @@ function terminal(root: string, env: Record<string, string>, label: string, args
   async function send(text: string) {
     await ready();
     append(join(output, `${label}.input.jsonl`), { text });
+    if (text.startsWith("!")) {
+      tty.write("!");
+      text = text.slice(1);
+    }
     tty.write(`\x1b[200~${text}\x1b[201~\r`);
   }
   async function close() {
@@ -282,7 +287,7 @@ function finish() {
     row.nearest?.identity === record.identity && row.nearestMarker === record.marker &&
     (row.marker === null || row.marker === record.marker);
   const rows = [];
-  const failures = [];
+  const failures = readJsonl(join(output, "driver-errors.jsonl")).map(({ stage, error }) => `${stage}: ${error}`);
   for (const [route, expected] of [["plain", false], ["launched", true], ["resumed", true], ["forked", true], ["nested-daemon", false], ["nested-embedded", false]] as const) {
     for (const operation of ["model", "person", "plugin", "config"]) {
       const found = samples.find((row) => row.route === `${route}/${operation}`);
@@ -349,7 +354,7 @@ if (mode === "nested") {
 } else if (mode === "run") {
   assert(process.env.PROOF_JOB_NAME, "run the probe in a build service job");
   mkdirSync(output, { recursive: true });
-  const root = mkdtempSync("/tmp/cxr.");
+  const root = mkdtempSync("/work/tmp/cxr.");
   mkdirSync(join(root, "work"));
   const version = command(root, homeEnv(root, "version"), "version", "--version");
   assert.equal(version, "codex-cli 0.171.0");
@@ -363,13 +368,18 @@ if (mode === "nested") {
   let launched: Terminal | undefined;
   try {
     command(root, shared, "daemon-start", "app-server", "daemon", "start");
-    await plain(root, shared, "plain", []);
+    await plain(root, shared, "plain", []).catch((error) => {
+      append(join(output, "driver-errors.jsonl"), { stage: "plain", error: String(error) });
+    });
     launched = terminal(root, { ...embedded, [markerKey]: marker }, "launcher", disabled);
     const proc = await until("launcher native executable", () => {
       const info = processInfo(launched!.child.pid);
       if (info.identity === identity) return info;
     });
     json(join(output, "launcher.json"), { ...proc, marker });
+    await rpc(root, shared).catch((error) => {
+      append(join(output, "driver-errors.jsonl"), { stage: "command/exec", error: String(error) });
+    });
     await turn(launched, embedded, "launched");
     await launched.send("/new");
     await launched.ready();
@@ -378,13 +388,12 @@ if (mode === "nested") {
     launched.key("\r");
     await turn(launched, embedded, "resumed");
     await launched.send("/fork");
-    await until("fork confirmation", () => /forked/i.test(launched!.visible()) || undefined);
+    await until("fork confirmation", () => launched!.visible().includes("Fork created. You can continue here.") || undefined);
     await turn(launched, embedded, "forked");
     for (const nested of ["nested-daemon", "nested-embedded"]) {
       await launched.send(`!${shell(bun, driver, "nested", deps, output, root, nested)}`);
       await until(`${nested} driver`, () => existsSync(join(output, `${nested}.done`)) || undefined, 65_000);
     }
-    await rpc(root, shared);
   } finally {
     await launched?.close();
     command(root, shared, "daemon-stop", "app-server", "daemon", "stop");
