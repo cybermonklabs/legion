@@ -254,8 +254,12 @@ func (s *state) sourceObjects(srcs []source) []*object {
 	return out
 }
 
+// add puts o in n's location. A location the walk follows for its socket values alone takes
+// socket values and NATS connections alone, and a type's tag, which tells an interface value's
+// dynamic type, stays in locations of an interface type: a method of a function type entered
+// through an interface takes the function as its receiver, not the tag.
 func (s *state) add(n *node, o *object) {
-	if n == nil || (n.socketOnly && !o.socketLike()) || s.has(n, o) {
+	if n == nil || (n.socketOnly && !o.socketLike()) || (o.kind == objType && !types.IsInterface(n.typ)) || s.has(n, o) {
 		return
 	}
 	if s.pts[n] == nil {
