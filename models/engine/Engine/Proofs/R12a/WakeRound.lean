@@ -551,6 +551,17 @@ private theorem queuedIssued (s : RuleRunner.State) (id q : Nat) (configured : s
   rw [← same]
   rfl
 
+private theorem repeatedWakeDebt (s : RuleRunner.State) (cfg : s.native.limits = some {}) :
+    (repeatedWake s).native.releaseDebt = s.native.releaseDebt := by
+  let prepared : RuleRunner.State := { s with native := { s.native with limits := some {} } }
+  have same : prepared = s := by
+    unfold prepared
+    rw [← cfg]
+    cases s
+    rfl
+  rw [← same]
+  rfl
+
 private theorem restNoIssued (merge : OpaqueMerge.State) (bad : Bool) (n q : Nat) :
     ¬ (rest merge bad n).native.releaseDebt.issued q := by
   induction n with
@@ -559,7 +570,13 @@ private theorem restNoIssued (merge : OpaqueMerge.State) (bad : Bool) (n q : Nat
   | succ n previous =>
     intro issued
     have inside : (queued (rest merge bad n) (retryId n)).native.releaseDebt.issued q := by
-      cases bad <;> exact issued
+      cases bad
+      · exact issued
+      · let after := advance (expired (advance (queued (rest merge true n) (retryId n))) (retryId n)
+            (ticket (rest merge true n)))
+        change (repeatedWake after).native.releaseDebt.issued q at issued
+        rw [repeatedWakeDebt after (restConfigured merge true n)] at issued
+        exact issued
     rcases (queuedIssued _ _ _ (restConfigured merge bad n)).1 inside with old | ⟨_, gap, _, owed⟩
     · exact previous old
     · exact restNoArchitectDebt merge bad n gap owed

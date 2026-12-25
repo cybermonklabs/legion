@@ -121,6 +121,27 @@ private theorem noAskCommit {m : OpaqueMerge.State} {bad : Bool} {n id : Nat} {a
   all_goals split at intent
   all_goals first | (rename_i equal; subst id; cases fresh) | cases intent
 
+private theorem noTerminalRequest {m : OpaqueMerge.State} {bad : Bool} {n id : Nat} {req : TerminalRequest}
+    (stored : (fleet (frame m bad n)).finalRequests id = some req) : False := by
+  have same := congrArg (fun f : Fleet.State => f.finalRequests id) (retryTailFleet m bad n)
+  change (fleet (frame m bad n)).finalRequests id = _ at same
+  rw [same] at stored
+  cases bad <;> cases stored
+
+private theorem noWorkRequest {m : OpaqueMerge.State} {bad : Bool} {n id : Nat} {duty : DispatchDuty}
+    (stored : (fleet (frame m bad n)).workRequests id = some duty) : False := by
+  have same := congrArg (fun f : Fleet.State => f.workRequests id) (retryTailFleet m bad n)
+  change (fleet (frame m bad n)).workRequests id = _ at same
+  rw [same] at stored
+  cases bad <;> cases stored
+
+private theorem noAuthoredDecision {m : OpaqueMerge.State} {bad : Bool} {n id : Nat} {d : AuthoredDecision}
+    (stored : (world (frame m bad n)).agents.decisions id = some d) : False := by
+  have same := congrArg (fun w : World => w.agents.decisions id) (retryTailWorld m bad n)
+  change (world (frame m bad n)).agents.decisions id = _ at same
+  rw [same] at stored
+  cases bad <;> cases stored
+
 private inductive TimedOffer (s : RuleRunner.State) (bad : Bool) : TimedFleet.Event → Prop where
   | start id : TimedOffer s bad (.start key id)
   | wake : bad = true → TimedOffer s bad wakeEvent
@@ -159,8 +180,13 @@ private theorem needsBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
   case work =>
     cases ‹WorkStep _ _ _ _› <;> try exact needed.elim
     case enqueue => exact (noWorkReady (m := m) (bad := bad) (n := n) (by assumption)).elim
-    all_goals cases bad <;> contradiction
-  case terminal => cases ‹TerminalStep _ _ _ _› <;> first | exact needed.elim | (cases bad <;> contradiction)
+    all_goals first
+      | exact (noWorkRequest (m := m) (bad := bad) (n := n) (by assumption)).elim
+      | exact (noAuthoredDecision (m := m) (bad := bad) (n := n) (by assumption)).elim
+  case terminal =>
+    cases ‹TerminalStep _ _ _ _› <;> first
+      | exact needed.elim
+      | exact (noTerminalRequest (m := m) (bad := bad) (n := n) (by assumption)).elim
   all_goals first | exact needed.elim | (cases bad <;> contradiction)
 
 private theorem wakeOnlyRoot {m : OpaqueMerge.State} {bad : Bool} {n i : Nat}
