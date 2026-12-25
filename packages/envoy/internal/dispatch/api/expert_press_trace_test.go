@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestExpertPressStatementCounts(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
@@ -72,12 +71,12 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"bearer-get-ask":             9,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         12,
-		"cookie-post-comment":        11,
-		expertPressSendName:          12,
-		expertPressBlockAnswer:       17,
-		expertPressBlockAnswerChange: 21,
-		expertPressAskReply:          12,
+		"cookie-post-answer":         11,
+		"cookie-post-comment":        10,
+		expertPressSendName:          11,
+		expertPressBlockAnswer:       16,
+		expertPressBlockAnswerChange: 20,
+		expertPressAskReply:          11,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,
 		meInboxCookieCounts:          4,

@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch marks a keyed write's idempotency key in the write's own batch, so an ask answer, a comment and a message send each make one database round trip fewer while they hold the issue's lock.
+time: 2026-12-25T12:54:15Z
+custom:
+    Issue: LINUX-2465

@@ -1790,7 +1790,7 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	}
 	beforeCommit := beforeCommitOf(ctx)
 	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, queueBeforeCommit: beforeCommitBatchOf(ctx)}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1816,14 +1816,21 @@ func (e *BeforeCommitError) Error() string { return e.Err.Error() }
 func (e *BeforeCommitError) Unwrap() error { return e.Err }
 
 type beforeCommitKey struct{}
+type beforeCommitBatchKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// beforeCommitOf is the step begin installs on a transaction opened under ctx: its request-write
-// steps, in installation order, then its ordinary steps, in installation order.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return chainBeforeCommit(requestWrite, ordinary)
+}
+
+func beforeCommitBatchOf(ctx context.Context) func(*WriteBatch) bool {
+	if requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit); requestWrite != nil {
+		return nil
+	}
+	queue, _ := ctx.Value(beforeCommitBatchKey{}).(func(*WriteBatch) bool)
+	return queue
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -1856,43 +1863,63 @@ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 }
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
-// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
-// a layer that installs its step inside another's keeps both. A transaction already failed when
-// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
-// it would without one.
+// or a context derived from it, takes before it commits (BeforeCommit). A step already on ctx
+// stays: it runs first, then step, and the first error ends the commit, so a layer that installs
+// its step inside another's keeps both. A batch statement that WithBatchableBeforeCommit installed
+// is dropped, so with two ordinary steps both run at commit, in order. A transaction already
+// failed when its caller commits it skips the steps: pgx answers that commit with its own rollback
+// error, as it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	step = chainBeforeCommit(earlier, step)
-	return context.WithValue(ctx, beforeCommitKey{}, step)
+	return context.WithValue(withoutBeforeCommitBatch(ctx), beforeCommitKey{}, step)
+}
+
+// WithBatchableBeforeCommit adds step as WithBeforeCommit does, with queue, which adds the step's
+// statement to a write batch and reports whether it did. When step is the transaction's only
+// before-commit step, its next write batch (WriteBatch.Send) ends with that statement, and Commit
+// takes the step again only if the transaction sent a statement after that batch. A keyed write
+// marks its Idempotency-Key committed this way (api/request_keys.go), in the round trip of the
+// write itself rather than one of its own while the write's locks are held.
+func WithBatchableBeforeCommit(ctx context.Context, step BeforeCommit, queue func(*WriteBatch) bool) context.Context {
+	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	ctx = WithBeforeCommit(ctx, step)
+	if earlier != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, beforeCommitBatchKey{}, queue)
+}
+
+func withoutBeforeCommitBatch(ctx context.Context) context.Context {
+	if queue, _ := ctx.Value(beforeCommitBatchKey{}).(func(*WriteBatch) bool); queue != nil {
+		return context.WithValue(ctx, beforeCommitBatchKey{}, (func(*WriteBatch) bool)(nil))
+	}
+	return ctx
 }
 
 // WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
-// transaction that writes none of the request's own work: the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
-// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
-// of the request's write and no part of that write, so its transaction must not take the step
-// that marks the request's key committed.
+// transaction that writes none of the request's own work: the document rooms' conditional-edit
+// queue takes its bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it
+// commits before the request's write and a crash between the two must leave the key for the repeat
+// to run rather than answer it KEY_COMMITTED for a write nobody made. The writing check's events
+// log opens the transaction of each row with it (Store.InsertWritingCheckEvent): the row is the
+// check's record of the request's write and no part of that write, so its transaction must not
+// take the step that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(withoutBeforeCommitBatch(WithoutRequestWriteCommit(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
 type trackedTx struct {
 	pgx.Tx
-	release      func()
-	beforeCommit BeforeCommit
+	release           func()
+	beforeCommit      BeforeCommit
+	queueBeforeCommit func(*WriteBatch) bool
+	beforeCommitAtEnd bool
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+	if !t.beforeCommitAtEnd && t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
 			_ = t.Tx.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
@@ -1901,16 +1928,141 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	return t.Tx.Commit(ctx)
 }
 
+func (t *trackedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	t.beforeCommitAtEnd = false
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t *trackedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	t.beforeCommitAtEnd = false
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+func (t *trackedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	t.beforeCommitAtEnd = false
+	return t.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (t *trackedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	t.beforeCommitAtEnd = false
+	return t.Tx.SendBatch(ctx, batch)
+}
+
+func (t *trackedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	t.beforeCommitAtEnd = false
+	return t.Tx.CopyFrom(ctx, table, columns, source)
+}
+
+func (t *trackedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	t.beforeCommitAtEnd = false
+	return t.Tx.Prepare(ctx, name, sql)
+}
+
+func (t *trackedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	t.beforeCommitAtEnd = false
+	nested, err := t.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &trackedSavepoint{Tx: nested, root: t}, nil
+}
+
+func (t *trackedTx) Conn() *pgx.Conn {
+	t.beforeCommitAtEnd = false
+	t.queueBeforeCommit = nil
+	return t.Tx.Conn()
+}
+
+func (t *trackedTx) LargeObjects() pgx.LargeObjects {
+	t.beforeCommitAtEnd = false
+	t.queueBeforeCommit = nil
+	return t.Tx.LargeObjects()
+}
+
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
 	return t.Tx.Rollback(ctx)
 }
 
-// end clears the caller's mark, when the pool tracks one.
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
 	}
+}
+
+type trackedSavepoint struct {
+	pgx.Tx
+	root   *trackedTx
+	closed bool
+}
+
+func (s *trackedSavepoint) sent() {
+	if !s.closed {
+		s.root.beforeCommitAtEnd = false
+	}
+}
+
+func (s *trackedSavepoint) Commit(ctx context.Context) error {
+	s.sent()
+	s.closed = true
+	return s.Tx.Commit(ctx)
+}
+
+func (s *trackedSavepoint) Rollback(ctx context.Context) error {
+	s.sent()
+	s.closed = true
+	return s.Tx.Rollback(ctx)
+}
+
+func (s *trackedSavepoint) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	s.sent()
+	return s.Tx.Exec(ctx, sql, args...)
+}
+
+func (s *trackedSavepoint) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	s.sent()
+	return s.Tx.Query(ctx, sql, args...)
+}
+
+func (s *trackedSavepoint) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	s.sent()
+	return s.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (s *trackedSavepoint) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	s.sent()
+	return s.Tx.SendBatch(ctx, batch)
+}
+
+func (s *trackedSavepoint) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	s.sent()
+	return s.Tx.CopyFrom(ctx, table, columns, source)
+}
+
+func (s *trackedSavepoint) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	s.sent()
+	return s.Tx.Prepare(ctx, name, sql)
+}
+
+func (s *trackedSavepoint) Begin(ctx context.Context) (pgx.Tx, error) {
+	s.sent()
+	nested, err := s.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &trackedSavepoint{Tx: nested, root: s.root}, nil
+}
+
+func (s *trackedSavepoint) Conn() *pgx.Conn {
+	s.root.beforeCommitAtEnd = false
+	s.root.queueBeforeCommit = nil
+	return s.Tx.Conn()
+}
+
+func (s *trackedSavepoint) LargeObjects() pgx.LargeObjects {
+	s.root.beforeCommitAtEnd = false
+	s.root.queueBeforeCommit = nil
+	return s.Tx.LargeObjects()
 }
 
 type errRow struct {
