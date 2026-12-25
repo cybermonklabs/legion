@@ -80,7 +80,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Continue root. Issue: LEGION-1. Phase: implementing.", Generation: 1,
 				Phase: phase.Implementing, QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}},
 	} {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("seed the claim %s: %v", c.Token, err)
 		}
 	}
@@ -305,14 +305,11 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
 	for _, tc := range []struct {
-		name     string
-		state    supervise.ClaimState
-		by       supervise.SuspendSource
-		released bool
-		above    string
+		name  string
+		state supervise.ClaimState
+		above string
 	}{
 		{name: "the parent's architect works", state: supervise.StateWorking, above: parent},
-		{name: "the parent's architect is released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, released: true, above: parent},
 		{name: "the parent's architect failed", state: supervise.StateFailed, above: doorRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -321,20 +318,17 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			holdSlot(t, rig.pool, parent)
 			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
-				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
+				State: tc.state, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
 			if err != nil {
 				t.Fatalf("create the architect of %s: %v", parent, err)
 			}
-			if got := held.Claim(); got.State != tc.state || got.Released() != tc.released {
-				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
+			if got := held.Claim(); got.State != tc.state {
+				t.Fatalf("the architect of %s is %s, want %s", parent, got.State, tc.state)
 			}
 
 			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
-			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
-				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
-			}
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
 			}

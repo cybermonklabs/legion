@@ -192,57 +192,19 @@ func (r *startsRig) seeds() []record.GateSeed {
 	return gateSeedsOf(r.t, r.pool, startsRoot)
 }
 
-func (r *startsRig) released(role claim.Role) *supervise.Machine {
+func (r *startsRig) queuedMerger() *supervise.Machine {
 	r.t.Helper()
-	if role == claim.RoleMerger {
-		return releasedMergerOf(r.t, r.sup, r.trees, startsRoot)
-	}
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, role), Project: "legion", Tree: startsRoot,
-		Issue: startsRoot, Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: "ses-" + string(role), SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, claim.RoleMerger),
+		Project: "legion", Tree: startsRoot, Issue: startsRoot, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
+		State:   supervise.StateQueued,
+		Session: "ses-merger", SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
-		r.t.Fatalf("create the released %s's claim: %v", role, err)
+		r.t.Fatalf("create the queued merger's claim: %v", err)
 	}
-	if err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
-		r.t.Fatalf("record the released %s's claim: %v", role, err)
+	if _, err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
+		r.t.Fatalf("record the queued merger's claim: %v", err)
 	}
 	return machine
-}
-
-func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string) *supervise.Machine {
-	t.Helper()
-	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
-		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
-	if err != nil {
-		t.Fatalf("create the released merger's claim on %s: %v", issue, err)
-	}
-	if held := machine.Claim(); !held.Released() {
-		t.Fatalf("the merger of %s is %s by %s, want it released", issue, held.State, held.SuspendedBy)
-	}
-	if err := trees.PutClaim(context.Background(), machine.Claim()); err != nil {
-		t.Fatalf("record the released merger's claim on %s: %v", issue, err)
-	}
-	return machine
-}
-
-func (r *startsRig) heldWake(role claim.Role) error {
-	r.t.Helper()
-	const number, head = 42, "head"
-	removal := mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock)
-	if role == claim.RoleMerger {
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,
-				Repo: "acme/widgets", Number: number, Branch: "legion/" + startsRoot, HeadSHA: head, Failing: []string{}})
-		}); err != nil {
-			r.t.Fatalf("record the open pull request of %s: %v", startsRoot, err)
-		}
-		return r.runner.execute(r.ctx, removal)
-	}
-	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
-		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
 }
 
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
@@ -258,16 +220,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }, acted: spawned},
 		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }, acted: spawned},
 		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }, acted: spawned},
-		{name: "a held message to a released merger", run: func(r *startsRig) error {
-			r.merger()
-			if _, found := r.sup.Machine(mustClaimToken(r.t, startsRoot, claim.RoleMerger)); !found {
-				r.released(claim.RoleMerger)
-			}
-			return r.heldWake(claim.RoleMerger)
-		}, acted: func(r *startsRig) bool {
-			machine, _ := r.sup.Machine(mustClaimToken(r.t, startsRoot, claim.RoleMerger))
-			return !machine.Claim().Released()
-		}},
 	}
 	for _, k := range kinds {
 		t.Run(k.name+" acts once Dispatch shows the approval standing", func(t *testing.T) {
@@ -450,7 +402,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			r.client.answers(startsNotStanding())
 			start := r.merger()
 			start.Task, start.News = "", true
-			r.released(claim.RoleMerger)
+			r.queuedMerger()
 			err := r.execute(startsRoot, start)
 			if held := errors.Is(err, wait.ErrWaiting); held != tc.held || (err != nil && !held) {
 				t.Fatalf("the news-only start = %v, want held %t", err, tc.held)
@@ -496,19 +448,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a held wake of another role reads nothing", func(t *testing.T) {
-		t.Parallel()
-		r := newStartsRig(t, steps, startsGate())
-		r.client.answers(startsNotStanding())
-		machine := r.released(claim.RoleImplementer)
-		if err := r.heldWake(claim.RoleImplementer); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "released pod") {
-			t.Fatalf("the held wake = %v, want it waiting for the pod it woke", err)
-		}
-		if machine.Claim().Released() || r.client.reads() != 0 {
-			t.Fatalf("released = %t, reads = %d; want the implementer woken with no read", machine.Claim().Released(), r.client.reads())
-		}
-	})
-
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep

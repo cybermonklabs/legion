@@ -139,7 +139,7 @@ func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == "failed"
+				return c.State == string(api.ClaimFailedToStart)
 			}
 		}
 		return false

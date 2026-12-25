@@ -52,7 +52,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			}
 			t.Cleanup(st.Close)
 			records := record.NewStore()
-			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 			putOutboxIssue(t, pool, records, root)
 			parent := root.Key
 			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}
@@ -116,7 +116,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if err := runner.execute(ctx, closeOf(root, claim.RoleArchitect)); err == nil {
 				t.Fatal("the first close finished its cleanup; want it to wait for the running claim or fail its delete")
 			}
-			if got := architect.Claim().State; got != supervise.StateRetired {
+			if got := architect.Claim().State; got != supervise.StateQueued {
 				t.Fatalf("architect after the reserving close = %s, want retired", got)
 			}
 
@@ -131,7 +131,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				if err := runner.execute(ctx, closeOf(child, claim.RoleTester)); err != nil {
 					t.Fatalf("the tester's close after re-admission: %v", err)
 				}
-				if got := tester.Claim().State; got != supervise.StateRetired {
+				if got := tester.Claim().State; got != supervise.StateQueued {
 					t.Fatalf("tester after its close under the reservation = %s, want retired", got)
 				}
 			}
@@ -147,7 +147,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				t.Fatalf("read claims: %v", err)
 			}
 			for _, c := range claims {
-				if c.Tree == root.Key && c.State != supervise.StateRetired {
+				if c.Tree == root.Key && c.State != supervise.StateQueued {
 					t.Fatalf("claim %s of the closed tree still %s, want retired", c.Token, c.State)
 				}
 			}
@@ -189,7 +189,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 				t.Fatal(err)
 			}
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: claim.RolePlanner,
-				Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner", SessionFile: "/legion/sessions/planner.jsonl"}, "")
+				Generation: 1, State: supervise.StateQueued, Session: "ses-planner", SessionFile: "/legion/sessions/planner.jsonl"}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,7 +350,7 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 		op        record.SuperviseOp
 		repointed bool
 	}{
-		{name: "the linger's suspend", op: "suspend"},
+		{name: "the linger's suspend", op: "end_session"},
 		{name: "the close at the linger's expiry", op: "tree_close"},
 		{name: "the new tree's start", op: "start"},
 		{name: "a role its new tree re-pointed", op: "tree_close", repointed: true},
@@ -399,7 +399,7 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the root's close: %v", err)
 			}
-			if machine, _ := sup.Machine(architect); machine.Claim().State != supervise.StateRetired {
+			if machine, _ := sup.Machine(architect); machine.Claim().State != supervise.StateQueued {
 				t.Fatalf("the root's architect after its close = %s, want retired", machine.Claim().State)
 			}
 			var waiting string
@@ -422,7 +422,7 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 			machine, _ := sup.Machine(planner)
 			got := machine.Claim()
 			suspends := 0
-			for _, call := range rt.CallsOf("Suspend") {
+			for _, call := range rt.CallsOf("Stop") {
 				if call.Locator.Claim == planner {
 					suspends++
 				}
@@ -442,10 +442,10 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 						"want it suspended once in %s, then its session resumed once in %s", got.State, got.Tree, suspends, resumes, rootKey, childKey)
 				}
 			default:
-				if got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon || got.Tree != rootKey ||
+				if got.State != supervise.StateQueued || got.Tree != rootKey ||
 					got.Session != "ses-planner" || got.SessionFile != "/tmp/planner.jsonl" || suspends != 1 {
-					t.Fatalf("the carried planner after the old tree's %s = %s by %q in %s, session %q at %q, suspended %d times; "+
-						"want it suspended once by the daemon in %s, its session kept", tc.op, got.State, got.SuspendedBy, got.Tree, got.Session,
+					t.Fatalf("the carried planner after the old tree's %s = %s in %s, session %q at %q, suspended %d times; "+
+						"want it suspended once by the daemon in %s, its session kept", tc.op, got.State, got.Tree, got.Session,
 						got.SessionFile, suspends, rootKey)
 				}
 			}
@@ -476,7 +476,7 @@ func TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose(
 	fixture := newCarryFixture(t, now, root, child, rootKey, childKey)
 	planner := launchedClaim(t, fixture.sup, rootKey, childKey, claim.RolePlanner)
 	machine, _ := fixture.sup.Machine(planner)
-	if err := machine.Handle(fixture.ctx, supervise.RequestSuspend{Claim: planner, By: supervise.SuspendedByDaemon}); err != nil {
+	if err := machine.Handle(fixture.ctx, supervise.RequestEnd{Claim: planner}); err != nil {
 		t.Fatalf("suspend the old-tree planner: %v", err)
 	}
 	future := now.Add(time.Hour)
@@ -505,13 +505,13 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 		op                       record.SuperviseOp
 		waits, closeUnmoved      bool
 	}{
-		{name: "a claim that may still run in the old tree", tree: rootKey, state: "ready", op: "suspend", waits: true},
-		{name: "a claim that runs nothing in the old tree", tree: rootKey, state: "suspended", op: "suspend"},
-		{name: "a claim its new tree re-pointed", tree: childKey, state: "ready", op: "suspend"},
-		{name: "a machine in a third tree", machineTree: thirdTree, op: "suspend"},
-		{name: "a machine already suspended in the old tree", machineTree: rootKey, op: "suspend", closeUnmoved: true},
+		{name: "a claim that may still run in the old tree", tree: rootKey, state: "ready", op: "end_session", waits: true},
+		{name: "a claim that runs nothing in the old tree", tree: rootKey, state: "queued", op: "end_session"},
+		{name: "a claim its new tree re-pointed", tree: childKey, state: "ready", op: "end_session"},
+		{name: "a machine in a third tree", machineTree: thirdTree, op: "end_session"},
+		{name: "a machine whose session the old tree's close ended", machineTree: rootKey, op: "end_session", closeUnmoved: true},
 		{name: "a close with no claim", op: "tree_close"},
-		{name: "no claim", op: "suspend"},
+		{name: "no claim", op: "end_session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
@@ -539,7 +539,7 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 				planner = launchedClaim(t, sup, tc.machineTree, childKey, claim.RolePlanner)
 				if tc.closeUnmoved {
 					machine, _ := sup.Machine(planner)
-					if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: planner, By: supervise.SuspendedByDaemon}); err != nil {
+					if err := machine.Handle(ctx, supervise.RequestEnd{Claim: planner}); err != nil {
 						t.Fatalf("suspend the old-tree planner before its stale stop: %v", err)
 					}
 				}
@@ -571,7 +571,7 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 				if got := machine.Claim(); got.Tree != thirdTree || got.State != supervise.StateReady {
 					t.Fatalf("the third-tree planner after the old tree's stop = %+v; want it ready in %s", got, thirdTree)
 				}
-				for _, call := range rt.CallsOf("Suspend") {
+				for _, call := range rt.CallsOf("Stop") {
 					if call.Locator.Claim == planner {
 						t.Fatalf("the old tree's stop suspended the third-tree planner")
 					}
@@ -637,13 +637,13 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	if !afterMove {
 		tester := launchedClaim(t, sup, rootKey, childKey, claim.RoleTester)
 		machine, _ = sup.Machine(tester)
-		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey, Role: claim.RoleTester,
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey, Role: claim.RoleTester,
 			Generation: 1, Reason: "the tree of " + rootKey + " lingers"}, fixture.clock))
 		var suspendRow int64
 		if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, childKey).Scan(&suspendRow); err != nil {
 			t.Fatalf("read the linger's suspend row: %v", err)
 		}
-		if err := machine.StartedBy(ctx, suspendRow+1, nil, nil); err != nil {
+		if err := machine.StartedBy(ctx, suspendRow+1, nil); err != nil {
 			t.Fatalf("record the look's start: %v", err)
 		}
 		run("the linger's suspend, superseded by the look's start")
@@ -679,10 +679,10 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	run("the old tree's close")
 
 	got := machine.Claim()
-	if got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon || got.Tree != rootKey ||
+	if got.State != supervise.StateQueued || got.Tree != rootKey ||
 		got.Session != "ses-tester" || got.SessionFile != "/tmp/tester.jsonl" {
-		t.Errorf("the carried tester = %s by %q in %s, session %q at %q; want it suspended by the daemon in %s, its session kept",
-			got.State, got.SuspendedBy, got.Tree, got.Session, got.SessionFile, rootKey)
+		t.Errorf("the carried tester = %s in %s, session %q at %q; want it queued in %s, its session kept",
+			got.State, got.Tree, got.Session, got.SessionFile, rootKey)
 	}
 	if live, err := trees.TreeLive(ctx, "legion", rootKey); err != nil || live {
 		var lastError string
@@ -718,20 +718,11 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 	putOutboxIssue(t, pool, records, root)
 	closeRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleImplementer, Claim: second, Generation: 1, Linger: 1}, time.Now())
-	enqueueOutbox(t, pool, records, closeRow)
-	var wantMark int64
-	if err := pool.QueryRow(ctx, "select write_mark from outbox where issue = $1 and payload->>'op' = 'tree_close'", root.Key).Scan(&wantMark); err != nil {
-		t.Fatalf("read the queued tree close's write mark: %v", err)
+	if err := runner.execute(ctx, closeRow); err != nil {
+		t.Fatalf("the tree_close naming %s = %v, want it to close that claim and confirm the cleanup", second, err)
 	}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the queued tree close naming %s: %v", second, err)
-	}
-	if got := machine.Claim().State; got != supervise.StateRetired {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("implementer-2 after the close = %s, want retired: the close reached its claim", got)
-	}
-	var retiredMark int64
-	if err := pool.QueryRow(ctx, "select retired_at_write_mark from claims where token = $1", string(second)).Scan(&retiredMark); err != nil || retiredMark != wantMark {
-		t.Fatalf("the claim retired at mark %d, err=%v; want the tree close's mark %d", retiredMark, err, wantMark)
 	}
 	opened, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
 	if err != nil || opened.Epoch != 2 {
@@ -849,12 +840,12 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := launchedClaimAs(t, sup, rootKey, childKey, claim.RoleImplementer, "ses-implementer-2", second)
-	row := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey, Role: claim.RoleImplementer, Claim: second,
+	row := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey, Role: claim.RoleImplementer, Claim: second,
 		Generation: 1, Reason: childKey + " left tree " + rootKey}, now)
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the left-tree suspend naming %s: %v", second, err)
 	}
-	if got := machine.View().Claim.State; got != supervise.StateSuspended {
+	if got := machine.View().Claim.State; got != supervise.StateQueued {
 		t.Fatalf("implementer-2 after the left-tree suspend = %s, want suspended: the suspend reached its claim", got)
 	}
 }

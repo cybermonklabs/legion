@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -127,8 +130,9 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
 	}
@@ -206,7 +210,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Helper()
 		for _, call := range rt.Calls() {
 			switch {
-			case call.Method == "Suspend" && call.Locator.Claim == planner:
+			case call.Method == "Stop" && call.Locator.Claim == planner:
 				suspends++
 			case call.Method == "Release" && call.Locator.Claim == planner:
 				releases++
@@ -295,12 +299,12 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	run("the close's suspends")
 	closed := machine.Claim()
-	if suspends, _, _ := stops(); closed.State != supervise.StateSuspended || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
+	if suspends, _, _ := stops(); closed.State != supervise.StateQueued || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
 		t.Fatalf("after the close the planner is %+v with %d suspensions, want suspended once with its session kept", closed, suspends)
 	}
 }
 
-func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
+func TestAnIssuesCloseCutsTheWorkersTurn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -346,9 +350,9 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 	suspendRow := func() (rows, attempts int) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'planner'").
+		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'planner'").
 			Scan(&rows, &attempts); err != nil {
-			t.Fatalf("read the planner's suspend rows: %v", err)
+			t.Fatalf("read the planner's end_session rows: %v", err)
 		}
 		return rows, attempts
 	}
@@ -358,24 +362,27 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 	clock = clock.Add(time.Second)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the close's suspends: %v", err)
+		t.Fatalf("run the close's end_session rows: %v", err)
 	}
-	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Suspend")) != 0 {
-		t.Fatalf("while its turn runs the planner is %s with %d suspend rows run %d times and %d suspensions, want working, the row run once and waiting, none",
-			machine.Claim().State, rows, attempts, len(rt.CallsOf("Suspend")))
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || !got.EndedWork.Turn || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("after the close's end_session the planner is %s on %q with ended work %+v and %d stops, want queued at once with its session kept, its turn cut and one stop",
+			got.State, got.Session, got.EndedWork, len(rt.CallsOf("Stop")))
 	}
-
-	endTurn(ctx, t, machine, planner)
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after its turn the planner is %s on %q with %d suspensions, want suspended once with its session kept", got.State, got.Session, len(rt.CallsOf("Suspend")))
+	if rows, _ := suspendRow(); rows != 0 {
+		t.Fatalf("after the cut the planner's end_session rows left = %d, want the row finished", rows)
 	}
-	clock = clock.Add(time.Hour)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the waiting suspend: %v", err)
-	}
-	if rows, _ := suspendRow(); rows != 0 || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after the retry the planner's suspend rows left = %d and suspensions %d, want the row finished and one suspension",
-			rows, len(rt.CallsOf("Suspend")))
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		closed, err := records.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if closed == nil || closed.Phase != phase.Done || closed.OwnState != record.IssueDone || closed.LingerUntil == nil {
+			t.Errorf("the issue after the cut is %+v, want its close to stand: phase and own state done, its tree lingering", closed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -484,7 +491,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	if moveBackTasks() != 1 {
 		t.Fatalf("the implementer was handed %d tasks of the move back, want the one the start delivered", moveBackTasks())
 	}
-	for _, method := range []string{"Suspend", "Release"} {
+	for _, method := range []string{"Stop", "Release"} {
 		for _, call := range rt.CallsOf(method) {
 			if call.Locator.Claim == before.Token {
 				t.Fatalf("the runtime was asked to %s the tester: %+v", method, call)
@@ -701,7 +708,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		t.Fatal(err)
 	}
 	var suspends int
-	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-209' and payload->>'op' = 'suspend'").Scan(&suspends); err != nil {
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-209' and payload->>'op' = 'end_session'").Scan(&suspends); err != nil {
 		t.Fatal(err)
 	}
 	if suspends != len(claim.Roles) {
@@ -818,7 +825,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatalf("implementer = %s, want working on its retro", got)
 	}
 
-	rt.FailSuspend(errors.New("the pane did not stop"))
+	rt.FailStop(errors.New("the pane did not stop"))
 	if _, err := intake.ApplyFact(ctx, pool, "api", "retro-back", intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"}, engine); err != nil {
 		t.Fatalf("move back to implementing: %v", err)
 	}
@@ -834,7 +841,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	endTurn(ctx, t, machine, token)
 	run()
 
-	rt.FailSuspend(nil)
+	rt.FailStop(nil)
 	run()
 	if state := machine.Claim().State; state == supervise.StateLaunching {
 		boot()
@@ -846,7 +853,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatalf("unfinished supervise rows = %d, want every row run to its end", left)
 	}
 	final := machine.Claim()
-	if final.State == supervise.StateSuspended || final.Pending == nil || final.Pending.Phase != phase.Implementing {
+	if final.State == supervise.StateQueued || final.Pending == nil || final.Pending.Phase != phase.Implementing {
 		t.Fatalf("implementer = %s holding %+v in implementing, want it running with the implementing task: a suspended worker holding no task is never resumed", final.State, final.Pending)
 	}
 }
@@ -884,8 +891,8 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	now := time.Now().UTC()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
-	rt.FailSuspend(errors.New("the pane will not stop"))
-	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
+	rt.FailStop(errors.New("the pane will not stop"))
+	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
 	stop.ID = 41
 	if err := runner.execute(ctx, stop); err == nil {
 		t.Fatal("the stop's first attempt succeeded, want the runtime's refusal")
@@ -896,19 +903,19 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 		t.Fatalf("the new run's start: %v", err)
 	}
 
-	rt.FailSuspend(nil)
+	rt.FailStop(nil)
 	if err := runner.execute(ctx, stop); err != nil {
 		t.Fatalf("the retried stop = %v, want it finished as superseded", err)
 	}
 
-	if got := machine.Claim().State; got == supervise.StateSuspended {
+	if got := machine.Claim().State; got == supervise.StateQueued {
 		t.Error("the superseded stop suspended the run that replaced it")
 	}
 	if p := machine.Claim().Pending; p == nil || p.Task != "plan it again" {
 		t.Fatalf("pending after the retried stop = %+v, want the new run's task kept", p)
 	}
-	if suspends := len(rt.CallsOf("Suspend")); suspends != 1 {
-		t.Errorf("Suspend calls = %d, want the one refused attempt", suspends)
+	if suspends := len(rt.CallsOf("Stop")); suspends != 1 {
+		t.Errorf("Stop calls = %d, want the one refused attempt", suspends)
 	}
 
 	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 1 || resumes != 0 {
@@ -976,11 +983,116 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if got := childWorker.Claim().State; got != supervise.StateSuspended {
+	if got := childWorker.Claim().State; got != supervise.StateQueued {
 		t.Errorf("child implementer = %s after its root moved to backlog, want suspended", got)
 	}
-	if got := rootWorker.Claim().State; got != supervise.StateSuspended {
+	if got := rootWorker.Claim().State; got != supervise.StateQueued {
 		t.Errorf("root implementer = %s after its root moved to backlog, want suspended", got)
+	}
+}
+
+func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    string
+		movesRoot bool
+	}{
+		{name: "the root moves to backlog", status: "backlog", movesRoot: true},
+		{name: "the child moves to backlog", status: "backlog"},
+		{name: "the child moves to icebox", status: "icebox"},
+	} {
+		movesRoot := tc.movesRoot
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			ctx := context.Background()
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+			parent := root.Key
+			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+			putOutboxIssue(t, pool, records, root)
+			putOutboxIssue(t, pool, records, child)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			inTurn := func(issue string) (claim.Token, *supervise.Machine) {
+				t.Helper()
+				token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+					t.Fatal(err)
+				}
+				generation := machine.Claim().Generation
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: generation},
+					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-" + issue, SessionFile: "/tmp/" + issue + ".jsonl"},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-" + issue},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T: %v", ev, err)
+					}
+				}
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+					t.Fatalf("start the turn of %s's implementer: %v", issue, err)
+				}
+				if got := machine.Claim().State; got != supervise.StateWorking {
+					t.Fatalf("%s's implementer is %s before the move, want working", issue, got)
+				}
+				return token, machine
+			}
+			rootToken, rootWorker := inTurn(root.Key)
+			childToken, childWorker := inTurn(child.Key)
+			moved := intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: root.Title, Rank: "U"}
+			if !movesRoot {
+				moved = intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: child.Title, Parent: parent, Rank: "U"}
+			}
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
+				dispatch: &outboxDispatch{issue: dispatch.Issue{Key: moved.Key, Status: tc.status}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+
+			if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-backlog", moved, engine); err != nil {
+				t.Fatalf("backlog: %v", err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the backlog's end_session rows: %v", err)
+			}
+
+			stopped := map[claim.Token]*supervise.Machine{childToken: childWorker}
+			if movesRoot {
+				stopped[rootToken] = rootWorker
+			} else if got := rootWorker.Claim().State; got != supervise.StateWorking {
+				t.Fatalf("the root's implementer is %s after its child moved to backlog, want its turn kept", got)
+			}
+			for token, machine := range stopped {
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				got := machine.Claim()
+				if got.State != supervise.StateQueued || got.Locator != nil || got.Session != "ses-"+got.Issue || !got.EndedWork.Turn {
+					t.Fatalf("%s after the backlog's end is %s on %q with process %+v and ended work %+v, want queued at once with its session kept, no process and its turn cut",
+						token, got.State, got.Session, got.Locator, got.EndedWork)
+				}
+				stops := 0
+				for _, call := range rt.CallsOf("Stop") {
+					if call.Locator.Claim == token {
+						stops++
+					}
+				}
+				if stops != 1 {
+					t.Fatalf("%s's process was stopped %d times, want once", token, stops)
+				}
+			}
+		})
 	}
 }
 
@@ -1086,9 +1198,9 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 		readyBeforeTask bool
 	}{
 		{"failed", supervise.StateFailed, false},
-		{"retired", supervise.StateRetired, false},
+		{"retired", supervise.StateQueued, false},
 		{"failed with ready before task handover", supervise.StateFailed, true},
-		{"retired with ready before task handover", supervise.StateRetired, true},
+		{"retired with ready before task handover", supervise.StateQueued, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, state := context.Background(), tc.state
@@ -1206,50 +1318,325 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 	}
 }
 
-func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
+func TestARestartedClaimRetriesOnlyItsOwnStandingPlanTask(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
+	checkRestartedClaimDeliveries(t,
+		restartedDeliveryCase{name: "cancelled task has the lower entry", aEntry: 2, bEntry: 3, heldTask: "a"},
+		restartedDeliveryCase{name: "cancelled task has the higher entry", aEntry: 3, bEntry: 2, heldTask: "a"},
+		restartedDeliveryCase{name: "named live delivery is not the latest of the role", aEntry: 3, bEntry: 2, heldTask: "b"},
+	)
+}
+
+func TestARestartedSharedClaimDoesNotSendAnUnboundLegacyDelivery(t *testing.T) {
+	t.Parallel()
+	checkRestartedClaimDeliveries(t,
+		restartedDeliveryCase{name: "older daemon left the delivery unnamed", aEntry: 3, bEntry: 2},
+		restartedDeliveryCase{name: "older daemon left the delivery unnamed at its entry", aEntry: 3, bEntry: 2, unnamedKeepsEntry: true},
+	)
+}
+
+func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		entry  int64
+		shared bool
+	}{
+		{"one task, no entry", 0, false},
+		{"one task, its own entry", 2, false},
+		{"shared claim, the live task's entry", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "Unnamed implementer task", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, issue)
+			st := outboxTreeStore(t, pool, issue.Tree)
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			const legacy = "Legacy B work."
+			if tc.shared {
+				seedSharedClaimRuns(t, pool, issue, token, "a",
+					record.RunEntry{Entry: 3, Task: "Cancelled A work."}, record.RunEntry{Entry: 2, Task: legacy}, "Cancelled A work.", legacy)
+			} else {
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+				version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan",
+					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return seedRunningPlan(ctx, tx, records, version,
+						[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: legacy}},
+						[]record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
+						map[string]record.RunEntry{stepplan.DefaultTask: {Entry: 2, Task: legacy}}, map[string]claim.Token{stepplan.DefaultTask: token})
+				}); err != nil {
+					t.Fatalf("record the default task's run on the implementer's claim: %v", err)
+				}
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				tasks, err := records.TasksOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+				if err == nil && (tc.shared && len(tasks) < 2 || !tc.shared && !slices.Equal(tasks, []string{stepplan.DefaultTask})) {
+					t.Fatalf("premise: the implementer's claim ran the steps of %q; want one task alone, or several on the shared claim", tasks)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("read the tasks of the implementer's claim: %v", err)
+			}
+
+			old, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			old.deps.Store = st
+			held := supervise.Delivery{ID: "outbox:81", Entry: tc.entry, Task: legacy, Phase: phase.Implementing,
+				Generation: issue.Generation, QueuedAt: time.Now().UTC()}
+			if _, _, err := createPinnedForTest(t, old, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
+				Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+				Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", GivenEntry: tc.entry}, ""); err != nil {
+				t.Fatalf("store the failed claim before restarting the daemon: %v", err)
+			}
+			if err := st.PutDelivery(ctx, token, held); err != nil {
+				t.Fatalf("store the earlier daemon's delivery: %v", err)
+			}
+			old.stop()
+			if tc.shared {
+				cancelSharedClaimTask(t, pool, issue, token, "a", 3, 2)
+			}
+
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			w := &workflowRuntime{pool: pool, records: records}
+			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
+			saved, err := st.LiveClaims(ctx, "legion")
+			if err != nil || len(saved) != 1 || saved[0].Pending == nil || saved[0].Pending.ID != held.ID || saved[0].Pending.PlanTask != "" {
+				t.Fatalf("database before boot: %+v, %v; want claim %s holding the unnamed %+v", saved, err, token, held)
+			}
+			if _, err := sup.restore(ctx, saved); err != nil {
+				t.Fatalf("restore the failed claim from the database: %v", err)
+			}
+			machine, found := sup.Machine(token)
+			if !found {
+				t.Fatalf("the restarted daemon has no machine for %s", token)
+			}
+			conn := fake.NewConn()
+			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			if err := relaunched(t, machine); err != nil {
+				t.Fatal(err)
+			}
+			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != held.ID || !strings.Contains(prompts[0].Message, legacy) {
+				t.Fatalf("after reboot the claim whose delivery binds to its task received %+v, want the unnamed %s with that task's text", prompts, held.ID)
+			}
+			if got, found, err := st.ReadClaim(ctx, token); err != nil || !found || got.Pending == nil || got.Pending.ID != held.ID {
+				t.Fatalf("after reboot the claim whose delivery binds to its task holds %+v (found %t, error %v), want the unnamed %s", got.Pending, found, err, held.ID)
+			}
+		})
+	}
+}
+
+type restartedDeliveryCase struct {
+	name              string
+	aEntry, bEntry    int64
+	heldTask          string
+	unnamedKeepsEntry bool
+}
+
+func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "Shared implementer", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, issue)
+			st := outboxTreeStore(t, pool, issue.Tree)
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			clock := time.Now().UTC()
+			const aText, bWas, bNow = "Cancelled A work.", "Original B work.", "Current B work."
+			seedSharedClaimRuns(t, pool, issue, token, "a",
+				record.RunEntry{Entry: tc.aEntry, Task: aText}, record.RunEntry{Entry: tc.bEntry, Task: bWas}, aText, bNow)
+
+			old, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			old.deps.Store = st
+			held := supervise.Delivery{ID: "outbox:81", PlanTask: tc.heldTask, Entry: tc.aEntry,
+				Task: aText, Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: clock}
+			const bTask = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task text: " +
+				"the text of the task's block, which the owner of the issue wrote in its plan, between the two fence lines below.\n```\n" + bWas + "\n```\n"
+			if tc.heldTask == "b" {
+				held.ID, held.Entry, held.Task = "outbox:82", tc.bEntry, bTask
+			} else if tc.heldTask == "" && !tc.unnamedKeepsEntry {
+				held.Entry = 0
+			}
+			if _, _, err := createPinnedForTest(t, old, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
+				Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+				Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", GivenEntry: held.Entry}, ""); err != nil {
+				t.Fatalf("store the failed claim before restarting the daemon: %v", err)
+			}
+			if err := st.PutDelivery(ctx, token, held); err != nil {
+				t.Fatalf("store the earlier daemon's delivery: %v", err)
+			}
+			old.stop()
+			cancelSharedClaimTask(t, pool, issue, token, "a", tc.aEntry, tc.bEntry)
+
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			w := &workflowRuntime{pool: pool, records: records}
+			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
+			saved, err := st.LiveClaims(ctx, "legion")
+			if err != nil || len(saved) != 1 || saved[0].Token != token || saved[0].Pending == nil ||
+				saved[0].Pending.ID != held.ID || saved[0].Pending.PlanTask != held.PlanTask || saved[0].Pending.Entry != held.Entry {
+				t.Fatalf("database before boot: %+v, %v; want claim %s holding %+v", saved, err, token, held)
+			}
+			if _, err := sup.restore(ctx, saved); err != nil {
+				t.Fatalf("restore the failed claim from the database: %v", err)
+			}
+			machine, found := sup.Machine(token)
+			if !found {
+				t.Fatalf("the restarted daemon has no machine for the shared claim %s", token)
+			}
+			conn := fake.NewConn()
+			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			if err := relaunched(t, machine); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(rt.CallsOf("Resume")); got != 1 {
+				t.Fatalf("the restarted daemon resumed the shared claim %d times, want once", got)
+			}
+
+			if tc.heldTask != "b" {
+				if got := conn.Prompts(); len(got) != 0 || machine.Claim().Pending != nil {
+					t.Fatalf("retry after A was cancelled sent %+v and kept %+v; want no prompt or pending delivery of A",
+						got, machine.Claim().Pending)
+				}
+				if stored, found, err := st.ReadClaim(ctx, token); err != nil || !found || stored.Pending != nil {
+					t.Fatalf("after retry the database still holds A's delivery %+v (found claim %t, error %v)", stored.Pending, found, err)
+				}
+				if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:82", Row: 82, Task: bTask,
+					PlanTask: "b", Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: issue.Generation,
+					Entry: tc.bEntry, ResendEntry: true}); err != nil {
+					t.Fatalf("give the shared claim B's own delivery: %v", err)
+				}
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+			}
+			prompts := conn.Prompts()
+			if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:82" ||
+				!strings.Contains(prompts[0].Message, bNow) || strings.Contains(prompts[0].Message, bWas) ||
+				strings.Contains(prompts[0].Message, aText) {
+				t.Fatalf("after reboot the shared claim received %+v, want only outbox:82 with B's current text", prompts)
+			}
+			got, found, err := st.ReadClaim(ctx, token)
+			if err != nil || !found || got.Pending == nil || got.Pending.ID != "outbox:82" ||
+				got.Pending.PlanTask != "b" || got.Pending.Entry != tc.bEntry {
+				t.Fatalf("after reboot the shared claim holds %+v (found %t, error %v), want B's outbox:82 at entry %d",
+					got.Pending, found, err, tc.bEntry)
+			}
+		})
+	}
+}
+
+func seedSharedClaimRuns(t *testing.T, pool *store.Pool, issue record.Issue, token claim.Token,
+	cancelled string, a, b record.RunEntry, aText, bText string,
+) {
+	t.Helper()
 	records := record.NewStore()
-	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
-	machine, _ := sup.Machine(tester)
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan",
+		Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	tasks := []record.PlanTask{
+		{Issue: issue.Key, Generation: issue.Generation, Task: cancelled, PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: aText},
+		{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: bText},
+	}
+	steps := []record.PlanStep{
+		{Issue: issue.Key, Generation: issue.Generation, Task: cancelled, Position: 1, Role: "implementer", Type: "implementation", AgentKey: "shared", Agent: "implementer"},
+		{Issue: issue.Key, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "shared", Agent: "implementer"},
+	}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return seedRunningPlan(ctx, tx, records, version, tasks, steps, map[string]record.RunEntry{cancelled: a, "b": b},
+			map[string]claim.Token{cancelled: token, "b": token})
+	}); err != nil {
+		t.Fatalf("record the two runs of the shared claim: %v", err)
+	}
+}
 
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester, Task: "Test generation 1.", ID: "outbox:7", Phase: phase.Testing, Generation: 1}); err != nil {
-		t.Fatalf("deliver generation 1's task: %v", err)
+func cancelSharedClaimTask(t *testing.T, pool *store.Pool, issue record.Issue, token claim.Token, cancelled string, aEntry, bEntry int64) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		cancelledRun, found, err := records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, token, claim.RoleImplementer, aEntry)
+		if err != nil {
+			return err
+		}
+		if !found || cancelledRun.Ref.Task().String() != cancelled {
+			t.Fatalf("entry %d names %+v, want %q on the shared claim %s", aEntry, cancelledRun, cancelled, token)
+		}
+		if _, _, err := records.EndRun(ctx, tx, cancelledRun.Ref, ""); err != nil {
+			return err
+		}
+		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, cancelled), "cancel task"); err != nil {
+			return err
+		}
+		live, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+		if err != nil {
+			return err
+		}
+		if !found || live.Ref.Task().String() != "b" || live.Mark != record.RunOpen || live.Entry.Entry != bEntry {
+			t.Fatalf("after cancelling %q the shared claim's run is %+v, want B's open run at entry %d", cancelled, live, bEntry)
+		}
+		if aEntry > bEntry {
+			runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			latest, found := record.RoleEntryRun(runs, issue.Key, claim.RoleImplementer)
+			if !found || latest.Ref.Task().String() != cancelled || latest.Entry.Entry != aEntry {
+				t.Fatalf("the role's latest run is %+v, want cancelled %q at entry %d", latest, cancelled, aEntry)
+			}
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
+			StepTask: "b", StepPlace: 1})
+	}); err != nil {
+		t.Fatalf("cancel %q without ending B's run: %v", cancelled, err)
 	}
-	operatorSuspend(t, sup, tester)
-	if pending := machine.Claim().Pending; pending == nil || pending.Generation != 1 {
-		t.Fatalf("after the operator's suspend pending %+v, want generation 1's task kept", pending)
-	}
+}
 
-	issue.Generation = 2
-	putOutboxIssue(t, pool, records, issue)
-	if err := machine.Handle(ctx, supervise.RequestResume{Claim: tester, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("the operator's resume: %v", err)
+func launchComesUp(t *testing.T, machine *supervise.Machine, ready bool) error {
+	c := machine.Claim()
+	events := []supervise.Event{
+		supervise.StreamHello{Claim: c.Token, Generation: c.Generation},
+		supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile},
 	}
-	if resumes := resumesOf(rt, tester); len(resumes) != 1 {
-		t.Fatalf("the operator's resume relaunched the tester %d times, want once", len(resumes))
+	if ready {
+		events = append(events, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
 	}
-	readyClaimOf(t, sup, tester, claim.RoleTester)
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if pending := machine.Claim().Pending; pending != nil {
-		t.Fatalf("after the resume pending %+v, want generation 1's task dropped", pending)
+	for _, ev := range events {
+		if err := machine.Handle(context.Background(), ev); err != nil {
+			return fmt.Errorf("bring up the %s's launch %d: handle %T: %w", c.Role, c.Generation, ev, err)
+		}
 	}
+	return decisionsEnded(t, machine)
+}
 
-	clock := time.Now()
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
-		Generation: 2, Phase: phase.Testing, Task: "Test generation 2."}, clock))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run generation 2's start: %v", err)
+func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
+	bound := testwait.Context(t)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		machine.Wait()
+	}()
+	select {
+	case <-ended:
+		return nil
+	case <-bound.Done():
+		return fmt.Errorf("gave up waiting for the machine's decisions in flight to end: %w", bound.Err())
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if pending := machine.Claim().Pending; outboxRows(t, pool) != 0 || pending == nil || pending.Generation != 2 || pending.Task != "Test generation 2." || pending.DeliveredAt.IsZero() {
-		t.Fatalf("after generation 2's start: %d rows, pending %+v; want the start run and its task sent", outboxRows(t, pool), pending)
+}
+
+func relaunched(t *testing.T, machine *supervise.Machine) error {
+	ended := machine.Claim()
+	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: ended.Token, By: supervise.AskedByOperator}); err != nil {
+		return fmt.Errorf("the operator's retry of the %s: %w", ended.Role, err)
 	}
+	if err := decisionsEnded(t, machine); err != nil {
+		return err
+	}
+	if got := machine.Claim(); got.State != supervise.StateLaunching || got.Generation <= ended.Generation {
+		return fmt.Errorf("after the retry the %s is %s at launch %d, want it launching past launch %d", ended.Role, got.State,
+			got.Generation, ended.Generation)
+	}
+	return launchComesUp(t, machine, true)
 }

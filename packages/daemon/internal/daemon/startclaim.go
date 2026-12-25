@@ -25,21 +25,21 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 		return nil
 	}
 	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
-	suspended, err := suspendClaim(ctx, machine, supervise.RequestSuspend{Claim: held.Token, By: supervise.SuspendedByDaemon, Reason: reason, StepSuspend: true})
+	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: held.Token, Reason: reason})
 	if err != nil {
 		return err
 	}
-	if !suspended.RunsNothing() {
+	if !ended.RunsNothing() {
 		return wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
 	}
 	return nil
 }
 
-func suspendClaim(ctx context.Context, machine *supervise.Machine, request supervise.RequestSuspend) (supervise.Claim, error) {
+func endClaim(ctx context.Context, machine *supervise.Machine, request supervise.RequestEnd) (supervise.Claim, error) {
 	err := machine.Handle(ctx, request)
 	var refused *supervise.RefusedError
-	if err != nil && !errors.Is(err, supervise.ErrSuspendHeld) && !errors.As(err, &refused) {
-		return supervise.Claim{}, fmt.Errorf("suspend claim %s (%s): %w", request.Claim, request.Reason, err)
+	if err != nil && !errors.Is(err, supervise.ErrInTurn) && !errors.As(err, &refused) {
+		return supervise.Claim{}, fmt.Errorf("end the session of claim %s (%s): %w", request.Claim, request.Reason, err)
 	}
 	return machine.Claim(), nil
 }
@@ -49,22 +49,17 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 }
 
 func resumeOrWake(payload record.SuperviseRequest) bool {
-	return payload.RuleResume || payload.ReleaseResume || payload.WakeKind != ""
+	return payload.RuleResume || payload.WakeKind != ""
 }
 
-func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow, issue record.Issue,
+func (r *outbox) startOnAnotherAgentsSession(ctx context.Context, row record.OutboxRow, issue record.Issue,
 	payload record.SuperviseRequest, machine *supervise.Machine, found bool) (finished bool, err error) {
 	if !found || payload.Agent != "" {
 		return false, nil
 	}
 	held := machine.Claim()
-	if !held.StepSuspends() {
+	if held.State != supervise.StateQueued || held.SessionAgent == "" {
 		return false, nil
-	}
-	if resumeOrWake(payload) {
-		r.log.Info("outbox resume or wake names no agent and would run a claim the daemon suspended for a step of another agent; finished without acting",
-			"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
-		return true, nil
 	}
 	var stepRole claim.Role
 	var stepAgent stepplan.AgentID
@@ -76,14 +71,17 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 	}); err != nil {
 		return false, err
 	}
-	if standsInStep && stepRole == payload.Role && held.SessionOfAnotherAgent(stepAgent) {
-		r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for the step the issue stands at; waiting for its step's agent start",
-			"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
-		return false, wait.Routine(wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent", payload.Role, issue.Key))
+	if !standsInStep || stepRole != payload.Role || !held.SessionOfAnotherAgent(stepAgent) {
+		return false, nil
 	}
-	r.log.Info("outbox start names no agent on a claim whose step suspension the issue has moved past; acting on it",
-		"row", row.ID, "issue", issue.Key, "role", payload.Role)
-	return false, nil
+	if resumeOrWake(payload) {
+		r.log.Info("outbox resume or wake names no agent and would run the session of another agent than its step's; finished without acting",
+			"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "stepAgent", stepAgent)
+		return true, nil
+	}
+	r.log.Info("outbox start names no agent and must act on a claim whose session is another agent's than the step the issue stands at; waiting for its step's agent start",
+		"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
+	return false, wait.Routine(wait.Errorf("the %s start on %s waits for the start of its step's agent", payload.Role, issue.Key))
 }
 
 func workflowStart(payload record.SuperviseRequest) bool {
@@ -91,7 +89,7 @@ func workflowStart(payload record.SuperviseRequest) bool {
 }
 
 func checkWaitStart(payload record.SuperviseRequest) bool {
-	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && (payload.WakeKind != "" || payload.ReleaseResume)
+	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && payload.WakeKind != ""
 }
 
 func entryHolds(taskEntry, roleEntry int64) bool {

@@ -148,16 +148,19 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, claimStartObligationVersion)
 	applyVersion(t, st, claimWakePlaceVersion)
 	applyVersion(t, st, claimAnsweredModelVersion)
+	applyVersion(t, st, claimsOverVersion)
+	applyVersion(t, st, endKeptTaskVersion)
 	applyVersion(t, st, backgroundSinceVersion)
+	applyVersion(t, st, claimsReleaseStoppedVersion)
 	applyVersion(t, st, terminalCapabilityHashVersion)
 	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	_, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries

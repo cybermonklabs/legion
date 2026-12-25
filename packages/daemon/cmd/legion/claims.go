@@ -21,19 +21,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 	return clicmd.Group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
-		claimsCommand("suspend", "suspend a claim, once the turn its agent is in ends", claimsSuspend, stdout, stderr),
-		claimsCommand("resume", "resume a suspended claim", claimRequest("resume"), stdout, stderr),
 		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
 		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now", claimsRetry, stdout, stderr),
 		claimsCommand("compact", "compact a claim's Oh My Pi session and send it the task it owes again", claimsCompact, stdout, stderr),
-		claimsCommand("forget-session", "clear a stopped claim's recorded session", claimsForgetSession, stdout, stderr),
 		claimsCommand("release-names", "free the names of a claim's other sessions once the secrets broker carries nothing of them", claimsReleaseNames, stdout, stderr),
 		claimsCommand("close", "close a tree no workflow issue backs, through its root claim", claimRequest("close"), stdout, stderr),
 		claimsCommand("list", "print shown claims, or every claim of one issue", claimsList, stdout, stderr),
@@ -260,13 +256,6 @@ func openCallWord(step *api.StepView) string {
 }
 
 func claimStateWord(c api.OperatorClaim) string {
-	if c.State != string(supervise.StateSuspended) {
-		return c.State
-	}
-	switch supervise.SuspendSource(c.SuspendedBy) {
-	case supervise.SuspendedByReleased, supervise.SuspendedByProjectRelease, supervise.SuspendedByController:
-		return c.State + ":" + c.SuspendedBy
-	}
 	return c.State
 }
 
@@ -348,22 +337,6 @@ func claimRequest(request string) func(c *claimsCall) clicmd.Action {
 			}
 			return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(*token)+"/"+request, nil, printClaim)
 		}
-	}
-}
-
-func claimsForgetSession(c *claimsCall) clicmd.Action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	session := c.flags.String("session", "", "the claim's recorded session to abandon (required)")
-	return func(ctx context.Context, _ []string) int {
-		if code, ok := c.check("claim", "session"); !ok {
-			return code
-		}
-		op, ok := c.connect()
-		if !ok {
-			return 1
-		}
-		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(*token)+"/forget-session",
-			api.ForgetSessionRequest{Session: *session}, printClaim)
 	}
 }
 
@@ -455,7 +428,7 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	}
 	code := 0
 	for _, held := range list.Claims {
-		if supervise.ClaimState(held.State) != supervise.StateFailed {
+		if held.State != string(api.ClaimFailedToStart) {
 			continue
 		}
 		if c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(string(held.Token))+"/retry", retry, printClaim) != 0 {
@@ -466,86 +439,8 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	return code
 }
 
-const suspendPoll = 250 * time.Millisecond
-
-func claimsSuspend(c *claimsCall) clicmd.Action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	return func(ctx context.Context, _ []string) int { return c.suspend(ctx, *token) }
-}
-
-func (c *claimsCall) suspend(ctx context.Context, token string) int {
-	if code, ok := c.check("claim"); !ok {
-		return code
-	}
-	op, ok := c.connect()
-	if !ok {
-		return 1
-	}
-	path := claimsRoute + "/" + url.PathEscape(token) + "/suspend"
-	status, answer, ok := c.request(ctx, op, http.MethodPost, path, nil)
-	if !ok {
-		return 1
-	}
-	if status == http.StatusAccepted {
-		if answer, ok = c.awaitSuspended(ctx, op, legionclaim.Token(token)); !ok {
-			return 1
-		}
-		path = claimsRoute
-	}
-	return c.printAnswer(op, path, answer, c.printer(printClaim))
-}
-
-func (c *claimsCall) awaitSuspended(ctx context.Context, op clicmd.Operator, token legionclaim.Token) ([]byte, bool) {
-	for {
-		path := claimsRoute + "?" + url.Values{"token": {string(token)}}.Encode()
-		_, answer, ok := c.request(ctx, op, http.MethodGet, path, nil)
-		if !ok {
-			return nil, false
-		}
-		var list api.OperatorClaims
-		if err := decodeAnswer(answer, &list); err != nil {
-			c.unreadList(op, err)
-			return nil, false
-		}
-		i := slices.IndexFunc(list.Claims, func(claim api.OperatorClaim) bool { return claim.Token == token })
-		if i < 0 {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds %s, which was not suspended\n", c.name(), token)
-			return nil, false
-		}
-		seen := list.Claims[i]
-		switch supervise.ClaimState(seen.State) {
-		case supervise.StateSuspended:
-			suspended, err := json.Marshal(seen)
-			if err != nil {
-				fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
-				return nil, false
-			}
-			return append(suspended, '\n'), true
-		case supervise.StateFailed, supervise.StateRetired:
-			fmt.Fprintf(c.stderr, "%s: %s is %s, so it will not be suspended\n", c.name(), token, seen.State)
-			return nil, false
-		}
-		if !seen.SuspensionHeld {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds the suspension of %s, which is %s: a start run against "+
-				"the claim dropped it, or the daemon restarted\n", c.name(), token, seen.State)
-			return nil, false
-		}
-		if !c.until.IsZero() && !c.clock.Now().Add(suspendPoll).Before(c.until) {
-			fmt.Fprintf(c.stderr, "%s: %s is still %s after the --wait bound of %s, its suspension held: its agent's turn has not ended, or the "+
-				"runtime refused the stop, which is tried again every probe interval\n", c.name(), token, seen.State, c.waited)
-			return nil, false
-		}
-		select {
-		case <-ctx.Done():
-			fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), ctx.Err())
-			return nil, false
-		case <-c.clock.After(suspendPoll):
-		}
-	}
-}
-
 func claimsList(c *claimsCall) clicmd.Action {
-	issue := c.flags.String("issue", "", "read every claim of this issue, including retired claims")
+	issue := c.flags.String("issue", "", "read every claim of this issue, including those of its closed tree, which the list leaves out")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
 			return code

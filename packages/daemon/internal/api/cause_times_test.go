@@ -221,8 +221,8 @@ func TestAHeldLaunchServesGitHubsRefusalAsItsLastStartFailure(t *testing.T) {
 		"the state's claim view":    servedClaimView(t, held),
 		"the operator's claim view": listedClaimKeys(t, h, token),
 	} {
-		if view["state"] != string(supervise.StateLaunching) || view["lastStartFailure"] != refusal {
-			t.Errorf("%s carries state %v and lastStartFailure %v, want launching with %q", what, view["state"], view["lastStartFailure"], refusal)
+		if view["state"] != string(ClaimStarting) || view["lastStartFailure"] != refusal {
+			t.Errorf("%s carries state %v and lastStartFailure %v, want starting (written launching) with %q", what, view["state"], view["lastStartFailure"], refusal)
 		}
 		wantTimeKey(t, what, view, "lastStartFailureAt", causeRecordedAt)
 		wantNoKeys(t, what, view, "failure")

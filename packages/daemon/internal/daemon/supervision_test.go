@@ -335,7 +335,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 
 	sh := dialShim(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the hello to reach the machine", func() bool {
-		return d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
 	})
 
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -361,16 +361,17 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	}
 	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	sh.send(shimwire.AgentStart{})
-	testwait.Eventually(t, "the turn to start", func() bool { return d.claim(token).State == string(supervise.StateWorking) })
+	testwait.Eventually(t, "the turn to start", func() bool { return claimHeldIn(d.claim(token), supervise.StateWorking, nil) })
 	sh.send(shimwire.AgentEnd{})
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the turn to end", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateIdle) && c.Pending == nil
+		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 	})
 
 	architectView := d.state().Issues["LEGION-1"].Architect
-	if architectView == nil || architectView.State != "idle" || architectView.Session != "ses_architect" ||
+	if architectView == nil || architectView.State != string(api.ClaimWordOf(supervise.StateIdle)) ||
+		architectView.InTurn == nil || *architectView.InTurn != api.InTurn(supervise.StateIdle) || architectView.Session != "ses_architect" ||
 		architectView.Locator == nil || architectView.Locator.Tmux == nil || architectView.Locator.Claim != token {
 		t.Fatalf("the state shows the architect as %+v, want the idle claim with its nested locator", architectView)
 	}
@@ -398,7 +399,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.Gone, Detail: "pane gone"})
 	testwait.Eventually(t, "the relaunch", func() bool {
 		c := d.claim(token)
-		return c.Generation == 2 && c.State == string(supervise.StateLaunching) && len(rt.CallsOf("Resume")) == 1
+		return c.Generation == 2 && claimHeldIn(c, supervise.StateLaunching, nil) && len(rt.CallsOf("Resume")) == 1
 	})
 	if resumed := rt.CallsOf("Resume")[0]; resumed.Spec.ResumeSessionFile != "/sessions/architect.jsonl" ||
 		!reflect.DeepEqual(resumed.Previous, loc) {
@@ -565,7 +566,7 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	}
 	register(first.BootToken)
 	registered := d.claim(token)
-	if registered.State != string(supervise.StateRegistered) || registered.Locator == nil {
+	if !claimHeldIn(registered, supervise.StateRegistered, d.stored(token)) || registered.Locator == nil {
 		t.Fatalf("after the registration the claim is %+v, want registered with its process", registered)
 	}
 
@@ -574,11 +575,11 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 		t.Fatalf("%d deadlines were armed for the registered claim, want the one its registration armed", fired)
 	}
 	relaunched := d.claim(token)
-	if relaunched.State != string(supervise.StateLaunching) || relaunched.Generation != 2 || relaunched.Budgets.LaunchFailures != 1 {
+	if !claimHeldIn(relaunched, supervise.StateLaunching, nil) || relaunched.Generation != 2 || relaunched.Budgets.LaunchFailures != 1 {
 		t.Fatalf("after the deadline the claim is %s at generation %d with %d launch failures, want launching at 2 with 1",
 			relaunched.State, relaunched.Generation, relaunched.Budgets.LaunchFailures)
 	}
-	if suspends := rt.CallsOf("Suspend"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registered.Locator) {
+	if suspends := rt.CallsOf("Stop"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registered.Locator) {
 		t.Fatalf("suspended %+v, want the registered agent's process once", suspends)
 	}
 	resumes := rt.CallsOf("Resume")
@@ -598,7 +599,7 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	if prompt := sh.prompt(); prompt.Message != "Say hello." {
 		t.Fatalf("the relaunched agent was prompted %+v, want the task the claim held", prompt)
 	}
-	if c := d.claim(token); c.State != string(supervise.StateReady) || c.Budgets.LaunchFailures != 0 {
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateReady, nil) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("after the relaunched agent's ready the claim is %s with %d launch failures, want ready with 0",
 			c.State, c.Budgets.LaunchFailures)
 	}
@@ -643,13 +644,13 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 		!reflect.DeepEqual(reconciled[0].Known, []runtime.Known{{Claim: token, Locator: before.Locator}}) {
 		t.Fatalf("the restart reconciled %+v, want the live claim known with its locator, at grace 0", reconciled)
 	}
-	for _, method := range []string{"Spawn", "Resume", "Release", "Suspend"} {
+	for _, method := range []string{"Spawn", "Resume", "Release", "Stop"} {
 		if calls := second.CallsOf(method); len(calls) != 0 {
 			t.Fatalf("the restart called %s %d times; a live claim is re-observed, not relaunched", method, len(calls))
 		}
 	}
 	after := restarted.claim(token)
-	if after.State != string(supervise.StateReady) || after.Generation != 1 || !reflect.DeepEqual(after.Locator, before.Locator) {
+	if !claimHeldIn(after, supervise.StateReady, restarted.stored(token)) || after.Generation != 1 || !reflect.DeepEqual(after.Locator, before.Locator) {
 		t.Fatalf("after the restart the claim is %+v, want it as it was: %+v", after, before)
 	}
 	if boots := restarted.state().Daemon.Boots; boots != 2 {
@@ -661,7 +662,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	second.Emit(alive, alive)
 	testwait.Eventually(t, "the restarted daemon to take both live observations", func() bool { return second.taken.Load() == 2 })
 	testwait.Receive(t, "the claim's machine to handle the reconnect and the first live observation", again.conns.(*stream.Listener).Drain(token))
-	if c := restarted.claim(token); c.State != string(supervise.StateReady) || c.Generation != 1 {
+	if c := restarted.claim(token); !claimHeldIn(c, supervise.StateReady, restarted.stored(token)) || c.Generation != 1 {
 		t.Fatalf("after the reconnect and a live sweep the claim is %s at generation %d, want ready at 1", c.State, c.Generation)
 	}
 }
@@ -698,7 +699,6 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 		state supervise.ClaimState
 	}{
 		{name: "stored launching with no process recorded", state: supervise.StateLaunching},
-		{name: "stored queued at its generation, released and never relaunched", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)
@@ -715,7 +715,7 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 
 			testwait.Eventually(t, "the unfinished launch to be launched again", func() bool {
 				c := d.claim(token)
-				return c.State == string(supervise.StateLaunching) && c.Locator != nil
+				return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 			})
 			spawns := rt.CallsOf("Spawn")
 			if len(spawns) != 1 || spawns[0].Spec.Generation != 2 {
@@ -782,8 +782,8 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	testwait.Eventually(t, "the store to refuse the release", func() bool {
 		return strings.Contains(logs.String(), `"msg":"supervise: release an uncertain launch`)
 	})
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunchUncertain || c.Locator != nil {
-		t.Fatalf("after the refused release the store holds %s with locator %+v, want launch_uncertain with none", c.State, c.Locator)
+	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil {
+		t.Fatalf("after the refused release the store holds %s with locator %+v, want launching with none", c.State, c.Locator)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("spawns while the store refuses the release = %+v, want none", spawns)
@@ -792,7 +792,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 
 	testwait.Eventually(t, "the claim to be launched again without a restart", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateLaunching) && c.Locator != nil
+		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Generation != 2 {
 		t.Fatalf("spawns = %+v, want one launch at generation 2", spawns)
@@ -824,14 +824,14 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("spawns after a failed boot reconciliation = %+v, want none while the old pane is unknown", spawns)
 	}
-	if c := d.claim(token); c.State != "launch_uncertain" || c.Locator != nil {
-		t.Fatalf("claim after a failed boot reconciliation = %+v, want persisted launch_uncertain with no locator", c)
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateLaunching, d.stored(token)) || c.Locator != nil {
+		t.Fatalf("claim after a failed boot reconciliation = %+v, want persisted launching with no locator", c)
 	}
 	oldShim := dialShim(t, record.address, bootToken)
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion(),
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the launch records no process") {
 		t.Fatalf("old shim register while the pane is uncertain = %d %s, want a named 409", status, body)
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
@@ -840,18 +840,18 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
 		t.Fatalf("old shim ready while the pane is uncertain = %d %s, want %q", status, body, claim.InvalidSecret.Message)
 	}
-	if c := d.claim(token); c.State != "launch_uncertain" || c.Locator != nil {
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateLaunching, d.stored(token)) || c.Locator != nil {
 		t.Fatalf("old shim hello, register, and ready produced %+v, want no live state without a locator", c)
 	}
 	_ = oldShim.conn.Close()
 	testwait.Eventually(t, "the old shim's disconnect to leave the claim locator-less", func() bool {
 		c := d.claim(token)
-		return c.State == "launch_uncertain" && c.Locator == nil
+		return claimHeldIn(c, supervise.StateLaunching, d.stored(token)) && c.Locator == nil
 	})
 	status, body = d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
 		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
 	}, true)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the claim is already launched") {
 		t.Fatalf("operator spawn while the old pane is uncertain = %d %s, want a named 409", status, body)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
@@ -866,13 +866,13 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	secondOverrides.orphanSweep = 20 * time.Millisecond
 	restarted := startDaemon(t, cfg, secondOverrides)
 	testwait.Eventually(t, "the second boot's failed reconciliation", func() bool { return len(second.CallsOf("ReconcileOrphans")) >= 1 })
-	if c := restarted.claim(token); c.State != "launch_uncertain" || c.Locator != nil {
-		t.Fatalf("claim after a second failed boot reconciliation = %+v, want persisted launch_uncertain with no locator", c)
+	if c := restarted.claim(token); !claimHeldIn(c, supervise.StateLaunching, restarted.stored(token)) || c.Locator != nil {
+		t.Fatalf("claim after a second failed boot reconciliation = %+v, want persisted launching with no locator", c)
 	}
 	status, body = restarted.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
 		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
 	}, true)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the claim is already launched") {
 		t.Fatalf("operator spawn after a second failed reconciliation = %d %s, want a named 409", status, body)
 	}
 	if spawns := second.CallsOf("Spawn"); len(spawns) != 0 {
@@ -889,7 +889,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 		read := final.claim(token)
 		return read, read.Locator != nil
 	})
-	if c.State != string(supervise.StateLaunching) || c.Generation != 2 {
+	if !claimHeldIn(c, supervise.StateLaunching, nil) || c.Generation != 2 {
 		t.Fatalf("claim after successful reconciliation = %+v, want the one launching incarnation at generation 2", c)
 	}
 	if spawns := third.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Generation != 2 {
@@ -922,8 +922,8 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
 		t.Fatalf("a stale registration secret minted a grant = %d %s, want %q", status, body, claim.InvalidSecret.Message)
 	}
-	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunchUncertain || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
-		t.Fatalf("the repaired store claim is %+v, want launch_uncertain with no capability or enrollment", stored)
+	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
+		t.Fatalf("the repaired store claim is %+v, want launching with no capability or enrollment", stored)
 	}
 }
 
@@ -963,14 +963,8 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 
 	worker := architect()
 	worker.Issue, worker.Role = "LEGION-2", claim.RoleImplementer
-	suspended := d.spawn(worker)
-	readyClaim(t, d, rt.Runtime, suspended)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", status, body)
-	}
-	if c := d.claim(suspended); c.State != string(supervise.StateSuspended) || c.Locator != nil {
-		t.Fatalf("the claim launched after boot is %s with locator %+v, want suspended with none", c.State, c.Locator)
-	}
+	admitted := d.spawn(worker)
+	readyClaim(t, d, rt.Runtime, admitted)
 	rt.release()
 
 	testwait.Eventually(t, "the unfinished launch to be released by a successful retry", func() bool { return len(rt.CallsOf("Spawn")) == 2 })
@@ -990,21 +984,21 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 		t.Fatal("no boot reconciliation ran before the unfinished launch was released")
 	}
 	for _, entry := range retry.Known {
-		if entry.Claim == suspended {
+		if entry.Claim == admitted {
 			return
 		}
 	}
-	t.Fatalf("the boot reconciliation that released the unfinished launch knows %v, without %s, the claim spawned after boot", retry.Known, suspended)
+	t.Fatalf("the boot reconciliation that released the unfinished launch knows %v, without %s, the claim spawned after boot", retry.Known, admitted)
 }
 
 func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	project, _ := claim.ProjectToken(cfg.Project)
-	live, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
+	live, _ := claim.NewToken(project, "LEGION-3", claim.RoleImplementer)
 	suspended, _ := claim.NewToken(project, "LEGION-2", claim.RoleArchitect)
 	putClaim(t, cfg, supervise.Claim{
-		Token: live, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: 1,
+		Token: live, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateReady, Session: "ses_live", SessionFile: "/sessions/live.jsonl", PluginContract: api.DaemonAPIVersion(),
 		Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
@@ -1012,7 +1006,7 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	})
 	putClaim(t, cfg, supervise.Claim{
 		Token: suspended, Project: project, Tree: "LEGION-2", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1,
-		State: supervise.StateSuspended, Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl",
+		State: supervise.StateQueued, Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl",
 	})
 	secrets := filepath.Join(cfg.StateDir, "secrets")
 	for _, name := range []string{string(live), string(live) + "-envoy_token", string(live) + "-nats_nkey_seed", string(suspended), string(suspended) + "-envoy_token", string(suspended) + "-nats_nkey_seed", "left-by-a-crash"} {
@@ -1025,11 +1019,11 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	if got := secretFiles(t, secrets); !slices.Equal(got, []string{string(live), string(live) + "-envoy_token", string(live) + "-nats_nkey_seed"}) {
 		t.Fatalf("after boot the secrets are %v, want only the live claim's", got)
 	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(live)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", status, body)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(live)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	if got := secretFiles(t, secrets); len(got) != 0 {
-		t.Fatalf("after the suspension the secrets are %v, want none", got)
+		t.Fatalf("after the stop the secrets are %v, want none", got)
 	}
 }
 
@@ -1127,18 +1121,11 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	failed, _ := claim.NewToken(project, "LEGION-4", claim.RolePlanner)
-	worker := architect()
-	worker.Issue, worker.Role = "LEGION-2", claim.RoleImplementer
-	suspended := d.spawn(worker)
 	reviewer := architect()
 	reviewer.Issue, reviewer.Role = "LEGION-3", claim.RoleReviewer
 	retired := d.spawn(reviewer)
 	secret := readyClaim(t, d, rt, root)
-	readyClaim(t, d, rt, suspended)
 
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", status, body)
-	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
 		ClaimToken: root, SessionID: "ses_" + string(root), Secret: secret, Generation: 1, Reason: "the tree waits on review",
 	}, false); status != http.StatusNoContent {
@@ -1148,26 +1135,34 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	for token, want := range map[claim.Token]supervise.ClaimState{
-		root: supervise.StateSuspended, suspended: supervise.StateSuspended, failed: supervise.StateFailed,
-		retired: supervise.StateRetired,
+		root: supervise.StateQueued, failed: supervise.StateFailed,
+		retired: supervise.StateQueued,
 	} {
-		if c := d.claim(token); c.State != string(want) || c.Locator != nil {
+		if c := d.claim(token); !claimHeldIn(c, want, nil) || c.Locator != nil {
 			t.Fatalf("%s is %s with locator %+v, want %s with none", token, c.State, c.Locator, want)
 		}
 	}
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Pool().Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-3', 'LEGION-1', 'LEGION', 'a closed child', 'done', 1, 'done', 'C', 1)`); err != nil {
+		t.Fatalf("close the stopped reviewer's issue: %v", err)
+	}
 	sweeps := len(rt.CallsOf("ReconcileOrphans"))
 
-	testwait.Eventually(t, "a sweep that knows the suspended and failed claims and not the retired one", func() bool {
+	testwait.Eventually(t, "a sweep that knows the queued root and the failed claim and not the over one", func() bool {
 		for _, call := range rt.CallsOf("ReconcileOrphans")[sweeps:] {
 			locators := map[claim.Token]*runtime.Locator{}
 			for _, known := range call.Known {
 				locators[known.Claim] = known.Locator
 			}
 			rootLocator, rootKnown := locators[root]
-			suspendedLocator, suspendedKnown := locators[suspended]
 			failedLocator, failedKnown := locators[failed]
 			_, retiredKnown := locators[retired]
-			if rootKnown && rootLocator == nil && suspendedKnown && suspendedLocator == nil &&
+			if rootKnown && rootLocator == nil &&
 				failedKnown && failedLocator == nil && !retiredKnown {
 				return true
 			}
@@ -1240,7 +1235,7 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	failed, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
-	if c := d.claim(failed); c.State != string(supervise.StateFailed) || c.Budgets.LaunchFailures != 2 {
+	if c := d.claim(failed); !claimHeldIn(c, supervise.StateFailed, nil) || c.Budgets.LaunchFailures != 2 {
 		t.Fatalf("the claim is %s after %d launch failures, want failed after the configured 2", c.State, c.Budgets.LaunchFailures)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 2 {
@@ -1379,7 +1374,7 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 
 	testwait.Eventually(t, "the relaunch", func() bool {
 		c := d.claim(token)
-		return c.Generation == 2 && c.State == string(supervise.StateLaunching) && c.Locator != nil
+		return c.Generation == 2 && claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})
 	if relaunched := lastLaunch(t, rt, token); relaunched.ResumeSessionFile == "" {
 		t.Errorf("relaunched with %+v, want the recorded session resumed", relaunched)

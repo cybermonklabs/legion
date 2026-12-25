@@ -462,7 +462,7 @@ func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target
 	}
 	to, found := w.returnTarget(at)
 	if !found {
-		return Row{From: from, Trigger: trigger, To: from, FromPlace: at, ToPlace: at, Effects: effectsInto(from)}, true, nil
+		return Row{From: from, Trigger: trigger, To: from, FromPlace: at, ToPlace: at}, true, nil
 	}
 	returned, ok := w.row(from, trigger, to, snapshot)
 	if !ok {

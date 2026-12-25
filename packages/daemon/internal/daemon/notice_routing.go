@@ -100,6 +100,7 @@ type noticeRoute struct {
 	project string
 	root    record.Issue
 	issues  map[string]record.Issue
+	coming  map[claim.Token]bool
 }
 
 type treeSnapshot struct {
@@ -223,6 +224,9 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	if route.root, ok = route.issues[recorded.Tree]; !ok {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, recorded.Tree, key)
 	}
+	if route.coming, err = r.architectsComing(ctx, tx, route.project, route.issues); err != nil {
+		return record.Issue{}, noticeRoute{}, err
+	}
 	routes[recorded.Tree] = route
 	return route.issues[key], route, nil
 }
@@ -267,7 +271,7 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 }
 
 func holdsRole(held supervise.ClaimView) bool {
-	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
+	return supervise.HoldsRole(held.State) && !held.Stopping
 }
 
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
@@ -309,8 +313,26 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
 }
 
-func (r *outbox) holdsItsRole(token claim.Token) bool {
-	return holdsRole(r.supervisedClaim(token))
+func (r *outbox) architectsComing(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (map[claim.Token]bool, error) {
+	return record.StartsComing(ctx, r.records, tx, project, tree, func(token claim.Token) bool {
+		held := r.supervisedClaim(token)
+		return record.SessionEnded(held.State, held.Session)
+	})
+}
+
+func (r *outbox) ownerRuns(coming map[claim.Token]bool) func(claim.Token) bool {
+	return func(token claim.Token) bool {
+		held := r.supervisedClaim(token)
+		return record.WalkHolds(holdsRole(held), held.State, held.Session, coming[token] || held.ProjectReleased())
+	}
+}
+
+func (r *outbox) liveOwnerRuns(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (func(claim.Token) bool, error) {
+	coming, err := r.architectsComing(ctx, tx, project, tree)
+	if err != nil {
+		return nil, err
+	}
+	return r.ownerRuns(coming), nil
 }
 
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
@@ -318,7 +340,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 		return "its tree lingers or has closed"
 	}
 	if record.ClaimEnded(state) {
-		return "its claim has failed, retired, or is not supervised"
+		return "its claim has failed or is not supervised"
 	}
 	return ""
 }
@@ -338,8 +360,7 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 			if err != nil {
 				return err
 			}
-			run.Claim = nil
-			_, coming = workflow.ArchitectStartPending(issue, 0, run)
+			coming = run.StartQueued()
 			return nil
 		})
 		if err != nil {
@@ -351,5 +372,5 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 }
 
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && !holdsRole(held)
+	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State) && !held.ProjectReleased())
 }
