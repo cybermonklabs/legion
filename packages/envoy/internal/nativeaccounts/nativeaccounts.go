@@ -504,6 +504,7 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 			native.AuthorityIndexSubject,
 			jetStreamAPI+"STREAM.INFO."+notifications,
 			jetStreamAPI+"STREAM.MSG.GET."+notifications,
+			jetStreamAPI+"CONSUMER.INFO."+notifications+".*",
 		),
 		added(from(mailboxes, OneAnswer, jetStreamAPI+"STREAM.MSG.DELETE."+mailboxes)),
 		added(from(notifications, OneAnswer,
