@@ -462,10 +462,10 @@ func answersOf(path string, status int, body []byte, positions int) []*oauthwire
 // token, through transport, with each introspection bounded by window. Its address bucket is
 // wide, since a holder probing a revoked token every 100 ms introspects ten times a second.
 //
-// The window stands in for introspectTimeout through WaitArm: the verifier bounds each
-// introspection's context at 5 s otherwise, and the transport ends its delay when that context
-// ends and hands back the answer it held, so the exhausted row's answer delayed 9 s would arrive
-// at 5 s, inside its valid_for, and be admitted.
+// The window stands in for ciphertoken.IntrospectTimeout through WaitArm: the verifier bounds each
+// introspection's context at IntrospectTimeout otherwise, and the transport ends its delay when
+// that context ends and hands back the answer it held, so the exhausted row's answer delayed
+// exhaustedDelay would arrive at IntrospectTimeout, inside its valid_for, and be admitted.
 func newVerifier(base, accountToken string, transport *holderTransport, window time.Duration) (*ciphertoken.Verifier, error) {
 	return ciphertoken.New(ciphertoken.Options{
 		BrokerURL: base,

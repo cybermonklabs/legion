@@ -390,7 +390,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				r = r.WithContext(withProofSpend(r.Context(), spend))
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
-			caller, err := auth.brokers.verify(r)
+			verified, err := auth.brokers.verify(r)
 			if err != nil {
 				if reason := brokerTokenReason(err); viaTrustedProxy && brokerTokenRefused(reason) {
 					auth.recordProxyRefusal(r, routeOf(r), reason)
@@ -398,6 +398,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, auth.refusals, err)
 				return
 			}
+			caller := verified.Caller
 			if caller.Held {
 				refuseHeldBrokerToken(w, auth.logger, r, auth.refusals, caller)
 				return
@@ -410,7 +411,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				auth.refusals.writeJSON(w, r, refusedDelegationOnly, http.StatusForbidden, delegationOnlyRefusal())
 				return
 			}
-			ctx := withBrokerCaller(r.Context(), caller)
+			ctx := withBrokerTokenExpires(withBrokerCaller(r.Context(), caller), verified.Expires())
 			if len(auth.edgeProjects) > 0 {
 				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
 					auth.logger.Warn("listener: edge listener refused a broker token",
