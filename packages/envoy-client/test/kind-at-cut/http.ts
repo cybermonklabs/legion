@@ -2,7 +2,6 @@ import { type IncomingHttpHeaders, request } from "node:http";
 import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import type { Exchange } from "./recordings";
 
-/** Keep response bytes and raw header pairs. Do not parse and rewrite a producer answer. */
 export async function recordHttp(
   origin: string,
   commit: string,
@@ -36,7 +35,6 @@ export async function recordHttp(
           method,
           route: `${url.pathname}${url.search}`,
           request_body_base64: body.toString("base64"),
-          // Retain representation selectors, never credentials.
           request_headers: ["dispatch-asks", "dispatch-trees"].flatMap((name) => {
             const value = headers[name];
             return value === undefined ? [] : [[name, String(value)] as [string, string]];

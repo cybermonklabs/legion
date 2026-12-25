@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// neededSet matches replay.Needed's serialized JSON shape. Unknown fields such
-// as Pairs are tolerated and ignored.
 type neededSet struct {
 	Repo  string       `json:"Repo"`
 	Bases []neededBase `json:"Bases"`
@@ -30,9 +28,6 @@ type neededBase struct {
 	Questions []conflicts.Question `json:"Questions"`
 }
 
-// loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
-// validates its repository name and every commit SHA without echoing any SHA in
-// returned errors.
 func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" {
 		if err := conflicts.CheckRepo(repoFlag); err != nil {
@@ -102,10 +97,6 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	return needed, fileBytes, nil
 }
 
-// readOnlyOrigin serves an existing local git clone (bare, regular, or worktree)
-// through a temporary bare repository whose objects/info/alternates points to
-// the clone's resolved common objects directory. The source clone is never
-// modified.
 type readOnlyOrigin struct {
 	root string
 	url  string
@@ -235,8 +226,6 @@ func runIsolatedGit(ctx context.Context, dir, homeDir string, args ...string) ([
 	return stdout.Bytes(), nil
 }
 
-// writeJSONFile marshals v with indentation and writes it to path, creating
-// parent directories as needed.
 func writeJSONFile(path string, v any) (int, error) {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

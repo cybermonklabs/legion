@@ -14,8 +14,6 @@ import { KeptWrites } from "./KeptWrites";
 import { SEND_DEADLINE_MS } from "./keyed-write";
 import { plainWrite, type Writes, writesOf } from "./write-store";
 
-/** The sign-in page's list of what a lapsed session keeps, over one app's write queue, which the
- *  test drives directly: the rows are the queue's, whichever surface made them. */
 function mountKept(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -32,15 +30,10 @@ async function settle(): Promise<void> {
   });
 }
 
-/** alice's session lapses: the page draws the sign-in page, and the store keeps her writes. */
 function lapse(client: QueryClient): void {
   act(() => writesOf(client).signedIn(undefined));
 }
 
-// A write the reader stopped before their session lapsed may have landed: the sign-in page says
-// that Dispatch has not confirmed it and what it may have been, in the write's own word for what
-// it does once it lands - alone, with no retry sentence because that page offers Discard and no
-// Retry, and never that it was not saved.
 test("unknown outcome: a stopped write on the sign-in page reads Not confirmed with what it may have been", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
@@ -85,17 +78,11 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
   }
 });
 
-// A composer's send and a broadcast name what each does once it lands: a message is delivered, a
-// comment posted, and a broadcast, which is a message, delivered. Stopped before the session
-// lapsed, each may have landed, and the sign-in page says it may have been that, in that word -
-// alone, with no retry sentence, and never that it may have been saved.
 test("unknown outcome: a stopped message, comment and broadcast on the sign-in page read Not confirmed with delivered, posted and delivered", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
   const writes = writesOf(client);
   const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-  // Each attempt tells its request before anything goes out, as the client's routes do: the
-  // request went out, so the write may have landed.
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
     (sessionID, input, bounds) => {
       bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
@@ -129,7 +116,6 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     await jump(30 * 60_000);
     lapse(client);
 
-    // Every row's line in one comparison, so a row that fails says what the page drew instead.
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const drawn = within(kept)
       .getAllByRole("listitem")
@@ -149,8 +135,6 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
   }
 });
 
-// A write a reload interrupted after its request went out may have landed as much as one the
-// reader stopped, and the sign-in page says the same of it, with no retry sentence.
 test("unknown outcome: a write a reload interrupted after its request went out reads Not confirmed on the sign-in page", () => {
   const { client, unmount } = mountKept();
   try {
@@ -174,8 +158,6 @@ test("unknown outcome: a write a reload interrupted after its request went out r
   }
 });
 
-// Dispatch's refusal made nothing, and a write a reload interrupted before its request went out
-// never reached Dispatch: each was not saved, and says so.
 test("a refusal by Dispatch and a write no request carried read Not saved on the sign-in page", () => {
   const { client, unmount } = mountKept();
   try {
@@ -196,8 +178,6 @@ test("a refusal by Dispatch and a write no request carried read Not saved on the
   }
 });
 
-/** A store whose person, alice, pressed a write for each of `labels` that Dispatch refused, and
- *  whose session then lapsed: the writes the sign-in page's kept list shows, each with Discard. */
 async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
   readonly client: QueryClient;
   readonly writes: Writes;
@@ -224,8 +204,6 @@ async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
   return { client, writes };
 }
 
-// Discarding the last row of the sign-in page's kept list removes the list from the page, so
-// focus moves to the sign-in page's link instead of dropping to the page body.
 test("Discard on the last row of the sign-in page's kept list moves focus to the sign-in link", async () => {
   const user = userEvent.setup();
   const { client } = await refusedWhileSignedOut(["CORE-1 set to done"]);
@@ -257,11 +235,6 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
   }
 });
 
-// A Discard pressed with the pointer hands the focus on to no other control. Chromium focuses a
-// button that the pointer presses and draws it no focus ring, so a hand-off would put the focus,
-// unseen, on the next row's Discard, and the next Space or Enter would discard that write too.
-// happy-dom matches `:focus-visible` on every focused element, so this row makes the pressed
-// button answer as Chromium does after a pointer press.
 test("Discard pressed with the pointer on the sign-in page's kept list moves no focus to the next Discard", async () => {
   const user = userEvent.setup();
   const { client, writes } = await refusedWhileSignedOut([

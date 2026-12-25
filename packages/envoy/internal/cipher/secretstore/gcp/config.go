@@ -26,8 +26,6 @@ type SettingsFields struct {
 	GCPProject string `json:"gcp_project,omitempty"`
 }
 
-// config is the GCP store's configuration: the prefix, the second prefix a move leaves or reaches
-// ("" for none), and the agent-secrets key's resource name.
 type config struct{ prefix, second, keyName string }
 
 func (c config) Store() string        { return Name }
@@ -35,20 +33,12 @@ func (c config) Prefix() string       { return c.prefix }
 func (c config) SecondPrefix() string { return c.second }
 func (c config) KeySelection() string { return c.keyName }
 
-// SourcePrefixes are the two prefixes as they are: a Secret Manager source is the secret's
-// resource name, which its prefix opens.
 func (c config) SourcePrefixes() (prefix, second string) { return c.prefix, c.second }
 
-// Settings are the key's name and the project the prefix names.
 func (c config) Settings() map[string]string {
 	return settingsfields.Of(SettingsFields{KMSKeyName: c.keyName, GCPProject: Project(c.prefix)})
 }
 
-// ParseConfig reads BROKER_SECRETS_KMS_KEY_NAME and holds the prefix to
-// projects/<project number>/secrets/<secret-id prefix>-, and the key to a global Cloud KMS key's
-// resource name. A Secret Manager source is the secret's resource name, which a move to another
-// prefix keeps but for the prefix, so the store reads BROKER_SECRETS_SECOND_PREFIX
-// (secretstore.SecondPrefixVariable) and holds a set one to the prefix's form.
 func (Backend) ParseConfig(prefix string, getenv func(string) string) (secretstore.Config, error) {
 	keyName := getenv(keyVariable)
 	if strings.TrimSpace(keyName) == "" {

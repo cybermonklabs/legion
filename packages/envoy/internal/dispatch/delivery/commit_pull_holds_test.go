@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A held answer ends within a day of its claim, in its second half, at a moment the commit alone
-// decides: every process computes the same end, and answers held together end spread over twelve
-// hours rather than in one hour. The ends are whole seconds past the claim, so the spread is
-// counted in seconds and not in nanoseconds, which would put every end within a few seconds of
-// twelve hours. The shared row holds the pair until that end and not at it.
 func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 	t.Parallel()
 	claimed := time.Date(2026, 12, 18, 7, 15, 8, 123456000, time.UTC)
@@ -80,10 +75,6 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 	}
 }
 
-// A writer whose own read finds the repository renamed records its short answer in the place of a
-// held answer, which was recorded before the rename, so every process shares the short record. The
-// later moment is kept between records made under one name: a writer that keeps the name leaves a
-// held answer as it is, and a renamed writer's claim span leaves a renamed writer's settle.
 func TestARenamedWritersRecordReplacesAHeldAnswer(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -115,10 +106,6 @@ func TestARenamedWritersRecordReplacesAHeldAnswer(t *testing.T) {
 	}
 }
 
-// A head written at a commit ends every hold of that commit in its repository, whatever spelling
-// of the repository each was recorded under, in the head write's own transaction: also where the
-// event-time guard refuses the write's facts, and never where the transaction rolls back. Holds of
-// another commit, and of the same commit in another repository, stand.
 func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -169,8 +156,6 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	requireHolds(t, ctx, pool, "after a write of #8 at x that rolled back", [2]string{"acme/gadgets", x})
 }
 
-// requireHolds fails t unless the commit_pull_reads rows are exactly want, each a repository as
-// recorded and a commit.
 func requireHolds(t *testing.T, ctx context.Context, pool *store.Pool, when string, want ...[2]string) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo, sha from commit_pull_reads`)
@@ -193,11 +178,6 @@ func requireHolds(t *testing.T, ctx context.Context, pool *store.Pool, when stri
 	}
 }
 
-// A record's sweep of the ended holds passes over a row a head write's transaction has locked,
-// rather than wait for that transaction: the row is swept by a later record, and a sweep that
-// waited could cross a head write deleting the rows of two spellings of one pair. The record
-// answers before any backend queues behind the head write's lock, and the locked row is still
-// there once that transaction rolls back.
 func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -268,9 +248,6 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 	}
 }
 
-// The evidence that GitHub's pull_request deliveries reach this deployment is a head effect the
-// intake applied within the last CommitPullHeldMost, by the database's clock: no effect, another
-// effect, and a head effect older than that are no evidence.
 func TestPullRequestEventsArriveReadsTheIntakesDeliveries(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

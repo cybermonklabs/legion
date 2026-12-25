@@ -6,26 +6,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cadenceTick is what a fake tick of runEvery reports: when it started, the shared value it read
-// at its start, and when it returned.
 type cadenceTick struct {
 	start, end time.Time
 	read       int64
 }
 
-// startRunEvery runs runEvery over tick, every interval, on a goroutine of its own until the test
-// ends.
-func startRunEvery(t *testing.T, interval time.Duration, tick func(context.Context)) {
+func startRunEvery(t *testing.T, c clock.Clock, interval time.Duration, tick func(context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		runEvery(ctx, interval, tick)
+		runEvery(ctx, c, interval, tick)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
@@ -33,23 +31,15 @@ func startRunEvery(t *testing.T, interval time.Duration, tick func(context.Conte
 	})
 }
 
-// holdCadenceTick holds a fake tick until at, or until ctx ends.
-func holdCadenceTick(ctx context.Context, at time.Time) {
-	timer := time.NewTimer(time.Until(at))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-}
-
-// reportCadenceTick hands tick to the test through ticks, or drops it where the test has stopped
-// taking them, so a fake tick never waits on the test.
 func reportCadenceTick(ticks chan<- cadenceTick, tick cadenceTick) {
 	select {
 	case ticks <- tick:
 	default:
 	}
+}
+
+func cadenceClock() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
 }
 
 // A row written during a tick, after the tick read it, is read by the next tick, which starts
@@ -64,31 +54,33 @@ func reportCadenceTick(ticks chan<- cadenceTick, tick cadenceTick) {
 func TestRunEveryReadsAWriteMadeDuringATickWithinOneIntervalOfIt(t *testing.T) {
 	t.Parallel()
 	const interval, work, writeAt = time.Second, 600 * time.Millisecond, 300 * time.Millisecond
+	fake := cadenceClock()
 	var value atomic.Int64
 	starts := make(chan cadenceTick, 16)
-	written := make(chan struct{})
+	worked := make(chan struct{})
 	first := true
-	startRunEvery(t, interval, func(ctx context.Context) {
-		tick := cadenceTick{start: time.Now(), read: value.Load()}
-		reportCadenceTick(starts, tick)
+	startRunEvery(t, fake, interval, func(ctx context.Context) {
+		reportCadenceTick(starts, cadenceTick{start: fake.Now(), read: value.Load()})
 		if !first {
 			return
 		}
 		first = false
 		select {
-		case <-written:
+		case <-worked:
 		case <-ctx.Done():
 		}
-		holdCadenceTick(ctx, tick.start.Add(work))
 	})
 	firstTick := testwait.Receive(t, "the first tick's start", starts)
 	if firstTick.read != 0 {
 		t.Fatalf("the first tick read %d, want 0: nothing was written before it", firstTick.read)
 	}
-	holdCadenceTick(context.Background(), firstTick.start.Add(writeAt))
-	writtenAt := time.Now()
+	fake.Advance(writeAt)
+	writtenAt := fake.Now()
 	value.Store(1)
-	close(written)
+	fake.Advance(work - writeAt)
+	close(worked)
+	fake.AwaitArmedAt(t, "runEvery's wait for the tick one interval after the first started", firstTick.start.Add(interval))
+	fake.Advance(interval - work)
 	next := testwait.Receive(t, "the start of the tick after the write", starts)
 	if next.read != 1 {
 		t.Fatalf("the tick after the write read %d, want the write's 1", next.read)
@@ -102,27 +94,36 @@ func TestRunEveryReadsAWriteMadeDuringATickWithinOneIntervalOfIt(t *testing.T) {
 // A tick that runs longer than the interval is followed at once: the next tick is already due one
 // interval after the long tick started, so runEvery waits for nothing once it returns.
 //
-// The first tick works for 600 ms of a 300 ms interval; the second starts within 250 ms of its
-// end, where a wait of one interval after each tick ended would start it 300 ms after or later.
+// The first tick works for 600 ms of a 300 ms interval; the second starts at its end, where a
+// wait of one interval after each tick ended would start it 300 ms after or later.
 func TestRunEveryStartsTheNextTickAtOnceAfterATickLongerThanTheInterval(t *testing.T) {
 	t.Parallel()
-	const interval, work, atOnce = 300 * time.Millisecond, 600 * time.Millisecond, 250 * time.Millisecond
+	const interval, work = 300 * time.Millisecond, 600 * time.Millisecond
+	fake := cadenceClock()
 	ticks := make(chan cadenceTick, 16)
+	began, worked := make(chan struct{}), make(chan struct{})
 	first := true
-	startRunEvery(t, interval, func(ctx context.Context) {
-		tick := cadenceTick{start: time.Now()}
+	startRunEvery(t, fake, interval, func(ctx context.Context) {
+		tick := cadenceTick{start: fake.Now()}
 		if first {
 			first = false
-			holdCadenceTick(ctx, tick.start.Add(work))
+			close(began)
+			select {
+			case <-worked:
+			case <-ctx.Done():
+			}
 		}
-		tick.end = time.Now()
+		tick.end = fake.Now()
 		reportCadenceTick(ticks, tick)
 	})
+	testwait.Receive(t, "the first tick's start", began)
+	fake.Advance(work)
+	close(worked)
 	long := testwait.Receive(t, "the first tick", ticks)
 	next := testwait.Receive(t, "the tick after it", ticks)
-	if gap := next.start.Sub(long.end); gap > atOnce {
-		t.Fatalf("the tick after a %s tick of a %s interval started %s after it ended, want at once (within %s)",
-			long.end.Sub(long.start), interval, gap, atOnce)
+	if gap := next.start.Sub(long.end); gap != 0 {
+		t.Fatalf("the tick after a %s tick of a %s interval started %s after it ended, want at once",
+			long.end.Sub(long.start), interval, gap)
 	}
 }
 
@@ -130,10 +131,10 @@ func TestRunEveryStartsTheNextTickAtOnceAfterATickLongerThanTheInterval(t *testi
 // after that.
 //
 // The interval is an hour, so once the first tick has returned runEvery waits for the next one;
-// the context ends during that wait, and runEvery returns within 5 s having called its tick once.
+// the context ends during that wait, and runEvery returns having called its tick once.
 func TestRunEveryReturnsOnceItsContextEndsAndTicksNoMore(t *testing.T) {
 	t.Parallel()
-	const bound = 5 * time.Second
+	fake := cadenceClock()
 	ctx, cancel := context.WithCancel(context.Background())
 	testcleanup.Add(t, cancel)
 	returned := make(chan struct{})
@@ -141,7 +142,7 @@ func TestRunEveryReturnsOnceItsContextEndsAndTicksNoMore(t *testing.T) {
 	calls := 0
 	go func() {
 		defer close(returned)
-		runEvery(ctx, time.Hour, func(context.Context) {
+		runEvery(ctx, fake, time.Hour, func(context.Context) {
 			calls++
 			select {
 			case ticked <- struct{}{}:
@@ -150,16 +151,9 @@ func TestRunEveryReturnsOnceItsContextEndsAndTicksNoMore(t *testing.T) {
 		})
 	}()
 	testwait.Receive(t, "the first tick", ticked)
-	// runEvery reads ctx once a tick returns and then waits for the next tick; this span lets it
-	// reach that wait, an hour off, so the context ends during the wait.
-	testwait.Quiet(t, "a second tick", ticked, 100*time.Millisecond,
-		"runEvery's wait for its next tick changes no state the test can read, so only a span lets it reach that wait")
+	fake.AwaitArmed(t, "runEvery's wait for its next tick", 1)
 	cancel()
-	select {
-	case <-returned:
-	case <-time.After(bound):
-		t.Fatalf("runEvery did not return within %s of its context ending, want it to stop waiting for the next tick", bound)
-	}
+	testwait.Receive(t, "runEvery to return once its context ended", returned)
 	if calls != 1 {
 		t.Fatalf("runEvery called its tick %d times, want once: no call after its context ended", calls)
 	}

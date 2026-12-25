@@ -9,8 +9,8 @@ go_library(
 
 go_test(
     name = "issuelock_test",
+    size = "small",
     srcs = ["issuelock_test.go"],
-    deadline = 900,  # keep
     embed = [":issuelock"],
     tags = ["x86_64"],
 )

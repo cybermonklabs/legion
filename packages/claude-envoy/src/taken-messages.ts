@@ -1,5 +1,3 @@
-// A take is independent of the turns JSON snapshot: the server and short-lived hooks may write
-// different ids at the same time. Each empty, immutable file is one take, published by O_EXCL.
 import { mkdirSync, writeFileSync } from "node:fs"
 import { lstat, readFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -10,26 +8,18 @@ export interface TakenMessage {
   readonly messageId: string
 }
 
-/** The suffix of a session's take directory under `turns/`, and of each take marker in it. */
 export const TAKEN_SUFFIX = ".taken"
 
-/** The suffix of a session's directory of queued Codex take attributions under `turns/`. No
- *  reader reads one (each queued message's take is kept in the inbox, `recordQueued`), and the
- *  stale-session sweep removes any it finds on disk. */
 export const QUEUED_SUFFIX = ".queued"
 
 export function takenMessagesDirectory(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${TAKEN_SUFFIX}`)
 }
 
-/** The name of `messageId`'s take marker in its session's take directory. The suffix keeps "."
- *  and ".." ids inside the directory too. */
 export function takenMarkerName(messageId: string): string {
   return `${encodeURIComponent(messageId)}${TAKEN_SUFFIX}`
 }
 
-/** Publishes the marker before returning: a delivery settled after this call can never leave a
- *  later answers reader without its take. The promise keeps callers' existing error handling. */
 export async function recordTakenMessage(
   stateDirectory: string,
   { sessionId, messageId }: TakenMessage,
@@ -61,10 +51,6 @@ async function validMarker(directory: string, name: string): Promise<void> {
   }
 }
 
-/** The take markers of `candidates`, the messages a reader asks about, in `sessionId`'s take
- *  directory: missing means not taken, so a session's older takes cost a lookup nothing. Any
- *  malformed or unreadable marker of a candidate rejects, so its caller can exclude targeted items
- *  without changing unrelated reference-list items. */
 export async function readTakenMessages(
   stateDirectory: string,
   sessionId: string,

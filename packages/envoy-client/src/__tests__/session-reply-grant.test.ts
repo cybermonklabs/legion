@@ -13,7 +13,6 @@ import { createConsumerDelivery, deliverSubject } from "../consumer-delivery";
 import { natsAuthOptions } from "../nats-auth";
 import { RelayHeader } from "../relay-frame";
 
-/** nats.js types its `nkeys` export `any`. */
 const testKeys: { createUser(): { getSeed(): Uint8Array; getPublicKey(): string } } = nkeys;
 
 const serverDirectory = useNatsServerDirectory();
@@ -21,14 +20,8 @@ const serverDirectory = useNatsServerDirectory();
 const SESSION = "ses_reply_grant";
 const AGENT = `notifications.agent.${SESSION}`;
 
-/** The row's bound, passed to the row. Its waits give up 5 s inside it, so a wait that gives up
- *  fails naming what it waited for rather than as the row's timeout. */
 const ROW_MS = 60_000;
 
-/** Polls `holds` every 20 ms until it is true, failing with `what` at `deadline` (a
- *  `performance.now()` reading). The answers and the server's refusals cross a real socket from a
- *  real server, so there is no clock to fake; the wait is on the condition itself, never a fixed
- *  sleep, and its only bound is the row's. */
 async function waitFor(holds: () => boolean, deadline: number, what: string): Promise<void> {
   while (!holds()) {
     if (performance.now() > deadline) {
@@ -38,9 +31,6 @@ async function waitFor(holds: () => boolean, deadline: number, what: string): Pr
   }
 }
 
-/** What `step` settles to, unless `deadline` (a `performance.now()` reading) passes first: then
- *  it fails naming `what`, as {@link waitFor} does. The row's waits on an answer from the server
- *  (a flush) go through this, so a server that never answers fails the row by name. */
 async function answered<T>(step: Promise<T>, deadline: number, what: string): Promise<T> {
   const passed = Promise.withResolvers<never>();
   const timer = setTimeout(
@@ -57,25 +47,11 @@ async function answered<T>(step: Promise<T>, deadline: number, what: string): Pr
   }
 }
 
-/** How long the teardown gives the row's connections to close, side by side. `stop` then reads
- *  the monitor; a client still connected when that read ends fails teardown after cleanup. */
 const CLOSE_MS = 5_000;
 
-// The shared consumer delivery is the one place both plugins answer the listener's relay frames
-// and connection probe (pi-envoy's and claude-envoy's `publish` is `connection.publish(reply, …)`).
-// Here it runs on a real nats.js connection authenticated as a session user whose grant is the
-// one the NATS auth service gives a session (`sessionGrantConfig`): publish its replies under
-// `_INBOX.*.<session id>.>` alone. Every answer to a frame or probe asked on a reply subject naming
-// the session reaches the requester; the same answers on the shapes the listener asked on before -
-// its reply inbox and a counter, and a plain inbox for the probe - are refused by the server and
-// reach nobody, which is the control that the grant is enforced and that the watcher hears what
-// the session publishes.
-//
-// Docker-backed: this package's Bazel target runs it with LEGION_E2E=1 on the NATS image it loads.
 describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its own grant", () => {
   const user = testKeys.createUser();
   const seed = new TextDecoder().decode(user.getSeed());
-  /** The listener's stand-in: an nkey user the server grants everything. */
   const requesterUser = testKeys.createUser();
   const requesterSeed = new TextDecoder().decode(requesterUser.getSeed());
   const server = natsServerWithConfig(
@@ -87,8 +63,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
     })
   );
   const open: NatsConnection[] = [];
-  /** The teardown's bound: the connections' closes, then the stop's read of the server's clients,
-   *  its removal of the container and the hook's room. */
   const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
   beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
@@ -107,7 +81,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
     "answers a frame and a probe asked on its own reply prefix, and nothing else gets out",
     async () => {
       const deadline = performance.now() + ROW_MS - 5_000;
-      // nats.js gives a first connect its own 20 s by default; the row's deadline is its bound.
       const session = await connect({
         servers: [server.url],
         name: "session-reply-grant",
@@ -191,7 +164,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       expect(answersOn(ownProbe)).toEqual(["done"]);
       expect(refusals).toEqual([]);
 
-      // The control: the reply shapes the listener asked on before this change.
       const inbox = createInbox();
       const counterFrame = `${inbox}.2`;
       const plainProbe = createInbox();

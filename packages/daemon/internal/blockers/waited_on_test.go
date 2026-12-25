@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// WaitedOn judges the line over the project's own slots: a slot another project's issue holds in
-// the same database is no holder of this project's, so the stored decision, which names no
-// holder, stays current and orders the line.
 func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()

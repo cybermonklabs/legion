@@ -6,14 +6,10 @@ import (
 	"testing/fstest"
 )
 
-// A migration can insert events before it records its version. The runner must assign that
-// transaction's xid before its first write, not rely on the version insert at the end.
 func TestMigrationTakesAnXIDBeforeItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openEmptyTestStore(t)
-	// Setup commits before the migration. Its recorded set is empty, so the recheck writes no
-	// identity fix before the first capture. Neither capture table has a default or a trigger.
 	if _, err := database.Pool.Exec(ctx, `
 		create table migration_first_write_xid (xid xid8);
 		create table migration_assigned_xid (xid xid8);

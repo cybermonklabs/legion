@@ -14,11 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// baselineMarker is the first line, exactly, of a baseline: a file that holds the schema and rows
-// a prefix of its set builds, for a database whose version table records no version. Its next two
-// lines name its two commits (baselineFromForm, baselineReleaseForm), and each line after them,
-// until the first line that is not one, names one file it covers (coversForm). All are directive
-// lines (directivePrefix), so the statement rule holds them byte for byte once the file lands.
 const baselineMarker = directivePrefix + "baseline"
 
 var (
@@ -31,40 +26,25 @@ var baselineDirectives = []string{baselineMarker, directivePrefix + "from", dire
 
 const coversFirstLine = 4
 
-// Baseline is what a baseline's header names. From is the commit of main whose files the cut read,
-// and Release the release the proof of an upgrade migrates first, each 40 lower-case hex digits: the
-// pinned inputs of the cut's proof (internal/dispatch/store/cmd/baseline), so it reads no variable
-// at any head. Covers is each file the baseline covers, in version order, with what a runner records
-// of it.
 type Baseline struct {
 	From, Release string
 	Covers        []Covered
 }
 
-// Covered is one file a baseline covers, pinned as a runner records it (CoveredRecord): its version,
-// the identity it records and the text it records as applied. A database that the baseline builds
-// records exactly these, so they mean what a row a runner writes when it applies the file means.
 type Covered struct {
 	Version  int
 	Identity Identity
 	Applied  string
 }
 
-// CoveredRecord is what a runner records of m when it applies it (Record): its version, its
-// RecordedIdentity and its AppliedChecksum. A baseline pins it for each file it covers when it is
-// cut. A later edit of the file that the edit rule permits keeps both values accepted (Load), though
-// the edited file's own CoveredRecord can then differ: a baseline keeps the value it was cut with.
 func CoveredRecord(m Migration) Covered {
 	return Covered{Version: m.Version, Identity: m.RecordedIdentity(), Applied: m.AppliedChecksum()}
 }
 
-// Line is c's covers line, which Load reads back to c.
 func (c Covered) Line() string {
 	return directivePrefix + "covers " + c.Identity.String() + " applied sha256:" + c.Applied
 }
 
-// IsBaselineText says whether sql is a baseline's text: its first line, without a trailing carriage
-// return, is the baseline marker. It is for a reader of a set's bytes that loads nothing.
 func IsBaselineText(sql string) bool {
 	line, _, _ := strings.Cut(sql, "\n")
 	return strings.TrimSuffix(line, "\r") == baselineMarker
@@ -127,13 +107,6 @@ func readBaseline(name, sql string) (*Baseline, int, error) {
 	return baseline, header, nil
 }
 
-// checkBaselines refuses each baseline of migrations, a whole set in version order, whose covers
-// lines the set refuses: a covered version the set holds no file of, or whose file is a baseline
-// itself; a pinned identity the file neither is nor names in a replaces line, or a pinned applied text
-// the file does not accept (acceptsText), since a runner would record what no build of the version
-// accepts; a covered version at or above the baseline's own; and a newer baseline that does not cover
-// each file an older one covers with the same pinned record, since an empty database runs only the
-// newest and records the older ones. Each refusal names the baseline and its line.
 func checkBaselines(migrations []Migration) []error {
 	byVersion := make(map[int]*Migration, len(migrations))
 	for i := range migrations {
@@ -174,11 +147,6 @@ func checkBaselines(migrations []Migration) []error {
 	return problems
 }
 
-// WithoutBaselines is fsys with each file of dir whose text IsBaselineText names left out: out of
-// dir's listing, and refused by Open with fs.ErrNotExist. Every other file is as fsys gives it. A
-// copy of a set that drops or changes a file a baseline covers takes it, since Load refuses a
-// baseline whose covered file is missing or refuses its pinned record, and a test whose subject is
-// the file-by-file order takes it so that its empty database applies every file.
 func WithoutBaselines(fsys fs.FS, dir string) fs.FS {
 	return withoutBaselines{fsys: fsys, dir: path.Clean(dir)}
 }
@@ -188,8 +156,6 @@ type withoutBaselines struct {
 	dir  string
 }
 
-// baseline says whether name is a forward migration of w's dir whose first line is the marker. It
-// reads the first bytes of the file alone, since a baseline is large.
 func (w withoutBaselines) baseline(name string) bool {
 	if path.Dir(name) != w.dir || !strings.HasSuffix(name, ".up.sql") {
 		return false
@@ -253,14 +219,11 @@ func (d withoutBaselinesDir) ReadDir(n int) ([]fs.DirEntry, error) {
 	}
 }
 
-// Plan is what a run does over a version table (PlanRun): run Baseline, where it is not nil, then
-// apply each of Steps in order. A step that is a baseline records it and runs none of its statements.
 type Plan struct {
 	Baseline *Migration
 	Steps    []Migration
 }
 
-// Len is how many migrations the run applies: one for a baseline it runs, and one for each step.
 func (p Plan) Len() int {
 	if p.Baseline != nil {
 		return 1 + len(p.Steps)
@@ -268,24 +231,6 @@ func (p Plan) Len() int {
 	return len(p.Steps)
 }
 
-// PlanRun decides what a run of migrations, a whole set in version order, does over a version table
-// that records the versions recorded holds, for the versions selected admits: v <= target for a
-// run through target, every version for the whole set, exactly the versions a caller lists, or
-// every version but those a serving start defers (dispatch's Store.MigrateForServing).
-//
-// Where recorded is empty and a baseline is one selected admits with every file it covers and each
-// older baseline, the run starts from the newest such baseline: it runs its statements and records
-// every file it covers, each older baseline and itself (RecordBaseline), so it records only versions
-// selected admits, then applies, in version order, each migration selected admits that it neither
-// covers nor is and that is no baseline. A file merged after the cut with a version below it is
-// among them, since a baseline covers the files it names and no range.
-//
-// Otherwise no baseline runs: the steps are the migrations selected admits that recorded lacks, in
-// version order, each baseline among them as a step that records it once the files it covers are
-// recorded. In a run through a target the files below it in the same run see to that; a selection
-// that leaves out a file it covers leaves it unrecorded, and Dispatch's runner fails at that step.
-// A table that records any version, one a later release wrote and this set has no file of among
-// them, never runs a baseline, since the version table decides and a look at the schema never does.
 func PlanRun(migrations []Migration, recorded map[int]bool, selected func(version int) bool) Plan {
 	var plan Plan
 	if len(recorded) == 0 {
@@ -314,8 +259,6 @@ func PlanRun(migrations []Migration, recorded map[int]bool, selected func(versio
 	return plan
 }
 
-// selectsAllOf says whether selected admits every version a run of baseline records: its own, each
-// file it covers and each older baseline of migrations.
 func selectsAllOf(migrations []Migration, baseline *Migration, selected func(version int) bool) bool {
 	if !selected(baseline.Version) {
 		return false
@@ -333,15 +276,14 @@ func selectsAllOf(migrations []Migration, baseline *Migration, selected func(ver
 	return true
 }
 
-// Through is PlanRun's selector of a run through target: every version at most target, and
-// math.MaxInt for the whole set.
 func Through(target int) func(version int) bool {
 	return func(version int) bool { return version <= target }
 }
 
 // ExecBaseline is Exec for a baseline's statements: it pins tx (Pin), runs them while the lock watch
 // reads what tx's backend waits for, and pins tx again, all under l's Timeout and
-// MigrationStatementTimeout as Exec does, but takes no first lock (takeFirstLocks). Every table the
+// MigrationStatementTimeout, as Exec runs a migration that declares no bound of its own (Load
+// refuses a baseline that declares one), but takes no first lock (takeFirstLocks). Every table the
 // baseline touches is one it creates, which the first lock skips, and a runner runs it only on a
 // database whose version table it reads empty again under its advisory lock; where an object it
 // creates already exists, the first such CREATE fails (a function's or a type's before any table's,
@@ -365,9 +307,6 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	return nil
 }
 
-// RecordBaseline records, in table on q, the transaction that ran baseline's statements, every file
-// baseline covers with its pinned record, in one statement, then each older baseline of migrations
-// and baseline itself as Record records them. Each statement is sent as Record sends its insert.
 func RecordBaseline(ctx context.Context, q versionTable, table string, migrations []Migration, baseline Migration) error {
 	if baseline.Baseline == nil {
 		return fmt.Errorf("migration %s is no baseline", baseline.Name)
@@ -391,9 +330,6 @@ func RecordBaseline(ctx context.Context, q versionTable, table string, migration
 	return Record(ctx, q, table, baseline)
 }
 
-// UnrecordedCovers answers each version baseline covers that table on q records no row of, in
-// version order, in one statement sent as Record sends its insert. A run records a baseline only
-// where it answers none.
 func UnrecordedCovers(ctx context.Context, q versionTable, table string, baseline Migration) ([]int, error) {
 	if baseline.Baseline == nil {
 		return nil, fmt.Errorf("migration %s is no baseline", baseline.Name)

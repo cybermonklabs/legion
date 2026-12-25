@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The source overlays and live recovery oracles are described in scripts/e2e/docs/cache-remake-kind.md.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -186,7 +185,6 @@ pass
 
 begin overlays
 changes=$work/runtime-changes
-# Without rename detection, both paths of a move are restored.
 git -C "$root" diff --name-only --no-renames -z "$base" "$head" -- packages/daemon/internal/runtime/sandbox/ ':!*_test.go' >"$changes"
 [ -s "$changes" ] || fail "no non-test files in packages/daemon/internal/runtime/sandbox differ between $base and $head; there is no distinct base runtime overlay"
 overlay_entries=$work/base-overlay-entries.jsonl

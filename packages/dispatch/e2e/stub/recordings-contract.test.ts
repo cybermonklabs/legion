@@ -1,0 +1,1065 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  AskResolutionSchema,
+  CheckStateChangedEventPayloadSchema,
+  type DispatchEvent,
+  issueClaimEventPayloadFields,
+} from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Page, Route } from "@playwright/test";
+import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
+
+import {
+  pairField,
+  TREE_HOLDERS,
+  TREE_PAIR_KINDS,
+  TREE_PAIRS,
+} from "../../web/src/__tests__/tree-pairs";
+import { recordedOrigin } from "../stub/origin";
+import {
+  bodyUnread,
+  captureReads,
+  type Har,
+  type HarEntry,
+  normalise,
+  recordable,
+} from "../stub/recording";
+import {
+  familyOf,
+  recordingFamily,
+  recordingsDirectory,
+  recordingsUnder,
+} from "../stub/recordings";
+
+interface OpenApiDocument {
+  components?: { schemas?: Record<string, unknown> };
+  paths: Record<string, Record<string, OpenApiOperation | undefined> | undefined>;
+}
+
+interface OpenApiOperation {
+  responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
+}
+
+function readDocument(file: string): OpenApiDocument {
+  const path = fileURLToPath(new URL(`../../../contracts/schemas/${file}`, import.meta.url));
+  return JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
+}
+
+interface Contract {
+  /** The id each Ajv instance below holds the document under. */
+  readonly id: string;
+  /** Every path under this prefix is a route of `document`. */
+  readonly prefix: string;
+  readonly document: OpenApiDocument;
+  readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
+  /** The `$ref` of each schema in `document` that is an event with its display trees. */
+  readonly eventRefs: ReadonlySet<string>;
+}
+
+function contractOf(id: string, prefix: string, document: OpenApiDocument): Contract {
+  const routes = Object.keys(document.paths).map((route) => ({
+    route,
+    segments: route.split("/"),
+  }));
+  const eventRefs = new Set(
+    Object.entries(document.components?.schemas ?? {})
+      .filter(([, schema]) => carriesEventTrees(schema))
+      .map(([name]) => `#/components/schemas/${name}`)
+  );
+  return { document, eventRefs, id, prefix, routes };
+}
+
+const v1 = contractOf("dispatch", "/api/v1/", readDocument("dispatch-openapi.json"));
+const v2 = contractOf("dispatch-v2", "/api/v2/", readDocument("dispatch-openapi-v2.json"));
+const contracts: readonly Contract[] = [v1, v2];
+
+function contractFor(path: string): Contract | undefined {
+  return contracts.find(({ prefix }) => path.startsWith(prefix));
+}
+
+const recordings = recordingsDirectory();
+
+const files = recordingsUnder(recordings);
+
+function routeOf({ routes }: Contract, path: string): string | undefined {
+  const wanted = path.split("/");
+  let best: string | undefined;
+  let bestLiterals = -1;
+  for (const { route, segments } of routes) {
+    if (segments.length !== wanted.length) continue;
+    let literals = 0;
+    let matches = true;
+    for (const [index, segment] of segments.entries()) {
+      if (segment.startsWith("{") && segment.endsWith("}")) continue;
+      if (segment !== wanted[index]) {
+        matches = false;
+        break;
+      }
+      literals += 1;
+    }
+    if (matches && literals > bestLiterals) {
+      best = route;
+      bestLiterals = literals;
+    }
+  }
+  return best;
+}
+
+function step(name: string): string {
+  return name.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
+function schemaPointer(root: string, route: string, method: string, code: string): string {
+  return (
+    `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
+    `/content/${step("application/json")}/schema`
+  );
+}
+
+interface TreePair {
+  schema: string;
+  field: string;
+}
+
+const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
+  "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
+};
+
+function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unknown {
+  if (node === null || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
+  const copied: Record<string, unknown> = {};
+  for (const [key, held] of Object.entries(node)) copied[key] = demandingTrees(held, key, demanded);
+  const properties = copied.properties;
+  if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
+    return copied;
+  }
+  const holdingContent = {
+    properties: { content: { type: "array", minItems: 1 } },
+    required: ["content"],
+  };
+  const demands: unknown[] = [];
+  for (const field of Object.keys(properties)) {
+    const one = Object.hasOwn(properties, `${field}_tree`);
+    if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
+    demanded.push({ schema: name, field });
+    const trees = one ? `${field}_tree` : `${field}_trees`;
+    const pair = `${name}.${field}`;
+    const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
+    const holdsText = {
+      properties: {
+        [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+        ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
+      },
+      required: [field],
+    };
+    const where = TREED_WHERE[pair];
+    demands.push({
+      if: where === undefined ? holdsText : { allOf: [holdsText, where] },
+      // biome-ignore lint/suspicious/noThenProperty: the JSON Schema keyword, never a thenable
+      then: {
+        properties: {
+          [trees]: one ? holdingContent : { type: "array", minItems: 1, items: holdingContent },
+        },
+        required: [trees],
+      },
+    });
+    if (kinds !== undefined) {
+      demands.push({
+        if: { properties: { kind: { not: { enum: kinds } } }, required: ["kind"] },
+        // biome-ignore lint/suspicious/noThenProperty: the JSON Schema keyword, as above
+        then: { not: { required: [trees] } },
+      });
+    }
+  }
+  if (demands.length === 0) return copied;
+  const held = Array.isArray(copied.allOf) ? copied.allOf : [];
+  return { ...copied, allOf: [...held, ...demands] };
+}
+
+const demandedPairs: TreePair[] = [];
+
+const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
+const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
+for (const contract of contracts) {
+  const demanded = demandingTrees(contract.document, "", contract === v1 ? demandedPairs : []);
+  withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
+  ajv.addSchema({ $id: contract.id, ...contract.document });
+}
+
+interface ProxyContract {
+  prefix: string;
+  readable: string;
+  referenceGroup: string;
+  checkRunsGroup: string;
+  checkRunsQuery: string;
+  checkRunsQueries: Record<string, boolean>;
+  workflowRunsGroup: string;
+  workflowRunsQuery: string;
+  workflowRunsCommit: string;
+  workflowRunsQueries: Record<string, boolean>;
+  errorCodes: string[];
+  checkRuns: Record<string, unknown>;
+  workflowRuns: Record<string, unknown>;
+}
+const proxyContract = JSON.parse(
+  readFileSync(
+    fileURLToPath(
+      new URL(
+        "../../../envoy/internal/dispatch/githubapi/testdata/proxy-contract.json",
+        import.meta.url
+      )
+    ),
+    "utf8"
+  )
+) as ProxyContract;
+
+const githubPrefix = proxyContract.prefix;
+const githubReadable = new RegExp(proxyContract.readable);
+const checkRunsParameter = new RegExp(proxyContract.checkRunsQuery);
+const workflowRunsParameter = new RegExp(proxyContract.workflowRunsQuery);
+
+function queryHolds(query: string, allowed: RegExp, required: string): boolean {
+  if (query === "") return required === "";
+  const seen = new Set<string>();
+  for (const parameter of query.split("&")) {
+    const match = allowed.exec(parameter);
+    if (match === null) return false;
+    const name = match.slice(1).find((group) => group !== undefined) ?? "";
+    if (seen.has(name)) return false;
+    seen.add(name);
+  }
+  return required === "" || seen.has(required);
+}
+
+function workflowRunsOfOneCommit(query: string): boolean {
+  return queryHolds(query, workflowRunsParameter, proxyContract.workflowRunsCommit);
+}
+
+function checkRunsByPage(query: string): boolean {
+  return queryHolds(query, checkRunsParameter, "");
+}
+
+function exactSchema(fields: unknown): Record<string, unknown> {
+  if (typeof fields === "string") return { type: fields };
+  if (Array.isArray(fields)) return { items: exactSchema(fields[0]), type: "array" };
+  const entries = Object.entries(fields as Record<string, unknown>);
+  const [only] = entries;
+  if (entries.length === 1 && only !== undefined && only[0] === "$nullable") {
+    return { oneOf: [{ type: "null" }, exactSchema(only[1])] };
+  }
+  return {
+    additionalProperties: false,
+    properties: Object.fromEntries(entries.map(([name, field]) => [name, exactSchema(field)])),
+    required: entries.map(([name]) => name),
+    type: "object",
+  };
+}
+
+const githubShapes = {
+  reference: {
+    properties: {
+      body: { type: ["string", "null"] },
+      head: { properties: { sha: { type: "string" } }, type: "object" },
+      merged: { type: "boolean" },
+      state: { type: "string" },
+      title: { type: "string" },
+    },
+    required: ["state", "title"],
+    type: "object",
+  },
+  checkRuns: exactSchema(proxyContract.checkRuns),
+  workflowRuns: exactSchema(proxyContract.workflowRuns),
+  error: {
+    oneOf: [
+      {
+        properties: { code: { enum: proxyContract.errorCodes }, error: { type: "string" } },
+        required: ["error", "code"],
+        type: "object",
+      },
+      { properties: { message: { type: "string" } }, required: ["message"], type: "object" },
+    ],
+  },
+} as const;
+const githubValidators = Object.fromEntries(
+  Object.entries(githubShapes).map(([name, schema]) => [name, ajv.compile(schema)])
+) as Record<keyof typeof githubShapes, ValidateFunction>;
+
+function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: string): void {
+  expect(entry.request.method, `${where}: the GitHub proxy reads only`).toBe("GET");
+  const path = url.pathname.slice(githubPrefix.length);
+  const match = githubReadable.exec(path);
+  expect(match, `${where}: the GitHub proxy forwards no such path`).not.toBeNull();
+  if (match === null) return;
+  const query = url.search.slice(1);
+  const workflowRuns = match.groups?.[proxyContract.workflowRunsGroup] !== undefined;
+  const checkRuns = match.groups?.[proxyContract.checkRunsGroup] !== undefined;
+  if (workflowRuns) {
+    expect(
+      workflowRunsOfOneCommit(query),
+      `${where}: a workflow-runs read the proxy refuses - its query names no one commit`
+    ).toBe(true);
+  } else if (checkRuns) {
+    expect(
+      checkRunsByPage(query),
+      `${where}: a check-runs read the proxy refuses - its query is not its page alone`
+    ).toBe(true);
+  } else {
+    expect(
+      query,
+      `${where}: a pull request or issue read the proxy refuses - it takes no query`
+    ).toBe("");
+  }
+  const status = entry.response.status;
+  let shape: keyof typeof githubShapes;
+  if (status !== 200) shape = "error";
+  else if (workflowRuns) shape = "workflowRuns";
+  else if (checkRuns) shape = "checkRuns";
+  else shape = "reference";
+  expect(status === 200 || status >= 400, `${where}: the proxy answers 200 or an error`).toBe(true);
+  const body = entry.response.content.text;
+  expect(body, `${where}: a GitHub answer with no body`).toBeDefined();
+  if (body === undefined) return;
+  const validate = githubValidators[shape];
+  expect(
+    validate(JSON.parse(body)),
+    `${where}: the ${status} answer is not what the dashboard reads of it - ${ajv.errorsText(validate.errors)}`
+  ).toBe(true);
+}
+
+const storedTextFields = new Set(TREE_PAIRS.map(pairField));
+
+const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
+
+const checkStateReasons = new Set<string>(
+  CheckStateChangedEventPayloadSchema.unwrap().shape.reason.options
+);
+
+const reasonWords: Readonly<Record<string, ReadonlySet<string> | "any">> = {
+  "issue.claimed": claimReasons,
+  "issue.released": claimReasons,
+  "check.state_changed": checkStateReasons,
+  "issue.pull_request_attribution_changed": "any",
+};
+
+function isReasonWord(event: RecordedEvent, at: string): boolean {
+  if (at !== "payload.reason") return false;
+  const words = Object.hasOwn(reasonWords, event.type) ? reasonWords[event.type] : undefined;
+  if (words === undefined) return false;
+  if (words === "any") return true;
+  const payload = event.payload;
+  if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
+  return typeof payload.reason === "string" && words.has(payload.reason);
+}
+
+function carriesEventTrees(schema: unknown): boolean {
+  if (schema === null || typeof schema !== "object" || !("properties" in schema)) return false;
+  const properties = schema.properties;
+  if (properties === null || typeof properties !== "object") return false;
+  return Object.hasOwn(properties, "payload") && Object.hasOwn(properties, "trees");
+}
+
+function isEventList({ eventRefs }: Contract, schema: unknown): boolean {
+  if (schema === null || typeof schema !== "object" || !("items" in schema)) return false;
+  const items = schema.items;
+  if (items === null || typeof items !== "object" || !("$ref" in items)) return false;
+  return typeof items.$ref === "string" && eventRefs.has(items.$ref);
+}
+
+interface RecordedEvent {
+  id: number;
+  type: string;
+  payload: unknown;
+  trees?: Record<string, unknown>;
+}
+
+function eventTextPaths(node: unknown, at: string, holder: string, found: string[]): string[] {
+  if (node === null || typeof node !== "object") return found;
+  if (Array.isArray(node)) {
+    for (const [index, held] of node.entries()) {
+      eventTextPaths(held, `${at}.${index}`, holder, found);
+    }
+    return found;
+  }
+  for (const [key, held] of Object.entries(node)) {
+    const stored =
+      storedTextFields.has(key) &&
+      (!Object.hasOwn(TREE_HOLDERS, key) || TREE_HOLDERS[key].includes(holder));
+    if (stored && typeof held === "string" && held !== "") {
+      found.push(`${at}.${key}`);
+    }
+    eventTextPaths(held, `${at}.${key}`, key, found);
+  }
+  return found;
+}
+
+function holdsContent(tree: unknown): boolean {
+  if (tree === null || typeof tree !== "object" || !("content" in tree)) return false;
+  return Array.isArray(tree.content) && tree.content.length > 0;
+}
+
+function checkTrees(file: string): number {
+  let events = 0;
+  const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+  for (const entry of har.log.entries) {
+    if (entry.response.status !== 200) continue;
+    const path = new URL(entry.request.url).pathname;
+    const contract = contractFor(path);
+    if (contract === undefined) continue;
+    const route = routeOf(contract, path);
+    if (route === undefined) continue;
+    const method = entry.request.method.toLowerCase();
+    const declared = contract.document.paths[route]?.[method]?.responses ?? {};
+    const code = declared["200"] === undefined ? "default" : "200";
+    const schema = declared[code]?.content?.["application/json"]?.schema;
+    const body = entry.response.content.text;
+    if (
+      schema === undefined ||
+      body === undefined ||
+      body.trim() === "" ||
+      !(entry.response.content.mimeType ?? "").includes("json")
+    ) {
+      continue;
+    }
+    const validate = withTrees.getSchema(
+      schemaPointer(`trees-${contract.id}`, route, method, code)
+    );
+    if (validate === undefined) continue;
+    const where = `${entry.request.method} ${path} in ${file}`;
+    const answered: unknown = JSON.parse(body);
+    expect(
+      validate(answered),
+      `${where}: a stored text is answered without a display tree that draws it, so the row ` +
+        `that reads it reads the browser's own parse - ${withTrees.errorsText(validate.errors)}`
+    ).toBe(true);
+    if (!isEventList(contract, schema)) continue;
+    for (const event of answered as RecordedEvent[]) {
+      events += 1;
+      for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
+        if (isReasonWord(event, at)) continue;
+        expect(
+          holdsContent(event.trees?.[at]),
+          `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
+            `to draw, so the row that reads it reads the browser's own parse`
+        ).toBe(true);
+      }
+    }
+  }
+  return events;
+}
+
+// The one answer that carries a credential in plaintext: a minted personal token.
+const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
+
+function answersMintedToken(answer: unknown): boolean {
+  return JSON.stringify(answer ?? {}).includes(MINTED_TOKEN);
+}
+
+function mintedTokenRoutes(): string[] {
+  return contracts
+    .flatMap(({ document }) =>
+      Object.entries(document.paths).flatMap(([route, operations]) =>
+        Object.entries(operations ?? {})
+          .filter(([, operation]) => answersMintedToken(operation?.responses))
+          .map(([method]) => `${method.toUpperCase()} ${route}`)
+      )
+    )
+    .sort();
+}
+
+function checkContract(har: Har, file: string): void {
+  for (const entry of har.log.entries) {
+    const url = new URL(entry.request.url);
+    const where = `${entry.request.method} ${url.pathname} in ${file}`;
+    expect(url.origin, `${where}: a committed recording names the placeholder origin`).toBe(
+      recordedOrigin
+    );
+    if (url.pathname.startsWith(githubPrefix)) {
+      checkGithubRead(entry, url, where);
+      continue;
+    }
+    const contract = contractFor(url.pathname);
+    if (contract === undefined) {
+      expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
+      continue;
+    }
+    expect(
+      recordable(entry.request.method, entry.request.url),
+      `${where}: a recording holds the reads alone of /api/v2, which are all the replay answers`
+    ).toBe(true);
+    const route = routeOf(contract, url.pathname);
+    expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
+    if (route === undefined) continue;
+    const method = entry.request.method.toLowerCase();
+    const operation = contract.document.paths[route]?.[method];
+    expect(operation, `${where}: the route declares no such method`).toBeDefined();
+    const status = String(entry.response.status);
+    const declared = operation?.responses ?? {};
+    const code = declared[status] === undefined ? "default" : status;
+    expect(
+      declared[code],
+      `${where}: the operation declares no ${status} and no default`
+    ).toBeDefined();
+    expect(
+      answersMintedToken(declared[code]),
+      `${where}: the answer carries a minted token in plaintext, and a recording is committed to ` +
+        "a public repository"
+    ).toBe(false);
+    if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
+    // The page dropped this request before it was answered (`status` -1), or the browser never
+    // read the body, so the recording holds no answer to check: the layout rows, which read their
+    // answers, refuse the second below.
+    if (entry.response.status <= 0 || bodyUnread(entry)) continue;
+    const body = entry.response.content.text ?? "";
+    const mime = entry.response.content.mimeType ?? "";
+    expect(
+      body.trim(),
+      `${where}: the contract declares a JSON answer and the recording holds an empty body`
+    ).not.toBe("");
+    expect(
+      mime,
+      `${where}: the contract declares a JSON answer and the recording's is ${mime}`
+    ).toContain("json");
+    const pointer = schemaPointer(contract.id, route, method, code);
+    const validate = ajv.getSchema(pointer);
+    expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
+    if (validate === undefined) continue;
+    expect(
+      validate(JSON.parse(body)),
+      `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
+    ).toBe(true);
+  }
+}
+
+function answered(method: string, url: string, status: number, body: unknown): HarEntry {
+  const text = JSON.stringify(body);
+  return {
+    request: { headers: [], method, url },
+    response: {
+      content: { mimeType: "application/json", size: text.length, text },
+      headers: [],
+      status,
+    },
+  };
+}
+
+const MINTED = {
+  created_at: "2026-12-24T00:00:00Z",
+  expires_at: null,
+  id: "00000000-0000-4000-8000-000000000001",
+  last_used_at: null,
+  name: "planted",
+  prefix: "dsp_planted",
+  projects: [],
+  revoked_at: null,
+  scopes: ["person"],
+  token: "dsp_planted_0123456789abcdef",
+};
+
+describe("every committed recording answers what the generated contract declares", () => {
+  test("there is at least one recording to check", () => {
+    expect(files.length).toBeGreaterThan(0);
+  });
+
+  test("the GitHub proxy rule takes what the proxy forwards and refuses the rest", () => {
+    expect(githubPrefix).toBe("/api/github/rest/");
+    for (const forwarded of [
+      "repos/acme/web/pulls/7",
+      "repos/acme/web/issues/7",
+      "repos/acme/web/commits/0123abc/check-runs",
+      "repos/acme/web/actions/runs",
+    ]) {
+      expect(githubReadable.test(forwarded), forwarded).toBe(true);
+    }
+    for (const refused of [
+      "repos/acme/web/contents/README.md",
+      "user",
+      "repos/acme/web/pulls/7/files",
+    ]) {
+      expect(githubReadable.test(refused), refused).toBe(false);
+    }
+    for (const [rule, verdicts] of [
+      [workflowRunsOfOneCommit, proxyContract.workflowRunsQueries],
+      [checkRunsByPage, proxyContract.checkRunsQueries],
+    ] as const) {
+      const entries = Object.entries(verdicts);
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.filter(([query, verdict]) => rule(query) !== verdict)).toEqual([]);
+    }
+    for (const [path, group] of [
+      ["repos/acme/web/pulls/7", proxyContract.referenceGroup],
+      ["repos/acme/web/commits/0123abc/check-runs", proxyContract.checkRunsGroup],
+      ["repos/acme/web/actions/runs", proxyContract.workflowRunsGroup],
+    ] as const) {
+      const groups = githubReadable.exec(path)?.groups ?? {};
+      expect(
+        Object.keys(groups).filter((name) => groups[name] !== undefined),
+        path
+      ).toEqual([group]);
+    }
+    expect(githubValidators.reference({ state: "open", title: "Ship it" })).toBe(true);
+    expect(githubValidators.reference({ state: "open" })).toBe(false);
+    const checkRun = {
+      app: { id: 2 },
+      check_suite: null,
+      conclusion: null,
+      id: 1,
+      name: "ci",
+      status: "queued",
+    };
+    expect(githubValidators.checkRuns({ check_runs: [checkRun] })).toBe(true);
+    expect(githubValidators.checkRuns({ check_runs: [{ id: 1, name: "ci" }] })).toBe(false);
+    expect(githubValidators.checkRuns({ check_runs: [{ ...checkRun, html_url: "" }] })).toBe(false);
+    expect(githubValidators.checkRuns({ check_runs: [], total_count: 0 })).toBe(false);
+    const run = { check_suite_id: 6, event: "push", path: ".github/workflows/ci.yml" };
+    expect(githubValidators.workflowRuns({ total_count: 1, workflow_runs: [run] })).toBe(true);
+    expect(
+      githubValidators.workflowRuns({ total_count: 1, workflow_runs: [{ ...run, actor: {} }] })
+    ).toBe(false);
+    expect(githubValidators.error({ code: "GITHUB_PATH_REFUSED", error: "refused" })).toBe(true);
+    expect(githubValidators.error({ code: "SOMETHING_ELSE", error: "refused" })).toBe(false);
+  });
+
+  test("an event's reason word carries no tree, and a written reason still does", () => {
+    const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
+    const changed = { id: 1, payload: { reason: "no_result" }, type: "check.state_changed" };
+    const moved = {
+      id: 1,
+      payload: { reason: "the body's trailer names CORE-2" },
+      type: "issue.pull_request_attribution_changed",
+    };
+    expect(claimReasons.size).toBeGreaterThan(1);
+    expect(checkStateReasons.size).toBeGreaterThan(1);
+    const rows: [string, RecordedEvent, string, boolean][] = [
+      ["a claim's reason word", claimed, "payload.reason", true],
+      ["a release's reason word", { ...claimed, type: "issue.released" }, "payload.reason", true],
+      [
+        "a claim's written reason",
+        { ...claimed, payload: { reason: "the lane stalled overnight" } },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a claim word on a comment",
+        { ...claimed, type: "comment.created" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a reason on a type named for a prototype key",
+        { ...claimed, type: "constructor" },
+        "payload.reason",
+        false,
+      ],
+      ["a check state's reason word", changed, "payload.reason", true],
+      [
+        "a check state's written reason",
+        { ...changed, payload: { reason: "the runner lost its disk" } },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a claim",
+        { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      ["a check state's body", changed, "payload.body", false],
+      ["an attribution move's reason", moved, "payload.reason", true],
+      ["an attribution move's nested reason", moved, "payload.details.reason", false],
+    ];
+    for (const [what, event, at, word] of rows) {
+      expect(isReasonWord(event, at), what).toBe(word);
+    }
+  });
+
+  test("no layout recording replays an answer whose body it never read", () => {
+    const layout = [
+      "layout.stub.e2e.ts",
+      "issue-header-layout.stub.e2e.ts",
+      "inbox-approval-layout.stub.e2e.ts",
+    ].flatMap((spec) => {
+      const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
+      expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
+      return family;
+    });
+    const unread = layout.flatMap((file) =>
+      (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
+        .filter(bodyUnread)
+        .map(({ request }) => `${file}: ${request.method} ${new URL(request.url).pathname}`)
+    );
+    expect(unread, "answers whose body the recording never read").toEqual([]);
+  });
+
+  test("each recorded /api/v1 and /api/v2 read is held to its own version's document", () => {
+    const board = "/api/v2/projects/INFRA/issues";
+    expect(contractFor(board)).toBe(v2);
+    expect(routeOf(v2, board)).toBe("/api/v2/projects/{key}/issues");
+    expect(contractFor("/api/v1/projects/INFRA/issues")).toBe(v1);
+    expect(contractFor("/api/v3/projects/INFRA/issues")).toBeUndefined();
+    expect(contractFor("/auth/whoami")).toBeUndefined();
+    const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
+    const page = ajv.getSchema(pointer);
+    expect(page, pointer).toBeDefined();
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0 })).toBe(true);
+    expect(page?.({ items: [] })).toBe(false);
+  });
+
+  const boardRow =
+    "stub/hover-preview/hovering-a-board-card-previews-the-issue-and-moving-onto-the-card-keeps-it-open.har";
+  const boardRecording = (): { har: Har; read: HarEntry } => {
+    const har = JSON.parse(readFileSync(join(recordings, boardRow), "utf8")) as Har;
+    const read = har.log.entries.find(
+      ({ request, response }) =>
+        new URL(request.url).pathname === "/api/v2/projects/CORE/issues" && response.status === 200
+    );
+    if (read === undefined) throw new Error(`${boardRow} holds no Board column read`);
+    return { har, read };
+  };
+
+  test("a Board recording as written passes, and each planted fault in it fails", () => {
+    expect(() => checkContract(boardRecording().har, boardRow)).not.toThrow();
+
+    const empty = boardRecording();
+    empty.read.response.content = { ...empty.read.response.content, size: 0, text: "" };
+    expect(() => checkContract(empty.har, boardRow)).toThrow("holds an empty body");
+
+    const write = boardRecording();
+    write.read.request = { ...write.read.request, method: "PATCH" };
+    expect(() => checkContract(write.har, boardRow)).toThrow("reads alone of /api/v2");
+
+    // `/api/v1` records its writes; a mint under `/api/v2` already fails the reads-alone check.
+    const minted = boardRecording();
+    minted.har.log.entries.push(
+      answered("POST", `${recordedOrigin}/api/v1/me/agent-tokens`, 201, MINTED)
+    );
+    expect(() => checkContract(minted.har, boardRow)).toThrow("minted token in plaintext");
+  });
+
+  test("the normaliser writes no answer the contract declares to carry a minted token", () => {
+    const routes = mintedTokenRoutes();
+    expect(routes).toEqual(["POST /api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"]);
+    const live = "http://127.0.0.1:4319";
+    const write = (path: string) =>
+      normalise({ log: { entries: [answered("POST", `${live}${path}`, 201, MINTED)] } }, live);
+    // `/api/v1` records its writes, so the normaliser refuses the mint; `/api/v2` records its
+    // reads alone, so the mint never reaches the refusal.
+    expect(() => write("/api/v1/me/agent-tokens")).toThrow("minted token in plaintext");
+    expect(write("/api/v2/me/agent-tokens").log.entries).toEqual([]);
+  });
+
+  test("a recording run sends a mint and a /api/v2 write on unkept, and keeps the rest", async () => {
+    let handle: ((route: Route) => Promise<unknown>) | undefined;
+    const page = {
+      route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+        handle = handler;
+      },
+    };
+    const captured = await captureReads(page as unknown as Pick<Page, "route">);
+    const live = "http://127.0.0.1:4319";
+    const done: string[] = [];
+    for (const [method, path] of [
+      ["GET", "/api/v2/projects/CORE/issues?status=todo"],
+      ["PATCH", "/api/v2/issues/CORE-1"],
+      ["POST", "/api/v2/me/agent-tokens"],
+      ["POST", "/api/v1/me/agent-tokens"],
+      ["GET", "/api/v1/me/agent-tokens"],
+      ["PATCH", "/api/v1/issues/CORE-1"],
+    ] as const) {
+      const answer = Buffer.from(JSON.stringify(method === "POST" ? MINTED : {}));
+      const route = {
+        abort: async () => done.push(`abort ${method} ${path}`),
+        continue: async () => done.push(`continue ${method} ${path}`),
+        fetch: async () => ({
+          body: async () => answer,
+          headers: () => ({ "content-type": "application/json" }),
+          headersArray: () => [{ name: "content-type", value: "application/json" }],
+          status: () => 200,
+          statusText: () => "OK",
+        }),
+        fulfill: async () => done.push(`fulfill ${method} ${path}`),
+        request: () => ({
+          headersArray: async () => [],
+          headerValue: async () => "application/json",
+          method: () => method,
+          postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+          url: () => `${live}${path}`,
+        }),
+      };
+      await handle?.(route as unknown as Route);
+    }
+    expect(done).toEqual([
+      "fulfill GET /api/v2/projects/CORE/issues?status=todo",
+      "continue PATCH /api/v2/issues/CORE-1",
+      "continue POST /api/v2/me/agent-tokens",
+      "continue POST /api/v1/me/agent-tokens",
+      "fulfill GET /api/v1/me/agent-tokens",
+      "fulfill PATCH /api/v1/issues/CORE-1",
+    ]);
+    expect(
+      captured.log.entries.map(
+        ({ request }) => `${request.method} ${request.url.slice(live.length)}`
+      )
+    ).toEqual([
+      "GET /api/v2/projects/CORE/issues?status=todo",
+      "GET /api/v1/me/agent-tokens",
+      "PATCH /api/v1/issues/CORE-1",
+    ]);
+    expect(JSON.stringify(captured)).not.toContain(MINTED.token);
+  });
+
+  test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {
+    const live = "http://127.0.0.1:4319";
+    const har: Har = {
+      log: {
+        entries: [
+          answered("GET", `${live}/api/v2/projects/CORE/issues?status=todo`, 200, {}),
+          answered("PATCH", `${live}/api/v2/issues/CORE-1`, 200, {}),
+          answered("PATCH", `${live}/api/v1/issues/CORE-1`, 200, {}),
+        ],
+      },
+    };
+    expect(
+      normalise(har, live).log.entries.map(
+        ({ request }) => `${request.method} ${new URL(request.url).pathname}`
+      )
+    ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
+  });
+
+  for (const file of files) {
+    test(file, () => {
+      checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
+    });
+  }
+});
+
+describe("every committed recording answers the display tree of every stored text", () => {
+  test("the contract declares which stored texts carry a tree", () => {
+    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
+      ...TREE_PAIRS,
+    ]);
+  });
+
+  test("every condition on a demand names a pair the contract declares", () => {
+    const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
+    expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
+  });
+
+  test("the contract declares which schema an event is", () => {
+    expect([...v1.eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
+  });
+
+  for (const file of files) {
+    test(file, () => {
+      checkTrees(file);
+    });
+  }
+
+  test("the rows above read the events the recordings answer", () => {
+    let checkedEvents = 0;
+    for (const file of files) {
+      checkedEvents += checkTrees(file);
+      if (checkedEvents > 0) break;
+    }
+    expect(checkedEvents).toBeGreaterThan(0);
+  });
+});
+
+describe("recorded event reasons keep the display-tree boundary", () => {
+  const directories = temporaryDirectories("attribution-reason-recordings");
+  const literalReason = `the body's trailer "Dispatch: CORE-2"`;
+  let recording: Har;
+  let response: HarEntry;
+  let attribution: RecordedEvent;
+  let payload: Record<string, unknown>;
+  let drawing: unknown;
+
+  function* issueEventResponses() {
+    for (const file of files) {
+      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+      for (const entry of har.log.entries) {
+        if (
+          entry.request.method !== "GET" ||
+          !/^\/api\/v1\/issues\/[^/]+\/events$/.test(new URL(entry.request.url).pathname) ||
+          entry.response.status !== 200 ||
+          entry.response.content.text === undefined
+        ) {
+          continue;
+        }
+        const events = JSON.parse(entry.response.content.text) as DispatchEvent[];
+        yield { har, entry, events };
+      }
+    }
+  }
+
+  beforeAll(() => {
+    for (const { har, entry, events } of issueEventResponses()) {
+      const found = events.find((event) => event.type === "issue.pull_request_attribution_changed");
+      const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
+      if (found === undefined || tree === undefined) continue;
+      recording = har;
+      response = entry;
+      attribution = { ...found, trees: undefined };
+      payload = { ...found.payload, reason: literalReason };
+      drawing = tree;
+      return;
+    }
+    throw new Error(
+      "No recorded issue events response carries an attribution move and a display tree"
+    );
+  });
+
+  function checkEvents(events: unknown[]): number {
+    const file = join(directories(), "events.har");
+    const har: Har = {
+      ...recording,
+      log: {
+        ...recording.log,
+        entries: [
+          {
+            ...response,
+            response: {
+              ...response.response,
+              content: { ...response.response.content, text: JSON.stringify(events) },
+            },
+          },
+        ],
+      },
+    };
+    writeFileSync(file, JSON.stringify(har));
+    return checkTrees(relative(recordings, file));
+  }
+
+  function expectTreeRequired(event: RecordedEvent, at: string): void {
+    for (const trees of [undefined, { [at]: { type: "doc", content: [] } }]) {
+      expect(() => checkEvents([{ ...event, trees }])).toThrow(
+        `(${event.type}) answers ${at} without a display tree`
+      );
+    }
+    expect(checkEvents([{ ...event, trees: { [at]: drawing } }])).toBe(1);
+  }
+
+  test("recorded check-state reason codes do not hide unknown codes or ask resolution text", () => {
+    for (const { events } of issueEventResponses()) {
+      const state = events.find(
+        (event) => event.type === "check.state_changed" && event.payload.reason !== ""
+      );
+      const ask = events.find(
+        (event) => event.type === "ask.opened" && holdsContent(event.trees?.["payload.question"])
+      );
+      if (state?.type !== "check.state_changed" || ask?.type !== "ask.opened") continue;
+
+      const code = { ...state, trees: undefined };
+      expect(checkEvents([code])).toBe(1);
+      expect(() =>
+        checkEvents([{ ...code, payload: { ...state.payload, reason: "a new reason in prose" } }])
+      ).toThrow("(check.state_changed) answers payload.reason without a display tree");
+      expect(() =>
+        checkEvents([
+          { ...code, payload: { ...state.payload, details: { reason: ask.payload.question } } },
+        ])
+      ).toThrow("(check.state_changed) answers payload.details.reason without a display tree");
+
+      const resolution = AskResolutionSchema.parse({
+        kind: "resolved",
+        reason: ask.payload.question,
+        actor: ask.actor,
+        at: ask.created_at,
+      });
+      const resolved = {
+        ...ask,
+        type: "ask.resolved",
+        payload: { ...ask.payload, state: "resolved", resolution },
+      };
+      expect(() => checkEvents([code, resolved])).toThrow(
+        "(ask.resolved) answers payload.resolution.reason without a display tree"
+      );
+      const trees = { ...ask.trees, "payload.resolution.reason": ask.trees?.["payload.question"] };
+      expect(checkEvents([code, { ...resolved, trees }])).toBe(2);
+      return;
+    }
+    throw new Error("No recorded issue events response carries a check state and an ask tree");
+  });
+
+  test("literal attribution reasons need no display tree", () => {
+    for (const reason of [
+      undefined,
+      "",
+      literalReason,
+      "**bold** _emphasis_ `code` [link](https://example.com/path?q=a&b=c)",
+      "CORE-2 dispatch://CORE-2/artifact/spec#b-choice @reviewer acme/widgets#42",
+      String.raw`the body's trailer "Dispatch: CORE-2 \"quoted\" \\branch\tname"`,
+    ]) {
+      expect(
+        checkEvents([{ ...attribution, payload: { ...payload, reason } }]),
+        `literal reason ${JSON.stringify(reason)}`
+      ).toBe(1);
+    }
+  });
+
+  test("other event types still require a nonempty reason tree", () => {
+    for (const type of [
+      "comment.created",
+      "result.retracted",
+      "issue.claimed",
+      "issue.released",
+      "future.event",
+      "issue.pull_request_attribution_change",
+      "issue.pull_request_attribution_changed.extra",
+      "issue.pull_request_attribution_changed ",
+    ]) {
+      expectTreeRequired({ ...attribution, type, payload }, "payload.reason");
+    }
+  });
+
+  test("nested reasons in an attribution event still require a nonempty tree", () => {
+    for (const [at, nested] of [
+      ["payload.details.reason", { details: { reason: literalReason } }],
+      ["payload.history.0.reason", { history: [{ reason: literalReason }] }],
+    ] as const) {
+      expectTreeRequired({ ...attribution, payload: { ...payload, ...nested } }, at);
+    }
+  });
+
+  test("other Markdown fields in the same attribution event still require a nonempty tree", () => {
+    for (const [at, added] of [
+      ["payload.body", { body: "Stored body" }],
+      ["payload.question", { question: "Stored question" }],
+      ["payload.options.0.label", { options: [{ label: "Stored option" }] }],
+    ] as const) {
+      expectTreeRequired({ ...attribution, payload: { ...payload, ...added } }, at);
+    }
+  });
+
+  test("an attribution event does not hide another event's missing or empty tree", () => {
+    const literal = { ...attribution, payload };
+    const comment = {
+      ...attribution,
+      id: attribution.id + 1,
+      type: "comment.created",
+      payload: { body: "Stored comment" },
+    };
+    for (const trees of [undefined, { "payload.body": { type: "doc", content: [] } }]) {
+      const withoutTree = { ...comment, trees };
+      for (const events of [
+        [literal, withoutTree],
+        [withoutTree, literal],
+      ]) {
+        expect(() => checkEvents(events)).toThrow(
+          "(comment.created) answers payload.body without a display tree"
+        );
+      }
+    }
+    expect(checkEvents([literal, { ...comment, trees: { "payload.body": drawing } }])).toBe(2);
+  });
+
+  test("an attribution event still answers the response schema", () => {
+    expect(() => checkEvents([{ ...attribution, payload, id: "not-an-event-id" }])).toThrow(
+      "a stored text is answered without a display tree"
+    );
+    expect(checkEvents([{ ...attribution, payload }])).toBe(1);
+  });
+});

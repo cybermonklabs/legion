@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# render.sh <sha> <real|stub> <shard> <shards> [deadline seconds]: print one browser-cover Job
-# (pod.sh says what it runs). From the environment: BS_FILTER (a regex of spec paths; empty runs
-# every spec of the stack), BS_RUN_TIMEOUT (seconds the suite may take, default 3000), BS_CPU
-# (default 8) and BS_MEM (default 32Gi); and, required, BS_NAMESPACE (the build namespace),
-# BS_STORAGE_CLASS (the storage class of the work volume) and BS_LABEL_DOMAIN (the build farm's
-# label domain).
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sha=${1:?usage: render.sh <sha> <real|stub> <shard> <shards> [deadline]} stack=${2:?} shard=${3:?} shards=${4:?}
@@ -24,9 +18,6 @@ dns_name='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
   || { echo "render.sh: BS_NAMESPACE, BS_STORAGE_CLASS or BS_LABEL_DOMAIN is not of the shape the manifest takes" >&2; exit 2; }
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title="legion Dispatch browser lane coverage per row (BrowserSelect)"
-# The plants are kept as <name>.plant, so this repository's TypeScript program and Go census read
-# none of them here: their imports resolve only in the checkout the pod copies them into. The
-# pod receives each under its own name.
 plants=$(tar -C "$here/plant" --transform 's/\.plant$//' -czf - $(cd "$here/plant" && ls) | base64 -w0)
 BS_S1=$sha BS_S2=$stack BS_S3=$shard BS_S4=$shards BS_D=$deadline BS_F=$filter BS_RT=$run_timeout BS_SE=$session \
 BS_TI=${title//\'/\'\'} BS_PL=$plants BS_C=$cpu BS_M=$mem BS_NS=$namespace BS_SC=$storage_class BS_LD=$label_domain \

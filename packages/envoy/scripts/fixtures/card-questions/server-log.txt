@@ -1,2 +1,0 @@
-time=2026-12-20T02:29:38.600Z level=INFO msg="going: the short answer's steps" steps="search 0-1333; model 1333-14863 drew 9485 spent 17774" total_ms=14875 calls=1 reads=0 drew=9485 spent=17774 pacer_tokens_a_minute=0 asked_again=false ended=answered code=""
-time=2026-12-20T02:29:38.601Z level=INFO msg="dispatch: model aid run" aid=bar-card run=32f4d66c-f0a0-480f-91b8-f695fd2c14ad outcome=answered build="" started=2026-12-20T02:29:23.725789346Z first_text_ms=9475 whole_ms=14875 refined_ms=0 input_tokens=17137 output_tokens=637 cache_write_tokens=0 cache_read_tokens=0

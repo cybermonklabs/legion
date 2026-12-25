@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a first-message start is refused when its role is removed before or after enqueue.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

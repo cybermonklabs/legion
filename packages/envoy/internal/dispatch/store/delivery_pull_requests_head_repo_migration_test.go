@@ -8,16 +8,8 @@ import (
 	"testing"
 )
 
-// deliveryPullRequestsHeadRepoVersion is the migration that adds
-// delivery_pull_requests.attribution_head_repo: the repository a stored pull request's head
-// branch lives in, beside its attribution inputs.
 const deliveryPullRequestsHeadRepoVersion = 20261215043907
 
-// TestEveryStoredPullRequestReadsNoHeadRepository: a row stored before the migration reads, after
-// it, every column it held with the value it held, and a null head repository, which no read of
-// GitHub stored; and a row the release before inserts afterwards, whose insert names no such
-// column, reads null there too. It reads row 1 whole before and after the migration and row 2
-// after it, and checks that the backfill's index takes a row with no head repository.
 func TestEveryStoredPullRequestReadsNoHeadRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,8 +69,6 @@ func TestEveryStoredPullRequestReadsNoHeadRepository(t *testing.T) {
 		t.Fatalf("#2, stored as the release before stores one, holds head repository %v (column read %v), want null", headRepo, added)
 	}
 
-	// The backfill's index follows its condition, which now takes a row with no head repository,
-	// so the backfill's read of the rows stored before the migration stays an index scan.
 	var definition string
 	if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef('delivery_pull_requests_attribution_unread'::regclass)`).Scan(&definition); err != nil {
 		t.Fatalf("read the definition of delivery_pull_requests_attribution_unread: %v", err)

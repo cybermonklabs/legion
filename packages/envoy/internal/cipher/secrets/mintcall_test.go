@@ -10,12 +10,6 @@ import (
 	"testing"
 )
 
-// TestTransportFailureNamesATimedOutReadInEitherShape holds TransportFailure's timeout rule to
-// both shapes net/http gives one read that timed out, picked by a race between its read and write
-// loops: the read's own error directly under the client's *url.Error, or that error wrapped first
-// by the read loop as "readLoopPeekFailLocked: %w". *url.Error's own Timeout asks only the error
-// it directly wraps, so a rule that stops at it misses the second shape and names it
-// "could not be reached" instead.
 func TestTransportFailureNamesATimedOutReadInEitherShape(t *testing.T) {
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, row := range []struct {

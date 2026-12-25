@@ -136,72 +136,6 @@ func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	}
 }
 
-type retiredMergeForwardResult struct {
-	attempts   int
-	remaining  int
-	sentLaunch uint64
-	logState   string
-}
-
-func retiredMergeForwardOutcome(t *testing.T, keep bool) retiredMergeForwardResult {
-	t.Helper()
-	ctx := context.Background()
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
-	publisher := &holderPublisher{}
-	runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	onTheClaimsStore(sup, st, keep)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
-	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
-		Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
-	drainAt(t, runner, 0, "the retired implementer's ask")
-	attempts, _ := publisher.snapshot()
-	lines := loggedLines(t, logs.String(), mergeForwardEnded)
-	if len(lines) != 1 {
-		t.Fatalf("keep=%t: merge-forward end lines = %v, want one", keep, lines)
-	}
-	var sent uint64
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.MergeForward == nil {
-			return errors.New("the merge-forward record is missing")
-		}
-		sent = pr.MergeForward.SentLaunch
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	state, _ := lines[0]["state"].(string)
-	return retiredMergeForwardResult{attempts: attempts, remaining: outboxRows(t, pool), sentLaunch: sent, logState: state}
-}
-
-func TestEvictedMergeForwardMatchesRetained(t *testing.T) {
-	t.Parallel()
-	retained := retiredMergeForwardOutcome(t, true)
-	evicted := retiredMergeForwardOutcome(t, false)
-	if retained != evicted {
-		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
-	}
-	if evicted.attempts != 0 || evicted.remaining != 0 || evicted.sentLaunch != 0 || evicted.logState != string(supervise.StateRetired) {
-		t.Fatalf("retired merge-forward ask = %+v, want no publish, no row, no credited launch and the retired log", evicted)
-	}
-}
-
 type retiredConflictResult struct {
 	attempts  int
 	remaining int
@@ -213,7 +147,7 @@ func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 	t.Helper()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
-	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, logs := conflictNoticeRunner(t, publisher)
 	st, err := store.Open(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +165,7 @@ func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
@@ -271,10 +205,6 @@ func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 	}
 }
 
-// retiredNumberedConflictRole is the role the conflict notice's row executor names for a retired
-// claim of a numbered agent, reviewer-2, whose slot names no role, with the claim's machine kept in
-// memory where keep holds and evicted otherwise. The row's notice is one the workflow no longer
-// owes (no record holds its issue), so the executor ends it at once, naming the recipient's role.
 func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	t.Helper()
 	ctx := context.Background()
@@ -305,10 +235,6 @@ func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	return role
 }
 
-// A conflict notice's recipient is judged by its claim's role (recipientRole), whether the daemon
-// holds the claim's machine or evicted it and reads the stored claim. A numbered agent's slot
-// (reviewer-2) names no role, so a reader that fell back to the slot's name once the machine left
-// memory would name the role reviewer-2.
 func TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	held := retiredNumberedConflictRole(t, true)

@@ -6,12 +6,6 @@ import (
 	"time"
 )
 
-// One claim per pair per CommitPullReadStaleAfter, and the decision and the record are one step:
-// the second claim of a pair is refused however soon it asks, and the claim one span later is
-// granted. Another commit of the same repository, and the same commit of another, are their own
-// pairs. The read a read-only results read makes of a claim (Refuses) answers whether a claim
-// would be refused at that moment, and records nothing: no entry for a pair nothing holds, and no
-// moment moved for one a claim holds.
 func TestACommitPullReadIsClaimedOncePerSpan(t *testing.T) {
 	t.Parallel()
 	var reads CommitPullReads
@@ -49,10 +43,6 @@ func TestACommitPullReadIsClaimedOncePerSpan(t *testing.T) {
 	}
 }
 
-// The sweep: a claim granted once the map has passed commitPullReadSweepAt drops every entry no
-// claim can be refused by any more, so a process reading results for weeks holds the commits of
-// the last CommitPullReadStaleAfter and not every commit it ever asked about. The entries inside
-// the span stay, bound and all. A read of a claim sweeps nothing, since it writes nothing.
 func TestAClaimSweepsTheEntriesNoBoundCanRefuse(t *testing.T) {
 	t.Parallel()
 	var reads CommitPullReads
@@ -80,14 +70,6 @@ func TestAClaimSweepsTheEntriesNoBoundCanRefuse(t *testing.T) {
 	}
 }
 
-// A settled pair is refused every claim until its span ends, and the sweep keeps it that long.
-// GitHub has named a pull request for that commit whose head is another commit
-// (ReadThroughCommitPulls' atHead), so it has answered about this commit for now: a claim inside
-// CommitPullSettledFor buys the same answer again, and the sweep, which drops the moments no
-// claim can be refused by, must not drop one that refuses every claim yet. Once the span has
-// passed the pair is a pair like any other — a pull request opened later can have its head at
-// that commit — so the claim is granted and the sweep drops what is left. A read of the claim
-// answers as the claim does at each of those moments.
 func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *testing.T) {
 	t.Parallel()
 	var reads CommitPullReads
@@ -102,8 +84,6 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 	if reads.Claim("acme/widgets", "abc", start.Add(CommitPullSettledFor-time.Nanosecond)) {
 		t.Fatal("a claim of a settled pair inside its span was granted, want it refused")
 	}
-	// Enough pairs to pass commitPullReadSweepAt, then one claim to run the sweep over them: the
-	// claims' own moments have passed and go, and the settled pair's stands and stays.
 	for number := range commitPullReadSweepAt {
 		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), start) {
 			t.Fatalf("claim %d of a pair of its own was refused, want it granted", number)
@@ -115,13 +95,9 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 	if reads.Claim("acme/widgets", "abc", start.Add(CommitPullReadStaleAfter)) {
 		t.Fatal("the swept pair was claimed again, want the settling kept: GitHub has answered about it")
 	}
-	// A pair nothing settled is bounded by the claim's span alone, so the settling refuses its
-	// own pair and no other.
 	if !reads.Claim("acme/widgets", "def", start.Add(CommitPullReadStaleAfter)) {
 		t.Fatal("a claim of an unsettled pair one span later was refused, want it granted")
 	}
-	// Past the settled span the pair is read through again, and the sweep drops what the
-	// settling left: nothing here is held for the life of the process.
 	ended := start.Add(CommitPullSettledFor)
 	if reads.Refuses("acme/widgets", "abc", ended) {
 		t.Fatal("the read of the settled pair once its span had passed answered that a claim would be refused, want granted")
@@ -140,12 +116,6 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 	}
 }
 
-// A claim whose holder's ask of GitHub failed (Fail) refuses every claim of its pair and answers
-// failed until CommitPullReadStaleAfter past the claim, as the claim did: a repository whose every
-// ask fails is asked once per span, and each read inside it answers the discovery failed. The
-// sweep keeps the mark inside that span and drops it after. A claim its holder released (Release),
-// because its store failed or its request ended, leaves nothing: no claim, no failed mark and no
-// settle, so the next claim is granted at once.
 func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	t.Parallel()
 	var reads CommitPullReads
@@ -169,8 +139,6 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	if held := reads.Held("acme/widgets", "abc", inside); held != CommitPullFailed {
 		t.Fatalf("a failed pair a claim was refused is held %v, want %v still", held, CommitPullFailed)
 	}
-	// Enough pairs to pass commitPullReadSweepAt, then a claim inside the span to run the sweep:
-	// the failed marks stand, and stay.
 	for number := range commitPullReadSweepAt {
 		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), start.Add(-CommitPullReadStaleAfter)) {
 			t.Fatalf("claim %d of a pair of its own was refused, want it granted", number)
@@ -189,7 +157,6 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	if !reads.Claim("acme/widgets", "abc", ended) {
 		t.Fatal("a claim of a failed pair once its span had passed was refused, want it granted")
 	}
-	// Past the span, the sweep drops the failed mark with every other entry whose span passed.
 	for number := range commitPullReadSweepAt {
 		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), ended) {
 			t.Fatalf("claim %d past the failed span was refused, want it granted", number)
@@ -199,8 +166,6 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 		t.Fatal("the sweep kept a failed mark whose span had passed, want it dropped with the rest")
 	}
 
-	// A claim released for a store that failed and one released for a request that ended make the
-	// same terminal call, Release, which leaves the pair as though nothing had claimed it.
 	var released CommitPullReads
 	if !released.Claim("acme/widgets", "abc", start) {
 		t.Fatal("the first claim was refused, want it granted")
@@ -217,12 +182,6 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	}
 }
 
-// Each terminal call tells a claim in flight from a finished one: Claim holds its pair in flight;
-// Complete and Settle hold it completed, Complete for the claim's span and Settle for
-// CommitPullSettledFor; Fail holds it failed for the claim's span; and Release leaves nothing.
-// Each hold lapses at its span, and Held and Refuses record nothing. A terminal call made with
-// the moment of a claim that lapsed and was granted again ends nothing: the entry is the second
-// holder's.
 func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
@@ -230,8 +189,6 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		end  func(reads *CommitPullReads)
-		// held is the hold inside the claim's span after end, and lasts until the moment span past
-		// the claim, 0 where it holds nothing.
 		held CommitPullHold
 		span time.Duration
 	}{
@@ -297,11 +254,6 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 	})
 }
 
-// Each completion is counted, Complete's and Settle's, and no other call is: a claim, a failed
-// mark, a release and a late terminal call of a holder whose claim lapsed leave the count as it
-// is. A pair reads completed since a mark (CompletedSince) only while it is held completed and by
-// a completion counted after the mark, which is how a results read tells a store another read made
-// after it took its bases from one those bases hold already.
 func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 	t.Parallel()
 	var reads CommitPullReads
@@ -357,7 +309,6 @@ func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 		t.Fatal("a settle after the mark reads not completed since it inside its span, want since")
 	}
 
-	// A late terminal call of a holder whose claim lapsed and was granted again completes nothing.
 	again := start.Add(CommitPullReadStaleAfter)
 	if !reads.Claim("acme/widgets", "before", again) {
 		t.Fatal("the claim once the first one's span had passed was refused, want it granted")
@@ -367,8 +318,6 @@ func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 	counted("the late terminal calls", 3)
 }
 
-// A late settle belongs to its original claim even after the replacement claim ended. It neither
-// replaces the newer hold nor counts another completion.
 func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 	t.Parallel()
 	for _, finish := range []struct {
@@ -400,10 +349,6 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 	}
 }
 
-// A completed read cannot shorten a longer settle, and repository case does not change which
-// answer stands. A pair two spellings of its repository hold is a held answer only where the
-// earlier of their moments is. The caller's clock decides both expiration and which rows the
-// sweep drops.
 func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -451,8 +396,6 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 	}
 }
 
-// Only an accepted completion supplies the bound a caller records for other processes. A stale
-// holder supplies no bound after a replacement failure, and no completion is counted for it.
 func TestOnlyAnAcceptedCompletionSuppliesAnAnsweredReadBound(t *testing.T) {
 	t.Parallel()
 	for _, finish := range []struct {

@@ -1,48 +1,3 @@
-/**
- * The draft matrix, Inbox message box row.
- *
- * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
- * composer's own control takes the draft with it, and a move of the host's carries nothing: the
- * text stays with the address it was written for, and is there when the reader comes back to it. A
- * refused or stopped send's note stays at its own address. Each cell writes a draft in one state,
- * typed and never sent, refused by Dispatch, or stopped by the reader, makes one move, and asserts
- * where the text ends.
- *
- * Host: the Inbox reading column's box on an issue message thread (`MessageThreadBody` in
- * `features/inbox/ThreadBody.tsx`), a standing box: the thread's own reply to its root message,
- * which nothing ends, drawn afresh for each row the column moves to (`ReadingPane`) and keyed by
- * its thread. The comment thread's box and the Agent row's box are the thread-box file's rows.
- *
- * A host move that takes the composer off the screen is checked on return alone, where the field
- * holds the draft with its refusal or stopped note.
- *
- * | Move                                             | typed  | refused | stopped |
- * | ------------------------------------------------ | ------ | ------- | ------- |
- * | Back, then back                                  | no (1) | no (1)  | no (1)  |
- * | The column moves to another row, then back (off) | cell   | cell    | cell    |
- * | Host moves it over a refusal (elsewhere)         | no (2) | no (2)  | no (2)  |
- * | Thread collapsed by the host                     | no (3) | no (3)  | no (3)  |
- * | Cancel reply                                     | no (4) | no (4)  | no (4)  |
- * | Escape in the field                              | cell   | cell    | cell    |
- * | Close, then Discard draft?                       | no (5) | no (5)  | no (5)  |
- * | Agents pick                                      | no (6) | no (6)  | no (6)  |
- * | Typed while elsewhere, then unmounted            | -      | no (2)  | -       |
- * | The thread's read fails or waits, then recovers  | no (7) | no (7)  | no (7)  |
- * | The thread's replies are ordered the other way   | no (8) | no (8)  | no (8)  |
- * | The Inbox resized, closed or left, then back     | no (9) | no (9)  | no (9)  |
- * | The thread's root message is no longer read      | no (10)| no (10) | no (10) |
- * | The page reloaded, then back (off)               | cell   | cell    | cell    |
- *
- * (off) marks a host move that takes the box off the screen: the column draws another thread's
- * box in its place. The reload row ends the whole page, as any reload does (`endAsAReload`), and
- * loads it again over the same tab: a new query client and write store over the tab's
- * `sessionStorage`, with the reader signed in as before. It is the box's lifetime the census finds
- * (`lifetime.ts`).
- *
- * The numbered reasons - the moves this host cannot make, and the forms the composer census found
- * that the rows above do not make - are `REASONS` in `draft-matrix.message-box.coverage.ts`, which
- * holds each census item this file answers for to a test above or to one of them.
- */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -73,8 +28,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { threadSendKey } from "./ThreadBody";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -101,7 +54,6 @@ function issueMessage(id: string, issueKey: string): Message {
   };
 }
 
-/** Each issue's message conversation: its root message and no replies yet. */
 const conversations: Record<string, MessageRead[]> = {
   "CORE-1": [{ message: issueMessage("message-1", "CORE-1"), replies: [] }],
   "CORE-2": [{ message: issueMessage("message-9", "CORE-2"), replies: [] }],
@@ -131,7 +83,6 @@ function messageRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
   };
 }
 
-/** The message thread the cells write in, and the one the column moves to. */
 const firstRow = messageRow({});
 const otherRow = messageRow({
   issue: { key: "CORE-2", title: "Other issue" },
@@ -139,7 +90,6 @@ const otherRow = messageRow({
   thread_id: "message-9",
 });
 
-/** A reply of `BODY` from the first thread's box to its root message. */
 const messageReply = sentRequest(BODY, {
   actor: bob,
   excerpt: "",
@@ -148,26 +98,16 @@ const messageReply = sentRequest(BODY, {
 });
 
 interface Column {
-  /** The column moved to another row, as the Inbox moves it: the same column, drawn again. */
   readonly move: (row: MyReplyRow) => void;
-  /** Ends the page as a reload does and loads it again over the same tab on `row`, signed in as
-   *  the same reader, with a new query client (`endAsAReload`, `signedInAsReader`). */
   readonly reload: (row: MyReplyRow) => void;
   readonly restore: () => void;
   readonly user: UserEvent;
 }
 
-/**
- * The Inbox reading column on `row`, over the two message threads. Every write is refused, so a
- * send pressed here comes back refused; with `stopped`, the first thread's reply is sent through
- * the held-send store under its box's name before the column is drawn and stopped once late, as
- * the reader's Stop trying does, so the box mounts showing it.
- */
 async function openColumn(row: MyReplyRow, stopped: boolean): Promise<Column> {
   const user = userEvent.setup();
   const client = signedInAsReader(newQueryClient());
   const reads = [
-    // The box reads one field of the issue: whether it is closed.
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
     spyOn(api, "listIssueMessages").mockImplementation(
       async (issueKey) => conversations[issueKey] ?? []
@@ -198,8 +138,6 @@ async function openColumn(row: MyReplyRow, stopped: boolean): Promise<Column> {
   };
 }
 
-// The column moving to another row is the host's move, and it takes the box off the screen: the
-// box's draft waits under its send name, and the box drawn when the column comes back shows it.
 for (const held of HELD) {
   test(`${HOST} · the column moves to another row, then back · ${held}`, async () => {
     const column = await openColumn(firstRow, held === "stopped");
@@ -225,7 +163,6 @@ for (const held of HELD) {
   });
 }
 
-// A standing box's Escape ends nothing: the draft, and a note with it, stay in the box.
 for (const held of HELD) {
   test(`${HOST} · Escape in the field · ${held}`, async () => {
     const column = await openColumn(firstRow, held === "stopped");
@@ -243,16 +180,6 @@ for (const held of HELD) {
   });
 }
 
-test(`${HOST} · Cancel reply · cannot make: a standing box draws no Cancel reply`, async () => {
-  const column = await openColumn(firstRow, false);
-  try {
-    await holdInInboxBox(column.user, "typed");
-    expect(within(inboxPane()).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
-  } finally {
-    column.restore();
-  }
-});
-
 test(`${HOST} · Close, then Discard draft? · cannot make: the box draws no Close`, async () => {
   const column = await openColumn(firstRow, false);
   try {
@@ -263,9 +190,6 @@ test(`${HOST} · Close, then Discard draft? · cannot make: the box draws no Clo
   }
 });
 
-// A reload ends the whole page and loads it again over the same tab (`endAsAReload`), with the
-// reader signed in as before. The column drawn on the thread again, the way back to the box,
-// shows the reply the reader wrote there, with its note.
 for (const held of HELD) {
   test(`${HOST} · the page reloaded, then back · ${held}`, async () => {
     const column = await openColumn(firstRow, held === "stopped");

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The event store's `events.stage_visit_segments` cuts each stage visit into CI, merge
+  queue, spec-lock and other time, each moment in the first of those that covers it, so a
+  visit's segments add up to its length and its CI seconds are the CI views' observed time
+  inside the visit. `events.stage_visit_segments_public` gives a public project's visits.
+  REFERENCE.md describes both.
+time: 2026-12-22T06:41:36Z
+custom:
+    Issue: INFRA-979

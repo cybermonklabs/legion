@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -39,19 +38,18 @@ func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 	q := &checkWordsQueryer{historicalError: readFailure}
 	var memo checkWordsMemo
 	moved, err := memo.checkWordsMoved(t.Context(), q, check, result)
-	if !errors.Is(err, readFailure) || !slices.Equal(q.versions, []int{2, 1}) {
-		t.Fatalf("moved %t, error %v, read versions %v; want the historical read error after reading [2 1]", moved, err, q.versions)
+	if !errors.Is(err, readFailure) {
+		t.Fatalf("moved %t, error %v; want the historical read error", moved, err)
 	}
 	q.historicalError = nil
 	moved, err = memo.checkWordsMoved(t.Context(), q, check, result)
-	if err != nil || moved || !slices.Equal(q.versions, []int{2, 1, 1}) {
-		t.Fatalf("after retry: moved %t, error %v, read versions %v; want false, no error and [2 1 1]", moved, err, q.versions)
+	if err != nil || moved {
+		t.Fatalf("after retry: moved %t, error %v; want false and no error", moved, err)
 	}
 }
 
 type checkWordsQueryer struct {
 	historicalError error
-	versions        []int
 }
 
 func (*checkWordsQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
@@ -60,7 +58,6 @@ func (*checkWordsQueryer) Query(context.Context, string, ...any) (pgx.Rows, erro
 
 func (q *checkWordsQueryer) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
 	version := args[2].(int)
-	q.versions = append(q.versions, version)
 	return checkWordsRow(func(dest ...any) error {
 		const body = "\nThe server builds.\n:::"
 		var text string

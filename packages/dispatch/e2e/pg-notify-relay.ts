@@ -1,22 +1,3 @@
-/** The Postgres wire relay a `DISPATCH_E2E_GITHUB_EVENTS=1` run puts between both Dispatch
- *  processes and the stack's Postgres (e2e/harness-listeners.ts starts it before them;
- *  e2e/run-server.sh points each process's DATABASE_URL at it): a test transport boundary, so the
- *  event rows can guarantee that no process hears a notification while both still serve reads.
- *
- *  It forwards every byte both ways untouched, except that while a blackout is on it drops each
- *  NotificationResponse (`A`) message Postgres sends, the message that carries a NOTIFY to a
- *  LISTEN connection, and counts it. Nothing else changes: queries, transactions and every other
- *  message pass as they would directly, so a read is served exactly as without the relay. It
- *  answers a client's SSL or GSS encryption request itself with `N` (no encryption on loopback),
- *  and Postgres sees the plain startup that follows.
- *
- *  It is controlled over HTTP on the same port, told apart by the first bytes (a Postgres client's
- *  first message begins with its length, a zero byte): `POST /blackout/on`, `POST /blackout/off`
- *  and `GET /stats`, which answers `{"blackout", "dropped", "forwarded"}`, the notifications it
- *  withheld and passed since it started. It reads `DATABASE_URL` for Postgres's TCP address or
- *  unix socket directory and port, and `DISPATCH_E2E_PG_RELAY_PORT` for its own TCP port, unset for
- *  one the OS chooses, and prints
- *  `pg notify relay on 127.0.0.1:<port>` once it listens. */
 import { connect, createServer, type Socket } from "node:net";
 
 import { databaseAddress } from "./pg-url";
@@ -27,7 +8,6 @@ let blackout = false;
 let dropped = 0;
 let forwarded = 0;
 
-/** The protocol codes of a client's encryption requests, which carry no message type. */
 const SSL_REQUEST = 80877103;
 const GSSENC_REQUEST = 80877104;
 
@@ -37,13 +17,11 @@ function isEncryptionRequest(chunk: Buffer): boolean {
   return code === SSL_REQUEST || code === GSSENC_REQUEST;
 }
 
-/** Relays one Postgres client to the stack's Postgres, its first chunk already read. */
 function relay(client: Socket, first: Buffer): void {
   const server = connect(upstream);
   let pending = Buffer.alloc(0);
   server.on("data", (chunk: Buffer) => {
     pending = Buffer.concat([pending, chunk]);
-    // Every server message after the startup is a type byte and a length that counts itself.
     while (pending.length >= 5) {
       const length = pending.readInt32BE(1);
       if (pending.length < 1 + length) break;
@@ -78,7 +56,6 @@ function relay(client: Socket, first: Buffer): void {
   client.on("data", forward);
 }
 
-/** Answers one control request, its first chunk already read. */
 function control(client: Socket, first: Buffer): void {
   const line = first.toString("latin1").split("\r\n")[0] ?? "";
   const [method, path] = line.split(" ");
@@ -100,8 +77,6 @@ function control(client: Socket, first: Buffer): void {
 
 const listener = createServer((client) => {
   client.once("data", (first: Buffer) => {
-    // A Postgres client's first message starts with its 32-bit length, so its first byte is zero;
-    // a control request starts with its method's letters.
     if (first[0] === 0x47 || first[0] === 0x50) control(client, first);
     else relay(client, first);
   });

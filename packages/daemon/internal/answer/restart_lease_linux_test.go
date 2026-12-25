@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// holdLease takes session's lease in home as another Oh My Pi running there would on a files
-// store: an OFD write lock on the whole of the session's lock file under home's
-// .omp/run/session-owners, a directory only its owner may enter (sessionLeasePath in
-// session/session-storage.ts at the pin; its lock file is the path `.lock` added). The lock is held
-// until the test ends.
 func holdLease(t *testing.T, home, session string) {
 	t.Helper()
 	dir := filepath.Join(home, ".omp", "run", "session-owners")
@@ -34,12 +29,6 @@ func holdLease(t *testing.T, home, session string) {
 	}
 }
 
-// TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease holds the session's lease as another Oh
-// My Pi in the engine's home would (holdLease). The answer's Oh My Pi waits for that holder to let
-// go, as Oh My Pi waits on a session its launcher named, and then stops, as OMP_SESSION_EXCLUSIVE=1
-// makes it: the engine returns the lease fault, nothing is posted (no text, no model call, no gh
-// call), the process has ended, and the store holds the agent's one session, under its id, and no
-// session with a new id.
 func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, anthropicMessages)
@@ -64,13 +53,8 @@ func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 	}
 }
 
-// TestAnswerWhoseSessionIsReplacedMeanwhileIsALease replaces the session's file while the answer's
-// model call is open, as another process writing the session would: the file no longer reads as
-// the session's journal. The answer's Oh My Pi finds that at its next write, the model call's
-// message_end, and under OMP_SESSION_EXCLUSIVE=1 seals the session at once and exits a short while
-// later, while the reply that call made can still reach the engine. The answer ends with the lease
-// fault and posts nothing: the sealed session holds no reply.
 func TestAnswerWhoseSessionIsReplacedMeanwhileIsALease(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	files := testbin.SessionFiles(t, r.sessions)
 	if len(files) != 1 {

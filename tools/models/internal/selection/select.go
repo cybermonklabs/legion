@@ -1,4 +1,3 @@
-// Package selection chooses models and properties before any check runs.
 package selection
 
 import (
@@ -16,7 +15,6 @@ type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
 
-// decidedIn reports whether a stage of leg decides p.
 func decidedIn(p manifest.Property, leg []string) bool {
 	return slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(leg, stage) })
 }
@@ -24,12 +22,11 @@ func decidedIn(p manifest.Property, leg []string) bool {
 type Options struct {
 	Models, Stages, Properties []string
 	Depth                      string
-	// Leg names one leg of the model's depth: the run takes its stages, and the checks they decide.
-	Leg                string
-	Seed, ChangedSince *string
-	Samples, Steps     *int
-	Jobs               int
-	All                bool
+	Leg                        string
+	Seed, ChangedSince         *string
+	Samples, Steps             *int
+	Jobs                       int
+	All                        bool
 }
 
 type Model struct {
@@ -38,7 +35,6 @@ type Model struct {
 	usesPinnedBun bool
 }
 
-// CheckDepth checks the profiles the command accepts. Only run accepts sim.
 func CheckDepth(command, depth string) error {
 	if depth == "ci" || depth == "deep" || command == "run" && depth == "sim" {
 		return nil
@@ -150,7 +146,6 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				props = append(props, p)
 			}
 		}
-		// A leg's typecheck and Quint tests check the model, whichever properties its stages decide.
 		checksModel := leg != nil && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(props) != 0 || checksModel) {
 			m.Properties = props

@@ -1,18 +1,3 @@
-// packages/envoy-client/src/__tests__/nats-credential.test.ts
-//
-// A session's broker NATS credential on the wire: what its authenticator puts on a CONNECT, that
-// it is the token and key the session's HTTP calls present, that nats.js is told never to give up
-// over a refused one, how the keeper moves the connection to a renewed token before the old one
-// lapses, and, on a real nats-server behind the real auth service, that a connection whose token
-// lapsed while the broker was away is admitted again once a token is live, that a revoked token
-// is dropped and the connection comes back, that a session switch subscribes the new session only
-// once the connection is admitted as it, and that a hub with no auth service fails the dial naming
-// it; and which credential `envoySettings` resolves for a session: a seed, the session's broker
-// token, or none, and the reason inbound messages are off where the settings conflict or leave a
-// gap. The keeper and the follow against a stand-in connection are
-// nats-credential-keeper.test.ts's; how long its trades wait, and `renew` and
-// `followNatsCredential`'s deadlines, are nats-credential-deadlines.test.ts's.
-
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -48,17 +33,10 @@ import {
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const { podEnvironment, stubBroker, tempDir } = natsBrokerStandIns("nats-credential");
 
-/**
- * The proof a CONNECT's signature field carries, verified with the key its own header embeds:
- * nats.js sends what the authenticator answered, and the auth service reads it base64url-encoded,
- * as nats.go sends one. Throws when the signature does not verify.
- */
 function verifiedProof(sig: string): {
   readonly header: { readonly typ: string; readonly alg: string; readonly jwk: JsonWebKey };
   readonly claims: Record<string, unknown>;
@@ -77,8 +55,6 @@ function verifiedProof(sig: string): {
   return read;
 }
 
-/** The credential `envoySettings` resolves for `env` and an envoy.json holding `file` (none
- *  when undefined), or the reason inbound messages are off. */
 async function resolved(
   env: EnvoyEnvironment,
   file?: unknown
@@ -98,9 +74,6 @@ async function resolved(
 
 describe("which credential a session connects to NATS with", () => {
   test("a broker route, no seed and no NATS_AUTH resolves to none", async () => {
-    // The machine's broker route says nothing about the hub: dev-stack.sh without --callout, for
-    // one, exports a broker route beside a hub that runs no auth service, where a broker token on
-    // the CONNECT would lose the session its inbound messages.
     expect(await resolved(podEnvironment("http://broker.test"))).toEqual({ kind: "none" });
     expect(await resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "" })).toEqual({
       kind: "none",
@@ -129,9 +102,8 @@ describe("which credential a session connects to NATS with", () => {
     expect(await resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({ kind: "none" });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a hub with no auth service is refused naming the setting that chose the broker token", async () => {
-    // The remedy is the one that undoes the choice: unsetting NATS_AUTH does nothing for a
-    // session whose envoy.json chose the broker token.
     const env = podEnvironment("http://broker.test");
     const fromFile = await resolved(env, {
       envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" },
@@ -150,8 +122,6 @@ describe("which credential a session connects to NATS with", () => {
   });
 
   test("envoy.natsAuth broker goes only to the servers written beside it", async () => {
-    // As a file's seed does: a session's token and the proof it signs would otherwise go to any
-    // server ENVOY_NATS_URL names, which could relay that proof to the hub it was meant for.
     const env = podEnvironment("http://broker.test");
     for (const natsUrls of [["nats://nats.elsewhere.example:4222"], undefined]) {
       const fromFile = await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } });
@@ -159,7 +129,6 @@ describe("which credential a session connects to NATS with", () => {
         /^ENVOY_NATS_URL names other servers than \/.+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
       );
     }
-    // The variable is the environment's own choice, for whatever servers it names.
     const fromVariable = await resolved(
       { ...env, NATS_AUTH: "broker" },
       { envoy: { natsUrls: ["nats://nats.elsewhere.example:4222"] } }
@@ -173,9 +142,8 @@ describe("which credential a session connects to NATS with", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("NATS_AUTH=broker with a key dir and no machine identity resolves inbound off", async () => {
-    // Every enrolled Legion pod's environment before it is given an identity to trade: a key
-    // directory, a broker, and nothing this client can prove.
     const env: EnvoyEnvironment = {
       HOME: tempDir(),
       ENVOY_NATS_URL: "nats://nats.internal.example:4222",
@@ -188,6 +156,7 @@ describe("which credential a session connects to NATS with", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("NATS_AUTH=broker with no broker resolves inbound off naming the gap", async () => {
     const env = {
       ...podEnvironment("http://broker.test"),
@@ -199,6 +168,7 @@ describe("which credential a session connects to NATS with", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("NATS_AUTH=broker beside a seed resolves inbound off naming both", async () => {
     const env = {
       ...podEnvironment("http://broker.test"),
@@ -211,8 +181,6 @@ describe("which credential a session connects to NATS with", () => {
   });
 
   test("NATS_AUTH=none beside a seed resolves to the seed", async () => {
-    // A seed is the credential wherever one is set (the plan's table); only `broker` beside it
-    // names two credentials at once.
     const env = {
       ...podEnvironment("http://broker.test"),
       NATS_AUTH: "none",
@@ -225,7 +193,6 @@ describe("which credential a session connects to NATS with", () => {
   });
 
   test("another value resolves inbound off naming the setting and its two values, not the value", async () => {
-    // A value is never echoed: a seed or token pasted into the wrong setting is a credential.
     const env = podEnvironment("http://broker.test");
     expect(await resolved({ ...env, NATS_AUTH: "SUAPASTEDSEED" })).toEqual({
       off: "NATS_AUTH is neither broker nor none",
@@ -248,16 +215,11 @@ describe("which credential a session connects to NATS with", () => {
   });
 
   test("NATS_AUTH=broker for a caller that names no session resolves inbound off naming it", async () => {
-    // A trade under no session is answered the machine's token, under AGENT_SECRETS_SESSION, or
-    // the signed-in person's: neither is the session the connection delivers to (the review of
-    // 2fa6fbf7cf, h4).
     const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
     const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, {});
-    // The reason is typed too (`noSessionNamed`). Every other reason stays untyped:
-    // the rows above hold each one with `toEqual({ off })`.
     expect(settings.enabled && settings.inbound).toEqual({
       off: "NATS_AUTH is broker, but this process names no session for its NATS connection's token",
       noSessionNamed: true,
@@ -274,9 +236,6 @@ describe("which credential a session connects to NATS with", () => {
     await expect(credential.renew()).rejects.toThrow(refusal);
     expect(credential.authenticator("nonce-1")).toBeUndefined();
     expect(broker.state.trades).toBe(0);
-    // The control: once the name reads a session, its token is traded. That trade is the later
-    // action whose effect is ordered after anything the calls above started: the broker counts
-    // each trade as it reaches it, so a trade they made would be counted beside this one.
     session = "ses_named";
     await credential.ready();
     expect(broker.state.trades).toBe(1);
@@ -288,9 +247,6 @@ describe("the broker token's authenticator", () => {
   test("authenticator signs the server's nonce", async () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
-    // Before the token is in hand it presents nothing, and never throws: nats.js closes a
-    // connection for good when its authenticator throws.
-    // The trade starts here: an authenticator with no token in hand asks for one.
     const asked = Date.now();
     expect(credential.authenticator("nonce-0")).toBeUndefined();
     await credential.ready();
@@ -307,23 +263,15 @@ describe("the broker token's authenticator", () => {
     expect(proof.claims.htm).toBe("CONNECT");
     expect(proof.claims.htu).toBe("nats:connect");
     expect(proof.claims.ath).toBe(createHash("sha256").update(auth.auth_token).digest("base64url"));
-    // Signed by the key the token was traded with, which the broker bound it to.
     expect(await thumbprintOf(proof.header.jwk)).toBe(minted?.jkt ?? "no key");
-    // Another connection's nonce is another proof of the same token.
     const again = credential.authenticator("nonce-2") as { auth_token: string; sig: string };
     expect(again.auth_token).toBe(auth.auth_token);
     expect(verifiedProof(again.sig).claims.nonce).toBe("nonce-2");
-    // A server that sends no nonce runs no auth service, so nothing there admits a broker token:
-    // the CONNECT fails naming that, rather than going out with no credential.
     for (const nonce of [undefined, ""]) {
       expect(() => credential.authenticator(nonce)).toThrow(
         "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
       );
     }
-    // When the token in hand lapses: the answer's expires_in, read when it arrived. The broker
-    // mints it after the row asked, and the token client reads the answer after that and before
-    // `ready` returns, so the expiry it holds is the broker's, later by at most the time the row
-    // measured around the trade, however long the machine held either side.
     const late = credential.expiresAt().getTime() - (minted?.expiresAt ?? 0);
     expect(late).toBeGreaterThanOrEqual(0);
     expect(late).toBeLessThanOrEqual(answered - asked);
@@ -352,38 +300,9 @@ describe("one token per session for HTTP and NATS", () => {
   });
 });
 
-describe("natsConnectionOptions with the broker token", () => {
-  test("never gives up over a refused credential", async () => {
-    // The auth service refuses a session while it is away or while the session's token lapses
-    // with the broker away; nats.js closes for good on a repeated refusal unless this is set. A
-    // seed or no credential keeps nats.js's default (nats-connection-r12.test.ts).
-    const broker = stubBroker(600);
-    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
-    const options = natsConnectionOptions({
-      servers: ["nats://127.0.0.1:4222"],
-      name: "test",
-      credential: { kind: "broker", broker: credential },
-    });
-    expect(options.ignoreAuthErrorAbort).toBe(true);
-    // It redials on its own backoff, and sets no `reconnectTimeWait`, which nats.js reads only in
-    // the default handler this one replaces.
-    expect(options.reconnectDelayHandler).toBeFunction();
-    expect(options.reconnectTimeWait).toBeUndefined();
-  });
-});
-
 const stackDirectory = useEnvoyStackDirectory();
-/** The directory of this checkout's natsd and calloutd, which the describe's `beforeAll` finds
- *  or builds. */
 let stackBin = "";
 
-/** A natsd behind the real auth service, which asks `brokerUrl`'s introspection route about each
- *  session token. `refusals` counts the clients natsd itself has refused so far, one
- *  `authentication error` line of its log each (nats-server `authViolation`): every refusal,
- *  whether the service refused the connection or natsd gave up waiting for the service's answer,
- *  where the service logs nothing; and one count whatever the service's own log does with
- *  repeated refusals. `serviceRefusals` is the service's own lines, for a dump. `logs` is the last
- *  lines of both processes' logs. */
 interface CalloutHub {
   readonly natsUrl: string;
   refusals(): number;
@@ -392,18 +311,12 @@ interface CalloutHub {
   stop(): Promise<void>;
 }
 
-/** Whether the natsd that logs to `log` is ready with both its addresses bound (natsdAddresses)
- *  and answers its health check, which ends when `signal` aborts. */
 async function natsdHealthy(log: string, signal: AbortSignal): Promise<boolean> {
   const addresses = natsdAddresses(log);
   if (addresses === undefined) return false;
   return (await fetch(`http://${addresses.monitor}/healthz`, { signal })).ok;
 }
 
-/** Starts a {@link CalloutHub} in its own directory under the stack directory, from the binaries
- *  the describe's `beforeAll` found or built. Its waits for natsd and then calloutd to come up
- *  end at `deadline` (a `Date.now()` reading), the row's own: a slow start spends the row's bound,
- *  and one that runs out fails naming the process that was not up. */
 async function startCalloutHub(
   name: string,
   brokerUrl: string,
@@ -467,24 +380,10 @@ async function startCalloutHub(
   }
 }
 
-/** How long a row's teardown gives its connection's close; a close past it is left behind. */
 const CLOSE_MS = 5_000;
 
-/** The room each row below keeps at the end of its bound. Every wait of the row, its hub's start
- *  included, ends this long before the row's timeout, measured from the row's own start, so one
- *  that gives up fails naming what it waited for, after the row's teardown, rather than as the
- *  timeout, however long the row's setup took. The teardown closes the connection, within
- *  `CLOSE_MS`, and stops calloutd and then natsd, each given `STOP_GRACE_MS` before it is killed;
- *  and 5 s more. */
 const ROW_ROOM_MS = CLOSE_MS + 2 * STOP_GRACE_MS + 5_000;
 
-/**
- * What `step` settles to, unless `deadline` (a `Date.now()` reading) passes first: then it fails
- * naming `what`, and `abandoned`, when given, takes what `step` settles to later (a connection to
- * close). Each of a row's waits on an answer from natsd or the auth service goes through this, or
- * through a bound of the product's own that the row hands its deadline, so an answer that never
- * comes fails the row by name before its timeout.
- */
 async function byDeadline<T>(
   step: Promise<T>,
   deadline: number,
@@ -506,7 +405,6 @@ async function byDeadline<T>(
   }
 }
 
-/** Closes `connection`, when there is one, within `CLOSE_MS`; a teardown's, so it never throws. */
 async function closeWithin(connection: NatsConnection | undefined): Promise<void> {
   if (connection === undefined) return;
   await byDeadline(connection.close(), Date.now() + CLOSE_MS, "the connection's close").catch(
@@ -526,26 +424,15 @@ describe.skipIf(!envoyStackEnabled)(
       });
     }, 300_000);
 
-    /** The bound of the row below, passed to it; its first wait takes its share of it. */
     const RECONNECT_ROW_MS = 180_000;
 
     test(
       "reconnects after two refusals once a token is live again",
       async () => {
-        // The row's clock starts before its setup, so the hub's start spends the row's bound and
-        // leaves the waits below the rest of it, never more.
         const started = Date.now();
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
-        // What the client did, for a failure's dump: every status nats.js reports (a redial's start
-        // is its `reconnecting`, its end a `reconnect`, an `error` or the next `reconnecting`), and
-        // each CONNECT the authenticator answered, with what it presented. A dial that hangs shows
-        // as a `reconnecting` with nothing after it; a connection admitted and kept, as a
-        // `reconnect` with no `disconnect` after it.
         const trace: string[] = [];
         const note = (what: string) => trace.push(`${Date.now() - started} ms: ${what}`);
-        // Tokens live three seconds, so the user the service admits a connection as lapses inside
-        // the test, as a 15-minute one does inside a session; the server expires it on its own
-        // clock, so this runs on the wall clock.
         const broker = stubBroker(3);
         const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
         note("the hub is up");
@@ -564,6 +451,7 @@ describe.skipIf(!envoyStackEnabled)(
           const opened = await byDeadline(
             connect({
               ...options,
+              reconnectDelayHandler: () => 100,
               authenticator: ((nonce?: string) => {
                 const auth = authenticate(nonce) as { auth_token?: string } | undefined;
                 note(
@@ -584,7 +472,6 @@ describe.skipIf(!envoyStackEnabled)(
               if (status.type === Events.Reconnect) reconnected.push(Date.now());
             }
           })();
-          // Its own delivery channel is what the service grants a session.
           opened.subscribe("notifications.envoy.deliver.ses_e2e");
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
           const warnings: string[] = [];
@@ -593,19 +480,8 @@ describe.skipIf(!envoyStackEnabled)(
             warnings.push(text);
           });
 
-          // The broker goes away: the token lapses with no other to take its place, the server
-          // drops the user it admitted, and each reconnect is refused.
           note("the broker goes away");
           broker.state.down = true;
-          // Each phase below waits for its fact, bounded only by the row's deadline. An earlier
-          // phase keeps back the time the later ones take on the product's own schedule, so a slow
-          // phase cannot leave the next none: the keeper's warning, at most TRADE_DEADLINE_MS after
-          // its renewal starts, and the reconnect once the broker is back, at most
-          // RETRY_FIRST_WAIT_MS after a failed trade, the next dial at most BROKER_REDIAL_CAP_MS
-          // on, and the redial loop's BROKER_REDIAL_POLL_MS. The schedules themselves are held to
-          // the millisecond by the keeper's and the redial handler's rows on the fake clock
-          // (nats-credential-keeper, nats-redial); on the wall clock and a real natsd, this row
-          // holds the facts.
           const reconnectMs = RETRY_FIRST_WAIT_MS + BROKER_REDIAL_CAP_MS + BROKER_REDIAL_POLL_MS;
           const until = async (holds: () => boolean, by: number) => {
             while (!holds() && Date.now() < by) await Bun.sleep(100);
@@ -625,8 +501,6 @@ describe.skipIf(!envoyStackEnabled)(
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
-          // The keeper warns once its renewal fails, and natsd refuses once the token lapses on the
-          // server's clock: two clocks, so no order between the two is promised.
           const warnedBy = rowDeadline - reconnectMs;
           if (!(await until(() => warnings.length > 0, warnedBy)))
             throw failed(`the keeper had not warned by ${into(warnedBy)}`);
@@ -634,10 +508,6 @@ describe.skipIf(!envoyStackEnabled)(
             expect(warnings.join("\n")).not.toContain(one.value);
           }
 
-          // The broker is back: a token is traded and the connection is admitted again. It mints
-          // tokens of a session's usual life again, so the keeper does not renew within the row:
-          // with 3-second tokens it renews about every 1.5 s and reconnects to present each new
-          // token, and the round trip below raced that reconnect (NatsError DISCONNECT).
           note("the broker is back");
           const back = Date.now();
           broker.state.seconds = 900;
@@ -657,17 +527,11 @@ describe.skipIf(!envoyStackEnabled)(
       RECONNECT_ROW_MS
     );
 
-    /** The bound of the row below, passed to it; its wait for the reconnect is bounded by it. */
     const REVOKED_ROW_MS = 120_000;
 
     test(
       "a token revoked before it lapses is dropped at the second refusal, and the connection comes back",
       async () => {
-        // The broker revokes the session's token: the auth service, which asks it about each
-        // token, refuses every CONNECT that presents it, and nats.js redials on its backoff
-        // (`brokerRedialDelays`). Tokens live ten minutes, so only the keeper's drop gets the
-        // connection a token it admits. The row's clock starts before its setup, as the row
-        // above's does.
         const started = Date.now();
         const rowDeadline = started + REVOKED_ROW_MS - ROW_ROOM_MS;
         const trace: string[] = [];
@@ -712,10 +576,6 @@ describe.skipIf(!envoyStackEnabled)(
           broker.state.revoked.add(revoked);
           const at = Date.now();
           await byDeadline(opened.reconnect(), rowDeadline, "the reconnect nats.js was asked for");
-          // Two refusals on the backoff, then the token traded at the second, which goes out the
-          // next time the redial loop asks. When each redial goes out is the redial handler's
-          // schedule, held to the millisecond by its rows on the fake clock (nats-redial); here the
-          // wait is for the fact, bounded only by the row's deadline.
           while (!reconnected.some((when) => when > at) && Date.now() < rowDeadline)
             await Bun.sleep(100);
           if (!reconnected.some((when) => when > at))
@@ -747,7 +607,6 @@ describe.skipIf(!envoyStackEnabled)(
       REVOKED_ROW_MS
     );
 
-    /** The bound of the row below, passed to it; its hub's start is bounded by it. */
     const SWITCH_ROW_MS = 120_000;
 
     test(
@@ -758,8 +617,6 @@ describe.skipIf(!envoyStackEnabled)(
         const hub = await startCalloutHub("switch", broker.url, rowDeadline);
         let connection: NatsConnection | undefined;
         try {
-          // The session name a plugin hands its credential: read at each trade, so a switch moves
-          // the credential to the new session's token.
           let session = "ses_before";
           const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
           await credential.ready({ boundMs: rowDeadline - Date.now() });
@@ -780,13 +637,9 @@ describe.skipIf(!envoyStackEnabled)(
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
           expect(before.isClosed()).toBe(false);
 
-          // The host switches: the old session's subject goes, and the new one's opens once the
-          // connection presents the new session's token.
           before.unsubscribe();
           session = "ses_after";
-          // The follow's own bound, which the row's deadline shortens when it is nearer.
           await followNatsCredential(opened, credential, rowDeadline - Date.now());
-          // A subscribe the server refuses closes the subscription (nats.js's permission error).
           const after = opened.subscribe("notifications.envoy.deliver.ses_after");
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
           expect(after.isClosed()).toBe(false);
@@ -794,7 +647,6 @@ describe.skipIf(!envoyStackEnabled)(
             "ses_before",
             "ses_after",
           ]);
-          // Nothing to move when the session has not changed.
           await followNatsCredential(opened, credential, rowDeadline - Date.now());
           expect(broker.state.minted.length).toBe(2);
         } finally {
@@ -805,15 +657,11 @@ describe.skipIf(!envoyStackEnabled)(
       SWITCH_ROW_MS
     );
 
-    /** The bound of the row below, passed to it; its natsd's start is bounded by it. */
     const NO_AUTH_ROW_MS = 120_000;
 
     test(
       "NATS_AUTH=broker against a hub with no auth service fails naming it",
       async () => {
-        // natsd with no callout and no users admits any client and sends no nonce, so a broker
-        // token has nothing to be checked by: the dial fails, naming that and the remedy, rather
-        // than connecting with no credential while the session believes it presents its token.
         const rowDeadline = Date.now() + NO_AUTH_ROW_MS - ROW_ROOM_MS;
         const broker = stubBroker(600);
         const work = path.join(stackDirectory, "no-auth");

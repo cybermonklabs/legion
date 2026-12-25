@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -82,6 +83,81 @@ func closeCheckStatus(t *testing.T, database *store.Store, issue, wantStatus str
 	}
 }
 
+type checkRunsFake struct {
+	mu    sync.Mutex
+	runs  map[string][]map[string]any
+	fault int
+	asked map[string]int
+}
+
+func newCheckRunsFake() *checkRunsFake {
+	return &checkRunsFake{runs: map[string][]map[string]any{}, asked: map[string]int{}}
+}
+
+func (f *checkRunsFake) set(sha string, runs ...map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs[sha] = runs
+}
+
+func (f *checkRunsFake) failWith(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fault = status
+}
+
+func (f *checkRunsFake) reads(sha string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asked[sha]
+}
+
+func (f *checkRunsFake) allReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, asked := range f.asked {
+		total += asked
+	}
+	return total
+}
+
+func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	f.mu.Lock()
+	f.asked[sha]++
+	fault, runs := f.fault, f.runs[sha]
+	f.mu.Unlock()
+	if fault != 0 {
+		w.WriteHeader(fault)
+		fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
+		return
+	}
+	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc) (http.Handler, *store.Store, *server) {
+	t.Helper()
+	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: serve})
+	options.stagedCI = true
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	return handler, database, served
+}
+
+func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
+	t.Helper()
+	fake := newCheckRunsFake()
+	handler, database, _ := closeCheckRunsServed(t, fake.serve)
+	return handler, database, fake
+}
+
 func TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, state string }{
@@ -107,12 +183,11 @@ func TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks(t *testi
 func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
 	t.Parallel()
 	github := &linkedGitHub{}
-	handler, database := linkedRepositoriesGitHub(t, github)
+	handler, database, _ := linkedRepositoriesGitHubWith(t, github, testServerOptions{stagedCI: true})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Open pull request with a CI check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 12, state: "open", issue: issue})
 
-	// The same GitHub log must see the check read when Dispatch is asked for results.
 	before := len(github.requests())
 	readResults(t, handler, issue)
 	requests := github.requests()
@@ -368,8 +443,6 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 				t.Run(route.name, func(t *testing.T) {
 					issue := rig.issue(t, nil, "", "in_progress")
 					closeCheckDocument(t, rig.handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
-					// Store a separate merge for each route so an unexpected successful close cannot
-					// hide a missing gate on another route.
 					number++
 					writePullRequestHeads(t, rig.database, pullRequestHead{
 						repo: closeCheckRepo, number: number, state: "merged", issue: issue, mergedAt: &mergedHeadsAt,
@@ -406,8 +479,6 @@ func closeChecksOfChildren(t *testing.T, dryRun bool) {
 	grandchild := rig.issue(t, nil, child, "todo")
 	closeCheckDocument(t, rig.handler, child, ciCheckBlock("k1", ciCheckOrdinary))
 
-	// Check the route's step order before making the child ineligible. Both eligible
-	// descendants must precede the refused step, not merely exist in the tree.
 	preview := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
 		"status": "done", "include_children": true, "dry_run": true,
 	})
@@ -456,7 +527,6 @@ func TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks(t *testing.T) {
 	if got := github.allReads() - before; got != 0 {
 		t.Errorf("repeat close read %d GitHub check-run pages, want none", got)
 	}
-	// A results read of the very same issue must still arrive at GitHub for that job.
 	beforeHead := github.reads(head)
 	check := checkOf(t, readResults(t, handler, issue), "k1")
 	if github.reads(head) == beforeHead {
@@ -536,8 +606,7 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 			} else {
 				other.set(otherHead, completedRun(14, ciCheckRun, "failure"))
 			}
-			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" },
+			handler, database, _ := closeCheckRunsServed(t,
 				func(w http.ResponseWriter, r *http.Request) {
 					switch r.PathValue("sha") {
 					case unreadHead:
@@ -593,7 +662,6 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 			handler, database, github := resultsGitHubCheckRuns(t)
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with twelve unpassed checks").Key
 			var doc strings.Builder
-			// Neither lexical nor numeric order matches this document's order.
 			order := []string{"k4", "k12", "k2", "k5", "k1", "k7", "k8", "k10", "k3", "k6", "k9", "k11"}
 			for _, check := range order {
 				doc.WriteString(ciCheckBlock(check, row.attributes))
@@ -641,7 +709,6 @@ func TestAnAfterMergeCheckWithNoPassHoldsTheClose(t *testing.T) {
 	})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with an after-merge check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
-	// An after_merge check uses the branch the pull request merged into, not just its final head.
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, head, issue, "main", head)
 
 	stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands
@@ -671,7 +738,7 @@ func TestAnUnreadableAfterMergeComparisonHoldsTheClose(t *testing.T) {
 			default:
 				return http.StatusOK, "diverged"
 			}
-		}, nil)
+		})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "After-merge pass whose ancestry cannot be read").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
@@ -707,7 +774,7 @@ func TestACloseCanLearnBranchMembershipAndFinish(t *testing.T) {
 				return http.StatusOK, "behind"
 			}
 			return http.StatusOK, "diverged"
-		}, nil)
+		})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close can learn that the branch carries a pass").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
@@ -740,7 +807,7 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 				return http.StatusOK, "behind"
 			}
 			return http.StatusOK, "diverged"
-		}, nil)
+		})
 	settlement := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
@@ -760,7 +827,6 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 	}
 
 	settlement.after = func() {
-		// Main advances to include the newer result without changing a pull request or result.
 		tag, err := database.Pool.Exec(context.Background(), `
 			update branch_commits set on_branch = true, checked_at = now()
 			where repo = $1 and branch = 'main' and sha = $2 and not on_branch
@@ -779,7 +845,7 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 	t.Parallel()
 	github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	settlement := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
@@ -797,8 +863,6 @@ func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 		t.Fatalf("before the competing result, k1 stands %+v, want yes", stands)
 	}
 
-	// The close has already read the pass. Let a competing result commit while
-	// the close is between settlement and acquiring the issue's owner lock.
 	wroteFail := false
 	settlement.after = func() {
 		closeCheckResult(t, handler, issue, "k1", "fail", head)
@@ -822,8 +886,7 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 	fake := newCheckRunsFake()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var armed atomic.Bool
-	handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+	handler, database, served := closeCheckRunsServed(t,
 		func(w http.ResponseWriter, r *http.Request) {
 			if armed.CompareAndSwap(true, false) {
 				close(entered)
@@ -862,8 +925,6 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 		t.Fatal("close did not reach the held GitHub read")
 	}
 
-	// The close already loaded the stored manual pass before it asked GitHub
-	// about the job. Commit the fail before allowing the job read to finish.
 	closeCheckResult(t, handler, issue, "manual", "fail", head)
 	stands := checkOf(t, readResults(t, handler, issue), "manual").PassStands
 	if stands.Answer != "unknown" || stands.Reason != "pass_and_fail" {
@@ -961,7 +1022,7 @@ func (d closeCheckBeforeSettlementDocs) SettleIssueDocuments(ctx context.Context
 func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.settle, options.browserPeers = time.Hour, true
 	rig := newLegionStatusRigOn(t, options)
 	documents := rig.deps.Docs.(*docs.Service)
@@ -986,8 +1047,6 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	}
 	before := versions[len(versions)-1].Number
 
-	// Before editing, the saved pass lets the dry run plan both eligible
-	// descendants ahead of the child whose Verification will change.
 	preview := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
 		"status": "done", "include_children": true, "dry_run": true,
 	})

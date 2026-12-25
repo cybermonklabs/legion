@@ -4,8 +4,6 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { withDomGlobals } from "./paste";
 
-/** Moves the DOM selection without happy-dom's synchronous selectionchange report: a browser
- *  reports a native selection key's move in a later task, after the next key may have arrived. */
 function selectInDOM(view: EditorView, anchor: number, head: number): Selection {
   const doc = view.dom.ownerDocument;
   const selection = doc.getSelection();
@@ -27,15 +25,6 @@ function ownSelection(view: EditorView): number[] {
   return [$anchor.parentOffset, $head.parentOffset];
 }
 
-/**
- * Dispatches a keydown of `key`, with the modifiers and key code `held` gives, on the editable, as
- * the browser does, and answers whether a handler took it. prosemirror-view's own keydown listener
- * (`editHandlers.keydown`) reads the page's selection (`DOMObserver.forceFlush(true)`,
- * `patches/prosemirror-view@1.42.3.patch`) before the direct key handler and Milkdown's keymap take
- * the key. The task checkboxes' and the link card's keydown handlers ask whether the event is a
- * `KeyboardEvent`, a global a browser has and Bun does not, so for the dispatch that global is the
- * window's.
- */
 function keyDown(view: EditorView, key: string, held: KeyboardEventInit): boolean {
   const event = new window.KeyboardEvent("keydown", {
     bubbles: true,
@@ -113,37 +102,20 @@ test("Mod+B after successive Shift+ArrowRight keys includes the last unreported 
   );
 });
 
-/** The member of prosemirror-view's `DOMObserver` that `readTheDOMChange` wraps. */
 interface DOMObserver {
-  /** Reads the DOM changes and the selection the page holds unread, and dispatches what it finds. */
   flush(): void;
 }
 
-/**
- * Makes a DOM change with `change` and has `view`'s DOM observer read it now
- * (`DOMObserver.flush`), as the observer's `MutationObserver` callback would a microtask later.
- * Answers each key a `handleKeyDown` prop was offered while a flush ran, as `[key, keyCode]`, and
- * how many times a flush began while another was running.
- *
- * Where a DOM change splits or joins blocks, as Enter or Backspace on an on-screen keyboard makes
- * one, prosemirror-view's `readDOMChange` offers the `handleKeyDown` props the key the change looks
- * like, an event it makes itself (`keyEvent(13, "Enter")`, `keyEvent(8, "Backspace")`), from inside
- * that flush: after the flush has emptied its queue and before it records the page's selection as
- * read. The first read of a view's DOM change calls `getComputedStyle` bare (`checkCSS`), so for the
- * read that global is the window's.
- */
 function readTheDOMChange(
   view: EditorView,
   change: () => void
 ): { offered: (readonly [string, number])[]; nested: number } {
-  // `EditorView` keeps its DOM observer in a field its declarations leave out.
   const internals = view as unknown as { domObserver: DOMObserver };
   const observer = internals.domObserver;
   const flush = observer.flush;
   const offered: (readonly [string, number])[] = [];
   let running = 0;
   let nested = 0;
-  // First of the plugins, so it hears each key before a keymap takes it.
   const offers = new Plugin({
     props: {
       handleKeyDown(_view, event) {
@@ -175,10 +147,7 @@ for (const { key, seed, caret, change, markdown, after } of [
   {
     key: ["Backspace", 8],
     seed: "First\n\nSecond",
-    // The start of "Second".
     caret: 8,
-    // A browser's Backspace there moves the second paragraph's text into the first and removes
-    // the second.
     change: (view: EditorView) => {
       const [first, second] = Array.from(view.dom.children);
       first.append(...Array.from(second.childNodes));
@@ -190,10 +159,7 @@ for (const { key, seed, caret, change, markdown, after } of [
   {
     key: ["Enter", 13],
     seed: "FirstSecond",
-    // Right after "First".
     caret: 6,
-    // A browser's Enter there moves the paragraph's text after the caret into a copy of the
-    // paragraph after it.
     change: (view: EditorView) => {
       const first = view.dom.children[0];
       const text = first.firstChild as Text;

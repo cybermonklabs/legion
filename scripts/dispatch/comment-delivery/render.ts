@@ -13,11 +13,6 @@ function cell(value: string): string {
     : value.replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r?\n/g, " ");
 }
 
-/** A value as a CommonMark code span, so that a Markdown editor reads no link, e-mail address or
- *  emphasis in it. The fence is the shortest run of backticks that is not a run in the value. A
- *  space goes inside each fence when the value starts or ends with a backtick, or starts and ends
- *  with a space: CommonMark takes one such space off each end. A line ending is a space, as in any
- *  code span. Empty for an empty value. */
 function code(value: string): string {
   if (value === "") return "";
   const text = value.replace(/\r\n?|\n/g, " ");
@@ -31,14 +26,10 @@ function code(value: string): string {
   return `${marks}${pad}${text}${pad}${marks}`;
 }
 
-/** A value as a code span in a table cell: each `|` as `\|`, which GFM reads as `|` also inside a
- *  code span. (A backslash of the value just before a `|` cannot be kept.) */
 function cellCode(value: string): string {
   return code(value).replaceAll("|", "\\|");
 }
 
-/** An id as the document shows it: bare when it is only hex digits and dashes, as a uuid is, and
- *  so cannot be read as a link; else as `span` writes it. */
 function idText(value: string, span: (value: string) => string): string {
   return /^[0-9A-Fa-f-]+$/.test(value) ? value : span(value);
 }

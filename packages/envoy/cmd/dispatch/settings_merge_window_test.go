@@ -16,15 +16,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MERGE_BOT_MODES":              TestMergeBotModesSetting,
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":        TestMergeBotGroupSizesSetting,
 	"DISPATCH_MERGE_BOT_STACKS":             TestMergeBotStacksSetting,
-	"DISPATCH_MERGE_BOT_RETRY_RECORD":       TestMergeBotRetryRecordSetting,
+	"DISPATCH_MERGE_WINDOW_CI_GATE":         TestMergeWindowCIGateSetting,
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  TestMergeWindowApprovalCheckSetting,
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": TestMergeWindowApprovalCheckSetting,
 	"DISPATCH_CLOSE_PULL_REQUESTS":          TestTheCloseSettingIsOffUnlessOn,
 	"DISPATCH_MERGE_BOT_CI":                 retiredMergeBotCISetting,
 })
 
-// retiredMergeBotCISetting is DISPATCH_MERGE_BOT_CI as the boot reads it: unset, nothing is logged;
-// set, one warning names it and why no setting replaces it, and the boot goes on.
 func retiredMergeBotCISetting(t *testing.T) {
 	log := &logtest.Recorder{}
 	logtest.SetDefault(t, log)

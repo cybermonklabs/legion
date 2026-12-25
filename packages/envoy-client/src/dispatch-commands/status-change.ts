@@ -29,18 +29,11 @@ import { notSubscribed, withWriteRecipients } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
-/** An issue as a read before a status change found it: its status, and its parent. */
 interface IssueBefore {
   readonly status: string;
   readonly parent: string | null;
 }
 
-/**
- * The route returns the final status and parent, so read the prior state before sending any write.
- * The issue read includes direct children. The project listing adds deeper descendants in the
- * same project without requiring a deployment-wide read. A change not in these reads is printed
- * with its final status only.
- */
 export async function issuesBeforeStatusChange(
   client: DispatchClient,
   before: IssueDetails,
@@ -64,7 +57,6 @@ export async function issuesBeforeStatusChange(
   return issues;
 }
 
-/** The body of the status change `dispatch issue-update` sends with `options`. */
 function statusChangeInput(
   context: CommandContext,
   options: readonly IssueStatusOption[]
@@ -74,17 +66,11 @@ function statusChangeInput(
     status: stringArg(args, "status"),
     ...(options.includes("include_children") ? { include_children: true } : {}),
     ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
-    // The caller's own read of the issue, as on the PATCH (`issueUpdateCommand`).
     ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
     actor,
   };
 }
 
-/**
- * Check the proposed comparison basis before posting the close's reason. The dry run applies
- * the parent status rule regardless of the project's setting, so only the final write can
- * decide a parent-status conflict.
- */
 export async function checkStatusChange(
   context: CommandContext,
   options: readonly IssueStatusOption[],
@@ -104,14 +90,6 @@ export async function checkStatusChange(
   }
 }
 
-/**
- * The status change of `dispatch issue-update` with an option (`POST /api/v1/issues/{key}/status-change`),
- * sent after the closing reason, where the call has one, was posted. It prints one line for each
- * issue the call changed, in the order its steps ran: `KEY: status a -> b`, or `KEY: unlinked
- * from P` for a child the call removed from the issue. The issue the call names carries the
- * reason's line too, and is printed last when the call left its status as it was. A refusal keeps
- * what the steps before it changed, and the closing reason's account where one landed.
- */
 export async function statusChangeCommand(
   context: CommandContext,
   before: IssueDetails,
@@ -133,10 +111,7 @@ export async function statusChangeCommand(
   try {
     answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
   } catch (error) {
-    // The status change is this call's own last write: one that landed without its answer is
-    // the call's landing, which the caller reports as done.
     if (error instanceof DispatchWriteLandedError) throw error;
-    // A call refused midway committed the steps before the refusal, each a write of its own.
     const committed = error instanceof DispatchServiceError ? (error.changed ?? []) : [];
     const changed =
       committed.length === 0

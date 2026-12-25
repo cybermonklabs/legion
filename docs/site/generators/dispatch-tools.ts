@@ -1,15 +1,9 @@
 #!/usr/bin/env bun
-// Writes <content dir>/dispatch/reference/tools.md: one section per Dispatch spec
-// (packages/contracts/src/dispatch-tools.ts), each the command's description, its flags and its
-// example as a command line, all from packages/envoy-client/src/dispatch-command.ts, the code
-// `dispatch <command> --help` prints them with, so the page and the help cannot drift. Then one
-// section for each command no spec defines (`COMMANDS_OUTSIDE_THE_SPECS` in dispatch-command.ts:
-// `dispatch proxy` and `dispatch login`): its help, as `dispatch <command> --help` prints it.
-// Contract: scripts/generate.ts.
 import { dispatchToolSpecs } from "../../../packages/contracts/src/dispatch-tools.ts";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlagTable,
+  commandHelp,
   commandLine,
   commandName,
 } from "../../../packages/envoy-client/src/dispatch-command.ts";
@@ -23,6 +17,17 @@ function render(): string {
   ];
   for (const spec of dispatchToolSpecs) {
     lines.push(`## dispatch ${commandName(spec.name)}`, "", inline(spec.description), "");
+    if (spec.name === "dispatch_config") {
+      lines.push(
+        "CLI usage and arguments:",
+        "",
+        "```text",
+        commandHelp(spec.name).trimEnd(),
+        "```",
+        ""
+      );
+      continue;
+    }
     lines.push("| Flag | What it sends |", "| --- | --- |");
     for (const row of commandFlagTable(spec.name)) {
       const text = inline(row.text, true).replace(/\s*\n\s*/g, " ");

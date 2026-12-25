@@ -1,9 +1,3 @@
-/**
- * The Dispatch tools' side of pictures: the files a call sends, checked and uploaded into the text
- * that shows them, and the pictures a read shows, each to a host session once. The rules both
- * sides and the hosts share (types, caps, the picture line and syntax) are `dispatch-pictures.ts`.
- */
-
 import { basename, resolve as resolvePath } from "node:path";
 import type {
   Actor,
@@ -47,12 +41,6 @@ import { messageFor } from "./errors";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
 
-/**
- * The `images` files, in argument order. Each must be a PNG, JPEG, GIF or WebP by its bytes, never
- * its name, and at most `PICTURE_UPLOAD_MAX_BYTES`; each file that is not lands on `problems`
- * named by its path, in argument order, so the call is refused listing them all, with nothing
- * uploaded. The files are read at once.
- */
 export async function localPictures(
   images: unknown,
   cwd: string,
@@ -68,8 +56,6 @@ export async function localPictures(
   return pictures;
 }
 
-/** One `images` entry as the picture it uploads, or the problem that refuses it; undefined for a
- *  value that is not a path, which the schema names. */
 async function localPicture(
   path: unknown,
   cwd: string
@@ -97,14 +83,6 @@ async function localPicture(
   return { path, name: basename(absolute), file: Bun.file(absolute, { type }) };
 }
 
-/**
- * `text` with `pictures` appended as the lines that show them (`withPictureLines`), each picture
- * uploaded first, in order, through `upload` to the owner `owner` names in an address (`KEY`,
- * `PROJECT`, or `agent/<session id>`). Nothing here holds the text to a length: Dispatch holds
- * the whole text, picture lines included, to the bounds it publishes, and refuses it naming the
- * block that passed one. An upload Dispatch refuses fails the call naming its path, with nothing
- * posted; one that may have landed fails it saying so once, and to check before a retry.
- */
 export async function textWithPictures(
   text: string,
   pictures: readonly LocalPicture[],
@@ -124,12 +102,6 @@ export async function textWithPictures(
         addresses.length === 0
           ? ""
           : `; the pictures before it are uploaded (${addresses.join(", ")})`;
-      // Only a refusal that says the upload never took effect is "not uploaded": a gateway's page,
-      // or Dispatch's own answer after which the upload may have reached it (`mayHaveReachedServer`:
-      // a 5xx or a 408, as `writeMayHaveLanded` reads it), may come after Dispatch stored it, and a
-      // transport failure or an unsettled write may still land. A write Dispatch says landed with no
-      // answer to give (DispatchWriteLandedError, which the caller may wrap as its cause) was
-      // uploaded. A refusal's own message already ends its sentence.
       const landed =
         error instanceof DispatchWriteLandedError ||
         (error instanceof Error && error.cause instanceof DispatchWriteLandedError);
@@ -143,10 +115,6 @@ export async function textWithPictures(
             `${messageFor(error).replace(/\.$/, "")}. Nothing was posted${earlier}.`
         );
       }
-      // An upload that may have landed says so once, in this line's words: what it got leads, in
-      // place of the client's own words on such a write, and this line says what to do before a
-      // retry, which uploads the picture again. A transport failure's advice for a moved URL is
-      // among what it got.
       const got =
         error instanceof DispatchWriteUnsettledError
           ? error.answer
@@ -166,17 +134,11 @@ export async function textWithPictures(
   return withPictureLines(text, lines);
 }
 
-// The session id as `SESSION_ID_PATTERN` admits it, the rule the server and the dashboard read.
 const AGENT_ARTIFACT_REF = new RegExp(
   `^dispatch://agent/(${SESSION_ID_PATTERN})/artifact/([^/@]+)(?:@v(\\d+))?$`,
   "u"
 );
 
-/**
- * `dispatch://agent/<session id>/artifact/<slug>[@vN]`. The session id is taken as written, never
- * percent-decoded, and is one `SESSION_ID_PATTERN` admits; the slug and the version read as an
- * issue artifact's do.
- */
 export function parseAgentArtifactRef(ref: string): AgentArtifactRef | null {
   const match = ref.match(AGENT_ARTIFACT_REF);
   if (match === null) return null;
@@ -191,11 +153,6 @@ export function parseAgentArtifactRef(ref: string): AgentArtifactRef | null {
   return { session, slug, ...(version === undefined ? {} : { version: Number(version) }) };
 }
 
-/** The bodies of a thread's messages or comments, each dated, for the pictures a read shows. An
- *  edited post is dated at its edit: the body a read shows is the one the edit wrote, so a
- *  picture the edit added is as new as that write, and dating it at the send would rank it below
- *  pictures written before it and leave it unshown in a thread past the cap. A body a read at a
- *  cut left out (`Dispatch-As-Of-Absent`) shows no picture. */
 export function datedBodies(
   records: readonly {
     readonly body: string;
@@ -209,8 +166,6 @@ export function datedBodies(
   });
 }
 
-/** The texts an ask read shows, dated: its question, typed answer, resolution reason and replies.
- *  A question a read at a cut left out (`Dispatch-As-Of-Absent`) shows no picture. */
 export function askTexts({ ask, replies }: AskRead): DatedText[] {
   const question: string | undefined = ask.question;
   return [
@@ -223,8 +178,6 @@ export function askTexts({ ask, replies }: AskRead): DatedText[] {
   ];
 }
 
-/** The texts an event in a read's event list carries, dated by the event: an ask's question,
- *  typed answer and resolution reason, or a comment's or message's body. */
 export function eventTexts(event: DispatchEvent): DatedText[] {
   let texts: readonly (string | null | undefined)[];
   switch (event.type) {
@@ -253,8 +206,6 @@ export function eventTexts(event: DispatchEvent): DatedText[] {
     case "message.edited":
       texts = [event.payload.body];
       break;
-    // Every other event is read for no picture, a delete's among them: a delete's own event
-    // carries no body, as every event of a deleted post is read with none.
     default:
       texts = [];
   }
@@ -263,19 +214,11 @@ export function eventTexts(event: DispatchEvent): DatedText[] {
     .map((text) => ({ text, at: event.created_at }));
 }
 
-/** The texts the events of a read carry, dated, with a body the event carried only in part
- *  (`body_truncated`) read whole from the server first, at `read`'s cut where it names one. A
- *  picture an author embedded past the cut is named nowhere in the event, so listing an issue's
- *  pictures off the events alone would lose it. A read that fails leaves that event the part it
- *  carried. */
 export async function eventTextsWhole(
   client: DispatchClient,
   events: readonly DispatchEvent[],
   read: AsOfRead = {}
 ): Promise<DatedText[]> {
-  // Several events of one page can name the same comment or message, and every read of it
-  // answers the same current body, so one read serves them all. The map is written before the
-  // first await, so callbacks running together share the read rather than each starting one.
   const reads = new Map<string, Promise<WholeBody | undefined>>();
   const whole = await Promise.all(
     events.map(async (event) => {
@@ -296,20 +239,12 @@ export async function eventTextsWhole(
   return whole.flat();
 }
 
-/** Each picture a read shows, `PICTURES_SHOWN_MAX` and `PICTURES_SHOWN_MAX_BYTES` at most. */
 export interface PicturesRead {
-  /** `Pictures:`, then one line per address: the image it is shown as, or why it is not shown.
-   *  Empty when there were no addresses. */
   readonly lines: readonly string[];
-  /** The pictures shown, in the order `lines` numbers them. */
   readonly images: readonly ToolImage[];
-  /** The addresses of the pictures shown, in `images` order: what joins the session's
-   *  `shownPictures` once the model has them. */
   readonly shown: readonly string[];
 }
 
-/** The line naming the picture a result shows as its `index`th image: the one shape
- *  `shownPictureAddresses` reads back from a transcript. */
 export function shownPictureLine(
   index: number,
   address: string,
@@ -320,14 +255,8 @@ export function shownPictureLine(
   return `- image ${index}: ${address} (${name}, ${mimeType}, ${bytes.toLocaleString("en-US")} bytes)`;
 }
 
-// `shownPictureLine` as it starts a line, its address a versioned Dispatch address.
 const SHOWN_PICTURE_LINE = /^- image [1-9][0-9]*: (dispatch:\/\/[^\s()]+@v[1-9][0-9]*) \(/gm;
 
-/**
- * The addresses of the pictures `texts` name as shown (`shownPictureLine`), each once, in the order
- * they first appear. A host reads them from the transcript a session starts on, a fork's or a
- * resumed one's, to seed `shownPictures`: those are the pictures that history already carries.
- */
 export function shownPictureAddresses(texts: Iterable<string>): string[] {
   const addresses = new Set<string>();
   for (const text of texts) {
@@ -336,16 +265,12 @@ export function shownPictureAddresses(texts: Iterable<string>): string[] {
   return [...addresses];
 }
 
-/** The artifact a picture address names: an issue's, a project's or a conversation's upload, by
- *  its slug, and the version the address pins. */
 interface PictureTarget {
-  /** Dedupes concurrent reads of one artifact: `<owner>/<slug>`. */
   readonly key: string;
   readonly read: (client: DispatchClient, read: AsOfRead) => Promise<Artifact>;
   readonly version: number;
 }
 
-/** Undefined for an address naming no versioned artifact. */
 function pictureTarget(address: string): PictureTarget | undefined {
   const agent = parseAgentArtifactRef(address);
   if (agent !== null) {
@@ -372,32 +297,12 @@ function pictureTarget(address: string): PictureTarget | undefined {
       };
 }
 
-/** How many host sessions' pictures one process keeps. It serves one session, a few more while a
- *  fork or a subagent comes and goes; past this the one used longest ago is forgotten. */
 const SESSIONS_SHOWN_MAX = 64;
 
-// The addresses of the pictures each host session was shown, by session id, the session used
-// most recently last.
 const picturesShown = new Map<string, Set<string>>();
 
-/**
- * The addresses of the pictures the host session `sessionId` was shown. A read or a delivery that
- * embeds one names it instead of sending its bytes again: every request a session makes carries
- * its whole history, so pictures sent again with each read add up until the provider refuses the
- * request (Anthropic's limit is 32 MB) and the session can make no progress. dispatch_doc_read
- * shows a picture whatever this holds, so a session whose history no longer has one, after
- * compaction, asks for it there.
- *
- * A picture joins this once the model has it: a tool result once it is returned, a delivery once
- * the host took the message (`readPictures` only reads it). A host that moves a session onto a
- * transcript seeds it with what that transcript shows (`shownPictureAddresses`), and forgets a
- * session it stops serving (`forgetShownPictures`); past `SESSIONS_SHOWN_MAX` sessions the one
- * used longest ago is forgotten. A host that cannot read its transcript starts a resumed session
- * empty, so that session is shown each picture once more (Claude Code's `--resume`).
- */
 export function shownPictures(sessionId: string): Set<string> {
   const shown = picturesShown.get(sessionId) ?? new Set<string>();
-  // Re-inserted, so the map's first entry is always the session used longest ago.
   picturesShown.delete(sessionId);
   picturesShown.set(sessionId, shown);
   const oldest = picturesShown.keys().next();
@@ -407,23 +312,10 @@ export function shownPictures(sessionId: string): Set<string> {
   return shown;
 }
 
-/** Forgets the pictures the host session `sessionId` was shown: the host no longer serves it. */
 export function forgetShownPictures(sessionId: string): void {
   picturesShown.delete(sessionId);
 }
 
-/**
- * The pictures at `addresses` (newest first, each once) as a model is shown them: up to
- * `PICTURES_SHOWN_MAX` of them and `PICTURES_SHOWN_MAX_BYTES` together, each an image upload whose
- * bytes are a picture type a model takes, of at most `PICTURE_SHOWN_MAX_BYTES`. Every other address
- * is named with why it is not shown, so the reader opens it with dispatch_doc_read. A picture
- * Dispatch cannot serve is named with the failure; it never fails the read or the delivery around
- * it. Dispatch's stated size and type rule a picture out before its bytes are fetched. An address
- * in `shown`, the pictures this session was already shown, is named as shown earlier, read
- * nothing and counts toward neither limit. `shown` is only read: the result's `shown` names the
- * pictures shown here, which the caller adds once the model has them. With `read`'s cut, each
- * picture and its bytes are read as they stood at that cut.
- */
 export async function readPictures(
   client: DispatchClient,
   addresses: readonly string[],
@@ -466,8 +358,6 @@ export async function readPictures(
         skip(`${artifact.name} has no version ${target.version}`);
         continue;
       }
-      // At a cut Dispatch can leave out the kind of a document an upload may have made of a file
-      // (`Dispatch-As-Of-Absent`): it is shown as no picture, and its kind prints in words.
       const kind: Artifact["kind"] | undefined = artifact.kind;
       if (kind !== "image") {
         skip(

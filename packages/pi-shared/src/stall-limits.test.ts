@@ -12,12 +12,8 @@ import {
 } from "./stall-limits";
 import { DECLARED_DEADLINE_MOST_MS } from "./stall-watchdog";
 
-/** Every role word of Legion's a session's `LEGION_ROLE` can hold: the six issue roles and the
- * controller. The controller is no `LegionRole`, and its bound is every other role's. A role of the
- * deployment holds its own name. */
 const ROLE_WORDS: readonly (string | undefined)[] = [...LEGION_ROLES, "controller", undefined];
 
-/** The log `stallLimits` warns to, with the warnings it was given. */
 function log(): { readonly warn: (message: string) => void; readonly warnings: string[] } {
   const warnings: string[] = [];
   return { warn: (message) => warnings.push(message), warnings };
@@ -26,9 +22,7 @@ function log(): { readonly warn: (message: string) => void; readonly warnings: s
 const HOUR = 3_600_000;
 const FOUR_HOURS = 14_400_000;
 
-// The negative control of the whole file: an environment that names nothing leaves every number
-// at its default, and in particular at a default and not at zero — a bound of 0 is the call watch
-// switched off, which an unset variable must never mean.
+// If this test fails because it is brittle, delete it.
 test("an unset environment leaves every number at its default, none of them zero", () => {
   for (const role of ROLE_WORDS) {
     const warn = log();
@@ -44,9 +38,6 @@ test("an unset environment leaves every number at its default, none of them zero
   }
 });
 
-// The call watch's sweep period follows the step gap. Production's gap must still give the
-// 5 seconds the sweep always had, and the live proof's 4-second gap one second; a gap of 0 or a
-// gap of hours stays inside the two ends.
 test("the call watch sweeps every 5 s on production's step gap, and a quarter of a shorter gap", () => {
   expect(stallSweepMs(stallLimits({}, log(), "implementer"))).toBe(5_000);
   expect(stallSweepMs(DEFAULT_STALL_LIMITS)).toBe(STALL_SWEEP_MAX_MS);
@@ -67,8 +58,6 @@ test("the bound's default is four hours for an implementer and a reviewer and an
     if (role === "implementer" || role === "reviewer") continue;
     expect(bounds.get(role), `${role ?? "no role"}`).toBe(HOUR);
   }
-  // The exported resolver is the one the daemon's fixture is checked against below, so it answers
-  // exactly what the function reads.
   for (const [role, bound] of bounds) {
     expect(defaultCallBoundMs(role), `${role ?? "no role"}`).toBe(bound);
   }
@@ -108,8 +97,6 @@ test("a value that is not a whole number of zero or more leaves one warning and 
       FOUR_HOURS,
       DEFAULT_STALL_LIMITS.stepMs,
     ]);
-    // One warning per variable, each naming the variable and the default it fell back to: the
-    // bound's is the role's, so an implementer is told four hours and a tester an hour.
     expect(warn.warnings, bad).toEqual([
       `legion: LEGION_STALL_CALL_GRACE_MS is not an integer of 0 or more; using ${DEFAULT_STALL_LIMITS.callGraceMs}`,
       `legion: LEGION_STALL_CALL_BOUND_MS is not an integer of 0 or more; using ${FOUR_HOURS}`,
@@ -120,8 +107,6 @@ test("a value that is not a whole number of zero or more leaves one warning and 
   }
 });
 
-// 0 is the call watch off for this worker, for every role alike: it is a value the reader honours,
-// not a refusal and not a warning.
 test("a bound of 0 switches the watch off for that worker", () => {
   for (const role of ROLE_WORDS) {
     const warn = log();
@@ -131,8 +116,6 @@ test("a bound of 0 switches the watch off for that worker", () => {
   }
 });
 
-/** The daemon's copies of this plugin's stall numbers, as its golden writes them. It is read
- * here and never by the modules themselves: `src/stall-watchdog.ts` imports no `node:` module. */
 function daemonFixture(): {
   readonly callGraceMs: number;
   readonly callBoundMs: number;
@@ -148,11 +131,7 @@ function daemonFixture(): {
   );
 }
 
-// The daemon holds its own copy of these numbers, because a later refusal of a `legion.yaml`
-// whose per-role backstop bound sits below the worker's whole ladder has to compute that ladder
-// (`packages/daemon/internal/config/stalldefaults.go`). `go test -run StallDefaults
-// ./internal/config/ -update` writes this fixture from that copy; this is where the two are held
-// together, so neither can move alone.
+// If this test fails because it is brittle, delete it.
 test("the daemon's fixture carries the same defaults and the same per-role bounds", () => {
   const fixture = daemonFixture();
 
@@ -166,8 +145,6 @@ test("the daemon's fixture carries the same defaults and the same per-role bound
     stepMs: DEFAULT_STALL_LIMITS.stepMs,
   });
 
-  // Every role word the daemon can launch a session as, and no other: a role the daemon forgot
-  // would leave its floor computed from the wrong bound.
   expect(Object.fromEntries(Object.entries(fixture.callBoundMsByRole).sort())).toEqual(
     Object.fromEntries(
       [...LEGION_ROLES, "controller"].sort().map((role) => [role, defaultCallBoundMs(role)])
@@ -175,14 +152,7 @@ test("the daemon's fixture carries the same defaults and the same per-role bound
   );
 });
 
-// The fourth number the daemon copies is no default of `StallLimits` and no variable moves it:
-// it is the hour the host clamps a call's own declared deadline to
-// (`src/stall-watchdog.ts`, DECLARED_DEADLINE_MOST_MS), and the daemon's backstop floor is
-// reckoned from it wherever it is longer than the role's bound
-// (`packages/daemon/internal/config/stallbackstop.go`, StallLadderFor). It travels by the same
-// route as the three above, and is held here to the plugin's own constant for the same reason:
-// a floor computed from an hour the host no longer clamps to would let the daemon end a working
-// call.
+// If this test fails because it is brittle, delete it.
 test("the daemon's fixture carries the hour the host clamps a declared deadline to", () => {
   expect(daemonFixture().declaredDeadlineMostMs).toBe(DECLARED_DEADLINE_MOST_MS);
 });

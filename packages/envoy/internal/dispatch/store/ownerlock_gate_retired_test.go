@@ -70,7 +70,6 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 			t.Fatalf("begin the old gate holder: %v", err)
 		}
 		t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-		// Migration 20261115200014's owner_lock tried to take this gate in shared mode.
 		if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(1331121735, 0)`); err != nil {
 			t.Fatalf("hold the old gate exclusively: %v", err)
 		}
@@ -157,7 +156,6 @@ func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, latestVersion)
 
-	// The three statements as shipped by legion-envoy-v35.89.0 in store/ownerlock.go.
 	const (
 		exclusive = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
 		shared    = `select locked_key, legacy_fleet from public.owner_lock('shared', $1, $2::text[], $3, $4) as owner_lock`

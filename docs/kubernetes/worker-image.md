@@ -1,6 +1,6 @@
 # Worker image
 
-Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role of the deployment's `roles`
+Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role an issue's plan defines
 — runs from one image, `ghcr.io/cybermonklabs/legion-worker` (public), on Oh My Pi or, for a phase worker `worker_backends` puts on `claude`, on Claude Code.
 It carries:
 
@@ -11,6 +11,7 @@ It carries:
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
+  The image also carries `legiond` from the same commit at `/opt/legion/bin/legiond`, beside `legion`.
   It embeds Legion's role prompts under `packages/daemon/internal/prompts`.
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
@@ -38,7 +39,7 @@ It carries:
   there is no Claude Code in the image to fall back to.
   And `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
   Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools, and the phase reminder.
-  Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`; a role the deployment defines loads the implementer's Legion plugin alone.
+  Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`.
   Those plugins include the helpers the skills run, with their executable paths intact.
   claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).
   No commit holds its `dist/` and `legion/`, which the repository ignores (`.gitignore`), so a checkout has them only once it is built there, and the image installs no npm release of it.
@@ -135,8 +136,9 @@ It carries:
 - the shared public leak check those wrappers and that hook run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
   The deployment names the check with one operator setting of two values, set together or not at all: the repository it is published from (`owner/name`) and the check's manifest digest at that tag (64 lowercase hex digits).
-  The manifest digest covers every file the check runs from, in this order: `public-leak-check.sh` (the launcher every write but a push that can only write to a local path runs), `public_leak_check.py` (the program it execs), `README.md`, and `must-pass-lines.txt` (which the check's self-test reads); these are the files the check's own install procedure installs into a home and records a sha256 of each of.
-  It is the sha256 of the four lines `sha256sum` prints of them, so `(cd leak-check && sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt) | sha256sum` prints it (`leakguard.Manifest`).
+  The digest hashes the `sha256sum` output for the tag's home files in the order that tag's `shared/leakcheck/install-files.txt` lists them.
+  For `leak-check-v69` and later, run `(cd leak-check && sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt gitleaks.toml) | sha256sum`.
+  For earlier tags, omit `gitleaks.toml`.
   A launcher script edited beside an unchanged program is therefore another check.
   The two values are `LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment, or the `leak_check` block of `legion.yaml`, whose `repository` and `manifest_sha256` override the two variables one by one:
 
@@ -178,7 +180,7 @@ It carries:
   A pair a role writes into the staging copy before then is replaced; a launcher a role puts there, or a pair it writes there after, lands in the install, and every role refuses that install, since its digests are not the ones the role is told.
   Where the install built a pair, the launcher tells every role it starts the pair's digest too, as `LEGION_LEAK_CHECKER_BYTECODE_SHA256`, `<cache tag>:<sha256>` (`bytecodeCheckerEnv`, `internal/launcher/leakcheck.go`).
   No runtime sets that name: `CheckPod` refuses it in `pod.env` and as a provider key (`launcherOwned`, `internal/runtime/sandbox/manifest.go`), the tmux runtime refuses it in a launch spec, a pane variable and a provider key, and the pod's launcher replaces any value a Kubernetes launch spec carries.
-  Where the role is told the pair's digest, its shim starts no agent unless the install holds that pair, built from the install's own program (`readHeldBytecode`, `internal/leakguard/setting.go`), and the guard holds the pair to it in the same read, refusing the call the same way for a missing or changed pair and copying the pair into its private copy beside the four files so the check loads verified bytecode and compiles nothing.
+  Where the role is told the pair's digest, its shim starts no agent unless the install holds that pair, built from the install's own program (`readHeldBytecode`, `internal/leakguard/setting.go`), and the guard holds the pair to it in the same read, refusing the call the same way for a missing or changed pair and copying the pair into its private copy beside the manifest files so the check loads verified bytecode and compiles nothing.
 
 - a deployment that names no check, which runs none:
   the daemon logs once at boot that the deployment leak check is not configured, naming the two variables; it pushes no check to any launcher, whatever pin its hello names; its roles are told neither `PUBLIC_LEAK_CHECK` nor the checker, so each shim reads no install and starts its agent; and a write with no check named anywhere is not refused for the check's absence, the guard's visibility read and the deployment's private-name rules still running over every such write but a push that can only write to a local path, where the deployment names a rule file ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
@@ -252,7 +254,8 @@ It carries:
   The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the checks in `packages/daemon/docker/tar/` pass (the tar gate, which the Dockerfile's header describes).
   `tar-check.sh` runs the tar commands and link cases both where `openat2` answers and where it answers `ENOSYS`.
   `tar-options.sh` runs its fixed option-compatibility cases, the tar options this repository called when each case was written, where `openat2` answers `ENOSYS`.
-  `scripts/e2e/tar-pin.sh`, which `e2e.yaml` runs each night, fails when Ubuntu's security pocket holds a newer fix, printing the three `ARG` lines to paste, and when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing;
+  Run `scripts/e2e/tar-pin.sh` when changing the tar pin.
+  It reports newer Ubuntu security fixes and checks whether a distribution's stock tar can replace the custom build.
 
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".
@@ -265,7 +268,8 @@ It carries:
 - WebKit's host libraries:
   the 56 Debian packages Playwright 1.64.1, the version `packages/dispatch` locks, names for WebKit on Debian 13, so a role runs the Dispatch browser suite's WebKit projects as the runtime user, which cannot run Playwright's `install-deps`.
   The image carries the libraries and not the browser, which `bun run e2e:install` downloads.
-  The build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails the test target `//packages/daemon:worker_image` in its merge group;
+  The Worker Image workflow's build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)).
+  A Playwright bump fails this check if its WebKit needs a library the image lacks.
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
@@ -386,13 +390,11 @@ Without those files the file proxy answers a version query with a 404, and the q
 `go.env` is the place for it rather than the final stage's `ENV`, for the reason the cgo paragraph above gives in reverse:
 a variable the image's `ENV` sets is one `runtime.kubernetes.pod.env` may not set, while a `go.env` default leaves `GOPROXY` to an operator, a role, or one command, each of which outranks it through the process environment.
 The `go-modules` stage's `go mod download` needs only the checksums in `go.work.sum` and the three modules' `go.sum` files.
-`.github/scripts/check-go-work-sum.sh`, which a test leg of `ci.yaml` runs as `//.github/scripts:check_go_work_sum`, checks that those files stay complete, so the download makes no checksum database request and creates no `sumdb` directory.
+Keep those checksums complete so the download makes no checksum database request and creates no `sumdb` directory.
 On a branch the check has not run on, a missing checksum can make Go fetch tiles and lookups that vary by hour, so the stage still deletes `sumdb` to ship the same cache bytes for the same module files.
 A pod's go reads the cache only through the file proxy, which has never served the checksum database (a go asks for it at `<proxy>/sumdb/<name>/supported`); a go whose own `GOMODCACHE` is the image's fetches from `sum.golang.org` the checksums it lacks, as it does for any module the cache does not hold.
 
-The image's `python3` carries Debian's PyYAML, `python3-yaml`, because six of this repository's own gates read a workflow or `.github/ci-images.yaml` with `import yaml`:
-`.github/scripts/check-action-pins.sh`, `check-bun-version.sh`, `check-ci-images.sh`, `check-image-trigger-paths.sh`, `check-release-credentials.sh`, and `check-workflow-files.sh` through `ci_workflow_rules.py`.
-A role runs those gates on its own change, so an image without PyYAML fails every one of them.
+The worker image includes Debian's `python3-yaml` for scripts that inspect YAML, including the release credential and image trigger checks.
 Debian's package is the route rather than `pip`, because the image installs system packages in one `apt` step and trixie marks its `python3` externally managed (PEP 668).
 
 `gcloud`, `bq` and `az` trust Debian's root bundle, `/etc/ssl/certs/ca-certificates.crt`, so, as the image's other clients do, they refuse a chain that ends at the distrusted emSign or AAA root.

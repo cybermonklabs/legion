@@ -33,7 +33,7 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
   A legacy check without one is in the status groups and `failing_checks`, never in `check_runs`.
 
 - `statuses`: each commit status the record holds, as `{context, state, created_at}`.
-  Dispatch's CI reconcile records them from GitHub, where its App token holds the Commit statuses permission; the listener drops GitHub's `status` event.
+  The listener records each `success`, `failure` or `error` status that the webhook of its own App (`ENVOY_MERGE_WINDOW_APP_ID`) delivers, on every record it holds of the status's commit; it records no `pending` status and no status of another webhook.
   A status alone never makes a head publish.
 
 ## Order settlements of one commit

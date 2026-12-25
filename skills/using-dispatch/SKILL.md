@@ -49,6 +49,10 @@ To edit it, use `dispatch doc-edit` with `--artifact plan-md`.
 A phase handoff does not change the issue's plan.
 Attach architectural work to its components with `--components-json`.
 Attach the root issue before splitting the work.
+Write `depends_on` on one line, each edge with its kind, as in `{api: build, bus: runtime}` or `{}`.
+An edge is `build` where the note's code imports or may import the target's code.
+An edge is `runtime` where the component reaches the target only as it runs: events, HTTP calls, a deploy, a wire contract.
+An edge of both kinds is `build`.
 Follow the issue's workflow for claims and status changes.
 Answer a status question with progress toward the goal, work left and blockers.
 Keep results on the issue that owns the work.

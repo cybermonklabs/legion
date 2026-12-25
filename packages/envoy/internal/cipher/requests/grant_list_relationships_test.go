@@ -33,8 +33,6 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		t.Helper()
 		return newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, kind+"-"+t.Name())
 	}
-	// Each id keeps its kind, so a failure names each unexpected or missing grant by what it is,
-	// not only by a count.
 	kinds := map[string]string{}
 	var wantA, wantB []string
 	remember := func(id, kind string, a, b bool) {
@@ -104,7 +102,7 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 	}
 	remember(revoked, "revoked grant approved by A", false, false)
 	pod, key = service("expired")
-	expiredRequest, err := m.Create(t.Context(), pod, signRequestFor(t, m, key, 120, "A_KEY"), "")
+	expiredRequest, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequestFor(t, m, key, 120, "A_KEY"), "")
 	if err != nil {
 		t.Fatalf("create the grant to expire: %v", err)
 	}

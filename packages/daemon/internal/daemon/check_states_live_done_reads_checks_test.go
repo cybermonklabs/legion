@@ -22,27 +22,19 @@ import (
 
 const (
 	statesDoneGroup      = "done-reads-checks"
-	statesDoneOutage     = "done-reads-checks-github-outage"
 	statesDoneNotPassing = "ISSUE_CHECKS_NOT_PASSING"
 	statesDoneUnreadable = "ISSUE_CHECKS_UNREADABLE"
 	statesDoneOther      = "check-states-other"
 )
 
 func init() {
-	registerStatesStack(statesDoneOutage, func(r *statesProof) {
-		r.github.settlementCheckRuns502Path = statesDoneCheckRunsPath()
-	})
 	registerStatesCase(statesCase{
 		Name: statesDoneGroup, Order: 5, Bound: 10 * time.Minute, Project: "ACME", Repo: liveRepo,
-		Stack: []string{statesDoneOutage}, Run: (*statesProof).doneReadsChecks,
+		Run: (*statesProof).doneReadsChecks,
 	})
 }
 
 func statesDoneMergedHead() string { return headCommit(statesDoneGroup, "merged-72") }
-
-func statesDoneCheckRunsPath() string {
-	return "/repos/" + liveRepo + "/commits/" + statesDoneMergedHead() + "/check-runs"
-}
 
 type statesDoneRun struct {
 	*statesProof
@@ -68,9 +60,6 @@ type statesDoneReply struct {
 	body   []byte
 }
 
-// The CLI prints a refusal, not its HTTP envelope. Keep the real response status and body without
-// changing the answer. Translate only P's local transport credential to the scratch server's
-// trusted person header, as handoffDispatch.user does; the sessions present real personal tokens.
 type statesDoneFront struct {
 	url     string
 	mu      sync.Mutex
@@ -127,9 +116,6 @@ func (r *statesProof) doneReadsChecks() {
 		person: statesDoneCaller{name: "P", session: "done-person-shell", token: personToken}}
 	d.session = statesDoneCaller{name: "S", session: "done-assignee-session", token: d.mint(handoffRecordsUser)}
 	d.other = statesDoneCaller{name: "other", session: "done-other-session", token: d.mint(statesDoneOther)}
-	// File these without the legion label or a seeded daemon run. The sibling must have a
-	// lower issue number than the refusing child: closes visit the deepest issues first,
-	// then use issue number to break ties within the project.
 	d.parent = d.create("Parent whose children must pass")
 	d.sibling = d.create("Sibling eligible to close before the refusing child")
 	d.issue = d.create("Merged work whose checks must pass")
@@ -290,7 +276,7 @@ func (d *statesDoneRun) readCheck(issue *statesIssue, id, answer, reason string,
 	if !found || check.PassStands.Answer != answer {
 		d.fail("results-before-close", "%s %s: pass_stands %+v, want answer %s", issue.key, id, check.PassStands, answer)
 	}
-	if number == 0 { // after_merge compares with the merge commit of the branch, not a PR subject.
+	if number == 0 {
 		if check.PassStands.Reason != reason {
 			d.fail("results-before-close", "%s %s: branch reason %q, want %q", issue.key, id, check.PassStands.Reason, reason)
 		}
@@ -464,16 +450,18 @@ func (d *statesDoneRun) noState() {
 	d.readCheck(d.issue, "missing", "no", "no_result", 72, head, true)
 	mark := time.Now()
 	d.close("no-state-manual-refusal", d.issue, d.person, false, false, http.StatusConflict, statesDoneNotPassing, "missing (no, no_result)")
-	d.noStateReads(mark, false)
+	d.noStateReads(mark)
 
 	job := statesDoneCheck("job", "before_merge", d.issue.branch, "done-checks-ci")
 	d.verification(d.issue, job)
+	d.recordHoldsNoRow("no-state-record", head)
 	d.readCheck(d.issue, "job", "unknown", "read_failed", 72, head, true)
 	mark = time.Now()
 	d.close("no-state-unreadable-refusal", d.issue, d.person, false, false, http.StatusServiceUnavailable, statesDoneUnreadable,
 		"job (unknown, read_failed)", "dispatch results --issue "+d.issue.key,
 		"Retry the close", "remove from its Verification document")
-	d.noStateReads(mark, true)
+	d.noStateReads(mark)
+	d.recordHoldsNoRow("no-state-record", head)
 
 	manual := statesDoneCheck("failed", "before_merge", d.issue.branch, "")
 	d.verification(d.issue, job+manual)
@@ -483,29 +471,31 @@ func (d *statesDoneRun) noState() {
 	mark = time.Now()
 	d.close("no-state-mixed-refusal", d.issue, d.person, false, false, http.StatusConflict, statesDoneNotPassing,
 		"job (unknown, read_failed)", "failed (no, fail)")
-	d.noStateReads(mark, true)
+	d.noStateReads(mark)
 }
 
-func (d *statesDoneRun) noStateReads(mark time.Time, failed bool) {
-	reads := d.github.since(mark)
+func (d *statesDoneRun) noStateReads(mark time.Time) {
 	var closeReads []statesLoggedRequest
-	for _, request := range reads {
+	for _, request := range d.github.since(mark) {
 		if request.maker == statesMakerSettlement || request.maker == statesMakerIntake {
 			closeReads = append(closeReads, request)
 		}
 	}
-	if !failed && len(closeReads) == 0 {
-		return
+	if len(closeReads) != 0 {
+		d.fail("no-state-github-log", "the close asked GitHub %s, want no request: it reads Dispatch's CI record", requestLines(closeReads))
 	}
-	if failed {
-		for _, request := range closeReads {
-			if request.method == http.MethodGet && request.path == statesDoneCheckRunsPath() && request.status == http.StatusBadGateway {
-				d.note("the close read check runs of #%d and the stand-in answered 502", d.merged.number)
-				return
-			}
-		}
+}
+
+func (d *statesDoneRun) recordHoldsNoRow(assertion, head string) {
+	var rows int
+	err := d.dispatchDB.QueryRow(context.Background(), `select
+		(select count(*) from ci_check_runs where lower(repo) = lower($1) and head_sha = $2) +
+		(select count(*) from ci_check_suites where lower(repo) = lower($1) and head_sha = $2) +
+		(select count(*) from ci_workflow_runs where lower(repo) = lower($1) and head_sha = $2) +
+		(select count(*) from ci_commit_statuses where lower(repo) = lower($1) and head_sha = $2)`, liveRepo, head).Scan(&rows)
+	if err != nil || rows != 0 {
+		d.fail(assertion, "Dispatch's CI record holds %d rows of #%d's head %.12s (read error: %v), want none", rows, d.merged.number, head, err)
 	}
-	d.fail("no-state-github-log", "expected a close check-runs read answered 502 = %t, got %s", failed, requestLines(closeReads))
 }
 
 func (d *statesDoneRun) includeChildren() {

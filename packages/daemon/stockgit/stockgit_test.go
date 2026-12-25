@@ -19,8 +19,6 @@ import (
 	"testing"
 )
 
-// Env numbers its three pairs after the caller's own, which stay where they were, and counts all
-// four. The control is the pairs numbered from zero, which takes the caller's pair's place.
 func TestEnvKeepsTheCallersPairs(t *testing.T) {
 	t.Parallel()
 	caller := []string{"HOME=/home/x", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.askPass", "GIT_CONFIG_VALUE_0="}
@@ -66,12 +64,6 @@ func TestEnvKeepsTheCallersPairs(t *testing.T) {
 	}
 }
 
-// A redirect from the cache is refused, so the lease never reaches the host it names: Fetch from a
-// cache that redirects every request to another server, a git server trusted by the same CA that
-// serves a request with no credential too (open), fails, and that server is never asked. The
-// control is the header and CA alone, Env before it refused redirects, with git's default of
-// following the first one: the fetch goes on at the other server, which reads the lease on git's
-// requests after the first.
 func TestARedirectFromTheCacheCarriesNoLease(t *testing.T) {
 	t.Parallel()
 	target := serveGitCache(t)
@@ -102,9 +94,6 @@ func TestARedirectFromTheCacheCarriesNoLease(t *testing.T) {
 	}
 }
 
-// A fetch from the git cache, which admits the token as Basic auth of x-access-token alone
-// (gitCache), brings the repository; the same fetch with the token as a Bearer header, as `vwsd
-// checkout` sent it, is refused.
 func TestFetchSendsBasicAuthTheCacheAdmits(t *testing.T) {
 	t.Parallel()
 	cache := serveGitCache(t)
@@ -125,10 +114,6 @@ func TestFetchSendsBasicAuthTheCacheAdmits(t *testing.T) {
 	}
 }
 
-// The credential and the CA are git's for the remote's URL alone: a fetch from another repository
-// on the same cache, under the same environment, presents no credential (its TLS trusted by the
-// caller's own pair, which Env kept) and, without that pair, does not trust the cache at all. The
-// controls set the same two keys for every URL, which reach the other repository.
 func TestTheCredentialAndCAAreScopedToTheRemote(t *testing.T) {
 	t.Parallel()
 	cache := serveGitCache(t)
@@ -169,11 +154,6 @@ func TestTheCredentialAndCAAreScopedToTheRemote(t *testing.T) {
 	}
 }
 
-// The token is in no argv and no file: the argv of the git Fetch starts (a git first on the test
-// process's PATH, where exec looks git up, that records it) and every file of the repository hold
-// neither the token nor its Basic encoding. The controls show both readings find the credential
-// where it is put: in a `-c` of git's argv, and in the repository's configuration. It sets the
-// process's PATH, so it runs alone.
 func TestTheTokenIsInNoArgvAndNoFile(t *testing.T) {
 	cache := serveGitCache(t)
 	remote := cache.remote("acme/widgets")
@@ -220,18 +200,10 @@ func TestTheTokenIsInNoArgvAndNoFile(t *testing.T) {
 	}
 }
 
-// gitCache is the git cache as its design admits readers: a real git http-backend over TLS, under
-// a certificate caFile trusts, serving acme/widgets and acme/gadgets, which hold one commit on
-// main. A request with no Authorization gets 401 and WWW-Authenticate: Basic, unless the cache is
-// open (open), as a host a redirect names may be; one with Basic auth of x-access-token and token
-// is served; every other, a Bearer token among them, gets 403. It records each request's
-// Authorization by repository.
 type gitCache struct {
 	url, caFile, token string
-	// env is the environment every git of a test runs in: no system or global configuration, a
-	// home of its own, and no prompt.
-	env  []string
-	open atomic.Bool
+	env                []string
+	open               atomic.Bool
 
 	mu   sync.Mutex
 	seen map[string][]string
@@ -291,7 +263,6 @@ func serveGitCache(t *testing.T) *gitCache {
 	return c
 }
 
-// remote is repo on the cache, read with the cache's token and trusting its CA.
 func (c *gitCache) remote(repo string) Remote {
 	return Remote{URL: c.url + "/" + repo, Token: c.token, CAFile: c.caFile}
 }
@@ -302,7 +273,6 @@ func (c *gitCache) authorizations(repo string) []string {
 	return slices.Clone(c.seen[repo])
 }
 
-// newRepository is an empty repository of the test's own to fetch into.
 func (c *gitCache) newRepository(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "repo")
@@ -316,7 +286,6 @@ func basic(token string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
 }
 
-// gitIn runs git args in dir under env and answers its combined output.
 func gitIn(dir string, env []string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir, cmd.Env = dir, env
@@ -324,9 +293,6 @@ func gitIn(dir string, env []string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fileHolding is the first file under dir whose contents leaked reports, "" for none. A file gone
-// before the walk reads it is passed over: a fetch starts git's auto-maintenance in the
-// background, whose lock files come and go under objects/ while the walk runs.
 func fileHolding(t *testing.T, dir string, leaked func(string) bool) string {
 	t.Helper()
 	found := ""
@@ -352,7 +318,6 @@ func fileHolding(t *testing.T, dir string, leaked func(string) bool) string {
 	return found
 }
 
-// lastValues is env's value of each name, the last entry winning, as os/exec takes it.
 func lastValues(env []string) map[string]string {
 	values := map[string]string{}
 	for _, entry := range env {

@@ -18,15 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-// launchKey marks a context as a launch's (launching).
 type launchKey struct{}
 
-// launching is ctx marked as a launch's: each Kubernetes request the runtime makes on it, or on a
-// context made from it, is sent again while the API server answers it overloaded (resend). relaunch
-// marks its whole launch, a failed launch's suspension of its Sandbox included (suspendFailedLaunch,
-// bounded by apiTimeout), so every request of a launch waits the server out and none of the
-// runtime's other requests does: a sweep, a claim's suspension and a hello's read each fail on the
-// answer and are tried again by their own callers.
 func launching(ctx context.Context) context.Context {
 	return context.WithValue(ctx, launchKey{}, true)
 }
@@ -36,15 +29,6 @@ func isLaunch(ctx context.Context) bool {
 	return marked
 }
 
-// resend sends one request and, when it is a launch's (launching), sends it again after a jittered
-// backoff (backoff.Wait from Options.BusyBackoff) for as long as the API server answers it
-// overloaded (fault.KubeResend) and the launch's own deadline for it allows: the boot timeout from its
-// first send, or ctx's deadline when that comes first — a request a launch's wait makes (await) has
-// that wait's budget as ctx's deadline, and a start that of its start step. What reaches the launch
-// is the server's answer to the request, or, once the deadline leaves no room for another wait or
-// ctx ends, its last overloaded one, saying how long it was waited out, which the launch then fails
-// on as on any other error. A launch the server keeps waiting is charged nothing while it waits;
-// supervision charges a launch that failed. what names the request in the log.
 func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T, error)) (T, error) {
 	answer, err := send()
 	if !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() || !isLaunch(ctx) {
@@ -77,9 +61,6 @@ func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T,
 	}
 }
 
-// patientDynamic is the runtime's dynamic client for its requests, each read and write of a
-// namespaced object sent through resend; a watch, which the runtime's informers make on clients of
-// their own, and every other call pass through.
 type patientDynamic struct {
 	dynamic.Interface
 	r *Runtime
@@ -142,8 +123,6 @@ func (p patientObjects) Delete(ctx context.Context, name string, opts metav1.Del
 	return err
 }
 
-// patientKube is the runtime's typed client for its requests, each read and write of a Secret and
-// each read of a pod sent through resend; every other call passes through.
 type patientKube struct {
 	kubernetes.Interface
 	r *Runtime

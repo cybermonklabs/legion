@@ -75,7 +75,6 @@ func TestReadSQLStateReadsWhatPostgresAnswers(t *testing.T) {
 			s := ReadSQLState(err)
 			wantCode, wantCancellation := tt.code, tt.want
 			if tt.want == CallerLeft && s.PgError() == nil {
-				// With pgx's default deadline watcher, the canceled caller usually gets a context error.
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("canceling the caller returned %v, want a context cancellation or a query_canceled error", err)
 				}

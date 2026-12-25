@@ -25,8 +25,6 @@ const (
 	ReceiptInterval = time.Minute
 )
 
-// ProcessIdentity names an immutable execution, not a host that can restart.
-// Revision is the deployed source revision; an unstamped, dirty build names none.
 type ProcessIdentity struct {
 	Program  string `json:"program"`
 	Process  string `json:"process"`
@@ -34,9 +32,6 @@ type ProcessIdentity struct {
 	Revision string `json:"revision"`
 }
 
-// NativeIdentity fills the host and source revision for the supplied program.
-// A stamped revision wins over Go's clean-checkout build information.
-// NewReceiptStream generates a random Instance when it is empty.
 func NativeIdentity(program, revision string) ProcessIdentity {
 	host, _ := os.Hostname()
 	if revision == "" {
@@ -58,10 +53,6 @@ func NativeIdentity(program, revision string) ProcessIdentity {
 	return ProcessIdentity{Program: program, Process: host, Revision: revision}
 }
 
-// Receipt is one record of a process's ordered native-cost stream.
-// At on attempt is request start, on answer is response-header arrival, and on
-// price is the later price-record time. No URL, token, query or response is kept.
-// Full field and pairing rules are in native-cost.md beside this file.
 type Receipt struct {
 	Schema string `json:"schema"`
 	ProcessIdentity
@@ -80,10 +71,6 @@ type Receipt struct {
 	Open         *int64    `json:"open,omitempty"`
 }
 
-// ReceiptStream emits synchronously, retaining only a sequence and open count,
-// never a history. A lost write consumes its sequence, making the loss visible.
-// Open must precede every client's first send; Close comes at shutdown, and an
-// attempt through the counter after it is refused.
 type ReceiptStream struct {
 	mu       sync.Mutex
 	identity ProcessIdentity
@@ -109,7 +96,6 @@ func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() tim
 	return s
 }
 
-// emit runs under mu (or before publication in NewReceiptStream).
 func (s *ReceiptStream) emit(r Receipt) {
 	s.sequence++
 	r.Schema, r.ProcessIdentity, r.Sequence = ReceiptSchema, s.identity, s.sequence
@@ -145,8 +131,6 @@ func (s *ReceiptStream) emit(r Receipt) {
 		attrs = append(attrs, slog.Int64("open", *r.Open))
 	}
 	record.AddAttrs(attrs...)
-	// Handle bypasses level filtering: receipts are evidence, not debug output.
-	// A failed write still advances sequence, so a later checkpoint cannot hide it.
 	_ = s.log.Handler().Handle(context.Background(), record)
 }
 
@@ -158,8 +142,6 @@ func (s *ReceiptStream) Checkpoint() {
 	}
 }
 
-// Run supplies closing coverage even to a zero-request sender. It does not close
-// on context cancellation: callers may still be draining requests at that point.
 func (s *ReceiptStream) Run(ctx context.Context) {
 	ticker := time.NewTicker(ReceiptInterval)
 	defer ticker.Stop()
@@ -182,8 +164,6 @@ func (s *ReceiptStream) Close() {
 	}
 }
 
-// SetReceiptStream is a boot-time operation before any clients send. The legacy
-// rate-reading accumulator stays independent of the native receipt stream.
 func (c *Counter) SetReceiptStream(stream *ReceiptStream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -199,13 +179,8 @@ func (c *Counter) ReceiptStream() *ReceiptStream {
 	return c.receipts
 }
 
-// RegisterApp marks an App JWT without retaining the credential. App calls do
-// not spend an installation budget, unlike an unrecognized installation token.
 func (c *Counter) RegisterApp(token string) { c.registerCredential(token, "app") }
 
-// RegisterUser marks a person's user access token without retaining it. Its calls spend that
-// person's GitHub budget, never an installation's. GitHub keeps such a token valid past
-// tokenLife, so a client registers it before each call it makes with it.
 func (c *Counter) RegisterUser(token string) { c.registerCredential(token, "user") }
 
 func (c *Counter) registerCredential(token, credential string) {
@@ -299,8 +274,6 @@ func (a *nativeAttempt) recordAnswer(arrived time.Time, response *http.Response,
 	a.timeout = response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout
 	r := Receipt{Kind: "answer", At: arrived, Attempt: a.id, Status: response.StatusCode, Resource: response.Header.Get("X-RateLimit-Resource")}
 	if a.api == "rest" {
-		// These are REST request units, not a claim about charged REST points.
-		// A response proves one request even when GitHub charges it no quota.
 		amount := int64(1)
 		r.Amount = &amount
 		s.open--
@@ -316,8 +289,6 @@ func (a *nativeAttempt) price(body []byte) {
 		r.Outcome, r.Amount = "priced", &cost
 	}
 	if a.timeout || timeout {
-		// A received cost is retained, but it does not bound GitHub's extra
-		// timeout penalty or the time of its later deduction.
 		r.Outcome = "timeout"
 	}
 	s.mu.Lock()
@@ -326,8 +297,6 @@ func (a *nativeAttempt) price(body []byte) {
 	s.emit(r)
 }
 
-// GraphQLCost reads an explicitly received integer, including zero. Missing,
-// null, fractional and negative prices are not a zero-cost answer.
 func GraphQLCost(body []byte) (int64, bool) {
 	cost, priced, _ := graphQLCharge(body)
 	return cost, priced
@@ -369,7 +338,6 @@ func (p *graphQLReceipt) accept(a *nativeAttempt) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pending != nil {
-		// A redirect's answer has no price in the final body's evidence.
 		p.pending.price(nil)
 	}
 	p.pending = a
@@ -377,7 +345,6 @@ func (p *graphQLReceipt) accept(a *nativeAttempt) {
 
 func ignoreGraphQLBody([]byte) {}
 
-// GraphQLReceipt pairs an already-read body with the native attempt.
 func (c *Counter) GraphQLReceipt(ctx context.Context) (context.Context, func([]byte)) {
 	ctx, p := c.captureGraphQL(ctx, false)
 	if p == nil {
@@ -388,9 +355,6 @@ func (c *Counter) GraphQLReceipt(ctx context.Context) (context.Context, func([]b
 
 func ignoreBufferedGraphQLAnswer([]byte, bool) {}
 
-// GraphQLBufferedReceipt pairs already-read bytes with quota and native pricing, for a caller
-// that does not classify GraphQL itself. Finish even on read errors, and mark complete only
-// after reading the full body.
 func (c *Counter) GraphQLBufferedReceipt(ctx context.Context) (context.Context, func([]byte, bool)) {
 	ctx, p := c.captureGraphQL(ctx, true)
 	if p == nil {
@@ -427,8 +391,6 @@ func (p *graphQLReceipt) finishBuffered(body []byte, complete bool) {
 	quota.finishBuffered(body, complete)
 }
 
-// GraphQLBufferedReceipt exposes the Counter's buffered receipt through an installed transport,
-// including the daemon's githubrest client, without a second accumulator.
 func (t countingTransport) GraphQLBufferedReceipt(ctx context.Context) (context.Context, func([]byte, bool)) {
 	return t.counter.GraphQLBufferedReceipt(ctx)
 }

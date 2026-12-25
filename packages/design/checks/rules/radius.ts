@@ -3,7 +3,6 @@ import { unprefixed } from "../css";
 import type { DesignRule } from "../rule";
 import { radiusOnScale } from "../scale";
 
-/** What `rounded-full` compiles to; the round rule holds what it may draw. */
 const CIRCLE = "calc(infinity * 1px)";
 
 const rule: DesignRule = {

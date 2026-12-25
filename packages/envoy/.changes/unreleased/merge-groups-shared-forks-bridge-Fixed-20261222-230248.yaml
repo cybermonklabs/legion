@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+  `merge-groups` now admits a candidate on a synthetic base only where its squash onto the default
+  branch makes the tree the plan tests. The squash merges over the candidate's fork from `--main`,
+  which can be older than the fork the plan merges over: for a candidate that merged a chain commit,
+  that shares several merge bases with the base, or that is a stacked layer, whose squash merges
+  that way once the layers below it have landed. Where the two merges differ, the candidate is
+  `base-conflict` with `merge-base` and the files where they differ, and its owner merges the base
+  once it has landed on the default branch.
+
+  A candidate that shares several merge bases with a synthetic base merges as
+  `git merge-tree --write-tree <base> <head>` does, over all of them. It takes the merge over the
+  fork from `--main` only in files where two merge bases conflict with each other, the candidate
+  holds one merge base's version and changed it in no commit of its own since, and only where that
+  merge equals Git's in every other file, so it never drops a change of the candidate's own.
+
+  `merge-groups` now plans with the default branch's tip as `--main` when `--base` lacks it but
+  holds a commit with its tree, as a chain does once the default branch has taken the squash
+  commits of a group it tested: it lands the rounds on a bridge, a commit of `--base`'s tree whose
+  parents are `--base` and `--main`, and names it in the plan's `bridge` and in the summary.
+  Round 1's chain stands on the bridge. A `--main` whose tree no commit of `--base`'s history has
+  is still refused.
+
+  No owner merges a chain head any more: the `merge-chain-head` action is gone. A later-round
+  candidate that conflicts with round 1 is `round-1-conflict` with `wait`, and merges the default
+  branch once round 1 has landed. An upper layer whose active lower layer is itself on a landed
+  pull request is `base-conflict` with `merge-main`, and merges the default branch once that lower
+  layer has landed.
+time: 2026-12-22T23:02:48Z
+custom:
+    Issue: merge-groups-shared-forks-bridge

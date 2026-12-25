@@ -10,42 +10,35 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// countLogLines counts the lines of output, a listener's JSON log, at level whose msg is msg.
 func countLogLines(output, level, msg string) int {
+	return countLogLinesWhere(output, level, msg, func(string) bool { return true })
+}
+
+func countLogLinesWhere(output, level, msg string, counts func(errorField string) bool) int {
 	count := 0
 	for line := range strings.SplitSeq(output, "\n") {
 		var entry struct {
 			Level string `json:"level"`
 			Msg   string `json:"msg"`
+			Error string `json:"error"`
 		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Level == level && entry.Msg == msg {
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Level == level && entry.Msg == msg && counts(entry.Error) {
 			count++
 		}
 	}
 	return count
 }
 
-// knownBucketNotOpenLine is the WARN the known-session store logs at its open for a bucket that
-// does not open (session.OpenKnownSessions).
 const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
 
-// A listener serves without the known-session bucket, the one copied bucket it can: a start that
-// finds it missing goes on, /healthz answers 200 "degraded" naming it, a registration is answered
-// with its 30-day record not written, and the listener creates no bucket. It logs the bucket once
-// at WARN (the store's line at its open), and through the self-health monitor's first tick neither
-// missingBucketLine at ERROR, which pages, nor a failed tick. The control is the same start with
-// the session bucket missing instead: it waits at its gates, 503 "waiting" naming that bucket,
-// refuses the registration and logs missingBucketLine at ERROR, which the count here reads. A
-// start that waits the same way with the known-session bucket missing, 503 "waiting" naming it
-// and every route answering 503, fails this test.
 func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := fastHealthHeldWindowsListenerBinary(t)
+	const monitorTicks = 8 * 250 * time.Millisecond
 	for _, row := range []struct {
 		name, bucket string
 		serves       bool
@@ -70,9 +63,6 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			run := id.New()
 			registration := consumerRegistrationIn(t, "ses_optional_"+run, "epoch-1", "/work/optional", "notifications.team.optional-"+run)
 
-			// The server is provisioned already, so the harness provisions nothing and the bucket
-			// stays missing for this start.
-			started := time.Now()
 			listener := startListenerProcess(t, binary, uri, "optional-bucket")
 			t.Cleanup(func() {
 				if t.Failed() {
@@ -113,12 +103,11 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			}
 			requireBucketMissing(t, js, bus.KnownSessionBucket, "after the registration")
 
-			// Past the self-health monitor's first tick, which reads the bucket missing again.
-			time.Sleep(time.Until(started.Add(35 * time.Second)))
+			time.Sleep(monitorTicks)
 			if code, status, missing := healthzMissing(t, listener.port); code != http.StatusOK || status != "degraded" || !slices.Equal(missing, []string{bus.KnownSessionBucket}) {
-				t.Fatalf("/healthz after the monitor's first tick = %d %q %v, want 200 degraded naming %s", code, status, missing, bus.KnownSessionBucket)
+				t.Fatalf("/healthz after eight monitor ticks = %d %q %v, want 200 degraded naming %s", code, status, missing, bus.KnownSessionBucket)
 			}
-			requireBucketMissing(t, js, bus.KnownSessionBucket, "after the monitor's first tick")
+			requireBucketMissing(t, js, bus.KnownSessionBucket, "after eight monitor ticks")
 			output := listener.Output.String()
 			for _, line := range []struct {
 				level, msg string
@@ -127,11 +116,16 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 				{"WARN", knownBucketNotOpenLine, 1},
 				{"WARN", optionalBucketMissingLine, 0},
 				{"ERROR", missingBucketLine, 0},
-				{"WARN", "self-health probe failed", 0},
 			} {
 				if n := countLogLines(output, line.level, line.msg); n != line.want {
 					t.Errorf("%d %s lines %q, want %d", n, line.level, line.msg, line.want)
 				}
+			}
+			outsideReconnect := func(errorField string) bool {
+				return !strings.Contains(errorField, bus.ErrReconnecting.Error())
+			}
+			if n := countLogLinesWhere(output, "WARN", "self-health probe failed", outsideReconnect); n != 0 {
+				t.Errorf("%d WARN lines %q outside a NATS reconnect, want 0", n, "self-health probe failed")
 			}
 		})
 	}

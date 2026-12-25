@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A start takes Image, or a loaded tag of it, and refuses a tag of another image, naming the start
-// of Image's digest.
 func TestImageForTakesImageOrATagOfIt(t *testing.T) {
 	if image, err := ImageFor(""); err != nil || image != Image {
 		t.Errorf("ImageFor(\"\") = %q, %v; want Image, %s", image, err, Image)

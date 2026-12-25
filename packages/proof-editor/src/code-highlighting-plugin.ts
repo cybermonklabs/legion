@@ -7,9 +7,7 @@ import { canReadTheCaret, readThePage } from "./progressive-build";
 
 const key = new PluginKey<DecorationSet>("code-highlighting");
 
-/** Colour is view state, never a mark, a document attribute or a Yjs update. */
 export function codeHighlightingPlugin(highlightCode?: CodeHighlighter) {
-  // Immutable, unchanged blocks retain their tokens without another host request.
   const tokens = new WeakMap<ProseMirrorNode, readonly CodeToken[]>();
   function decorations(doc: ProseMirrorNode, mapped: DecorationSet): DecorationSet {
     const spans: Decoration[] = [];
@@ -59,13 +57,9 @@ export function codeHighlightingPlugin(highlightCode?: CodeHighlighter) {
           const pending = new Map<ProseMirrorNode, { cancel: () => void }>();
           let destroyed = false;
           let redrawQueued = false;
-          // A redraw rewrites a code block's DOM, so ProseMirror writes its own selection over the
-          // reader's unread one. Read the page's caret first (`canReadTheCaret` covers read-only
-          // views too), so the redraw writes the caret the page already shows.
           function redraw(): void {
             if (redrawQueued) return;
             redrawQueued = true;
-            // A host cache can answer during a view update. Read and dispatch only after it returns.
             queueMicrotask(() => {
               redrawQueued = false;
               if (destroyed || view.isDestroyed) return;
@@ -94,7 +88,6 @@ export function codeHighlightingPlugin(highlightCode?: CodeHighlighter) {
               request.cancel = highlightCode(node.textContent, node.attrs.language, (answer) => {
                 if (destroyed || pending.get(node) !== request) return;
                 pending.delete(node);
-                // Failed nodes have no retained request and can retry on a later document pass.
                 if (answer === undefined) return;
                 tokens.set(node, answer);
                 redraw();

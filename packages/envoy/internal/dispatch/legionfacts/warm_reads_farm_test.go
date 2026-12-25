@@ -16,18 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// warmRead is one class of statement a pass sends that this change touches, by its text: the read
-// of a scope's whole observations (production's Query Insights hash 11253776882193994615), the
-// read of the observations written since (its replacement on a warm pass), the counted read of
-// the runs (1185114960049454905), the read of the plans (7933425712597189698), and the other reads
-// by issue, which the change also sends for the cold issues alone.
 type warmRead struct {
 	name    string
 	matches *regexp.Regexp
 }
 
-// warmReads match each class by text pg_stat_statements keeps, which writes a $n in place of each
-// literal, so no pattern names a literal of its statement.
 var warmReads = []warmRead{
 	{"readObservations (scope's whole history)", regexp.MustCompile(`from legion_observations where project = \$1 and issue_key = any\(\$2\)`)},
 	{"readObservationsSince (rows after the last computation)", regexp.MustCompile(`from legion_observations where id > \$1 order by id limit \$2`)},
@@ -42,18 +35,12 @@ var warmReads = []warmRead{
 	{"merge times", regexp.MustCompile(`select issue_key, merged_at from delivery_pull_requests`)},
 }
 
-// passTotal names the sum of every statement of the database pg_stat_statements recorded over a
-// pass, each class above among them.
 const passTotal = "every statement of the pass"
 
-// statementCost is what pg_stat_statements recorded of one class of statement over one pass:
-// its calls, the rows they answered, and the shared blocks they hit and read.
 type statementCost struct {
 	calls, rows, buffers int64
 }
 
-// passCost is each class of warmReads' cost over the pass that run made, from pg_stat_statements
-// reset right before it: every statement of the instance whose normalized text one class matches.
 func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map[string]statementCost {
 	t.Helper()
 	pool := m.run.database.Pool
@@ -107,29 +94,6 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 	return costs
 }
 
-// TestTheWarmPassReadsOnTheSeededDatabase measures, on the database cmd/dispatch-seed --scale 1
-// wrote, the buffers and rows of each statement this change touches over five passes of one
-// process, in pg_stat_statements: the same requests, with the same data, parameters and settings,
-// on main's build and on this change's (the file runs unchanged on both). It takes the seed's
-// largest tree by stored rows and its issue with the most observations:
-//
-//   - the cold pass: a claim of that issue moves, after a whole read of the project, which keeps
-//     no input, so the pass reads the tree as a process that has just started does;
-//   - the warm claim pass: the same claim moves back, with the tree's inputs held;
-//   - the warm event pass: the issue's implementer writes a status event, which names the issue;
-//   - the first admission pass: the project's admission block moves, which states every open row
-//     with its tree, most of which no pass of this process has read yet;
-//   - the second admission pass: the block moves back, with every one of those trees held.
-//
-// Each line it logs is one class of statement of one pass, which the pull request's table holds,
-// and the six statements of the pass that read the most buffers.
-//
-// It is one arm of a main/head pair, so it takes the pair's one clock (farmClockEnv) and fails
-// without it: an arm that chose its own clock would settle the seed and stamp its inputs at a
-// moment of its own. It logs what makes the two arms' inputs comparable byte for byte: the clock, a
-// digest of the stored facts after the settling pass (each row less its write moment), and each
-// row of legion_observations and events each step writes, every column as text (logInputs).
-//
 //nolint:paralleltest // it reads and resets pg_stat_statements, which every statement of the instance writes, and mutates one disposable seed.
 func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 	if os.Getenv(benchtime.DatabaseURLEnv) != "" && os.Getenv(farmClockEnv) == "" {
@@ -201,9 +165,6 @@ func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 	}
 }
 
-// logInputs logs, a line each, every row of legion_observations after id observed and of events
-// after id logged, every column as text, so the log of main's arm and the head's can be compared
-// line for line: the inputs step wrote.
 func logInputs(t *testing.T, m *farmMeasurement, step string, observed, logged int64) {
 	t.Helper()
 	for _, read := range []struct{ table, query string }{

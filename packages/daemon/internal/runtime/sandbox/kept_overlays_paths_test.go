@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// An entry of the operator's PI_CONFIG_FILES is a path Oh My Pi opens as the kernel resolves it,
-// so a doubled slash or a `.` part names the same file as the clean path, and the held test reads
-// the entry as that path. The loader refuses an unclean role or arm overlay, but not an unclean
-// entry of pod.env's PI_CONFIG_FILES. The pod was built under the shared overlay and the tester's
-// own, and its template carries no record, as a pod made before the record. The restarted
-// daemon's configuration adds the project's overlay with its volume and mount, which the kept pod
-// lacks, and spells the new entry with redundant parts: the pod holds no file there, and Oh My Pi
-// refuses to start on it, so the entry is left out, as its clean spelling is, and named so. An
-// unclean spelling of the shared overlay, whose file the pod holds, is told, and nothing is left
-// out.
 func TestAKeptPodReadsAnUncleanEntryAsThePathItNames(t *testing.T) {
 	t.Parallel()
 	built := func(o *Options) {

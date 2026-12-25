@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A implements and passed at head-a. B and C test A. B passed with its pass of A at head-a, its join
-// holding A at head-a; C runs its test. Z needs B and C, so neither merges. C's tester fails A, so A
-// goes back to its implementation and C waits for its attestation. A person then merges B's own pull
-// request to main. A's implementer passes A again at head-a1. B's pass of A is now of an old head,
-// and B's join holds A at head-a, so A is attested only once B's step runs again: the settle of A's
-// pass joins B again, at its step, one pass counted, as it joins C.
-//
-// The fault it catches is an attester left passed with a stale pass because its own pull request
-// merged, so A is never attested and nothing is owed: ProgressProof's FinishedAttesterUncovered on
-// main, reached in the Lean copy by the same facts.
 func TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -52,8 +42,7 @@ func TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain
 	if a.State != record.TaskPassed || a.PassedHead != "head-a1" {
 		t.Fatalf("A after its pass at head-a1 = %+v; want it passed at head-a1", a)
 	}
-	if b.State != record.TaskRunning || b.StepWait != record.StepWaitJoin || b.Counts.Pass != 1 {
-		t.Fatalf("B, whose own pull request merged and whose pass of A is of head-a, after A passed at head-a1 = state %s, wait %q, "+
-			"pass %d; want it joined again at its step, one pass counted", b.State, b.StepWait, b.Counts.Pass)
+	if b.State != record.TaskRunning || b.StepWait != record.StepWaitNone || b.Counts.Pass != 1 || b.JoinedInputs["a"] != "head-a1" {
+		t.Fatalf("B after A passed at head-a1 = %+v; want it restarted at its step with head-a1 and one pass counted", b)
 	}
 }

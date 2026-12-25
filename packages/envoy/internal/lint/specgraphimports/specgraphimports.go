@@ -1,18 +1,3 @@
-// Package specgraphimports holds the rule that package internal/dispatch/specgraph reaches no store:
-// no package its non-test files import, directly or through the packages those import, is
-// internal/dispatch/store, internal/dispatch/graphstore or internal/dispatch/api, or a package
-// below one of them, or a package of github.com/jackc/pgx.
-//
-// specgraph is logic over bytes and values (internal/dispatch/specgraph/doc.go): the spec-check
-// command, Dispatch's importer and the pilot all call its rules, and none of them may need a store,
-// a route or a database to do so. The import graph its tests add is no part of what those callers
-// link, so it is not read.
-//
-// A pass sees only the packages its files import, so every package of the build but a main
-// package, which nothing imports, exports, as a package fact, the refused packages it reaches
-// (Reach): itself where it is one, and those its imports reach. The pass of specgraph reads the
-// fact of each package a non-test file imports and reports that import, naming the refused
-// packages it brings in.
 package specgraphimports
 
 import (
@@ -25,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each import of a non-test file of specgraph through which it reaches a store,
-// graphstore, api or pgx package, and exports each package's reach of those packages as a fact.
 var Analyzer = &analysis.Analyzer{
 	Name:      "specgraphimports",
 	Doc:       "reports an import of a non-test file of internal/dispatch/specgraph that reaches internal/dispatch/store, internal/dispatch/graphstore, internal/dispatch/api, a package below one of them, or a package of github.com/jackc/pgx",
@@ -35,23 +18,17 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// module is the prefix of every import path of this module.
-	module = report.ModulePath + "/"
-	// specgraphPackage is the package whose imports the rule judges.
+	module           = report.ModulePath + "/"
 	specgraphPackage = module + "internal/dispatch/specgraph"
-	// pgx is the prefix of every package of the database driver.
-	pgx = "github.com/jackc/pgx"
+	pgx              = "github.com/jackc/pgx"
 )
 
-// refusedTrees are the packages specgraph may not reach, each with the packages below it.
 var refusedTrees = []string{
 	module + "internal/dispatch/store",
 	module + "internal/dispatch/graphstore",
 	module + "internal/dispatch/api",
 }
 
-// Reach is the refused packages a package reaches through its imports, itself among them where it
-// is one, sorted, so the fact encodes the same bytes on every run.
 type Reach struct {
 	Packages []string
 }
@@ -60,7 +37,6 @@ func (*Reach) AFact() {}
 
 func (r *Reach) String() string { return "reaches " + strings.Join(r.Packages, " ") }
 
-// refused is whether the package path is one specgraph may not reach.
 func refused(path string) bool {
 	if strings.HasPrefix(path, pgx) {
 		return true
@@ -70,8 +46,6 @@ func refused(path string) bool {
 	})
 }
 
-// reachOf is the refused packages the package imported reaches, sorted: itself where it is one,
-// and those its fact names.
 func reachOf(pass *analysis.Pass, imported *types.Package) []string {
 	var fact Reach
 	pass.ImportPackageFact(imported, &fact)
@@ -84,8 +58,6 @@ func reachOf(pass *analysis.Pass, imported *types.Package) []string {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	// No package imports a main package, a test's generated one among them, so its reach serves
-	// no pass and it exports none.
 	if pass.Pkg.Name() != "main" {
 		var reached []string
 		if refused(pass.Pkg.Path()) {

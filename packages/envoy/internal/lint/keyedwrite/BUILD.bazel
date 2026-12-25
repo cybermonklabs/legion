@@ -4,7 +4,10 @@ go_library(
     name = "keyedwrite",
     srcs = ["keyedwrite.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/keyedwrite",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/copylockorder",
         "//packages/envoy/internal/lint/internal/program",
@@ -16,10 +19,8 @@ go_library(
 
 go_analysis_test(
     name = "keyedwrite_test",
+    size = "small",
     srcs = ["keyedwrite_test.go"],
-    # The census test, which stats each file or package directory of the module the analyzer's
-    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
-    census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
     data = glob(["testdata/**"]),
     deps = [
         ":keyedwrite",

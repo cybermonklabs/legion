@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// inFlightDeletes is a bucket's jetstream handle that counts the deletes in flight through it: a
-// delete is in flight from the moment the handle is handed it until nats.go has answered it, its
-// own sends again included.
 type inFlightDeletes struct {
 	jetstream.KeyValue
 	inFlight atomic.Int32
@@ -31,18 +28,6 @@ func (kv *inFlightDeletes) Delete(ctx context.Context, key string, opts ...jetst
 	return kv.KeyValue.Delete(ctx, key, opts...)
 }
 
-// A fenced delete its caller gave up on (DeleteWithin inside BoundedOn) changes nothing after the
-// caller has: here the bucket's stream does not take the key, so the delete draws "no response from
-// stream" and the bus's loop sends it again; the caller gives up and BoundedOn returns; once no
-// send of the delete is in flight the stream takes the key again, the caller writes nothing more,
-// and once the given-up delete itself has answered the key still holds the revision the delete was
-// fenced on. A delete through the legacy handle, which takes no context, goes on sending for the
-// handle's whole noStreamWait after its caller gave up, and lands once the stream takes the key.
-//
-// The wait for no send in flight is what keeps the order of the sends off the clock: nats.go reads
-// a send's context just before the send, so a send that read it just before the caller gave up can
-// still go out a moment after, and the stream must not take the key again until such a send has
-// been answered. Every send after that reads a context that has ended, and sends nothing.
 func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
 	t.Parallel()
 	counted, legacy, js, config := countedBucket(t, "envoy_no_stream_fenced_delete_test")
@@ -92,8 +77,6 @@ func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
 	}
 }
 
-// deleteContexts is a bucket's jetstream handle that records the context each delete through it
-// was sent with.
 type deleteContexts struct {
 	jetstream.KeyValue
 	mu   sync.Mutex
@@ -113,8 +96,6 @@ func (kv *deleteContexts) contexts() []context.Context {
 	return slices.Clone(kv.sent)
 }
 
-// legacyDeletes is a bucket's legacy handle that counts the deletes sent through it, none of which
-// takes a context.
 type legacyDeletes struct {
 	nats.KeyValue
 	deletes atomic.Int32
@@ -125,19 +106,9 @@ func (kv *legacyDeletes) Delete(key string, opts ...nats.DeleteOpt) error {
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// callerMark is the key of the value a row's caller context carries, which every context derived
-// from it carries too.
 type callerMark struct{}
 
-// Every delete DeleteAt and DeleteAtRead send goes through the jetstream handle under a context
-// that ends with their caller's: DeleteAt's first delete and its delete after a record the server
-// wrote refused the first as a conflict (testnats.ServerCopiesKey, as
-// TestADeleteAtReadDeletesACopyAtItsTrueSequence makes it), and DeleteAtRead's delete after a
-// read it may not make (ErrRefused: a key an earlier build stored past the read bound,
-// testnats.LegacyKeys). Each context the handle records carries the caller's value and the
-// caller's deadline less noStreamMargin (writtenWithin), which only a context derived from the
-// caller's holds: the handle's noStreamWait reaches past the caller's deadline, so a context
-// derived from none would end later. None goes through the legacy handle, which takes no context.
+// If this test fails because it is brittle, delete it.
 func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_under_caller"

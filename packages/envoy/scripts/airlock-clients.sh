@@ -1,56 +1,10 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/airlock-clients.sh
-#
-# The clients checks k6 and k7 of the airlock's verification document
-# (dispatch://INFRA-1352/artifact/verification-md) drive: the Azure CLI, the Google Cloud CLI,
-# Pulumi with the Tailscale provider, and boto3. A Legion issue pod has no Pulumi and no boto3, and
-# a pod on a worker image from before dispatch://INFRA-3257 has no az and no gcloud either. An
-# image since then carries az and gcloud, but this script installs its own pinned copies anyway,
-# first on the PATH its exports set, so k6 and k7 drive the same versions on every digest. Each is
-# installed at a pinned version whose SHA-256 is checked before anything of it runs, under
-# ${TMPDIR:-/tmp}, and the script prints the exports a check needs:
-#
-#   eval "$(packages/envoy/scripts/airlock-clients.sh)"
-#
-# Everything it says about itself goes to stderr and every line of stdout is an export, so the
-# line above is the whole of how a caller uses it. scripts/airlock-check.sh runs it that way for
-# k6 and k7.
-#
-# A second run finds what the first installed and fetches nothing: each client is installed
-# beside a stamp file holding the version and the digest this script pins, and a stamp that
-# matches is the install. --force throws the stamps away and fetches again.
-#
-# Every fetch is a download with a checksum, which is this repository's one toolchain pattern
-# (.github/actions/install-elan/install.sh, packages/daemon/docker/worker.Dockerfile): the bytes
-# are written to a temporary name, their SHA-256 is compared with the digest pinned below, and
-# only then are they unpacked or installed. A digest that does not match leaves nothing behind
-# and ends the run.
-#
-# The two Python clients are pinned the same way rather than by `uv run --with <package>==<ver>`:
-# that form pins the version but checks no digest here, and this script's whole point is that
-# the bytes are checked before they run. The wheel of each is fetched and checked, then installed
-# into an environment of its own with uv (`uv venv`, `uv pip install <the checked wheel>`), so the
-# client itself is the pinned and checked artifact. Its dependencies are resolved by uv from that
-# wheel's own requirements.
-#
-# Measured in this pod: it reaches get.pulumi.com, dl.google.com, pypi.org (and
-# files.pythonhosted.org behind it), github.com and api.github.com, and uv is on PATH.
-#
-# Options:
-#   --dir DIR   install under DIR rather than ${TMPDIR:-/tmp}/airlock-clients
-#   --force     fetch and install again even where a stamp says it is there
-#   --help      print this and exit
-# A usage error exits 2.
 set -euo pipefail
 
-# --- What is pinned. Each client is a version, a URL and the SHA-256 of what that URL answers. ---
 PULUMI_VERSION="3.274.1"
 PULUMI_URL="https://get.pulumi.com/releases/sdk/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz"
 PULUMI_SHA256="32ae6d09d0df51637db7a0affb3ceb7d0511093b22d477aff5f20214d0b7e471"
 
-# The Tailscale provider plugin, which check k7's `pulumi preview` calls tailscale:getDevices
-# through. Pulumi downloads a missing plugin itself at preview time; this script installs it from
-# a checked tarball so that no byte of it arrives unchecked.
 TAILSCALE_PLUGIN_VERSION="0.29.4"
 TAILSCALE_PLUGIN_URL="https://github.com/pulumi/pulumi-tailscale/releases/download/v${TAILSCALE_PLUGIN_VERSION}/pulumi-resource-tailscale-v${TAILSCALE_PLUGIN_VERSION}-linux-amd64.tar.gz"
 TAILSCALE_PLUGIN_SHA256="062a90a678ef2868880567b259174d7d7c24105e6b56d4d3518dacca2002f1ad"
@@ -67,8 +21,6 @@ BOTO3_VERSION="1.43.125"
 BOTO3_URL="https://files.pythonhosted.org/packages/b5/12/1e295c564a8319e6e27353c4c849ec31b0e3857b2614c36c7cc050ca1b9c/boto3-${BOTO3_VERSION}-py3-none-any.whl"
 BOTO3_SHA256="101fe3ee99664e671efb9af65c8e98ec0bceddf6de922ea89685da4adc8c6907"
 
-# Python requests, which check k7 drives beside urllib as one of its plain clients. It goes into
-# the same environment as boto3: both are libraries a check imports, not commands.
 REQUESTS_VERSION="2.34.2"
 REQUESTS_URL="https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-${REQUESTS_VERSION}-py3-none-any.whl"
 REQUESTS_SHA256="2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"
@@ -116,10 +68,6 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
-# ROOT is made absolute once both of its setters, --dir above and the environment at the top,
-# have had their say: this script writes links into $ROOT/bin whose target is built from ROOT,
-# and a relative target resolves from the link's own directory, so a relative ROOT leaves every
-# one of them pointing at nothing.
 case "$ROOT" in /*) ;; *) ROOT="$PWD/$ROOT" ;; esac
 
 for needed in curl tar sha256sum uv python3; do
@@ -135,28 +83,19 @@ PULUMI_HOME="$ROOT/pulumi-home"
 mkdir -p "$CACHE_DIR" "$PULUMI_HOME"
 export UV_CACHE_DIR="$CACHE_DIR"
 
-# --- The two steps every client is installed by -----------------------------------------------
-#
-# installed answers whether this client's stamp already names this version and digest, which is
-# what makes a second run fetch nothing; stamp writes that stamp once the install is whole, so a
-# run killed halfway leaves no stamp and the next run does the work again.
 
-installed() { # <name> <version> <sha256> <a path that must exist>
+installed() {
 	[ "$FORCE" = false ] || return 1
 	[ -e "$4" ] || return 1
 	[ -f "$ROOT/$1.installed" ] || return 1
 	[ "$(cat "$ROOT/$1.installed")" = "$2 $3" ]
 }
 
-stamp() { # <name> <version> <sha256>
+stamp() {
 	printf '%s %s\n' "$2" "$3" >"$ROOT/$1.installed"
 }
 
-# fetch downloads one URL and answers its path, having checked its SHA-256 against the digest
-# pinned above. The bytes land under a temporary name and are moved into place only once they
-# have been checked, so nothing unchecked is ever at the name the install reads; a download that
-# is already there and already matches is kept, which is what makes a second run fetch nothing.
-fetch() { # <url> <sha256> <file name> -> FETCHED
+fetch() {
 	local url="$1" want="$2" name="$3" path="$ROOT/downloads/$3"
 	if [ -f "$path" ] && [ "$(sha256sum <"$path" | cut -d' ' -f1)" = "$want" ]; then
 		echo "airlock-clients: $name is already downloaded and its SHA-256 matches" >&2
@@ -177,7 +116,6 @@ fetch() { # <url> <sha256> <file name> -> FETCHED
 	FETCHED="$path"
 }
 
-# --- Pulumi, and the Tailscale provider plugin k7 previews with -------------------------------
 
 PULUMI_DIR="$ROOT/pulumi-$PULUMI_VERSION"
 if installed pulumi "$PULUMI_VERSION" "$PULUMI_SHA256" "$PULUMI_DIR/pulumi/pulumi"; then
@@ -192,10 +130,6 @@ else
 fi
 ln -sfn "$PULUMI_DIR/pulumi/pulumi" "$ROOT/bin/pulumi"
 
-# A plugin lives under PULUMI_HOME/plugins/resource-<name>-<version>, with a .partial file while
-# it is being written; writing the binary and then removing nothing is how `pulumi plugin install
-# --file` leaves it, and laying it out here keeps the install one checked tarball and no network
-# call of Pulumi's own.
 PLUGIN_DIR="$PULUMI_HOME/plugins/resource-tailscale-$TAILSCALE_PLUGIN_VERSION"
 if installed pulumi-tailscale "$TAILSCALE_PLUGIN_VERSION" "$TAILSCALE_PLUGIN_SHA256" "$PLUGIN_DIR/pulumi-resource-tailscale"; then
 	echo "airlock-clients: the Pulumi Tailscale provider $TAILSCALE_PLUGIN_VERSION is installed ($PLUGIN_DIR)" >&2
@@ -209,11 +143,6 @@ else
 	echo "airlock-clients: the Pulumi Tailscale provider $TAILSCALE_PLUGIN_VERSION installed" >&2
 fi
 
-# --- The Google Cloud CLI ----------------------------------------------------------------------
-#
-# The tarball is run where it is unpacked: its own install.sh writes a profile and offers to send
-# usage data, and neither belongs in a check's environment. CLOUDSDK_PYTHON names the interpreter,
-# which this tarball (the one without a bundled Python) needs.
 
 GCLOUD_DIR="$ROOT/google-cloud-cli-$GCLOUD_VERSION"
 if installed gcloud "$GCLOUD_VERSION" "$GCLOUD_SHA256" "$GCLOUD_DIR/google-cloud-sdk/bin/gcloud"; then
@@ -228,7 +157,6 @@ else
 fi
 ln -sfn "$GCLOUD_DIR/google-cloud-sdk/bin/gcloud" "$ROOT/bin/gcloud"
 
-# --- The Azure CLI and boto3, each from a checked wheel into an environment of its own ----------
 
 AZURE_DIR="$ROOT/azure-cli-$AZURE_CLI_VERSION"
 if installed azure-cli "$AZURE_CLI_VERSION" "$AZURE_CLI_SHA256" "$AZURE_DIR/bin/az"; then
@@ -264,12 +192,6 @@ else
 	echo "airlock-clients: requests $REQUESTS_VERSION installed" >&2
 fi
 
-# --- What a caller exports ----------------------------------------------------------------------
-#
-# stdout is exports and nothing else. AIRLOCK_BOTO3_PYTHON rather than anything on PATH: boto3
-# and requests are libraries, and what a check needs of them is the interpreter that imports them.
-# Each path is printed with printf %q, so it is one shell word for the eval that reads the line,
-# whatever the name of ROOT (TMPDIR's by default) holds.
 
 cat <<EOF
 export AIRLOCK_CLIENTS_DIR=$(printf %q "$ROOT")

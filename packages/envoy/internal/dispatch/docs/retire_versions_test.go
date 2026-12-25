@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A retired document is given no version (retiredWriteRefusal): typing its room held when it was
-// retired is stored by the room's save and versioned by nothing (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion),
-// and a snapshot taken after it (SnapshotVersion), which would version that typing, reads the
-// retirement under the owner's lock its version write takes and is refused with ErrDocumentRetired.
-// No route of api snapshots a retired document today - a comment's anchor joins the document's
-// live write first, which refuses it, and an edit tests the row - so this holds the rule where the
-// version is written.
 func TestASnapshotOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

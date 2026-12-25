@@ -23,37 +23,27 @@ import (
 
 func init() { Register(manifest.FileSplit, splitTree) }
 
-// The settle rules a file_split map may declare.
 const (
 	SettleRemoved  = "removed"
 	SettleReason   = "reason"
 	SettleAppended = "appended"
 )
 
-// SettleRules are the rules a file_split map may declare, in the order the carry tries them.
 var SettleRules = []string{SettleRemoved, SettleReason, SettleAppended}
 
-// Record is one <path> <content> pair of the split protocol: an entry, or, last, the skeleton at
-// the shared path.
 type Record struct {
 	Path    string
 	Content []byte
 }
 
-// splitRuns holds each splitter run's standard output by its registry tree, command and input
-// blob: a splitter is deterministic, so the carry runs it once on a shared file B and H hold alike.
 var splitRuns sync.Map
 
-// joinRuns holds each joiner run's standard output by its registry tree, command and input, as
-// splitRuns holds the splitter's: the carry joins a split B and H hold alike once.
 var joinRuns sync.Map
 
-// SplitEntries holds paths emitted as entries by each map that declares settle rules.
 type SplitEntries map[string]map[string]bool
 
 type splitEntriesKey struct{}
 
-// WithSplitEntries records split entries during transformation for use after the merge.
 func WithSplitEntries(ctx context.Context, entries SplitEntries) context.Context {
 	return context.WithValue(ctx, splitEntriesKey{}, entries)
 }
@@ -93,47 +83,24 @@ func (entries SplitEntries) invalidateChangedPaths(ctx context.Context, r *gitx.
 	return nil
 }
 
-// EntryStart is where a run of an entry starts in its shared file: the entry's path, and the
-// 1-based line of the shared file at which the run starts.
 type EntryStart struct {
 	Path string
 	Line int
 }
 
-// Joined is a whole shared file that a map with a joiner split: the blob and the mode the splitter
-// read, and the start of each run of each entry in it, in the split's order of the entries, as the
-// join check read them from the joiner; none where the file holds no entry.
 type Joined struct {
 	OID, Mode string
 	Starts    []EntryStart
 }
 
-// SplitJoins holds, by map ID, the whole shared file each map with a joiner split.
 type SplitJoins map[string]Joined
 
 type splitJoinsKey struct{}
 
-// WithSplitJoins records, during transformation, the whole shared file each map with a joiner
-// splits, for the carry's whole-file merge after the merge.
 func WithSplitJoins(ctx context.Context, joins SplitJoins) context.Context {
 	return context.WithValue(ctx, splitJoinsKey{}, joins)
 }
 
-// splitTree runs the map's splitter on the tree's copy of the shared file, Sources[0], from the
-// map's registry directory as the revision the map was read from holds it, and puts each entry it
-// writes at its own path and the skeleton it writes last at the shared file's. The splitter reads
-// the file on standard input and writes, each path and each content followed by a NUL byte, one
-// <path> <content> pair per entry and last the skeleton, at the shared path. It runs with
-// GOTOOLCHAIN=local, GOPROXY=off, GOSUMDB=off and GOWORK=off, so a Go splitter builds from what
-// the machine already has and downloads nothing, and with -trimpath added to GOFLAGS, so a Go
-// splitter's build is cached across the scratch directories it runs from. Where the map names a
-// joiner, the joiner must join the split back into the file's own bytes (checkJoin), unless the
-// split writes the skeleton alone beside files the map's destinations select: the tree is split
-// already, and its skeleton joins only with those files. A tree with no shared file is left as it
-// is. A shared file that is not a regular file, a splitter that fails, output that is not the
-// protocol's, a split its joiner does not join back, an entry outside the map's destinations or
-// writes, and an entry where the tree holds other bytes, a directory, or a file where the entry
-// needs a directory are refused, each listing every offending line or path in one refusal.
 func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	if err := checkSplitMap(ctx, r, m); err != nil {
 		return "", err
@@ -246,11 +213,6 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 	return r.EditTree(ctx, treeOID, edits)
 }
 
-// checkSplitMap refuses a file_split map the transform cannot run: one that names other than one
-// shared file, a shared file with a glob character, no splitter, an empty joiner, a settle rule
-// that is none of SettleRules or is named twice, or a glob destination that is not one pattern of
-// the shared file's own directory, which selects that directory's files beside the shared file. A
-// map with no registry tree was never read by manifest.Read, a defect of the caller's: an error.
 func checkSplitMap(ctx context.Context, r *gitx.Repo, m manifest.Manifest) error {
 	var problems []string
 	if len(m.Sources) != 1 {
@@ -291,11 +253,6 @@ func checkSplitMap(ctx context.Context, r *gitx.Repo, m manifest.Manifest) error
 	return nil
 }
 
-// globDestinationProblems names each destination of a split of shared that holds a glob character
-// and is not a pattern of shared's own directory: one with no ** and no glob character outside its
-// last segment, which path.Match takes and which does not select shared as git's glob pathspec
-// reads it. Git's reading decides, since git's pathspec is what selects a destination's files:
-// it reads [!...] as a negated class and [[:lower:]] as a POSIX class, and path.Match reads neither.
 func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, destinations []string) ([]string, error) {
 	var problems []string
 	for _, d := range destinations {
@@ -326,9 +283,6 @@ func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, d
 	return problems, nil
 }
 
-// SplitRecords runs m's splitter on the blob oid and returns the records it wrote, checked
-// against the protocol and the map: each entry, then the skeleton at the shared path. A splitter
-// that fails, or writes output the carry cannot place, is refused as splitTree refuses it.
 func SplitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid string) ([]Record, error) {
 	shared := m.Sources[0]
 	out, err := runSplitter(ctx, r, m, oid)
@@ -359,9 +313,6 @@ func SplitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid st
 	return records, nil
 }
 
-// SplitEdits writes the blobs of records, the split of a shared file of mode mode, and returns the
-// edit that puts each where the split transform puts it: an entry at mode 100644, and the
-// skeleton, last, at the shared file's mode.
 func SplitEdits(ctx context.Context, r *gitx.Repo, records []Record, mode string) ([]gitx.Edit, error) {
 	contents := make([][]byte, len(records))
 	for i, rec := range records {
@@ -379,10 +330,6 @@ func SplitEdits(ctx context.Context, r *gitx.Repo, records []Record, mode string
 	return edits, nil
 }
 
-// splitNext is what the author does where m's program role (its splitter or its joiner) fails on
-// the copy of the shared file the blob oid holds: fix the branch's copy, carry the merge base's
-// copy to the target's last commit before the move first, or, where the copy is right, leave it
-// to the move's author.
 func splitNext(ctx context.Context, m manifest.Manifest, oid, role string) string {
 	shared := m.Sources[0]
 	dir := manifest.RegistryDir + "/" + m.ID
@@ -394,9 +341,6 @@ func splitNext(ctx context.Context, m manifest.Manifest, oid, role string) strin
 		gitx.Short(oid), shared, retry, dir, strings.TrimSuffix(retry, " again"), role, m.ID, dir)
 }
 
-// checkJoin runs m's joiner on the records m's splitter wrote for the blob oid, and refuses the
-// split as malformed-split unless the joiner gives back the blob's bytes and names the split's
-// entries in their order. It returns where each run of each entry starts in the blob.
 func checkJoin(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid string, records []Record) ([]EntryStart, error) {
 	whole, starts, err := Join(ctx, r, m, records)
 	var failed *JoinFailure
@@ -420,7 +364,6 @@ func checkJoin(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid strin
 		Next: splitNext(ctx, m, oid, "joiner")}
 }
 
-// firstDifference is the 1-based line at which a and b first differ.
 func firstDifference(a, b []byte) int {
 	n := 0
 	for n < len(a) && n < len(b) && a[n] == b[n] {
@@ -429,19 +372,10 @@ func firstDifference(a, b []byte) int {
 	return bytes.Count(a[:n], []byte{'\n'}) + 1
 }
 
-// JoinFailure is a join that m's joiner ran and failed: it exited non-zero, wrote output that is
-// not the protocol's, or named other entries than it was given, as Reason says.
 type JoinFailure struct{ Reason string }
 
 func (f *JoinFailure) Error() string { return f.Reason }
 
-// Join runs m's joiner on records, in the splitter's form: each entry in the order given, then,
-// last, the skeleton at the shared path. The joiner writes, each part followed by a NUL byte, the
-// shared file, then, for each entry in the order of records, one <path> <start line> pair for each
-// run of the entry, in ascending line order, the start line a line of the shared file, 1-based and
-// decimal. Join returns the shared file and the runs' starts. A joiner that exits non-zero, writes
-// output that is not this form, or names other entries than records', in their order, has failed
-// the join: a *JoinFailure. One that cannot start is an error naming its command.
 func Join(ctx context.Context, r *gitx.Repo, m manifest.Manifest, records []Record) ([]byte, []EntryStart, error) {
 	if len(records) == 0 {
 		return nil, nil, fmt.Errorf("join map %s's split: the records end with the skeleton, and there are none", m.ID)
@@ -468,9 +402,6 @@ func Join(ctx context.Context, r *gitx.Repo, m manifest.Manifest, records []Reco
 	return whole, starts, nil
 }
 
-// parseJoin reads a joiner's output, for the split's entries, as the shared file and the start of
-// each run of each entry: problems are parts that break the protocol, a start named by its number,
-// from 1, and its path.
 func parseJoin(out []byte, entries []Record) (whole []byte, starts []EntryStart, problems []string) {
 	if len(out) == 0 {
 		return nil, nil, []string{"the joiner wrote nothing: its output starts with the shared file"}
@@ -517,8 +448,6 @@ func parseJoin(out []byte, entries []Record) (whole []byte, starts []EntryStart,
 	return whole, starts, problems
 }
 
-// LineCount is the number of lines of content, a last line with no newline included, as git's
-// diff counts them.
 func LineCount(content []byte) int {
 	n := bytes.Count(content, []byte{'\n'})
 	if len(content) > 0 && content[len(content)-1] != '\n' {
@@ -527,9 +456,6 @@ func LineCount(content []byte) int {
 	return n
 }
 
-// MapEntries partitions entries, a tree's listing, by m: skeleton is the index of m's shared file,
-// Sources[0], or -1 where entries hold none, and files are the other entries m's destinations
-// select, in listing order. One manifest.Select reads which entries the destinations select.
 func MapEntries(ctx context.Context, r *gitx.Repo, entries []gitx.Entry, m manifest.Manifest) (skeleton int, files []gitx.Entry, err error) {
 	paths := make([]string, len(entries))
 	for i, e := range entries {
@@ -552,13 +478,6 @@ func MapEntries(ctx context.Context, r *gitx.Repo, entries []gitx.Entry, m manif
 	return skeleton, files, nil
 }
 
-// Rejoin is tree with m's split joined back: where m is a file_split that names a joiner and tree
-// holds files the map's destinations select beside the skeleton at its shared file, the joiner
-// joins those files, in path order, and the skeleton, and the file it writes takes their place at
-// the shared path, with the skeleton's mode. Any other tree is returned as it is. legion-carry
-// apply runs it before it splits, so the entries a tree holds are split again from the file they
-// make. A skeleton or an entry that is not a regular file, and a joiner that fails the join, are
-// refused as malformed-split.
 func Rejoin(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	if m.Kind != manifest.FileSplit || m.Joiner == nil {
 		return tree, nil
@@ -625,8 +544,6 @@ func Rejoin(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest)
 	return r.EditTree(ctx, tree, edits)
 }
 
-// commandFailure is a splitter or a joiner that ran and failed: how, and the lines it wrote on
-// standard error.
 type commandFailure struct {
 	err   error
 	lines []string
@@ -634,9 +551,6 @@ type commandFailure struct {
 
 func (f *commandFailure) Error() string { return f.err.Error() }
 
-// runSplitter runs m's splitter on the blob oid (runFromRegistry) and returns what it wrote on
-// standard output. A splitter is deterministic, so a second run on one blob with one registry tree
-// and command in one store is served from splitRuns.
 func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid string) ([]byte, error) {
 	key := r.GitDir + "\x00" + m.Registry + "\x00" + strings.Join(m.Splitter, "\x00") + "\x00" + oid
 	if out, ok := splitRuns.Load(key); ok {
@@ -654,9 +568,6 @@ func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid str
 	return out, nil
 }
 
-// runJoiner runs m's joiner on input (runFromRegistry) and returns what it wrote on standard
-// output. A joiner is deterministic, so a second run on one input with one registry tree and
-// command in one store is served from joinRuns.
 func runJoiner(ctx context.Context, r *gitx.Repo, m manifest.Manifest, input []byte) ([]byte, error) {
 	sum := sha256.Sum256(input)
 	key := r.GitDir + "\x00" + m.Registry + "\x00" + strings.Join(m.Joiner, "\x00") + "\x00" + hex.EncodeToString(sum[:])
@@ -671,11 +582,6 @@ func runJoiner(ctx context.Context, r *gitx.Repo, m manifest.Manifest, input []b
 	return out, nil
 }
 
-// runFromRegistry runs argv, m's program role (its splitter or its joiner), on input, from a
-// scratch directory holding m's registry tree, with GOTOOLCHAIN=local, GOPROXY=off, GOSUMDB=off,
-// GOWORK=off and -trimpath added to GOFLAGS, and returns what it wrote on standard output. A
-// program that ran and exited non-zero is a *commandFailure; one that could not start is an error
-// naming its command.
 func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, role string, argv []string, input []byte) ([]byte, error) {
 	scratch, err := os.MkdirTemp("", "legion-carry-"+role+"-")
 	if err != nil {
@@ -687,7 +593,7 @@ func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, rol
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = scratch
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+	cmd.Env = append(append(os.Environ(), gitx.CommandEnv(ctx)...), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
 		"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
@@ -706,8 +612,6 @@ func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, rol
 	return stdout.Bytes(), nil
 }
 
-// writeRegistry writes every file of m's registry tree under dir, as the tree holds it: a file's
-// executable bit and a symbolic link are kept.
 func writeRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, dir string) error {
 	entries, err := r.LsTree(ctx, m.Registry)
 	if err != nil {
@@ -746,9 +650,6 @@ func writeRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, dir s
 	return nil
 }
 
-// parseSplit reads a splitter's output as the protocol's records and checks each against the
-// map: problems are records that break the protocol, outside the entries outside the map's
-// writes. A record is named by its number, from 1, and its path.
 func parseSplit(ctx context.Context, r *gitx.Repo, out []byte, m manifest.Manifest) (records []Record, problems, outside []string, err error) {
 	shared := m.Sources[0]
 	if len(out) == 0 {
@@ -813,7 +714,6 @@ func parseSplit(ctx context.Context, r *gitx.Repo, out []byte, m manifest.Manife
 	return records, problems, outside, nil
 }
 
-// splitFileAbove is the path of a file of files where p needs a directory, or "" for none.
 func splitFileAbove(files map[string]gitx.Entry, p string) string {
 	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
 		if _, ok := files[dir]; ok {

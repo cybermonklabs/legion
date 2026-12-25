@@ -4,8 +4,6 @@ import { frameAndTask } from "./focus";
 import { inboxList, inboxRow, listScrollTop } from "./inbox-pane";
 import { settledValue } from "./settled";
 
-/** Scroll near a loaded row by its independently known logical order, then use its real box.
- *  Navigate the mounted window rather than requiring every loaded row in the DOM. */
 export async function showLoadedRow(
   page: Page,
   loaded: readonly string[],
@@ -24,8 +22,6 @@ export async function showLoadedRow(
   );
   await inboxRow(page, id).scrollIntoViewIfNeeded();
 }
-/** Read every loaded row, not just the virtual window, with its announced logical position.
- *  A gap, a duplicate id, a changed total or a scroll that cannot reach a row fails this walk. */
 export async function loadedDoneIds(
   page: Page,
   expected?: number,
@@ -75,8 +71,6 @@ export async function loadedDoneIds(
       return ids;
     }
     const before = await listScrollTop(page);
-    // Scroll to the last row already read, including rows the virtualizer mounted past the
-    // viewport. This overlaps the window we checked without rereading it every half viewport.
     await list.evaluate((box, lastReadIndex) => {
       const lastRead = box.querySelector(`[data-inbox-row][aria-posinset="${lastReadIndex}"]`);
       const rowTop = lastRead?.getBoundingClientRect().top;

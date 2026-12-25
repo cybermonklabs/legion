@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// keepAsking writes item to role's kept lane as the publish route keeps a Legion daemon's role
-// message sent under its own session (daemonSendsAsItself): under bus.KeptMsgID, with the header
-// that asks for receipts (receiptsWire). It returns the copy the stream holds for it.
 func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
 	r.t.Helper()
 	data, err := json.Marshal(item)
@@ -29,8 +26,6 @@ func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
 	return r.copyOf(role, item.EventID)
 }
 
-// frameHeaders is the headers of each frame the stream holds on sessionID's agent subject, by the
-// event id of the message it carries, as the stream stores them.
 func (r *hourRig) frameHeaders(sessionID string) map[string]natsgo.Header {
 	r.t.Helper()
 	frames := map[string]natsgo.Header{}
@@ -48,16 +43,6 @@ func (r *hourRig) frameHeaders(sessionID string) map[string]natsgo.Header {
 	return frames
 }
 
-// TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne: a copy the listener kept for a
-// role nobody held, and that a later holder of the role takes, is forwarded with the receipt it
-// owes in its headers when its sender asked for receipts - a Legion daemon's role message under its
-// own session (daemonSendsAsItself) - and with none otherwise, and the walk sends the sender
-// nothing: the stream's acknowledgement of the forward says the frame is on the holder's subject,
-// not that its session read it, so the receipt is sent once the holder's consumer acknowledges the
-// frame (TestAFrameSendsTheReceiptItOwesOnlyOnceItsHoldersConsumerTookIt). The owed receipt names
-// the forward's own id, the sender's key and the role. The controls are a copy from an agent's
-// session, which asked for none and is told nothing; an outbox copy that carries the ask, which
-// Dispatch answers for with an expiry notice and no receipt; and a copy that names no sender.
 func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -98,14 +83,6 @@ func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.
 	}
 }
 
-// TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField: the dead letter of a kept copy and its
-// receipt each carry, in source_dedupe_key, the key the sender gave the message (keptCopyKey), so
-// a sender maps either one to the message it published by that field and not by the letter's
-// text: a Legion daemon's notice core finds the notice it published under that key. Each row
-// reads the field off the JSON the listener stores, for a copy the publish route kept and for a
-// takeover's copy, whose own dedupe key is not the sender's and whose message id keeps it. The
-// control is the dead letter of a copy whose sender asked for no receipts: it carries no key, so a
-// caller that only named a daemon's session and an outbox key has no letter read as the daemon's.
 func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 	t.Parallel()
 	const role, holder, idempotencyKey = "receipt-key-field", "ses_receipt_key_holder", "legion-outbox:13"

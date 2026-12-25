@@ -8,24 +8,7 @@ import (
 	"strconv"
 )
 
-// The canonical answer the role service gives a role receipt is one JSON object, fields in this
-// order: protocol, outcome, receipt_seq (the sequence of the receipt it answers, so a late answer
-// is matched to its receipt), then one field of the outcome:
-//   - success with position, the project's current position after the receipt. A new commit and a
-//     receipt at the lease's current holder and epoch pair for a message at or below the position
-//     answer the same shape, so the position is at or above receipt_seq and is never an echo of it;
-//   - retry with retry_after_ms, the Retry-After interval after which the same receipt is sent
-//     again;
-//   - refused with reason ReceiptRefusalOtherHolder or ReceiptRefusalOtherPair, for a receipt at
-//     another holder or epoch pair, whatever its sequence.
-//
-// The TypeScript twin is packages/contracts/src/envoy-native-receipts.ts, and both run
-// fixtures/envoy-native/receipts.json.
-
-// RoleReceiptAnswer is a decoded role receipt answer. Position is set for a success, RetryAfterMs
-// for a retry and Reason for a refusal.
 type RoleReceiptAnswer struct {
-	// Outcome is ReceiptOutcomeSuccess, ReceiptOutcomeRetry or ReceiptOutcomeRefused.
 	Outcome      string
 	ReceiptSeq   uint64
 	Position     uint64
@@ -33,14 +16,12 @@ type RoleReceiptAnswer struct {
 	Reason       string
 }
 
-// receiptOutcomeFields is the field each outcome adds, which no other outcome may carry.
 var receiptOutcomeFields = map[string]string{
 	ReceiptOutcomeSuccess: "position",
 	ReceiptOutcomeRetry:   "retry_after_ms",
 	ReceiptOutcomeRefused: "reason",
 }
 
-// EncodeRoleReceiptAnswer is the JSON text of a, which DecodeRoleReceiptAnswer takes back.
 func EncodeRoleReceiptAnswer(a RoleReceiptAnswer) ([]byte, error) {
 	if a.ReceiptSeq > JSONSequenceMax {
 		return nil, fmt.Errorf("native: receipt_seq %d is above %d", a.ReceiptSeq, uint64(JSONSequenceMax))
@@ -70,14 +51,8 @@ func EncodeRoleReceiptAnswer(a RoleReceiptAnswer) ([]byte, error) {
 	return append(out, '}'), nil
 }
 
-// errReceiptAnswer refuses an answer the library must not act on.
 var errReceiptAnswer = errors.New("native: not a role receipt answer")
 
-// DecodeRoleReceiptAnswer reads a role receipt answer, refusing one the library must not act on:
-// text checkJSONText refuses, not a JSON object, another protocol, an unknown outcome, a missing
-// or malformed field, a field of another outcome, a success whose position is below its receipt,
-// a retry interval of 0, or a refusal of another reason. A number is a whole number from 0 to
-// JSONSequenceMax (wholeNumber).
 func DecodeRoleReceiptAnswer(data []byte) (RoleReceiptAnswer, error) {
 	if err := checkJSONText(data); err != nil {
 		return RoleReceiptAnswer{}, fmt.Errorf("%w: %w", errReceiptAnswer, err)

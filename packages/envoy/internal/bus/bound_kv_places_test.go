@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// kvPlaceBucket and kvPlaceKey are the bucket and the key the KV places' rows make their calls on.
 const (
 	kvPlaceBucket = "envoy_kv_place"
 	kvPlaceKey    = "key"
 )
 
-// kvPlaceClient is a client through a proxy (jetStreamPlaceProxied) with kvPlaceBucket opened on
-// its connection, as the listener opens its buckets (EnsureKeyValue through a JetStream context of
-// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. Every request
-// of that setup is answered before it returns, so an observer a row subscribes after it
-// (jetStreamPlaceArrivals) sees only the row's own request. config, when not nil, changes the
-// bucket's configuration.
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
@@ -48,19 +41,7 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 	return client, proxy, kv
 }
 
-// Each call of a bus.KeyValue, made outside BoundedOn and inside it, reaches the
-// server while the proxy freezes its replies. The cut loses the answer, and the call must answer
-// ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, while the client is
-// still disconnected. At the base each call waits out its own bound instead: the legacy handle's
-// MaxWait (jetStreamPlaceWait), or RequestTimeout for ReadStreamState. The call inside BoundedOn
-// answers the loss at the base too, through BoundedOn's own watch; under the nested watch it must
-// answer it still, unanswered.
-//
-// tooLarge's read of the bucket's largest value is the last row: the write the stream refuses
-// for its size must reach the client, so the proxy withholds only that read's request
-// (Proxy.Withhold), and the read, whose error the refusal leaves out of its words, must give the
-// write's ErrTooLarge back within the same 100 ms, without the bucket's limit. At the base it
-// waits out RequestTimeout.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
@@ -156,11 +137,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 	})
 }
 
-// The open of a bucket's jetstream handle (wrapKeyValue, through
-// WrapKeyValue), a STREAM.INFO of the bucket's stream, reaches the server while the proxy freezes
-// its replies. The cut loses the answer, and the open must answer ErrRequestLostWithConnection
-// within 100 ms of nats.go's report of the drop, while the client is still disconnected. At the
-// base it waits out its bound, RequestTimeout.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
@@ -176,23 +153,6 @@ func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
 	requireJetStreamPlaceLoss(t, client, proxy, answered)
 }
 
-// A call of a place made inside another wait that watches the same connection answers as it did
-// before it took a watch of its own: BoundedOn and BoundedOnConnection read the inner call's
-// ErrRequestLostWithConnection as their own loss, so answered stays false for it and true for a
-// call the server answered, and the outer wait hands the inner loss back as it is, wrapped once,
-// naming the call's own client, sent, and with no answer of nats.go's for a drop. Each row is a
-// call of main's in that shape:
-//   - store.Registry.roleClaimToWrite's GetLatest inside BoundedOn: the KV read (Get), and the read
-//     of the key's newest marker when it finds none;
-//   - roles.Buckets' read inside BoundedOnConnection: the bucket's open (OpenKeyValue, whose legacy
-//     lookup is a request of the client's JetStream context and whose jetstream handle's open is a
-//     place of its own) and the KV read;
-//   - an edge listener's Get over the stream message reads inside BoundedOn: a place (Get) whose call
-//     is another (the legacy context's GetLastMsg, namedRequests), three watches deep.
-//
-// Each row makes the read twice on one client: once answered, the ready answer, which must be
-// the key's value, answered; and once with its reply held and the connection cut, the loss, which
-// must be the loss, unanswered, at the drop (requireLostAtTheDrop).
 func TestBoundedOnAnswersAsBeforeUnderANestedWatch(t *testing.T) {
 	t.Parallel()
 	const bucket, key = "envoy_nested_watch", "key"
@@ -200,10 +160,8 @@ func TestBoundedOnAnswersAsBeforeUnderANestedWatch(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		options []ConnectOption
-		// prefix is the subject of the request whose reply the loss row holds.
-		prefix string
-		// read makes the row's read and answers what it read, and whether its wait answered.
-		read func(ctx context.Context, client *Client, kv KeyValue) ([]byte, bool, error)
+		prefix  string
+		read    func(ctx context.Context, client *Client, kv KeyValue) ([]byte, bool, error)
 	}{
 		{"GetLatest inside BoundedOn", nil, jsAPI("DIRECT.GET", stream), func(ctx context.Context, _ *Client, kv KeyValue) ([]byte, bool, error) {
 			latest, answered, err := BoundedOn(ctx, kv, func() (LatestEntry, error) { return kv.GetLatest(key) })

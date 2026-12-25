@@ -19,10 +19,10 @@ go_library(
 go_test(
     name = "versions_test",
     srcs = ["versions_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/versions/versions_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         ":versions",

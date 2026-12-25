@@ -327,13 +327,10 @@ class LiveReaderTest(unittest.TestCase):
 
     def test_last_day_upper_bound_for_one_failure(self):
         reading = confidence_sequence((DayCounts(28, 1, 1, 1, 0),))
-        # Given one failure, P(new has zero | odds ratio theta) = 1/(1+theta).
-        # At the predeclared day-28 level of 0.04, inversion gives theta = 24.
         self.assertAlmostEqual(reading.bounds[-1].upper_odds_ratio, 24, places=5)
         self.assertEqual(reading.decision, "inconclusive")
 
     def test_exact_threshold_does_not_stop_and_early_reads_spend_less(self):
-        # With one failure, its exact null probability in old is old_issues / total_issues.
         at_threshold = confidence_sequence((DayCounts(28, 18, 1, 432, 0),))
         self.assertEqual(at_threshold.decision, "inconclusive")
         self.assertGreaterEqual(at_threshold.bounds[0].upper_odds_ratio, 1)
@@ -351,8 +348,6 @@ class LiveReaderTest(unittest.TestCase):
             self.assertEqual(result.bounds[0].upper_odds_ratio, float("inf"))
 
     def test_later_read_cannot_widen_the_running_confidence_bound(self):
-        # One failure on day 7 gives upper odds 2099. Adding one failure in
-        # the other arm makes the day-8 single-look bound wider.
         days = (DayCounts(7, 1, 1, 1, 0), DayCounts(8, 1, 0, 1, 1))
         reading = confidence_sequence(days)
         self.assertEqual([bound.day for bound in reading.bounds], [7, 8])

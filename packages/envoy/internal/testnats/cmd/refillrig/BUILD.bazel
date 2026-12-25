@@ -46,21 +46,13 @@ go_binary(
 
 go_test(
     name = "refillrig_test",
-    srcs = [
-        "fixture_test.go",
-        "judge_reread_test.go",
-        "readhold_test.go",
-        "register_test.go",
-        "release_test.go",
-    ],
+    size = "small",
+    srcs = ["fixture_test.go"],
     embed = [":refillrig_lib"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

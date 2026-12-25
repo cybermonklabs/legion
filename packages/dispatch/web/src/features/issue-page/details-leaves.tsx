@@ -10,28 +10,18 @@ import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from
 import { CONTROL_LABELS } from "./page-words";
 import type { MarginSections } from "./useMarginSections";
 
-/** How many entries a list of unbounded length in Details draws at first, and how many more each
- *  press of the Show more under it draws (`useListPages`). */
 const LIST_PAGE = 20;
 
-/** The controls of an entry a press of Show more can move the focus to, and of the history a
- *  focus can be handed to (`IssueHistory.tsx`). */
 export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
 
-/** The look of Show more, under a list's entries and under the history's (`IssueHistory.tsx`). */
 export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
 
-/** The rows of each section that a control elsewhere on the page opens Details at
- *  (`DetailsRow`), each where it is drawn: the section opens for a request of one of them.
- *  People holds the issue's collaborators, whose place there is `DetailsPeople`. */
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
   people: ["collaborators"],
   references: [],
 };
 
-/** The issues of a list of them, each its key as a link and its title, where it has one, beside
- *  it, drawn 20 at a time (`useListPages`). */
 export function IssueList({
   issues,
 }: {
@@ -48,19 +38,9 @@ export function IssueList({
   );
 }
 
-/** The pages of one list of unbounded length in Details (`useListPages`). */
 export interface ListPages<E extends Element> {
-  /** How many of the list's entries it draws: its first `LIST_PAGE`, and `LIST_PAGE` more for
-   *  each press of its Show more. */
   readonly drawn: number;
-  /** The box the list draws its entries in, each entry one child of it in the list's order,
-   *  for the list to hand to that box: where a press of Show more finds the first entry it drew
-   *  unless the list says otherwise (`more`'s `entry`). */
   readonly list: RefObject<E | null>;
-  /** The list's Show more, which the list draws under its entries: for a list of `count`
-   *  entries, nothing once every entry is drawn. `entry` is the list's entry at a place of it,
-   *  as the page draws it, which the press moves the focus to: by default the child of `list`
-   *  at that place. `className` places the control in the list that draws it. */
   readonly more: (
     count: number,
     entry?: (index: number) => Element | null | undefined,
@@ -68,21 +48,6 @@ export interface ListPages<E extends Element> {
   ) => ReactNode;
 }
 
-/**
- * The one paging rule of every list of unbounded length that Details draws but the history: the
- * list draws its first 20 entries and, under them, Show more, which says how many entries are
- * left and draws the next 20, in the words and the look of the history's own control
- * (`IssueHistory.tsx`). A press keeps the entries drawn and reads nothing, and the control goes
- * once no entry is left. The list's entries are one sequence, whatever reads they come from: the
- * entries of a source drawn after another take the places after that one's, share its pages and
- * its control, and count in the `count` the control is given, which is the whole list's.
- *
- * The press draws the next entries before it returns (`flushSync`), and moves the focus to the
- * first of them (`focusEntry`), whether the control stays or goes, rather than let it fall to the
- * page as the last press takes the control away. A control that a change made elsewhere takes
- * away, as the list falls to what it draws, hands nothing on: that loss is not the reader's, and
- * the focus stays on the page's body.
- */
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
   const list = useRef<E>(null);
@@ -103,10 +68,6 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   };
 }
 
-/** The groups of a list Details draws as one sequence of their entries, a step's runs by their
- *  task or Legion's agents by their role, cut where its pages end (`useListPages`): each group
- *  with those of its entries among the first `drawn` of the sequence, and none whose entries are
- *  all after them. */
 export function groupsDrawn<G, T>(
   groups: readonly G[],
   entriesOf: (group: G) => readonly T[],
@@ -120,10 +81,6 @@ export function groupsDrawn<G, T>(
   });
 }
 
-/** Moves the focus to `entry`, the first entry a press of Show more drew: to its first link or
- *  button, and where it holds none, a label or a step's run, to the entry itself, which then
- *  takes a focus moved to it and stays out of the tab order (`tabindex` -1), as a heading of
- *  Details the focus is handed to does. */
 function focusEntry(entry: Element | null | undefined): void {
   if (!(entry instanceof HTMLElement)) return;
   const control = entry.matches(ENTRY_CONTROLS)
@@ -137,8 +94,6 @@ function focusEntry(entry: Element | null | undefined): void {
   entry.focus();
 }
 
-/** Show more, on a line of its own under a list's entries: how many entries are left, "Show more
- *  (25 left)" (`ShowMoreWords`), in the look of the history's own control (`IssueHistory.tsx`). */
 function ShowMore({
   className,
   left,
@@ -157,10 +112,6 @@ function ShowMore({
   );
 }
 
-/** The words of Show more, the list's and the history's: "Show more" and `count`, the node drawn
- *  for how many entries are left, " (25 left)". They are one child of the control, so the space
- *  before the count holds below 1280 px where a pointer of the device is coarse. There
- *  `styles.css` makes the button a flex box, which drops a space between two of its children. */
 export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   return (
     <span>
@@ -171,11 +122,6 @@ export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   );
 }
 
-/** One named section of the panel's properties, open or closed by its own one control. A closed
- *  section keeps its rows on the page and hides them (`hidden`: out of view, out of the tab order
- *  and out of the accessibility tree), so what a reader sees is what the page holds, and what a
- *  row holds of its own - a draft, an open form, a refusal said in the row - is still there when
- *  the section opens again, as the panel's is when Details does (`slots/details.tsx`). */
 export function PropertySection({
   children,
   drawerBox,
@@ -184,19 +130,12 @@ export function PropertySection({
   sections,
 }: {
   children: ReactNode;
-  /** The drawer's `aside` the panel is placed in, which a request for a row is sent to. */
   drawerBox: HTMLElement | null;
-  /** Takes the section's heading, its own control, so a focus can be handed to it. */
   headingRef?: Ref<HTMLButtonElement>;
   name: MarginSection;
   sections: MarginSections;
 }): ReactNode {
   const open = sections.isOpen(name);
-  // A control elsewhere on the page that opens Details at one of this section's rows asks the
-  // drawer for that row before it looks for it (`useOpenDetailsAt` sends
-  // `DETAILS_ROW_REQUEST_EVENT`). A closed section opens for it as its heading opens it, so the
-  // reader's kept choice follows, and in the same task, so the row is no longer hidden when the
-  // control looks for it and its control takes the focus.
   const latest = useRef(sections);
   latest.current = sections;
   useEffect(() => {
@@ -236,25 +175,10 @@ export function PropertySection({
   );
 }
 
-/** The one text glyph of Details' rows drawn smaller than the row's text, so that it fits its
- *  14 px column (`Row`'s `w-3.5`): the page's typeface (`Dispatch Inter`, `styles.css`) draws ⊘
- *  19 px wide at the row's 14 px, to 2 px from the row's name, and 13 px wide at 9 px. Every
- *  other text glyph fits at the row's size, and each icon is drawn to the column. */
 export const SMALL_GLYPH = "⊘";
 
-/** The Status row's shape: that of a status in motion, as the prototype draws the row, which the
- *  page's one status icon draws (`StatusGlyph`). It is named through `statusGlyph`, since the
- *  character that names it is no character the page draws as text. */
 export const STATUS_ROW_SHAPE = statusGlyph("in_progress");
 
-/**
- * One row of Details (the prototype's `.frow`): a column of 112 px with the property's shape
- * and its name, and the value beside it; a `wide` row is one column, for a property whose own
- * control names it. The shape is an icon of `details-icons.tsx` where the page's typeface does
- * not hold the character, and otherwise that character as text, one the typeface holds and that
- * no font draws as an emoji unless asked to. `row` names the row a control elsewhere opens Details
- * at (`details-rows.ts`), and `valueRef` takes the box of the row's value.
- */
 export function Row({
   children,
   glyph,
@@ -268,7 +192,6 @@ export function Row({
   glyph?: ReactNode;
   label?: ReactNode;
   row?: DetailsRow;
-  /** The row's `data-testid`, by which the page's tests and its browser tests find it. */
   testId?: string;
   valueRef?: Ref<HTMLDivElement>;
   wide?: boolean;

@@ -9,23 +9,13 @@ import (
 )
 
 type BlockVersion struct {
-	Exists bool
-	// Indexed is whether a block-aware build indexed the version, so its blocks' texts are on
-	// record; Earliest is the document's earliest indexed version, or 0 when none is.
-	Indexed  bool
-	Earliest int
-	// Text is the block's whole text at the version: the latest text recorded at or before it.
-	// It is nil when the version does not hold the block.
-	Text *string
-	// RemovedVersion is the latest version that recorded the block deleted, or 0.
+	Exists         bool
+	Indexed        bool
+	Earliest       int
+	Text           *string
 	RemovedVersion int
 }
 
-// BlockTextAt reads block blockID of document artifactID as version records it. The text is
-// read only from a version the index recorded: a version an older build wrote and no
-// block-aware build indexed is not Indexed, and its Text is nil. Version numbers are stored as
-// Postgres integer, so a version past math.MaxInt32 is one no document has: BlockTextAt answers
-// it with a zero BlockVersion (Exists false) without querying.
 func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID string, version int) (BlockVersion, error) {
 	if version > math.MaxInt32 {
 		return BlockVersion{}, nil
@@ -54,17 +44,11 @@ func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID strin
 	return read, nil
 }
 
-// removedAtSQL is the latest version of document artifact that recorded block block deleted, as
-// a scalar expression over the SQL artifact and block, null where none did: BlockVersion's
-// RemovedVersion, and the version below which a lens on a block no current version holds names
-// it (pinnedParentSQL).
 func removedAtSQL(artifact, block string) string {
 	return `(select max(removal.version) from document_block_texts removal
 		where removal.artifact_id = ` + artifact + ` and removal.block_id = ` + block + ` and removal.text is null)`
 }
 
-// CurrentBlockText is the whole text of block blockID of document artifactID as its latest
-// recorded version holds it, or "" when that version deleted it or none recorded it.
 func CurrentBlockText(ctx context.Context, q store.Queryer, artifactID, blockID string) (string, error) {
 	var current *string
 	if err := q.QueryRow(ctx, `
@@ -79,9 +63,6 @@ func CurrentBlockText(ctx context.Context, q store.Queryer, artifactID, blockID 
 	return *current, nil
 }
 
-// RecordedBlockTextAt reads the text indexed at exactly version, not text carried forward from
-// an earlier version. It returns "" when the document version or its indexed text is missing.
-// An indexing pass can record a block's text at a version it did not index in full.
 func RecordedBlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID string, version int) (string, error) {
 	if version <= 0 || version > math.MaxInt32 {
 		return "", nil

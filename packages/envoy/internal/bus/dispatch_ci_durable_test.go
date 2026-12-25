@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Each setting the intake binds by is compared, whichever field holds the filters and in any order,
-// and the start a create set is not: a durable created again at a sequence reads as the declaration.
-// Mutant: the filters compared in order (a reordered list reads as differing; fails).
 func TestCIDurableDifferencesNamesEachSettingButTheStart(t *testing.T) {
 	t.Parallel()
 	want := DispatchCIDurableConfig()
@@ -37,8 +34,6 @@ func TestCIDurableDifferencesNamesEachSettingButTheStart(t *testing.T) {
 	}
 }
 
-// The declaration is W1-C's row for dispatch-ci over the filters contracts names, with no delivery
-// limit and no inactivity threshold, so no message leaves the pending set but by leaving the stream.
 func TestTheDispatchCIDurableIsDeclaredWithNoDeliveryLimitAndNoInactivityThreshold(t *testing.T) {
 	t.Parallel()
 	got := DispatchCIDurableConfig()
@@ -50,10 +45,6 @@ func TestTheDispatchCIDurableIsDeclaredWithNoDeliveryLimitAndNoInactivityThresho
 	}
 }
 
-// A create on a real server makes the durable as declared, several filters and all; the same create
-// again answers with it; a create of another configuration changes nothing and answers
-// ErrDurableExists; with no stream it answers ErrStreamAbsent. Mutant: the create sent without the
-// action create (the third create updates the durable; fails).
 func TestACIDurableCreateMakesTheDeclaredDurableAndChangesNoOtherOne(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, false)
@@ -87,7 +78,6 @@ func TestACIDurableCreateMakesTheDeclaredDurableAndChangesNoOtherOne(t *testing.
 	}
 }
 
-// The stream's info carries the server's clock, the one MaxAge removes a message by.
 func TestNotificationStreamInfoReadsTheServersClock(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, false)
@@ -103,9 +93,6 @@ func TestNotificationStreamInfoReadsTheServersClock(t *testing.T) {
 	}
 }
 
-// The first stored message under any of several filters above a sequence is the earliest of the
-// first under each; a message under none of them is passed over; above the last such message there
-// is none. Mutant: the first filter's answer taken alone (the check_run copy is missed; fails).
 func TestFirstStoredAfterAnswersTheEarliestMessageUnderItsFilters(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, false)

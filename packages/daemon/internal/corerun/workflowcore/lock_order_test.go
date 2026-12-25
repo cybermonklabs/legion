@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The one order of locks the workflow core's applies keep: the pool's fact gate, the project
-// barrier, the tree and pull-request keys, the project's core_obligation_tables row, the subject's
-// core_subjects row. So an apply that waits on the barrier holds no row of the core and no
-// pull-request key. It is held where the apply's own transaction takes the barrier (a direct
-// apply, store.TransactScoped) and where the core's lock of the composition takes it (an apply in a
-// transaction the runner marked and that holds no barrier yet, testpg.TransactNoBarrierYet). Neither
-// case runs in a waived transaction (testpg.TransactUnserialized), in which no take sends anything.
 func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -57,8 +50,6 @@ func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 			go func() { applied <- tc.apply(ctx, r, report.Key, workflow.NewReport(0, report)) }()
 			var waiter int32
 			if !testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-				// Advisory locks are per database, and the package's other tests wait on barriers of
-				// databases of their own: only a waiter in this test's database is the apply.
 				err := r.pool.QueryRow(ctx, `select coalesce(min(pid), 0) from pg_locks
 					where locktype = 'advisory' and not granted and classid = 1208004 and objsubid = 2 and pid <> $1
 					and database = (select oid from pg_database where datname = current_database())`, holderPID).Scan(&waiter)

@@ -1,27 +1,3 @@
-/**
- * `bun web/scripts/bundle-budget.ts <outDir> [--init]` reads a build made with `--manifest`, its
- * `<outDir>` read as Vite reads `--outDir` (a relative path is below `web/`).
- *
- * For each route of `ROUTES` (`web/src/route-data.ts`) it counts the raw bytes of the chunk that
- * holds the route's page, by its source map, and of every chunk that chunk imports statically,
- * transitively: the chunks Vite preloads with the page. It leaves out the entry chunk's static
- * closure, which a cold load has fetched before the route, so an eager route, whose page is in
- * that closure, counts 0 and the entry line holds it. The entry line counts that closure itself.
- * The `other` line counts, once each, every JavaScript file the build writes under `assets/` that
- * neither the entry line nor a route's line counts, whether or not the manifest names it: what a
- * page loads later through a dynamic import, and the workers and the chunks they load, so code
- * moved behind `lazy()` or into a worker leaves its route's line for this one. It prints
- * `route=<id> bytes=<n> budget=<n>` for each route it counted, then `route=entry …` and
- * `route=other …`, then the entry's gzip -9 bytes, and compares each count with its line in
- * `web/route-budgets.json`.
- *
- * It exits 1 naming the route on a route, the entry or `other` over its budget, a route with no
- * line, a line for no route, a route whose page module no chunk holds and a route whose id is
- * `entry` or `other`, after it has printed every line it counted, without `--init`, and every
- * error, and, after a count over or without its budget, how to set its line; a route table with
- * no route or a manifest with no HTML entry chunk is UNKNOWN. `--init` prints the JSON of every
- * line at its count plus 20,000 bytes and writes nothing.
- */
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -54,13 +30,6 @@ const lineCounts = (counts: Counts): (readonly [string, number])[] => [
   [OTHER, counts.other],
 ];
 
-/**
- * The counts of `routes`, of the entry and of the other files, with the keys of the entry's static
- * closure, where `modulesOf(key)` gives the modules the chunk at `key` holds and `bytesOf(key)` its
- * raw bytes, and `written` gives each JavaScript file the build wrote, by its path below the build
- * directory, with its bytes; or no counts where nothing could be counted. A route that gets no
- * count has a break.
- */
 export function routeCounts(
   manifest: ReadonlyMap<string, ManifestChunk>,
   routes: readonly RouteEntry[],
@@ -111,9 +80,6 @@ export function routeCounts(
   };
 }
 
-/** One line for each counted route, in its order, for the entry and for the other chunks, a
- *  break for each count over or without its budget and for each budget whose id is no route of
- *  `routeIds` and no line of its own, and whether a count is over or without its budget. */
 export function budgetBreaks(
   routeIds: readonly string[],
   counts: Counts,
@@ -143,7 +109,6 @@ export function budgetBreaks(
   return { lines, breaks, unbudgeted };
 }
 
-/** What the command prints after a count over or without its budget. */
 export const RAISE_ADVICE =
   "a new or grown route sets its line in web/route-budgets.json to its count plus 20,000 bytes, " +
   "which the diff shows a reviewer; `bun web/scripts/bundle-budget.ts dist --init` prints every count so";

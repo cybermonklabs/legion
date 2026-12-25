@@ -4,8 +4,8 @@
 # refusedLine's server message or moveFailure's server message, respectively, makes them fail.
 # The going catalogue refusal pin passes on the base: the catalogue already relays the HTTP response.
 # The CLI's include_children parent-conflict test also stays unchanged and green on the base.
-# Finish's concurrency and press-hold tests guard the old write behavior; their dry run fixtures
-# answer the read separately so those tests count only writes.
+# Finish's concurrency test guards the old write behavior; its dry run fixture answers the
+# read separately.
 # Browser cmd rows need the usual isolated Playwright DATABASE_URL and installed Chromium.
 bun packages/envoy-client a\sclose\sthe\sdry\srun\srefuses\swith\s409\sISSUE_CHECKS_NOT_PASSING packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
 bun packages/envoy-client a\sclose\sthe\sdry\srun\srefuses\swith\s503\sISSUE_CHECKS_UNREADABLE packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts

@@ -12,45 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A message on a followed topic that is refused -- its delivery mode cannot be read, which any
-// publisher can send -- is reported exactly once for the session it was refused for, whatever
-// that session's entry said when the fan-out judged it, and the session's later messages reach it
-// all the same.
-//
-// The rows are the three entry states a refusal is judged against. A session's relay publishes
-// every frame it pulls and judges none of them (sessionRelays.relayNATS), and the plugin drops a
-// frame whose delivery mode it cannot read without a word, so a refusal nobody reports is a
-// refusal nobody hears: the fan-out reports each of these itself (fanoutDelivery). What differs
-// between the rows is only whether it also records the attempt, which is what makes an identical
-// redelivery inside the window a dedupe skip rather than a second exception: it records one where
-// its own resolution succeeded and it is the path that would deliver the message, and none where
-// the resolution failed or the session's own consumer holds the message (fanoutRefusalOutcome).
 func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// beforeTheRefusal leaves the session's entry in the state the fan-out judges the refused
-		// message against; nil leaves the entry its registration wrote.
+		name             string
 		beforeTheRefusal func(t *testing.T, rig *relayRig, sessionID string)
-		// registersAgain: the session registers once more after the refusal, which puts it back
-		// on its consumer, whose start is still below the refused message.
-		registersAgain bool
-		// wantAttempt is whether the fan-out leaves an attempt record of the refusal behind.
-		wantAttempt bool
+		registersAgain   bool
+		wantAttempt      bool
 	}{
 		{
-			// The session's own consumer holds the message, so the fan-out hands it to nobody:
-			// it reports the refusal and records nothing, since a record here would have the
-			// relay's own copy of the next event skipped as one already on its way.
 			name: "a session on consumer delivery",
 		},
 		{
-			// An entry lapses while its interest stays for at least ten minutes
-			// (store.InterestReapGrace plus store.InterestRefreshAge) and its consumer until
-			// the deregistration or the sweep deletes it (sessionDelivery.deleteConsumer,
-			// session_consumer_sweep.go), so the fan-out judges a message for a session it
-			// cannot resolve. A refusal whose resolution failed names a delivery that was never
-			// made, and records nothing.
 			name: "a session whose entry has lapsed and that registers again",
 			beforeTheRefusal: func(t *testing.T, rig *relayRig, sessionID string) {
 				t.Helper()
@@ -61,13 +34,6 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 			registersAgain: true,
 		},
 		{
-			// The entry an earlier build left for a session on the core path, which no
-			// registration writes at this head since one the listener can give no consumer is
-			// refused before anything is stored: self subscribed, no delivery, the consumer
-			// still on the server (claim_wiring.go's sessionEntryFromSubscribe, which leaves the
-			// delivery fields empty for a session whose consumer the listener does not hold). The
-			// fan-out resolves this session and would deliver to it itself, so it records the
-			// attempt together with the exception it publishes.
 			name: "a session whose entry the previous build left on the core path",
 			beforeTheRefusal: func(t *testing.T, rig *relayRig, sessionID string) {
 				t.Helper()
@@ -80,8 +46,6 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Unowned, so no relay runs until the fan-out has decided both messages: the test
-			// orders the two paths by construction rather than by timing.
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			relayed := "ses_refused_state_" + id.New()
 			topic := "notifications.github.acme.refused-state-" + id.New() + ".mention"
@@ -108,7 +72,7 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 			}
 			awaitLogLine(t, rig, "listener delivery mode cannot be read unambiguously")
 			awaitFanoutFinished(t, rig, durable, first.Sequence)
-			if got := rig.harness.config.attemptCache.Seen(unreadable.DedupeKey, relayed); got != tc.wantAttempt {
+			if got := rig.harness.config.attemptCache.Seen(bus.MsgIDKey(unreadable), relayed); got != tc.wantAttempt {
 				t.Fatalf("an attempt record of %s is there: %t, want %t", relayed, got, tc.wantAttempt)
 			}
 
@@ -128,9 +92,6 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 			}
 			awaitFanoutFinished(t, rig, durable, second.Sequence)
 
-			// The relay starts and must reach the later message, which is stored behind the
-			// refused one: the refusal is the fan-out's to report and nothing about it may stop
-			// the session's consumer.
 			rig.relays.setOwned(true)
 			waitForRelayEvent(t, standIn, later)
 			reasons := deliveryExceptionsFor(t, rig.harness.client, exceptions, topic, relayed)
@@ -141,7 +102,6 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 	}
 }
 
-// waitForRelayEvent waits for the relay to reach item, regardless of which messages precede it.
 func waitForRelayEvent(t *testing.T, standIn *sessionStandIn, item contracts.Envelope) {
 	t.Helper()
 	for {
@@ -152,10 +112,6 @@ func waitForRelayEvent(t *testing.T, standIn *sessionStandIn, item contracts.Env
 	}
 }
 
-// relayFrameArrives reports whether the frame carrying item reaches the session's stand-in within
-// the bound. A relay publishes every frame unjudged, so the frames before it are the ones the relay
-// refused nothing of.
-// The bounded diagnostic in edge_replica_claim_test.go keeps this legacy form.
 func relayFrameArrives(standIn *sessionStandIn, item contracts.Envelope, within time.Duration) bool {
 	deadline := time.After(within)
 	for {

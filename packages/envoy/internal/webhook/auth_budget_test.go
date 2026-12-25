@@ -17,17 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// route is one webhook route under test: its handler over a publisher and a budget, and how it
-// sends a delivery of body signed with secret, or unsigned when secret is empty.
 type route struct {
 	name    string
 	handler func(secret string, publisher Publisher, bodies *bodybudget.BodyBudget, opts ...HandlerOption) http.Handler
 	request func(secret string, body io.Reader, size int) *http.Request
-	// event is a body the route publishes once its signature checks.
-	event []byte
+	event   []byte
 }
 
-// routes are the two webhook routes, each signing as its sender does.
 var routes = []route{
 	{
 		name: "slack",
@@ -71,8 +67,6 @@ var routes = []route{
 	},
 }
 
-// readSigned reads body whole when the request is to be signed, since a signature covers the
-// bytes; an unsigned request keeps body as it is, a reader that may stall or fail.
 func readSigned(body io.Reader, sign bool) ([]byte, bool) {
 	if !sign {
 		return nil, false
@@ -81,7 +75,6 @@ func readSigned(body io.Reader, sign bool) ([]byte, bool) {
 	return data, true
 }
 
-// routeNamed is the route under test called name.
 func routeNamed(t *testing.T, name string) route {
 	t.Helper()
 	for _, r := range routes {
@@ -93,13 +86,6 @@ func routeNamed(t *testing.T, name string) route {
 	return route{}
 }
 
-// A route built with no secret has nothing to check a signature against, so it refuses every
-// delivery 401 before it parses a byte, however the delivery is signed: a body that is not JSON
-// gets the 401, never the 400 its JSON decode would answer. The listener never builds such a route,
-// since its start refuses a route with no secret (LoadWebhookConfig), and this holds what each
-// handler does if one is built anyway. The control rows build the route with a secret and sign the
-// same body with it, which reaches the decode and is refused there, so the 401 says the signature
-// check came first.
 func TestARouteBuiltWithNoSecretRefusesEveryBodyUnparsed(t *testing.T) {
 	notJSON := []byte("this is not JSON {")
 	for _, r := range routes {
@@ -129,7 +115,6 @@ func TestARouteBuiltWithNoSecretRefusesEveryBodyUnparsed(t *testing.T) {
 	}
 }
 
-// signEmpty signs req's body with the empty key, as route name's sender would with no secret.
 func signEmpty(name string, req *http.Request, body []byte) {
 	switch name {
 	case "slack":
@@ -140,16 +125,6 @@ func signEmpty(name string, req *http.Request, body []byte) {
 	req.Body = io.NopCloser(bytes.NewReader(body))
 }
 
-// Slack bodies draw from the one budget GitHub bodies draw from, on the terms
-// TestGitHubHandlerServesADeliveryBehindSlowSenders holds the GitHub route to: a body is charged as
-// it arrives, at most twice what it has sent, and given back when its handler returns. Here three
-// trickling GitHub senders and one that sent only headers hold their part of the budget when a
-// Slack event arrives on a slow link, pausing after 4 KiB: it adds twice what it sent to the same
-// budget, is served once it resumes, gives its part back, and a signed GitHub push is still served
-// at once. It runs in a testing/synctest bubble, as the budget tests with a sender that stops do
-// (TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst says why): the budget is read once every
-// request has done all it can, and the Slack event's answer budget and the push's 5 s pass only
-// while nothing in the bubble can go on.
 func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const (
@@ -172,8 +147,6 @@ func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 		const trickling = 3 * 2 * sent
 		requireBudget(t, bodies, trickling, false)
 
-		// The Slack event, padded so that it pauses with more of it still to come. The copy keeps the
-		// route's own event as it is.
 		slack := routeNamed(t, "slack")
 		resume := make(chan struct{})
 		resumeSlack := sync.OnceFunc(func() { close(resume) })
@@ -186,12 +159,10 @@ func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 			defer close(answered)
 			slack.handler(secret, pub, bodies).ServeHTTP(rr, req)
 		}()
-		// A check that fails below still lets the event finish, or the bubble ends with it blocked.
 		defer func() {
 			resumeSlack()
 			<-answered
 		}()
-		// The Slack event has read up to its pause and charged its next buffer.
 		synctest.Wait()
 		held := int64(trickling + 2*sent)
 		requireBudget(t, bodies, held, false)
@@ -212,18 +183,6 @@ func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 	})
 }
 
-// A delivery whose body does not fit the budget waits its route's room wait for room, and is then
-// answered 503 with Retry-After, having published nothing, and the budget counts the refusal by
-// route. Here an unsigned GitHub sender has sent twice a 64 KiB budget and stalled, holding the
-// budget past its limit, and a signed delivery to each route is refused. The room waits are
-// shortened, and only a room wait answers 503 (bodybudget.ErrNoRoom), so the 503 itself says the room wait
-// ended the wait. Each request carries a 5 s deadline, so a wait for room that nothing bounds ends
-// in a failed status rather than a hung test. A delivery that waits while the holder finishes gets
-// the room and is served.
-//
-// It runs in a testing/synctest bubble, so a room wait runs out only while nothing in the bubble
-// can go on, and the last delivery is shown to be waiting for room before the holder finishes.
-// A bubble's t runs no subtest, so the routes are one loop whose failures name the route.
 func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const (
@@ -242,8 +201,6 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 		stallOnce := sync.OnceFunc(func() { close(stall) })
 		holder := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
 		codes, done := serveUnsigned(holder, []*testBody{{remaining: githubMaxBody, stallAfter: 2 * budget, stall: stall}})
-		// A check that fails below still lets the holder end, and waits for it: a goroutine left
-		// blocked when the bubble's root ends panics the whole test binary.
 		defer func() {
 			stallOnce()
 			<-done
@@ -275,7 +232,6 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 			}
 		}
 
-		// The waiting delivery gets a room wait long enough to outlast the holder's end.
 		githubRoomWait = 10 * time.Second
 		github := routeNamed(t, "github")
 		req := github.request(secret, bytes.NewReader(github.event), len(github.event))
@@ -289,8 +245,6 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 			stallOnce()
 			<-answered
 		}()
-		// The delivery has read its body and waits for room: it is unanswered, and the holder still
-		// holds the budget and the right.
 		synctest.Wait()
 		select {
 		case <-answered:
@@ -309,10 +263,6 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 	})
 }
 
-// A delivery that ends before its handler publishes anything gives back everything its body
-// charged, so the room it held goes to the next delivery and is not lost to the budget for good.
-// Each row's body goes past a 16 KiB budget before it ends, so the budget held it (Stats), and
-// the budget holds nothing once the handler has returned.
 func TestADeliveryThatEndsEarlyGivesBackWhatItCharged(t *testing.T) {
 	const budget = 16 << 10
 	failed := make(chan struct{})

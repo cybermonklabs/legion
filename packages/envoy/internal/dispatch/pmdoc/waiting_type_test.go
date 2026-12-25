@@ -25,18 +25,13 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		}
 	})
 	for _, row := range []struct {
-		name        string
-		attribute   string
-		property    string
-		replacement json.RawMessage
-		// outsideReading leaves the copy out of the parents of reading. ask, which the shipped
-		// manifest makes wait, stays a waiting type, so the manifest holds two.
+		name           string
+		attribute      string
+		property       string
+		replacement    json.RawMessage
 		outsideReading bool
-		// beforeAsk lists the copy just before ask, and so before reading, where a store lists
-		// ask; the copy is listed last otherwise. A rule that reads only the first waiting type
-		// misses the copy listed last, and one that reads only the last misses it listed first.
-		beforeAsk bool
-		wantError string
+		beforeAsk      bool
+		wantError      string
 	}{
 		{name: "same-shape"},
 		{name: "explicit-markdown-default", attribute: "state", property: "markdown", replacement: json.RawMessage(`true`)},
@@ -50,7 +45,6 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		{name: "outside-reading-before-ask", outsideReading: true, beforeAsk: true, wantError: `must be a parent of "reading"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// Keep the new field in raw JSON so the test does not need the generated Go field.
 			var manifest map[string]json.RawMessage
 			if err := json.Unmarshal(blockSchemaJSON, &manifest); err != nil {
 				t.Fatal(err)

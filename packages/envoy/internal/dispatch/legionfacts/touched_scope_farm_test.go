@@ -24,36 +24,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The workload's rig: INFRA's size, 9,192 issues, as legiontest.Seed writes it (six issues a tree),
-// and the observations the workload writes, one at a time, ten on each of ten trees in turn, as a
-// working tree is observed again and again: the first observation of each tree finds it cold, and
-// each later one finds it held by the process that last computed it.
 const (
-	workloadTrees        = 1532
-	workloadIssues       = 9192
-	workloadObservations = 100
-	workloadTouchedTrees = 10
-	// workloadHourly is production's observations in one busy hour (8,865), which the rows an hour
-	// below are scaled by: arithmetic, not a reading.
-	workloadHourly = 8865
-	// workloadEventsChannel is api.EventsChannel, which this package cannot import (api imports it):
-	// the channel each committed event notifies, a wake of the server's facts loop.
+	workloadTrees         = 1532
+	workloadIssues        = 9192
+	workloadObservations  = 100
+	workloadTouchedTrees  = 10
+	workloadHourly        = 8865
 	workloadEventsChannel = "dispatch_events"
 )
 
-// factsRead is one class of statement of the facts loop, by the text pg_stat_statements keeps.
 type factsRead struct {
 	name    string
 	tree    bool
 	matches *regexp.Regexp
 }
 
-// factsReads is the reads of a pass that grow with the project or with the trees it touches: the
-// reads of the project's issues and of its daemon's report whole, the walk of the touched trees
-// and the report of the issues it holds that replace them, beside the scope's whole observations
-// (Query Insights' full-history statement in production), the projects' standing and every
-// statement of the database. tree marks the reads of issues and legion_current, which the bound
-// holds to the trees a pass touches.
 var factsReads = []factsRead{
 	{"the project's issues (readIssues, metrics.ProjectTreeLinks)", true, regexp.MustCompile(`from issues where project_key = \$1`)},
 	{"the daemon's report of the whole project (legion.ReadCurrent)", true, regexp.MustCompile(`from legion_current where project = \$1 and \(value`)},
@@ -63,37 +48,6 @@ var factsReads = []factsRead{
 	{"the projects' standing (legionProjects)", false, regexp.MustCompile(`from projects project left join issue_facts_computed`)},
 }
 
-// TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig: the facts loop as the server runs
-// it, on INFRA's size, under a workload of observations, with pg_stat_statements read over the
-// workload.
-//
-// The rig is legiontest.Seed's history of 1,532 trees, 9,192 issues. Two processes of one stamped
-// release run the loop (run), each with its own listener hub on the channels the server's loop
-// wakes on (dispatch_events, legion.StateChannel, delivery.ChangesChannel), its own safe horizon
-// and its own lease connection, as the server's two replicas do. Once the boot passes settle, the
-// test resets pg_stat_statements and writes 100 observations, one at a time, each a move of the
-// phase of the open issue of one of ten trees, the ten in turn, with the announcement the Legion
-// intake sends in its transaction (legion.NotifyRead), and waits for the feeds' cursors to reach
-// their heads and stay there before the next. It then logs, for each class of factsReads, the
-// calls, rows, shared blocks and execution time over the workload, a row per observation and an
-// hour at production's rate of observations, and fails unless the rows the reads of issues and of
-// legion_current answered stay within a twentieth of the project's issues for each observation: a
-// pass that reads the project's issues reads all 9,192 of them. The calls of the scope's whole
-// observations are the cold reads of a tree: ten at least, one for each tree's first observation,
-// and one more each time the process that computes a tree no longer holds its inputs.
-//
-// It then writes five moves of the admission block, each the waiting line of the first 200 open
-// issues turned by one more place: a page that reads such a move recomputes the tree of every open
-// issue (openRows), so its scope is every tree of the rig, where the walk of the touched trees costs
-// more than the whole reads (TestTheScopeWalkCrossesTheWholeReads). The same lines are logged for
-// the moves, and the test fails unless their computations sent no walk of the trees: the consumer
-// reads such a project whole (projectSize.readsWhole).
-//
-// Each check fails as UNKNOWN, and not as a pass, where factsReads recognizes neither a walk nor a
-// whole-project read for the observations, or fewer whole-project reads than admission moves.
-//
-// A server that does not preload pg_stat_statements has no cost to read: the test fails saying
-// UNKNOWN, and never reads zero.
 func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -161,19 +115,11 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 	}
 }
 
-// workloadWrite is one observation a workload writes: the issue and field it observes, the value
-// it encodes as JSON, and its name in the test's lines.
 type workloadWrite struct {
 	name, issue, field string
 	value              any
 }
 
-// runWorkload resets pg_stat_statements, writes each of writes in its own transaction with the
-// announcement the Legion intake sends (legion.NotifyRead), and waits for the facts to settle after
-// each (settleFacts) and for the lease retry of the process that found the lease held after the
-// last. It logs, under label, each class of factsReads and every statement of the database: calls,
-// rows, shared blocks and execution time, in all and for each write, with the rows an hour at
-// production's rate of observations; and answers each class's cost.
 func runWorkload(t *testing.T, pool *store.Pool, project, label string, writes []workloadWrite) map[string]workloadCost {
 	t.Helper()
 	ctx := t.Context()
@@ -199,8 +145,6 @@ func runWorkload(t *testing.T, pool *store.Pool, project, label string, writes [
 		settleFacts(t, pool, write.name)
 	}
 	took := time.Since(started)
-	// The process that found the lease held passes a lease retry later (PassRetry and a tenth of it
-	// at most), and that pass is part of what the workload costs.
 	testwait.Span(t, PassRetry+2*time.Second, "the lease retry of the process that found the lease held, which no row announces")
 
 	costs, total := workloadCosts(t, pool)
@@ -218,10 +162,6 @@ func runWorkload(t *testing.T, pool *store.Pool, project, label string, writes [
 	return costs
 }
 
-// startWorkloadProcess runs the facts loop as one server process runs it (run): its own listener
-// hub, which wakes the loop on the channels the server's loop wakes on, its own safe horizon and
-// its own lease connection, under the stamped build every process of the release shares. The test's
-// cleanup stops it.
 func startWorkloadProcess(t *testing.T, pool *store.Pool, name string) {
 	t.Helper()
 	hub := &pglisten.Hub{Owner: "legionfacts workload " + name, Dial: pool.Listener}
@@ -245,10 +185,6 @@ func startWorkloadProcess(t *testing.T, pool *store.Pool, name string) {
 	})
 }
 
-// settleFacts waits until the facts' cursors stand at the heads of their feeds, the observations
-// read with none held and the change log read to its newest change (the change rows each page's
-// write appends included), and then for one second more, which the processes' idle passes after
-// a page take: what one observation of the workload costs is then all spent before the next.
 func settleFacts(t *testing.T, pool *store.Pool, what string) {
 	t.Helper()
 	testwait.Until(t, "the facts' cursors at their feeds' heads after "+what, func() (struct{}, bool) {
@@ -265,20 +201,15 @@ func settleFacts(t *testing.T, pool *store.Pool, what string) {
 	testwait.Span(t, time.Second, "the passes either process owes after the page that reached the heads, which no row of the database announces")
 }
 
-// workloadCost is what pg_stat_statements counted of one class of statement: its calls, the rows
-// they answered, the shared blocks they hit and read, and their execution time in milliseconds.
 type workloadCost struct {
 	calls, rows, buffers int64
 	ms                   float64
 }
 
-// add is the cost of both.
 func (c workloadCost) add(other workloadCost) workloadCost {
 	return workloadCost{calls: c.calls + other.calls, rows: c.rows + other.rows, buffers: c.buffers + other.buffers, ms: c.ms + other.ms}
 }
 
-// workloadCosts is each class of factsReads' cost, and every statement's sum, over the database
-// since pg_stat_statements was reset.
 func workloadCosts(t *testing.T, pool *store.Pool) (map[string]workloadCost, workloadCost) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `

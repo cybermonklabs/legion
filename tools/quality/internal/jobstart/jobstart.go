@@ -1,5 +1,3 @@
-// Package jobstart reads when the job that runs the quality report started, which bounds the
-// report inside the job's own limit: from the job's record, else from its Runner.Worker process.
 package jobstart
 
 import (
@@ -19,14 +17,10 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
-// Query names one job attempt's run and the runner the job holds.
 type Query struct {
 	API, Token, Repo, RunID, Attempt, Runner string
 }
 
-// FromEnv reads the Query of the running GitHub Actions job: GITHUB_API_URL (api.github.com when
-// unset), GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and RUNNER_NAME. It
-// reports false when any of the last five is unset, as it is off CI.
 func FromEnv(getenv func(string) string) (Query, bool) {
 	q := Query{
 		API:     getenv("GITHUB_API_URL"),
@@ -43,14 +37,10 @@ func FromEnv(getenv func(string) string) (Query, bool) {
 	return q, ok
 }
 
-// maxPages bounds the pages of jobs Read reads: a run of ci.yaml has fewer than 300 jobs.
 const maxPages = 10
 
 var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// Read returns when a runner took the job of the run attempt whose runner_name is q.Runner, which
-// is where the job's limit counts from, read from
-// GET /repos/{repo}/actions/runs/{id}/attempts/{n}/jobs, page by page.
 func Read(ctx context.Context, client *http.Client, q Query) (time.Time, error) {
 	url := fmt.Sprintf("%s/repos/%s/actions/runs/%s/attempts/%s/jobs?per_page=100", q.API, q.Repo, q.RunID, q.Attempt)
 	for page := 0; url != "" && page < maxPages; page++ {
@@ -96,14 +86,8 @@ func Read(ctx context.Context, client *http.Client, q Query) (time.Time, error) 
 	return time.Time{}, fmt.Errorf("no job of run %s attempt %s ran on runner %q", q.RunID, q.Attempt, q.Runner)
 }
 
-// clockTicks is USER_HZ, the clock ticks of a second that /proc/<pid>/stat counts a start in: 100
-// on every Linux architecture GitHub's runners use.
 const clockTicks = 100
 
-// WorkerStart is when this job started: the start of the Runner.Worker process among the parents
-// of the process pid, read from the /proc tree at proc (the start in clock ticks since boot, plus
-// the boot time), as .github/scripts/gh-read.sh's _gh_read_deadline reads it. The report reads it
-// when the job's record cannot be read, so the job's time left is still known.
 func WorkerStart(proc string, pid int) (time.Time, error) {
 	for pid > 1 {
 		fields, comm, err := process.StatAfterComm(proc, pid)
@@ -136,7 +120,6 @@ func WorkerStart(proc string, pid int) (time.Time, error) {
 	return time.Time{}, errors.New("no Runner.Worker process is among this process's parents")
 }
 
-// bootTime is the btime line of /proc/stat: the boot's Unix time.
 func bootTime(proc string) (int64, error) {
 	data, err := os.ReadFile(filepath.Join(proc, "stat"))
 	if err != nil {

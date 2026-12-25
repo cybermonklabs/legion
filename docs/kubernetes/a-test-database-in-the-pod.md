@@ -71,6 +71,12 @@ Then:
   The grant reaches that one setting: it makes no superuser, reads no file and runs no program.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
+- The DSN's role, `legion_test`, is granted `SET` on the parameter `deadlock_timeout` (`grant set on parameter deadlock_timeout`), so a test may set how long its own transaction waits before Postgres checks it for a deadlock, for that transaction alone.
+  The version-count fill's deadlock subtest in `packages/envoy/internal/dispatch/store/version_count_test.go` sets it on both transactions of its deadlock, so that Postgres ends the fill's statement whatever the timing, and the broker's `packages/envoy/internal/cipher/requests/withheld_race_test.go` sets it where its role may.
+  Without it the store subtest fails in the pod alone with `permission denied to set parameter "deadlock_timeout"` (SQLSTATE 42501), and the broker's test keeps the server's `deadlock_timeout`.
+  The grant reaches that one setting, and `ensure` also grants it to a server already running without it, with no restart.
+  The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
+
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
   Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end, and a detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog caches land in that run.
   Without the grant those tests fail in the pod alone, with a message that names the grant, and pass in CI, whose login is a superuser.
@@ -125,7 +131,8 @@ Then:
   It refuses a size under `4Gi` too, naming the size it read, as in `runtime.kubernetes.test_postgres_disk is 2Gi, under the 4Gi least size: the launcher resets the test database while its disk has under 2 GiB free, so a smaller disk would be reset at every check`.
   A disk of about 2 GiB never shows 2 GiB free, since the filesystem's metadata and its root reserve are not free to the server, so the check below would reset it at every tick; the least size leaves room above that floor for a fresh cluster and its WAL.
   Where it is set, every issue pod that runs the test database keeps the cluster on a generic ephemeral volume of that size in place of the `testpg` `emptyDir`, mounted at the same path:
-  a `ReadWriteOnce` claim on the class the issue's own disk is claimed on (`storage_class`, or the microVM block's in a microVM pod), made with the pod and deleted with it (`issuePod.mainVolumes`, `podkind.go`), as the issue's own disk is wherever the pod keeps no volume; under `keep_volume` the issue's disk outlives the pod and the test database's does not, so every pod still starts on an empty cluster.
+  a `ReadWriteOnce` claim on the class the issue's own disk is claimed on (`storage_class`, or the microVM block's in a microVM pod), made with the pod and deleted with it (`issuePod.mainVolumes`, `podkind.go`).
+  A kept checkout volume outlives the pod but the test database's disk does not, so every pod still starts on an empty cluster.
   The kubelet's ephemeral-storage limit counts a pod's `emptyDir` volumes, its containers' writable layers and its logs, and not a volume a claim provides ([Local ephemeral storage](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#local-ephemeral-storage), [Generic ephemeral volumes](https://kubernetes.io/docs/concepts/storage/ephemeral-volumes/#generic-ephemeral-volumes)), so a test database that fills its disk can no longer get its pod evicted.
   The daemon then starts the launcher with `--test-postgres-disk` right after `--test-postgres`, which tells it that the free bytes it reads on that disk are the cluster's own, and a launcher given `--test-postgres-disk` without `--test-postgres` refuses to start.
   The controller's pod, which runs no test database, gets neither the volume nor the flag.

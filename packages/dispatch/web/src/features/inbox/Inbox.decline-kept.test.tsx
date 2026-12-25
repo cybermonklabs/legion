@@ -1,11 +1,3 @@
-/**
- * A decline Dispatch refuses after another write took its ask's row out of the Inbox while the
- * decline was out - a snooze in another tab, say. The row goes with the refusal, as a row a
- * refused write of the reader's leaves goes (`leftByReader` in `Inbox.tsx`), and the app's write
- * store keeps the decline with its note (`useHeldDecline`), so the note outlives the Inbox that
- * pressed it: the ask's card in a new Inbox shows the refusal and reopens Decline to answer on the
- * note, and Pending changes lists the decline, until the reader makes it again or gives it up.
- */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -29,8 +21,6 @@ import {
   widenToReadingPane,
 } from "./inbox-page-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, so the file
-// loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -41,11 +31,6 @@ const NOTE = "Not mine to say.";
 const REFUSAL = "The note could not be saved.";
 const DECLINE_LINE = "Decline of “Which approach?”";
 
-/**
- * Dispatch lists the open question `ask-a` above `ask-b`, and holds each decline of `ask-a` until
- * the test refuses or lands it. `drop` has every read from then on leave `ask-a` out, as another
- * write's removal does, and `back` lists it again; a landed decline leaves it out for good.
- */
 function declines() {
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -79,7 +64,6 @@ function declines() {
     land: async (index: number) => {
       served = [second];
       await act(async () => {
-        // As the server hands a declined ask back: resolved, with its resolution.
         attempt(index).resolve({
           ...first,
           resolution: {
@@ -113,8 +97,6 @@ async function settle(client: QueryClient) {
   await waitFor(() => expect(client.isFetching()).toBe(0));
 }
 
-/** Opens Decline to answer from the actions of the card in `scope`, by default the reading
- *  column. */
 async function openDecline(user: UserEvent, scope?: HTMLElement): Promise<HTMLElement> {
   const card = scope ?? (await screen.findByTestId("inbox-pane"));
   await user.click(await within(card).findByRole("button", { name: "More actions" }));
@@ -122,7 +104,6 @@ async function openDecline(user: UserEvent, scope?: HTMLElement): Promise<HTMLEl
   return screen.getByRole("dialog", { name: "Decline to answer" });
 }
 
-/** The ask's read, as `GET /api/v1/asks/{id}` answers it before anyone answers. */
 function askRead(ask: Ask): AskRead {
   return {
     answers: [],
@@ -138,10 +119,6 @@ function askRead(ask: Ask): AskRead {
   };
 }
 
-/**
- * Presses the open dialog's own decline button, whatever it reads, lets every frame and task run,
- * and answers what the button read at the press and how many declines were sent by then.
- */
 async function pressDialogDecline(
   user: UserEvent,
   dialog: HTMLElement,
@@ -156,11 +133,6 @@ async function pressDialogDecline(
   return { calls: list.declineAsk.mock.calls.length, read };
 }
 
-/**
- * The reader declines `ask-a`, open in the reading column, with a note; another write takes the
- * row out of the Inbox while the decline is out, and Dispatch then refuses it. The row goes with
- * the refusal, and the column and the dialog with it.
- */
 async function refusedAfterRowLeft(
   user: UserEvent,
   list: ReturnType<typeof declines>,
@@ -179,7 +151,6 @@ async function refusedAfterRowLeft(
   expect(screen.queryByRole("dialog", { name: "Decline to answer" })).toBeNull();
 }
 
-/** Lists `ask-a` again and opens it in the reading column, which it answers. */
 async function openAgain(
   user: UserEvent,
   list: ReturnType<typeof declines>,
@@ -193,7 +164,6 @@ async function openAgain(
   return screen.getByTestId("inbox-pane");
 }
 
-/** The line Pending changes draws for the refused decline. */
 function pendingDecline(): HTMLElement {
   const line = within(screen.getByTestId("pending-writes"))
     .getByText(DECLINE_LINE, { exact: false })
@@ -305,9 +275,6 @@ test.each([
   }
 });
 
-// Retry in Pending changes sends the kept decline from the store, which no card's write pressed:
-// every card for the ask holds Decline to answer while it is out, as for the card's own press,
-// since a second decline would reach Dispatch after the first closed the question.
 test("Retry in Pending changes holds the dialog left open at the refusal, which sends no second decline", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();

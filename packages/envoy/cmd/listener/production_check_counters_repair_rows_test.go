@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -109,7 +109,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		m.beforeConsumerDelete = func(string) { prepare() }
 		m.beforeDeleteRepair = func(string) {
 			if strings.Contains(site, "already created") {
-				want, finding, _ := m.registeredTarget(ctx, r.deps, id, 0)
+				want, finding, _ := m.registeredTarget(ctx, r.deps, id, 0, repairAfterDelete)
 				if finding != registeredTargetBuilt {
 					t.Errorf("target before the competing create = %v", finding)
 					return
@@ -238,7 +238,9 @@ func counterFilterCause(t *testing.T, r *termWeightRig, site string, w *counterW
 		m.clock = fake
 		unlock := m.locks.lock(id)
 		done := make(chan error, 1)
-		go func() { done <- m.storedFilterWrite(ctx, r.harness.registry, id, filterAfterUnsubscribe) }()
+		go func() {
+			done <- m.storedFilterWrite(ctx, r.harness.registry, r.deps.sessions, id, filterAfterUnsubscribe)
+		}()
 		until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
 		fake.AwaitArmedAt(t, "the filter's wait for the session lock", until)
 		fake.Set(until)
@@ -248,7 +250,7 @@ func counterFilterCause(t *testing.T, r *termWeightRig, site string, w *counterW
 		unlock()
 		return
 	}
-	err := m.storedFilterWrite(ctx, r.harness.registry, id, filterAfterUnsubscribe)
+	err := m.storedFilterWrite(ctx, r.harness.registry, r.deps.sessions, id, filterAfterUnsubscribe)
 	if site == "filter fence read fails" && !errors.Is(err, errFilterUnjudged) {
 		t.Errorf("filter fence = %v, want an unjudged write", err)
 	}

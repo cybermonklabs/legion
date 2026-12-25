@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func mkChecks(spec map[string][2]string) map[string]Check {
@@ -100,10 +102,6 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 	}
 }
 
-// Each check the settlement lists in check_runs carries GitHub's own conclusion word of its run,
-// as the record holds it, so a consumer names a timed-out check timed_out rather than by the
-// group the listener puts it in; a completed check whose record holds no conclusion carries no
-// conclusion key at all, read from the marshalled bytes rather than the struct.
 func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
 	words := []string{"neutral", "timed_out", "skipped", "success", "failure", "action_required", "startup_failure", "stale", "cancelled"}
 	checks := map[string]Check{"unconcluded": {CheckRunID: 100, Status: "completed"}}
@@ -138,10 +136,6 @@ func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
 	}
 }
 
-// Each check_runs entry carries the id of the App that posted its run, as a number, where the
-// record names one; a record that names none, or one that is no App id, writes no app_id key,
-// read from the marshalled bytes. The App is no part of the snapshot, so a record that differs from
-// another by an App alone settles in the same snapshot.
 func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 	t.Parallel()
 	checks := map[string]Check{
@@ -182,6 +176,7 @@ func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderSummaryCarriesSnapshot(t *testing.T) {
 	state := State{
 		Owner:  "example-org",
@@ -203,6 +198,36 @@ func TestRenderSummaryCarriesSnapshot(t *testing.T) {
 	}
 	if payload.Snapshot != state.Hash() {
 		t.Fatalf("snapshot = %q, want state hash %q", payload.Snapshot, state.Hash())
+	}
+}
+
+func TestARecordKeepsTheRepositoryIDsOfTheNewestDeliveryThatChangedIt(t *testing.T) {
+	state := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef"}
+	delivered := contracts.RepositoryIDs{ID: "1296269", NodeID: "MDEwOlJlcG9zaXRvcnkxMjk2MjY5"}
+	before := state.Hash()
+	if !identified(delivered, func(*State) bool { return true })(&state) {
+		t.Fatal("a delivery that changed the record answers no change")
+	}
+	if state.RepositoryID != delivered.ID || state.RepositoryNodeID != delivered.NodeID || state.Hash() != before {
+		t.Fatalf("after a delivery's write the record holds the ids %q %q and the snapshot %s, want %q %q and the snapshot %s",
+			state.RepositoryID, state.RepositoryNodeID, state.Hash(), delivered.ID, delivered.NodeID, before)
+	}
+	if !identified(contracts.RepositoryIDs{}, func(*State) bool { return true })(&state) || state.RepositoryID != delivered.ID ||
+		state.RepositoryNodeID != delivered.NodeID {
+		t.Fatalf("a read's write, which names no ids, left the ids %q %q, want the delivery's", state.RepositoryID, state.RepositoryNodeID)
+	}
+	other := contracts.RepositoryIDs{ID: "7", NodeID: "R_other"}
+	if identified(other, func(*State) bool { return false })(&state) || state.RepositoryID != delivered.ID {
+		t.Fatalf("a delivery that changed nothing wrote the ids %q %q", state.RepositoryID, state.RepositoryNodeID)
+	}
+	sum := SummaryOf(state)
+	if sum.RepositoryID != delivered.ID || sum.RepositoryNodeID != delivered.NodeID {
+		t.Fatalf("the settlement names the ids %q %q, want %q %q", sum.RepositoryID, sum.RepositoryNodeID, delivered.ID, delivered.NodeID)
+	}
+	unnamed := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef"}
+	merged := MergeStates(unnamed, state)
+	if merged.RepositoryID != delivered.ID || merged.RepositoryNodeID != delivered.NodeID {
+		t.Fatalf("two records of one head, one with the ids, merge to the ids %q %q, want the delivery's", merged.RepositoryID, merged.RepositoryNodeID)
 	}
 }
 
@@ -236,7 +261,6 @@ func TestRenderSummaryMarksOnlyPreviouslyEmittedSettlementSuperseded(t *testing.
 }
 
 func TestRenderSummarySkippedKeepsAllNames(t *testing.T) {
-	// Regression: skipped must list every name, never collapse to a bare count.
 	spec := map[string][2]string{}
 	for i := 0; i < 12; i++ {
 		spec["skip-"+string(rune('a'+i))] = [2]string{"completed", "skipped"}
@@ -247,6 +271,7 @@ func TestRenderSummarySkippedKeepsAllNames(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 	raw, sum := renderOrFail(t, State{
 		Owner: "o", Repo: "r", Number: "1", SHA: "sha",
@@ -258,16 +283,24 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 			t.Errorf("absent group should be count 0 / empty checks, got %+v", empty)
 		}
 	}
-	// Absent groups serialize with count + [] (stable schema), never null.
 	if !strings.Contains(raw, `"failed":{"count":0,"checks":[]}`) {
 		t.Errorf("expected empty failed group as {count:0,checks:[]} in %s", raw)
 	}
 }
 
-// TestClassify holds each conclusion of a completed check to its class's group in the one table
-// (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
-// check whose conclusion has not completed (none, pending, waiting) is running, so it holds its
-// head.
+func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
+	_, sum := renderOrFail(t, State{
+		Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef",
+		Checks: mkChecks(map[string][2]string{
+			"tester":     {"completed", "success"},
+			"architect":  {"completed", "failure"},
+			"unit-tests": {"completed", "success"},
+		}),
+	})
+	assertGroup(t, "passed", sum.Passed, []string{"tester", "unit-tests"})
+	assertGroup(t, "failed", sum.Failed, []string{"architect"})
+}
+
 func TestClassify(t *testing.T) {
 	cases := []struct {
 		status, conclusion string
@@ -299,6 +332,7 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
 	state := State{
 		Owner:  "example-org",

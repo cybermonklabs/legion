@@ -11,14 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// excerptLeases is the pool a reconciliation pass takes its lease on, the one cmd/dispatch gives
-// the loop.
 func excerptLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }
 
-// countExcerptLeaseLines counts the lease lines of logged carrying message for lease.
 func countExcerptLeaseLines(logged, message, lease string) int {
 	count := 0
 	for line := range strings.Lines(logged) {
@@ -29,15 +26,6 @@ func countExcerptLeaseLines(logged, message, lease string) int {
 	return count
 }
 
-// Two envoy-dispatch processes reconcile one database's reference excerpts, each through
-// RunReferenceExcerptReconciliation itself and each on a pool of its own (storetest.SecondProcess,
-// as a second process has): one takes the reference-excerpts lease and runs its pass, and the
-// other finds it held and does not run the same pass beside it. The first pass is held inside its
-// own first statement (MarkStaleExcerpts' read of reference_excerpt_freshness) by an access
-// exclusive lock this test takes on reference_excerpt_freshness, which is the moment the lease is
-// about - both processes' loops woken at once. The second keeps trying, and once the first pass is
-// done it runs a pass of its own: the first may have read before whatever woke the second, so a
-// woken loop never gives its pass up to another process's.
 func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -61,10 +49,10 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 		t.Fatalf("hold reference_excerpt_freshness: %v", err)
 	}
 
-	runExcerpts(t, func(ctx context.Context) { first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil) })
+	schedule := excerptSchedule{minGap: 10 * time.Millisecond, retryBase: time.Minute}
+	runExcerpts(t, func(ctx context.Context) { first.runReferenceExcerptReconciliation(ctx, firstLeases, nil, schedule) })
 	storetest.WaitForLockWaiters(t, gate, 1)
-	runExcerpts(t, func(ctx context.Context) { other.RunReferenceExcerptReconciliation(ctx, secondLeases, nil) })
-	// The second runner's boot attempt and at least one retry find the lease held.
+	runExcerpts(t, func(ctx context.Context) { other.runReferenceExcerptReconciliation(ctx, secondLeases, nil, schedule) })
 	waitFor(t, 30*time.Second, "the second runner to find the lease held twice", func() bool {
 		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", ReferenceExcerptLease) >= 2
 	})

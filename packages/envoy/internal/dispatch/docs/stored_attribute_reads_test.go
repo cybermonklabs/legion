@@ -24,6 +24,7 @@ func storedAttributeTestFragment(element *crdt.YXmlElement) *crdt.YXmlFragment {
 	return frag
 }
 
+// If this test fails because it is brittle, delete it.
 func TestATypedBlockWithANumericIDReadsAsOutsideSchema(t *testing.T) {
 	t.Parallel()
 	block := storedAttributeTestCallout()
@@ -66,8 +67,6 @@ func TestEditNoticeComparisonIgnoresMalformedSpreadAroundATypedBlock(t *testing.
 			if before.Equal(after) {
 				t.Fatal("the readings compare equal before clearing spread")
 			}
-			// serverStateOnly gets its trees from markdown, which cannot carry malformed spread.
-			// Compare the stored trees after the same spread normalization instead.
 			stripListSpread(before)
 			stripListSpread(after)
 			if !before.Equal(after) {

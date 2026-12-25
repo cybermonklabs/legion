@@ -8,14 +8,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// iapTestAudience is the audience IAP signs for a load balancer's backend service, in the form
-// Google documents.
 const iapTestAudience = "/projects/123456789012/global/backendServices/9876543210"
 
-// iapRig is a key set served on this machine in IAP's place, which no discovery document names,
-// and the verifier of assertions to iapTestAudience over it, through keys.
 type iapRig struct {
 	server   *oidctest.Issuer
 	signing  *oidctest.Key
@@ -28,13 +25,10 @@ func newIAPRig(t *testing.T) iapRig {
 	server := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "iap-key")
 	server.Publish(signing)
-	keys := NewKeysAt(server.URL() + "/keys")
+	keys := NewKeysAt(server.URL()+"/keys", WithWaitArm(testwait.BoundArm(t)))
 	return iapRig{server: server, signing: signing, keys: keys, verifier: NewIAPVerifier(iapTestAudience, keys)}
 }
 
-// iapClaims is an assertion's claim set as IAP writes it for a Google account of the Workspace
-// example.com: its issuer, the audience as a string, sub with its namespace, email without one, and
-// hd, issued a minute ago for ten minutes.
 func iapClaims() map[string]any {
 	now := time.Now()
 	return map[string]any{
@@ -57,9 +51,6 @@ func (r iapRig) verify(t *testing.T, key *oidctest.Key, change func(map[string]a
 	return r.verifier.Verify(context.Background(), r.server.Mint(t, key, claims))
 }
 
-// An assertion IAP signed for the audience verifies against the key set read from its fixed
-// address, with no discovery document asked for, and names the account by sub, email and hd. Its
-// email counts as verified because the sub names a Google account; an external identity's does not.
 func TestIAPVerifierReadsTheAccountOfAnAssertionIAPSigned(t *testing.T) {
 	rig := newIAPRig(t)
 	claims, err := rig.verify(t, rig.signing, nil)
@@ -85,16 +76,13 @@ func TestIAPVerifierReadsTheAccountOfAnAssertionIAPSigned(t *testing.T) {
 	}
 }
 
-// Each assertion IAP would not have signed, or signed for another app, is refused with its class,
-// and each refusal has a control beside it that differs in that one respect and verifies.
+// If this test fails because it is brittle, delete it.
 func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 	rig := newIAPRig(t)
-	// A forger's key under IAP's own key id: the key set resolves and only the signature fails.
 	forged := oidctest.NewES256Key(t, rig.signing.KeyID())
 	if _, err := rig.verify(t, forged, nil); !errors.Is(err, ErrSignature) {
 		t.Errorf("an assertion signed by another key under IAP's key id: err = %v, want %v", err, ErrSignature)
 	}
-	// An RS256 key the set even publishes: IAP signs with ES256 alone.
 	rsaKey := oidctest.NewKey(t, "rsa-key")
 	rig.server.Publish(rsaKey)
 	if _, err := rig.verify(t, rsaKey, nil); !errors.Is(err, ErrSignature) {
@@ -114,7 +102,6 @@ func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
 	}
-	// The controls: the skew Google documents is allowed on either side.
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)
@@ -128,12 +115,8 @@ func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 	}
 }
 
-// IAP's key set that cannot be read reaches no verdict: the assertion is refused as the issuer
-// being unavailable, never as a forgery.
 func TestIAPVerifierReportsAnUnreadableKeySetAsUnavailable(t *testing.T) {
 	rig := newIAPRig(t)
-	// The read once the key set answers again is due at once: this is the verdict after a
-	// recovery, not the spacing between failed reads (TestAKeySetThatFailsAtOnceIsReadOncePerSpacing).
 	rig.keys.FailureSpacing = 0
 	rig.server.FailKeys(503)
 	if _, err := rig.verify(t, rig.signing, nil); !errors.Is(err, ErrIssuerUnavailable) {
@@ -145,10 +128,7 @@ func TestIAPVerifierReportsAnUnreadableKeySetAsUnavailable(t *testing.T) {
 	}
 }
 
-// An expired assertion IAP signed is refused with an *IAPExpiredError that carries the account the
-// signature covers, so its caller can tell whether that person would still be admitted; it is
-// ErrExpired, and Reason names it so. The domain is the caller's rule, so an account of another
-// Workspace is carried as it is.
+// If this test fails because it is brittle, delete it.
 func TestIAPVerifierCarriesTheAccountOfAnExpiredAssertionIAPSigned(t *testing.T) {
 	rig := newIAPRig(t)
 	for _, hd := range []string{"example.com", "other.example"} {

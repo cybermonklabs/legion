@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// requireGitCacheOnly holds a provision on the rig's git cache to having read it, each request
-// under Basic auth of the provisioning token, and to having asked none of the repository cache's
-// routes of it.
 func (r *virtualRig) requireGitCacheOnly() {
 	r.t.Helper()
 	r.gitCache.Admitted(r.t, "/acme/widgets/")
@@ -30,9 +27,6 @@ func (r *virtualRig) requireGitCacheOnly() {
 	}
 }
 
-// A virtual provision whose sidecar is unavailable checks the issue out from the git cache, then
-// GitHub's delta: the whole tree of main, the log line naming the git cache, and no route of the
-// repository cache asked.
 func TestVirtualFallbackFillsFromTheGitCache(t *testing.T) {
 	t.Parallel()
 	tree := map[string]string{"alpha.txt": "alpha content\n", "nested/beta.txt": "beta content\n"}
@@ -50,20 +44,11 @@ func TestVirtualFallbackFillsFromTheGitCache(t *testing.T) {
 	}
 }
 
-// A git cache asked whether the branch's head is one of the default branch's commits, when
-// GitHub's fetch of the branch's own commits selects none (a branch made at main, with none of its
-// own), is reported as what it did: it refused the pod's token, with a 403 of its own (it admits
-// another token) or with a 401 it passed through from GitHub; it failed (its server is gone); or
-// it answered that it lacks the commit (it serves a copy of the repository taken before main
-// reached the branch's head). Only the last says the cache "does not hold" the head. In none is a
-// fork point mounted. The refusals are the rig's control: the cache's admission is what lets the
-// cases above through.
 func TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, says, never string
-		// setup serves the rig's git cache and answers the commit the branch is made at.
-		setup func(r *virtualRig) string
+		setup             func(r *virtualRig) string
 	}{
 		{"a cache that refuses the token", "the git cache refused the pod's token", "does not hold",
 			func(r *virtualRig) string {
@@ -112,11 +97,6 @@ func TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer(t *testing.T) {
 	}
 }
 
-// Each answer the cache gives a reader it refuses is read as the refusal of the pod's token: its
-// own 403, for a token GitHub knows and does not admit, and GitHub's 401 passed through, for one
-// GitHub does not know. git writes neither alike: the 403 names its status, and the 401 is
-// `could not read Username … terminal prompts disabled`, with no status at all. The control is
-// the cache serving the same fetch, which is no refusal.
 func TestTheRefusalOfEachAnswerTheCacheGives(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -154,8 +134,6 @@ func TestTheRefusalOfEachAnswerTheCacheGives(t *testing.T) {
 	}
 }
 
-// virtualOriginAtLocalRemote is a virtual rig's runner whose every fetch and ls-remote reaches each
-// of urls at the rig's local bare remote (reachLocalRemote).
 type virtualOriginAtLocalRemote struct {
 	*k6Runner
 	urls []string
@@ -165,14 +143,6 @@ func (r virtualOriginAtLocalRemote) Run(ctx context.Context, command Command) (R
 	return r.k6Runner.Run(ctx, reachLocalRemote(command, r.remote, r.urls))
 }
 
-// Step commit-history fetches through the provision's own remote (GitOrigin), as every other
-// fetch of the provision does, and names no remote of its own: a pod whose origin is the git cache
-// sends that fetch to the cache. Here the pod reads the rig's git cache and its origin is the
-// cache's base URL. Every fetch of that URL reaches the rig's remote at the local bare remote, as a
-// fetch of GitHub's does (recordingRunner), since the fixture cache admits no credential the
-// provision's GitHub-scoped helper gives. So a step that named GitHub's URL would fetch too, and
-// the test reads where the step's fetch was sent. The default branch has commits behind the
-// depth-one fetch, so the step has a history to complete.
 func TestTheCommitHistoryFetchGoesToTheProvisionsOrigin(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)

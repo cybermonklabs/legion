@@ -9,9 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// readPeer reads the process that made conn, a connection the proxy's unix listener accepted, as
-// the kernel recorded it at connect (SO_PEERCRED). The read goes through the connection's own
-// descriptor and does not block.
 func readPeer(conn net.Conn) (Peer, error) {
 	unixConn, ok := conn.(*net.UnixConn)
 	if !ok {

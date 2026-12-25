@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// Path returns one ASCII-only Go string literal for one repository path.
 func TestPath(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, want string
@@ -25,8 +24,6 @@ func TestPath(t *testing.T) {
 	}
 }
 
-// Print writes a refusal, a failure after writing began and any other error each in its own
-// format, every one ending with a Next: line, and returns the exit code each stands for.
 func TestPrint(t *testing.T) {
 	for _, tc := range []struct {
 		name string

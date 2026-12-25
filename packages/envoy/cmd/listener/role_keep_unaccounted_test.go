@@ -1,6 +1,3 @@
-// How a kept role copy that ends telling no one is logged, beside the copies whose end tells their
-// sender or Dispatch.
-
 package main
 
 import (
@@ -12,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// keptCopyOfEachKind is one copy for role of each kind a walk tells apart when it ends a copy
-// (bus.ClassifyKeptCopy): one the listener kept that names no source session, whose end tells no
-// one (bus.KeptCopyUnanswered), as a message published straight onto the role lane leaves; one
-// that names its sender, owed a dead letter (bus.KeptCopySession); one Dispatch's outbox kept
-// (bus.KeptCopyOutbox); and one of Dispatch's delivery of a post, owed an expiry notice
-// (bus.KeptCopyDispatchDelivery).
 func keptCopyOfEachKind(role string) (unanswered, session, outbox, delivery contracts.Envelope) {
 	delivery = listenerCopy(role, "", "Dispatch's delivery of a post")
 	delivery.Source, delivery.SourceEventID = "dispatch", bus.DispatchPostEventID(deliveredPost)
@@ -27,7 +18,6 @@ func keptCopyOfEachKind(role string) (unanswered, session, outbox, delivery cont
 		delivery
 }
 
-// keepAll keeps items on role's kept lane of rig, in order, and returns the copies the lane holds.
 func keepAll(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
 	rig.t.Helper()
 	held := make([]laneCopy, 0, len(items))
@@ -37,8 +27,6 @@ func keepAll(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy 
 	return held
 }
 
-// dropAtHourEnd keeps items on role's kept lane of rig, makes a sweep pass on each listener
-// after the copies' hour, and returns the copies after the walk has ended and reported each one.
 func dropAtHourEnd(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
 	rig.t.Helper()
 	held := keepAll(rig, role, items...)
@@ -50,10 +38,6 @@ func dropAtHourEnd(rig *hourRig, role string, items ...contracts.Envelope) []lan
 	return held
 }
 
-// dropForDeliveryMode keeps items on role's kept lane of rig, each with the delivery mode steer,
-// has a live holder that takes btw alone claim the role, and waits until the walk for that holder
-// has passed the last copy and reported a delivery mode line for each, inside the copies' hour,
-// and returns the copies the lane held.
 func dropForDeliveryMode(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
 	rig.t.Helper()
 	for i := range items {
@@ -68,8 +52,6 @@ func dropForDeliveryMode(rig *hourRig, role string, items ...contracts.Envelope)
 	return held
 }
 
-// requireLevels fails the test unless the lines named line of role on rig hold one line at each
-// level levels gives for the copy held at the same place, each its own subtest under names.
 func requireLevels(t *testing.T, rig *hourRig, line, role string, held []laneCopy, names, levels []string) {
 	t.Helper()
 	for i := range held {
@@ -82,13 +64,6 @@ func requireLevels(t *testing.T, rig *hourRig, line, role string, held []laneCop
 	}
 }
 
-// A walk ends each of the four kinds of copy, at the end of its hour or inside it for a delivery
-// mode the role's live holder does not take, and logs one line for each. The copy whose end tells
-// no one, a copy the listener kept that names no source session, is the one line at ERROR, at
-// either end (keptCopyUntold): it gets no dead letter and no expiry notice, so the line is the
-// only sign that its message ended unread. Each of the other three keeps its WARN line, and at the
-// hour each copy is counted once on envoy_role_kept_expired_total. A copy under a walk's forward
-// claim, whose forward may have reached the holder, names forward_unconfirmed on its ERROR line.
 func TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError(t *testing.T) {
 	t.Parallel()
 	names := func(end string) []string {

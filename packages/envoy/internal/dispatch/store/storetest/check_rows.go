@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// CheckRow compares a row with its Go mirror. Clause, when set, gives the expected answer for
-// a row decided by a clause that has no Go mirror. Listed, when set, gives the expected answer for
-// a row that the kind table lists as a case no Go code mirrors, with its reason. The Go answer is
-// still logged in both cases; a row sets at most one of them.
 type CheckRow struct {
 	Name   string
 	Values map[string]any
@@ -24,7 +20,6 @@ type CheckRow struct {
 	Listed *bool
 }
 
-// StringCheckRows makes one row of column for each value, its Go answer what accepts says.
 func StringCheckRows(column string, accepts func(string) bool, values ...string) []CheckRow {
 	rows := make([]CheckRow, 0, len(values))
 	for _, value := range values {
@@ -33,8 +28,6 @@ func StringCheckRows(column string, accepts func(string) bool, values ...string)
 	return rows
 }
 
-// HoldCheckRows exercises the named CHECK from db without requiring the real table's other
-// columns, constraints or related rows. Neither the probe table nor its rows are committed.
 func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []CheckRow) {
 	t.Helper()
 	ctx := t.Context()

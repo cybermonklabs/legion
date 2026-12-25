@@ -114,6 +114,12 @@
         "null"
       ]
     },
+    "people": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "reply_block": {
       "anyOf": [
         {

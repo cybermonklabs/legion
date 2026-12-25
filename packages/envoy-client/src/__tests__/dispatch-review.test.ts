@@ -10,20 +10,10 @@ import { DispatchServiceError } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 
-// `dispatch review` against a stub Dispatch: the issue read its document resolves through, and
-// `POST /api/v1/artifacts/{id}/versions/{number}/reviews` answered as
-// `createArtifactVersionReview` (packages/envoy/internal/dispatch/api/reviews.go) answers it, so
-// each row pins what goes on the wire and what the command prints of Dispatch's answer. The shape
-// is `dispatch-who-waits.test.ts`'s: one stub server driven through `runDispatchCli`, with a
-// temporary state directory per row; the row of a build without the route drives the executor
-// the CLI runs instead, which takes the wait its retries pause with.
-
 const makeDirectory = temporaryDirectories("dispatch-review");
 
-/** The Dispatch bearer each command, and the executor, is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The person the token names, whom Dispatch records every review under. */
 const PERSON = "alice@example.com";
 
 interface Recorded {
@@ -34,9 +24,6 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 
-/** DSP-1 as `GET /api/v1/issues/DSP-1` reads it, with its spec listed after another document, so
- *  the spec a review defaults to is the one the issue names as its primary document, never the
- *  first one listed. */
 const ISSUE = {
   key: "DSP-1",
   title: "Native workspace",
@@ -61,19 +48,15 @@ const ISSUE = {
   open_asks: [],
 };
 
-/** The refusal the review route answers next, or null for a recorded review. */
 let refusal: {
   readonly status: number;
   readonly code: string;
   readonly error: string;
   readonly headers?: Readonly<Record<string, string>>;
 } | null = null;
-/** The approval request the next recorded review answered, or null when none was open. */
 let answeredAsk: string | null = null;
-/** Whether the stub answers the versioned review route as a build without it does: no route. */
 let noRoute = false;
 
-// Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
@@ -87,8 +70,6 @@ const server = Bun.serve({
     const review = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)\/reviews$/.exec(pathname);
     if (review !== null && request.method === "POST") {
       if (noRoute) {
-        // A build older than the route, answering as its router answers a path it has no route
-        // for (`staticHandler` in packages/envoy/internal/dispatch/routes/router.go).
         return Response.json(
           {
             code: "NOT_FOUND",
@@ -104,9 +85,6 @@ const server = Bun.serve({
           { status: refusal.status, headers: refusal.headers ?? {} }
         );
       }
-      // The review as Dispatch records it: at the version the path named, in the name of the
-      // person the token names, with the session the token proved as its act, and the reason
-      // trimmed.
       const sent = body as { state: string; reason?: string };
       return Response.json(
         {
@@ -176,15 +154,12 @@ async function run(
   return { code, stdout, stderr };
 }
 
-/** The reviews this run posted, each as its path and the body it carried. */
 function posted(): { readonly path: string; readonly body: unknown }[] {
   return requests
     .filter((recorded) => recorded.method === "POST")
     .map(({ path, body }) => ({ path, body }));
 }
 
-/** What the command refuses a request for changes without a reason with (`REVIEW_REASON_RULE` in
- *  packages/contracts/src/dispatch-tools.ts), read as literal words. */
 const REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
@@ -201,7 +176,6 @@ describe("dispatch review", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The body names the existing caller session, not the person the credential decides.
     expect(posted()).toEqual([
       {
         path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
@@ -262,7 +236,6 @@ describe("dispatch review", () => {
         ...reason,
       ]);
 
-      // An argument the command refuses exits 2, as every refused argument does.
       expect(code, reason.join(" ")).toBe(2);
       expect(stdout, reason.join(" ")).toContain(REASON_RULE);
       expect(requests, reason.join(" ")).toEqual([]);
@@ -297,8 +270,6 @@ describe("dispatch review", () => {
 
       expect(result.code).toBe(1);
       expect(result.stdout).toBe(`${code}: ${error}\n`);
-      // Dispatch's own refusal is final: the review was sent once, to the versioned route, and not
-      // again.
       expect(posted()).toEqual([
         {
           path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
@@ -311,6 +282,7 @@ describe("dispatch review", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a review that answered an open approval request says so, for every document the request named, and that the answer carries this document alone", async () => {
     answeredAsk = "ask-9";
 
@@ -337,10 +309,6 @@ describe("dispatch review", () => {
     const base = `http://127.0.0.1:${server.port}`;
     const waits: number[] = [];
 
-    // runDispatchCli takes no wait of its own, and the no-route retries pause 1, 2 and 4 seconds,
-    // jittered. The executor it runs takes one (`sleep`), so this row calls it directly with a
-    // wait that returns at once. The CLI prints `messageFor` of what it throws, and exits 1 for
-    // any error that is no ToolInputError.
     const error: unknown = await executeDispatchTool({
       tool: "dispatch_review",
       args: { issue: "DSP-1", version: 3, verdict: "approved" },
@@ -362,8 +330,6 @@ describe("dispatch review", () => {
       `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/artifacts/artifact-spec/versions/3/reviews each time the review was sent, and an answer of no route records no review. This build is older than that route. No other review route was asked: the review route an older build serves takes no version, and it would record the review at a version that build chooses, which may not be version 3. The no-route answer does not name the build; GET ${base}/healthz names the commit of the build that answers it, when that build was stamped with one.`
     );
     expect(printed).not.toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
-    // The first attempt and one after each of the three waits, all to the versioned route: none
-    // to the review route that takes no version, and no /healthz.
     expect(waits).toHaveLength(3);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/issues/DSP-1",

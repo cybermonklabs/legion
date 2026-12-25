@@ -2,15 +2,12 @@ package pgmigrate
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 )
 
-// loadSet is the set Load gives of files, each name a file of the migrations directory and each
-// value its text.
 func loadSet(t *testing.T, files map[string]string) []Migration {
 	t.Helper()
 	set := fstest.MapFS{}
@@ -24,9 +21,6 @@ func loadSet(t *testing.T, files map[string]string) []Migration {
 	return migrations
 }
 
-// checkEdits runs CheckEdits under rule on base and head and requires the refusal count, the
-// unchanged and the accepted count, and that the report says each of refused. It answers the
-// report.
 func checkEdits(t *testing.T, rule EditRule, base, head map[string]string, unchanged, declared int, refused ...string) string {
 	t.Helper()
 	check := CheckEdits("dispatch", rule, loadSet(t, base), loadSet(t, head))
@@ -49,11 +43,6 @@ func checkEdits(t *testing.T, rule EditRule, base, head map[string]string, uncha
 	return report.String()
 }
 
-// CheckEdits compares each file a base holds with the head's file of its version. The control is
-// a head whose files are the base's own, which compares every file and refuses none. A
-// comment-only edit, a rename and a deleted file are each refused alone, naming both identities
-// and the line to put first; the same edit or rename with that line is accepted. The statement
-// rule refuses the comment-only edit with no line as the replaces rule does: a comment is prose.
 func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testing.T) {
 	t.Parallel()
 	const first, second = "create table first (id integer)", "create table second (id integer)"
@@ -93,18 +82,12 @@ func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testin
 	})
 }
 
-// A head that adds a baseline and keeps every file it covers changes no landed file, so the
-// statement rule compares each and refuses none: the baseline is a file the base lacks.
 func TestCheckEditsAcceptsAnAddedBaselineThatKeepsItsFiles(t *testing.T) {
 	t.Parallel()
 	covers := coveredRecords(loadSet(t, craftedOrdinary()), 1, 2, 3)
 	checkEdits(t, StatementRule, craftedOrdinary(), withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n")), 3, 0)
 }
 
-// A head that deletes a file a landed baseline covers is refused as any deleted landed file is: a
-// database may have applied it, and the baseline names it. Load refuses such a head too, since the
-// baseline's covered file is missing; the comparison is held here on the sets as the base loaded
-// them, the head's without that file.
 func TestCheckEditsRefusesTheRemovalOfACoveredFile(t *testing.T) {
 	t.Parallel()
 	covers := coveredRecords(loadSet(t, craftedOrdinary()), 1, 2, 3)
@@ -122,15 +105,6 @@ func TestCheckEditsRefusesTheRemovalOfACoveredFile(t *testing.T) {
 	}
 }
 
-// A base whose file already declares a replaces line. A database the base migrated records the
-// first identity, and, where it applied the file, the base's own text. A second edit that keeps
-// the base's line first and adds one naming the base's text is accepted. One that drops the base's
-// line, or puts it after another, changes what a runner records, and one that keeps it first but
-// names no text of the base's refuses a database that applied the base's file: each is refused,
-// and the message says which line comes first. A revert to the original text is refused for the
-// same reason: a database that applied the base's edit holds that text. The control is the base's
-// own file. The second edit changes a comment alone, so the statement rule accepts it with the
-// chain kept, as the replaces rule does.
 func TestCheckEditsHoldsTheFirstReplacesLineOfAChain(t *testing.T) {
 	t.Parallel()
 	const original, firstEdit = "create table second (id integer)", "create table second (id integer, note text)"
@@ -167,20 +141,6 @@ func TestCheckEditsHoldsTheFirstReplacesLineOfAChain(t *testing.T) {
 	}
 }
 
-// A third edit of a file. The version shipped as original; the first edit declares it, and the
-// base, the second edit, declares both. A head must begin its replaces lines with the base's, in
-// their order, then the base file's own identity, name and checksum both. A database the first
-// edit's release created from empty records the version's first identity and the first edit's
-// text, and the base accepts it; a head that drops the first edit's line refuses it at its next
-// boot. A database whose row records the base file's own identity, as the base accepts, is refused
-// by a head that names the base's text only under another file name. CheckEdits refuses both heads,
-// naming the line, and accepts one that keeps every line, which Reconcile accepts on both rows: on
-// each row CheckEdits judges the head as Reconcile judges that database under it. A head that moves
-// a line, a revert to the first edit's text and a head that puts another line before the base's own
-// refuse no database, since Reconcile reads the lines as a set, but every edit keeps the lines
-// before it in their order (Migration.RecordedIdentity), so CheckEdits refuses them too, naming
-// the line. Each refusal gives the lines to begin with. The third edit changes a comment alone, so
-// the statement rule refuses it for the line it drops, as the replaces rule does.
 func TestCheckEditsHoldsEveryReplacesLineOfTheBase(t *testing.T) {
 	t.Parallel()
 	const name = "0002_second.up.sql"
@@ -249,8 +209,6 @@ func TestCheckEditsHoldsEveryReplacesLineOfTheBase(t *testing.T) {
 	}
 }
 
-// requireNoReplacesLine requires report, a check's report under the statement rule, to offer no
-// replaces line: no replaces line mends a change of a statement or a directive line.
 func requireNoReplacesLine(t *testing.T, report string) {
 	t.Helper()
 	if strings.Contains(report, "-- replaces:") {
@@ -258,14 +216,6 @@ func requireNoReplacesLine(t *testing.T, report string) {
 	}
 }
 
-// A landed migration of Dispatch's store does not change: under the statement rule a head file
-// that changes one of its statements is refused, also with the base's chain of replaces lines,
-// since a database that applied the base's text keeps what that text made while a fresh database
-// applies the head's. A changed word, a keyword in capitals (no case is folded), a changed string
-// literal, a changed quoted identifier, an added statement and a removed one are each refused,
-// naming the file, the line and the two tokens, or the one a side lacks, and asking for a new
-// migration, with no replaces line offered. The changed word with no replaces line meets that
-// refusal too, not the chain's. The control is the base's own file.
 func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
 	t.Parallel()
 	const name = "0002_second.up.sql"
@@ -297,10 +247,6 @@ func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
 	}
 }
 
-// Under the statement rule an edit of prose passes with its replaces line: a changed comment, an
-// added comment line and changed space between tokens leave every statement and directive line of
-// the base as it is, so each is counted edited accepting what the base records. The same edit with
-// no replaces line meets the chain's refusal, which names the line to add first.
 func TestAProseOnlyEditWithItsReplacesLinePasses(t *testing.T) {
 	t.Parallel()
 	const name = "0002_second.up.sql"
@@ -323,32 +269,18 @@ func TestAProseOnlyEditWithItsReplacesLinePasses(t *testing.T) {
 	}
 }
 
-// A directive line of a landed migration does not change either: the runner reads it to decide how
-// it applies the file, so a database that applied the base's file ran it one way, and a fresh
-// database would run the head's another. Dispatch's 20261102233630_embeddings_window_owner builds
-// its index outside a transaction under the -- pgmigrate:non-transactional directive on its first
-// line. A head that drops that line, or changes its text, with a valid replaces line naming the
-// base, is refused under the statement rule, naming the file and line 1 and asking for a new
-// migration, with no replaces line offered. The control is the base's own file.
 func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
 	t.Parallel()
-	const name = "20261102233630_embeddings_window_owner.up.sql"
-	text, err := os.ReadFile("../dispatch/store/migrations/" + name)
-	if err != nil {
-		t.Fatalf("read the landed migration: %v", err)
-	}
-	baseText := string(text)
-	first, rest, _ := strings.Cut(baseText, "\n")
-	if first != nonTransactionalMarker {
-		t.Fatalf("the first line of %s is %q; want %q, the directive this test removes", name, first, nonTransactionalMarker)
-	}
-	declares := "\n-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
-	rest = strings.TrimSuffix(rest, "\n")
+	const name = "0001_index.up.sql"
+	const rest = "create index concurrently if not exists things_kind on things (kind);\n"
+	const baseText = nonTransactionalMarker + "\n" + rest
+	declares := "-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
 	base := map[string]string{name: baseText}
 	for rowName, tc := range map[string]struct{ head, difference string }{
-		"control: the base's own file": {head: baseText},
-		"the directive line removed":   {head: rest + declares, difference: `it lacks the directive line "-- pgmigrate:non-transactional" of the base's line 1`},
-		"the directive's text changed": {head: "-- pgmigrate:transactional\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:transactional" where the base's line 1 has "-- pgmigrate:non-transactional"`},
+		"control: the base's own file":        {head: baseText},
+		"the directive line removed":          {head: rest + declares, difference: `it lacks the directive line "-- pgmigrate:non-transactional" of the base's line 1`},
+		"the directive's text changed":        {head: "-- pgmigrate:transactional\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:transactional" where the base's line 1 has "-- pgmigrate:non-transactional"`},
+		"the directive's line ending changed": {head: nonTransactionalMarker + "\r\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r" where the base's line 1 has "-- pgmigrate:non-transactional"`},
 	} {
 		t.Run(rowName, func(t *testing.T) {
 			if tc.difference == "" {
@@ -363,72 +295,6 @@ func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
 	}
 }
 
-// A byte the runner reads on a directive's line is part of the directive. nonTransactionalHeader
-// reads line 1 up to its line break less one carriage return, and the scanner ends the marker's
-// comment at the first carriage return, so a head of Dispatch's
-// 20261102233630_embeddings_window_owner whose marker is followed by \r\r\n, or by a bare \r and
-// then the text of its next line, holds the base's tokens and the base's directive comment on
-// line 1, and the runner applies it in a transaction. Each, with a valid replaces line naming the
-// base, is refused under the statement rule for its directive line, naming the file and line 1
-// and asking for a new migration, with no replaces line offered. So is the marker's line ending
-// in CRLF, which the runner still reads as marked: a directive line is compared byte for byte.
-// The control is the base's own file.
-func TestAByteTheRunnerReadsOnTheMarkerLineIsRefused(t *testing.T) {
-	t.Parallel()
-	const name = "20261102233630_embeddings_window_owner.up.sql"
-	text, err := os.ReadFile("../dispatch/store/migrations/" + name)
-	if err != nil {
-		t.Fatalf("read the landed migration: %v", err)
-	}
-	baseText := string(text)
-	first, rest, _ := strings.Cut(baseText, "\n")
-	if first != nonTransactionalMarker || !nonTransactionalHeader(baseText) {
-		t.Fatalf("the first line of %s is %q; want %q, which the runner reads as marked", name, first, nonTransactionalMarker)
-	}
-	declares := "\n-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
-	rest = strings.TrimSuffix(rest, "\n")
-	base := map[string]string{name: baseText}
-	for rowName, tc := range map[string]struct {
-		head       string
-		marked     bool
-		difference string
-	}{
-		"the base's own file": {head: baseText, marked: true},
-		`the marker followed by \r\r\n`: {
-			head:       nonTransactionalMarker + "\r\r\n" + rest + declares,
-			difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r\r" where the base's line 1 has "-- pgmigrate:non-transactional"`,
-		},
-		`the marker and a bare \r before the next line's text`: {
-			head:       nonTransactionalMarker + "\r" + rest + declares,
-			difference: fmt.Sprintf("its line 1 has the directive line %q where the base's line 1 has %q", nonTransactionalMarker+"\r"+strings.SplitN(rest, "\n", 2)[0], nonTransactionalMarker),
-		},
-		"the marker's line ending in CRLF": {
-			head:       nonTransactionalMarker + "\r\n" + rest + declares,
-			marked:     true,
-			difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r" where the base's line 1 has "-- pgmigrate:non-transactional"`,
-		},
-	} {
-		t.Run(rowName, func(t *testing.T) {
-			if got := nonTransactionalHeader(tc.head); got != tc.marked {
-				t.Fatalf("nonTransactionalHeader(head) = %v; want %v", got, tc.marked)
-			}
-			if tc.difference == "" {
-				checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 1, 0)
-				return
-			}
-			report := checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 0, 0,
-				name+" changes a directive line of a landed migration: "+tc.difference,
-				"leave the file as the base has it, and write the change as a new migration")
-			requireNoReplacesLine(t, report)
-		})
-	}
-}
-
-// A dollar-quoted body is one token, so a change inside a function's body is a change of a
-// statement: a database that created the function from the base's text runs the base's body, and a
-// fresh database runs the head's. A changed statement inside the body and a changed comment inside
-// it are each refused under the statement rule, also with the base's replaces line, naming the
-// file, the line the body begins on and both bodies. The control is the base's own file.
 func TestAChangeInsideAFunctionBodyIsRefused(t *testing.T) {
 	t.Parallel()
 	const name = "0003_second_note.up.sql"

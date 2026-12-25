@@ -7,9 +7,6 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// BROKER_NATS_CLICKHOUSE_ISSUER takes an account public key, and nothing else: unset is no issuer,
-// and a user key, a seed of either kind and a word are each refused naming the setting and never
-// the value, so a seed pasted where the public key goes reaches no log.
 func TestParseNATSClickHouseIssuer(t *testing.T) {
 	account, err := nkeys.CreateAccount()
 	if err != nil {

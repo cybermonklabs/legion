@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A merger whose claim has served no run completes the merge from its unread merging task while
-// the issue still stands in merging, before GitHub's merge. The workflow core takes it on the
-// merger's row and keeps no receipt: it keeps one only for a completion it takes in verifying. The
-// merge then moves the issue to verifying owing no merger completion, and the claim's next send
-// drops the merging task. The same completion sent again comes from a claim that holds no task, and
-// no receipt shows that the core took this completion in verifying, so the retry keeps the refusal
-// of a claim that holds no task, HANDOFF_NO_RUN, word for word, and changes nothing.
 func TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal(t *testing.T) {
 	t.Parallel()
 	h, handlers, _ := statusHarness(t)
@@ -33,12 +26,6 @@ func TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal(t *tes
 	retryKeepsTheNoTaskRefusal(t, h, merger, request)
 }
 
-// The same merger completes the merge in merging, and after the merge, still holding its unread
-// merging task, sends the same completion again: its key names the phase its run is of, merging,
-// so it is that completion sent again, HANDOFF_ALREADY_RECORDED. The claim's next send then drops
-// the merging task, so the third send comes from a claim that holds no task. The core took the
-// completion in merging and kept no receipt, so the third send keeps the refusal of a claim that
-// holds no task, HANDOFF_NO_RUN, word for word, and changes nothing.
 func TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskRefusal(t *testing.T) {
 	t.Parallel()
 	h, handlers, _ := statusHarness(t)
@@ -49,12 +36,6 @@ func TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskR
 	retryKeepsTheNoTaskRefusal(t, h, merger, request)
 }
 
-// completedInMergingThenMerged sends the merger's completion at defectHead from merger's claim,
-// which holds its unread merging task (unreadMergeTaskHeldAtTheMerge), while statusRoot stands in
-// merging, and fails the test unless the workflow takes it: the merger's row records it from that
-// claim at that commit, and no receipt is kept. It then applies the merge (mergeThePullRequest) and
-// fails the test unless statusRoot stands in verifying on generation 1 owing no merger completion,
-// since the merger's row already records one. It answers the completion as it was sent.
 func completedInMergingThenMerged(t *testing.T, h *harness, handlers []intake.Handler, merger liveClaim) HandoffCompleteRequest {
 	t.Helper()
 	if at := issuePhaseOf(t, h, statusRoot); at != phase.Merging {
@@ -75,10 +56,6 @@ func completedInMergingThenMerged(t *testing.T, h *harness, handlers []intake.Ha
 	return request
 }
 
-// mergingCompletionSentAgainInVerifying is completedInMergingThenMerged followed by the same
-// completion sent again from merger's claim, which still holds its merging task, and fails the test
-// unless that send is answered HANDOFF_ALREADY_RECORDED with the merging completion's key alone
-// spent, and no receipt is kept. It answers the completion as it was first sent.
 func mergingCompletionSentAgainInVerifying(t *testing.T, h *harness, handlers []intake.Handler, merger liveClaim) HandoffCompleteRequest {
 	t.Helper()
 	request := completedInMergingThenMerged(t, h, handlers, merger)
@@ -93,10 +70,6 @@ func mergingCompletionSentAgainInVerifying(t *testing.T, h *harness, handlers []
 	return request
 }
 
-// retryKeepsTheNoTaskRefusal sends request again from merger's claim, with a grant of its own, and
-// fails the test unless it is refused HANDOFF_NO_RUN with the whole refusal of a claim that holds no
-// task while statusRoot is on generation 1 in verifying (noRunRefusal), and the record is left as
-// the send found it (mergerRetryStateOf).
 func retryKeepsTheNoTaskRefusal(t *testing.T, h *harness, merger liveClaim, request HandoffCompleteRequest) {
 	t.Helper()
 	before := mergerRetryStateOf(t, h, merger)
@@ -108,15 +81,11 @@ func retryKeepsTheNoTaskRefusal(t *testing.T, h *harness, merger liveClaim, requ
 	}
 }
 
-// noRunRefusal is the workflow core's HANDOFF_NO_RUN refusal of a completion of issue, on
-// generation in phase p, from a claim that serves no run and holds what held says.
 func noRunRefusal(issue string, generation uint64, p phase.Phase, held string) string {
 	return fmt.Sprintf("this completion belongs to no run of %s: %s; nothing was recorded. Push nothing further, end this turn without completing and tell the architect; if the daemon queues this claim a generation-%d %s task (none may: this run's phase can be another claim's) and its work and handoff are already done, call the same handoff_complete in that task's turn, and never redo the work or write a second handoff",
 		issue, held, generation, p)
 }
 
-// spentInPhase says whether keys holds the key of a merger's completion of p: the route's key names
-// the phase the completion is of after the completing role (answerCompletion).
 func spentInPhase(keys []string, p phase.Phase) bool {
 	return slices.ContainsFunc(keys, func(key string) bool {
 		return strings.Contains(key, ":"+string(claim.RoleMerger)+":"+string(p)+":")

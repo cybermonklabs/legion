@@ -1,21 +1,3 @@
-// Package searchlabel guards ownership columns, except at the writers Allowed names.
-//
-// Project search first checks the project label in search_items, then the owner.
-// The label records the owner's project when the item was written. Moving the
-// item or owner without updating that label would hide it from searches in the
-// new project. Historical session answers also rely on an artifact's session ID
-// staying fixed: when the historical artifact row is missing, the read uses the
-// current row to identify a conversation file.
-//
-// The rule reads each statement of every non-test file of the module as package sqltext folds it,
-// for an update of a table of Columns whose set list writes one of that table's columns (Moves),
-// and each call of a function named set whose first argument is a string literal naming a column
-// of Columns: the set-list builder an update assembles at run time, which the fold reads only as
-// `update issues set , ...`. A statement that moves is refused unless Allowed names its file and
-// the function or package-level value that holds it; a set(...) call is refused. Each entry of
-// Allowed still moves. An insert creates an item and moves none. The migrations, scripts and seeds
-// of the module are no Go, and the test TestNoMigrationOrScriptMovesASearchItemToAnotherProject
-// (internal/dispatch/api/search_label_guard_test.go) reads them as text through Moves.
 package searchlabel
 
 import (
@@ -36,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each move, in a non-test file, of an item search_items holds, or of its owner,
-// to another owner outside Allowed, and each entry of Allowed that moves nothing.
 var Analyzer = newAnalyzer(Allowed)
 
-// newAnalyzer is the rule over allowed, the writers of Columns that move no item to another
-// project: the module's own (Allowed), or a test's.
 func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "searchlabel",
@@ -51,8 +29,6 @@ func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 	}
 }
 
-// Columns names immutable ownership columns. Search uses them to find an item's project,
-// and historical session answers also use an artifact's session to identify conversation files.
 var Columns = map[string][]string{
 	"issues":    {"project_key", "key"},
 	"artifacts": {"project_key", "session_id"},
@@ -62,24 +38,13 @@ var Columns = map[string][]string{
 	"projects":  {"key"},
 }
 
-// Allowed names each place in the module's Go code that writes one of Columns and moves no item
-// to another project, by its file within packages/envoy, ": " and the function that holds the
-// statement as package sqltext names it ("Recv.Name" for a method) or, outside any function, the
-// package-level value; each with the reason.
 var Allowed = map[string]string{
-	// moveRows points a restored ask at its block in the spec of the same issue it was asked on
-	// (issueRestore.spec is that issue's), so the ask's project stays the issue's.
 	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
 }
 
-// The words of each pattern are apart by \s+, so its source folds to no move of its own; on a
-// folded statement, whose whitespace is one space, \s+ and \s? read that space.
 var (
-	// update matches the head of an update of a table of Columns up to its set, the table its
-	// first group; setEnd ends its set list.
-	update = regexp.MustCompile(`\bupdate\s+(?:only\s+)?(?:public\.)?(` + strings.Join(slices.Sorted(maps.Keys(Columns)), "|") + `)\b(?:\s+(?:as\s+)?\w+)?\s+set\s+`)
-	setEnd = regexp.MustCompile(`\b(?:where|from|returning)\b|;`)
-	// columnWrite matches, for each table, an entry of a set list that writes one of its columns.
+	update      = regexp.MustCompile(`\bupdate\s+(?:only\s+)?(?:public\.)?(` + strings.Join(slices.Sorted(maps.Keys(Columns)), "|") + `)\b(?:\s+(?:as\s+)?\w+)?\s+set\s+`)
+	setEnd      = regexp.MustCompile(`\b(?:where|from|returning)\b|;`)
 	columnWrite = func() map[string]*regexp.Regexp {
 		writes := make(map[string]*regexp.Regexp, len(Columns))
 		for table, columns := range Columns {
@@ -87,7 +52,6 @@ var (
 		}
 		return writes
 	}()
-	// guarded is each column of Columns.
 	guarded = func() map[string]bool {
 		names := map[string]bool{}
 		for _, columns := range Columns {
@@ -99,9 +63,6 @@ var (
 	}()
 )
 
-// Moves reports whether statement, lower-cased with its whitespace collapsed, holds an update
-// whose set list writes a column of Columns: a move of an item search_items holds, or of its
-// owner, to another owner, which could leave its project label behind.
 func Moves(statement string) bool {
 	for _, at := range update.FindAllStringSubmatchIndex(statement, -1) {
 		list := statement[at[1]:]
@@ -115,7 +76,6 @@ func Moves(statement string) bool {
 	return false
 }
 
-// relabel is what a move does before it is allowed.
 const relabel = "a search scoped to a project tests the item's project label first, so a move that leaves the label behind hides the item from its new project's searches. " +
 	"Relabel the moved items' rows of search_items in the move's transaction, then name the writer in searchlabel.Allowed with the reason"
 
@@ -167,8 +127,6 @@ func run(pass *analysis.Pass, allowed map[string]string) error {
 	return nil
 }
 
-// setCalls is each call in file of a function named set whose first argument is a string literal
-// naming a column of Columns.
 func setCalls(file *ast.File) []*ast.CallExpr {
 	var calls []*ast.CallExpr
 	ast.Inspect(file, func(node ast.Node) bool {

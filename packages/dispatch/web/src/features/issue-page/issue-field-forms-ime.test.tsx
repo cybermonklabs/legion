@@ -16,8 +16,6 @@ import { draw, undraw } from "./shared-controls-fixture";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
-/** The issue whose fields the forms edit: the margin fixture's issue, waiting on none, with no
- *  documents, as `shared-controls.options.test.tsx` builds its own. */
 const issue: IssueDetails = {
   ...marginIssue,
   artifacts: [],
@@ -29,8 +27,6 @@ const issue: IssueDetails = {
 
 const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-/** The blocked-by row's control as Details draws it (`IssueMargin.tsx`): the list typed into it
- *  and whether its editor is open are the panel's, and its write is the page's own. */
 function BlockedByRow(): ReactNode {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
@@ -48,8 +44,6 @@ function BlockedByRow(): ReactNode {
   );
 }
 
-/** The identity block's editor of `field`, open as the page opens it, on the drafts of the page's
- *  `useIssueHeaderWrites`, and closed by its `onClose`. */
 function OpenFieldForm({ field }: { field: IssueField }): ReactNode {
   const writes = useIssueHeaderWrites(issue, state);
   const [open, setOpen] = useState<IssueField | null>(field);
@@ -64,21 +58,14 @@ function OpenFieldForm({ field }: { field: IssueField }): ReactNode {
   );
 }
 
-/** A form a reader types a draft in whose own Escape closes it. */
 interface TypedForm {
-  /** The form, for a failure's message. */
   readonly name: string;
-  /** The form as the page draws it, open or not yet. */
   readonly node: ReactNode;
-  /** The name of the form's box. */
   readonly box: string;
-  /** What the reader types in the box. */
   readonly draft: string;
-  /** Opens the form, if it is not open. */
   readonly open: (view: RenderResult, user: UserEvent) => Promise<void>;
 }
 
-/** The identity block's two editors, the route's and the parent's. */
 const FIELD_FORMS: readonly TypedForm[] = (
   [
     ["route", PROPERTY_LABELS.route, "role:reviewer"],
@@ -94,7 +81,6 @@ const FIELD_FORMS: readonly TypedForm[] = (
   })
 );
 
-/** Every form a reader types a draft in: the blocked-by editor and the identity block's two. */
 const TYPED_FORMS: readonly TypedForm[] = [
   {
     box: `Issues ${issue.key} waits on`,
@@ -110,17 +96,9 @@ const TYPED_FORMS: readonly TypedForm[] = [
   ...FIELD_FORMS,
 ];
 
-// An Escape that ends an IME composition gives up what the reader was composing, not the form they
-// compose in. Chromium and Firefox mark that press `isComposing`; Safari sends it after the
-// composition's end, unmarked, with keyCode 229 (`inputMethodKey`). Each of the identity block's
-// editors stays open on Safari's press, with the draft and the focus in its box, and marks the
-// press taken, so the page's own Escape passes over it too; a plain Escape then closes the editor,
-// marked taken. The blocked-by editor takes the same keys, marked either way, in
-// `IssueMargin.test.tsx`. The title is the one the verification's `c-units` names.
 test("the Escape that ends an input method's composition closes neither form", async () => {
   const user = userEvent.setup();
   for (const form of FIELD_FORMS) {
-    // Each Escape pressed, read once its press is over for whether a handler marked it taken.
     const presses: KeyboardEvent[] = [];
     const record = (event: KeyboardEvent) => {
       if (event.key === "Escape") presses.push(event);
@@ -169,8 +147,6 @@ test("the Escape that ends an input method's composition closes neither form", a
   }
 });
 
-/** Details as a phone draws it: a sheet of the key registry's (`useDialog`), which Escape closes
- *  through its `dialog.close` binding wherever the focus is in it, a field included. */
 function Sheet({ children }: { children: ReactNode }): ReactNode {
   const [open, setOpen] = useState(true);
   const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
@@ -181,12 +157,8 @@ function Sheet({ children }: { children: ReactNode }): ReactNode {
   ) : null;
 }
 
-/** The sheet's name. */
 const SHEET = "Details";
 
-// On a phone each form stands in Details' sheet, which the key registry closes on Escape, after the
-// form has heard the press. Safari's Escape that ends a composition closes neither the form nor
-// the sheet around it; a plain Escape closes the form and leaves the sheet open.
 test("the Escape that ends an input method's composition in a dialog closes neither the form nor the dialog", async () => {
   const user = userEvent.setup();
   for (const form of TYPED_FORMS) {

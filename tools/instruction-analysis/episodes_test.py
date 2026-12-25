@@ -90,7 +90,6 @@ class EpisodesTest(unittest.TestCase):
         from threading import Barrier
         from episodes import build_episodes
 
-        # 33 files require two reads with the existing 32-file query batches.
         rendezvous = Barrier(2, timeout=4)
         words = [Word(f'typed:{i}', '2026-01-01T00:00:05Z', 'Check the result.', 'typed',
                       'example-box', f's{i:02d}', f'{i:02d}.jsonl', 5) for i in range(33)]

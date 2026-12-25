@@ -30,7 +30,6 @@ const (
 	intakeAckWait              = 30 * time.Second
 )
 
-// Intake returns fresh rows for the receipt stream, its route durables and the body store.
 func Intake(copies int) [2]Store {
 	const owner = "Webhook intake"
 	const source = "The webhook intake storage contract (cmd/intake-receiver/README.md)"

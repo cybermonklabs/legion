@@ -1,5 +1,3 @@
-// The whole-daemon test that the later steps of a task on its own branch work in the working copy
-// its implementer made, on the tasks rig (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
@@ -13,31 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// implementerTesterReviewer is a plan whose task b, on a branch of its own, runs an implementer, a
-// tester and a reviewer; a runs an implementer on the issue's own branch, and c, the plan's one
-// last task, needs both and runs a tester.
 var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "tester"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer tester reviewer", "c": "implementer input-check"}}
 
-// The tester and the reviewer of a task on its own branch work in the working copy its implementer
-// made. The implementer's turn runs the `legion working-copy --branch <task branch>` its task
-// offers, which makes the task's copy beside the issue's (`<key>.<part>`), commits there and pushes.
-// The tester's and the reviewer's tasks then name that same directory on their working copy line,
-// and the command each runs in its own turn answers that directory and makes no other copy: the
-// pod's clone holds one worktree of the branch, the rig made one copy of it, and that copy stands
-// on the implementer's pushed commit. No send asked the runtime to adopt a working copy.
-//
-// The fault it catches: a release whose send changes a working copy for each step, or whose later
-// roles each get a copy of their own, so the tester or the reviewer works somewhere the
-// implementer's work is not. It fails on the release before this one, which adopted the working
-// copy ahead of each phase task's prompt, a call to the runtime that the rig's startChange and this
-// test's last check each fail on, and whose tasks offered no `legion working-copy`, so the rig's
-// roles make no copy and the implementer of b is told a directory nobody made.
 func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(implementerTesterReviewer)
+	r.giveTasksPlanWithInputCheck(implementerTesterReviewer)
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a", "b")
 	for _, task := range []string{"a", "b"} {
@@ -81,13 +62,13 @@ func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 		runs++
 		if !strings.HasSuffix(run, " -> "+dir) {
 			r.pod.mu.Unlock()
-			t.Fatalf("a run of `legion working-copy --branch %s` answered %q, want the copy its implementer made, %s", branch, run, dir)
+			t.Fatalf("a working-copy command for %s answered %q, want the copy its implementer made, %s", branch, run, dir)
 		}
 	}
 	copies := len(r.pod.copies)
 	r.pod.mu.Unlock()
 	if runs < 3 {
-		t.Fatalf("the roles of b ran `legion working-copy --branch %s` %d times, want one run in the turn of each of its implementer, tester and reviewer", branch, runs)
+		t.Fatalf("the roles of b ran the working-copy command for %s %d times, want one run in each implementer, tester and reviewer turn", branch, runs)
 	}
 	if copies != 1 {
 		t.Fatalf("the rig made %d task copies, want the one of %s", copies, branch)

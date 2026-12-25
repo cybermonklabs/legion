@@ -1,9 +1,3 @@
-// Package stockgit reads a repository from a stock git server: the git cache (INFRA-4651), which
-// serves each repository it holds at https://HOST[:PORT][/PATH]/<owner>/<name> over git's smart
-// HTTP protocol and admits a reader that sends a GitHub token that may read the repository as HTTP
-// Basic auth, user x-access-token. Legion's `workspace-init provision --virtual` reads the cache
-// through it. It imports the standard library alone, so a module that requires it requires
-// nothing else with it.
 package stockgit
 
 import (
@@ -19,25 +13,12 @@ import (
 	"strings"
 )
 
-// Remote is one repository on a git server and what reading it takes: URL, its https address
-// (https://HOST[:PORT][/PATH]/<owner>/<name>); Token, the GitHub token the server checks with
-// GitHub; and CAFile, the absolute path of the CA bundle the server's certificate chains to, "" for
-// the system's trust.
 type Remote struct {
 	URL    string
 	Token  string
 	CAFile string
 }
 
-// Env is env with git told, for URL alone, to send Token as HTTP Basic auth of x-access-token
-// (http.<URL>.extraHeader), to follow no redirect (http.<URL>.followRedirects=false), and to trust
-// CAFile (http.<URL>.sslCAInfo). Each is a GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair numbered
-// after the pairs env already counts (its GIT_CONFIG_COUNT), which keep their places, and the
-// count is replaced by the new one: a caller's own pairs stay in force. So the token is in no argv
-// and no configuration file. git applies an http.<url> key to a request whose URL it names,
-// matched by scheme, host, port and whole path segments, so a fetch from another host or another
-// repository on the same host sends neither. A redirect is refused, not followed: git resolves the
-// header once, for URL, and would send it on to the host a redirect names.
 func (r Remote) Env(env []string) ([]string, error) {
 	if err := r.check(); err != nil {
 		return nil, err
@@ -70,15 +51,11 @@ func (r Remote) Env(env []string) ([]string, error) {
 	return out, nil
 }
 
-// FetchArgs is git's arguments for a fetch of refspecs from URL with options: `fetch <options…>
-// <URL> <refspecs…>`, URL being the one Env scopes the credential to.
 func (r Remote) FetchArgs(options []string, refspecs ...string) []string {
 	args := append([]string{"fetch"}, options...)
 	return append(append(args, r.URL), refspecs...)
 }
 
-// Fetch runs `git -C dir` with FetchArgs, in Env of env, and fails with git's stderr when git
-// fails.
 func (r Remote) Fetch(ctx context.Context, dir string, env []string, options []string, refspecs ...string) error {
 	withCredential, err := r.Env(env)
 	if err != nil {
@@ -95,10 +72,6 @@ func (r Remote) Fetch(ctx context.Context, dir string, env []string, options []s
 	return nil
 }
 
-// check refuses a Remote Env cannot scope: a URL that is not https with a host, or that carries
-// user information, which git would send in place of Token; no token; and a CA file named by a
-// relative path, which each git would read from its own working directory. The refusal of a URL
-// does not quote it, since its user information can be a credential.
 func (r Remote) check() error {
 	u, err := url.Parse(r.URL)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {

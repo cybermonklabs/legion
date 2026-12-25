@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 )
 
-// longText is exactly MaxInputRunes (32,000) runes, mixing one-, two-, three- and four-byte
-// UTF-8 runes, so a client that counted bytes, or cut a text at its own limit, would not deliver
-// it whole.
 func longText() string {
 	text := strings.Repeat("aé漢🙂", MaxInputRunes/4)
 	if n := len([]rune(text)); n != MaxInputRunes {
@@ -28,8 +25,6 @@ func TestLiteralRendersAPgvectorTextForm(t *testing.T) {
 	}
 }
 
-// markedError carries the throttle marker with a chosen answer, so IsThrottled is tested on the
-// marker alone.
 type markedError struct{ throttled bool }
 
 func (e markedError) Error() string   { return "simulated marked error" }
@@ -56,8 +51,6 @@ func TestIsThrottledIgnoresAnUnmarkedOrFalseError(t *testing.T) {
 	if IsThrottled(markedError{throttled: false}) {
 		t.Error("IsThrottled(a marker answering false) = true, want false")
 	}
-	// A Bedrock-style throttle code alone is not the marker: only the client that recognizes its
-	// own codes marks them.
 	if IsThrottled(codedError{code: "ThrottlingException"}) {
 		t.Error("IsThrottled(an unmarked coded error) = true, want false")
 	}
@@ -66,10 +59,6 @@ func TestIsThrottledIgnoresAnUnmarkedOrFalseError(t *testing.T) {
 	}
 }
 
-// TestEstimateTokensTruncatesAndDividesByFourCharsPerToken proves EstimateTokens matches the
-// same truncation Embed itself applies (MaxInputRunes, by rune count) and the 4-chars/token
-// ratio the original "Bedrock capacity" measurement used - the basis for embedqueue's shared
-// token-rate budget (reserveTokens).
 func TestEstimateTokensTruncatesAndDividesByFourCharsPerToken(t *testing.T) {
 	short := strings.Repeat("x", 40)
 	if got, want := EstimateTokens([]string{short}), 10; got != want {
@@ -84,8 +73,6 @@ func TestEstimateTokensTruncatesAndDividesByFourCharsPerToken(t *testing.T) {
 	}
 }
 
-// BoundedBytes counts the bytes a text is sent as: every byte up to MaxInputRunes runes, the cut
-// boundBatch makes, never more and never a rune split.
 func TestBoundedBytesCountsTheBytesOfTheTruncatedText(t *testing.T) {
 	for _, tc := range []struct {
 		name string

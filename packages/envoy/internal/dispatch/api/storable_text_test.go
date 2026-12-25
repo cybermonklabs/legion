@@ -19,23 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// nulText is caller text with U+0000 as its second character, which PostgreSQL's text and jsonb
-// cannot hold: a statement that stores it fails.
 const nulText = "a\x00b"
 
-// nulPath is nulText as a URL path segment or query value.
 const nulPath = "a%00b"
 
-// nulRequest is one request a refusal row sends: a JSON body, or a multipart upload of form and a
-// file, as a human (alice) or as a bearer session.
 type nulRequest struct {
-	method string
-	target string
-	bearer bool
-	// body is the JSON body; nil sends none.
-	body any
-	// form, when set, sends a multipart upload of these fields and file instead, the file part's
-	// Content-Type fileType, text/markdown when empty.
+	method   string
+	target   string
+	bearer   bool
+	body     any
 	form     map[string]string
 	file     []byte
 	fileType string
@@ -63,9 +55,6 @@ func (request nulRequest) send(t *testing.T, handler http.Handler) *httptest.Res
 	}
 }
 
-// nulFixture is one of everything a storing route writes to: an issue whose spec holds the quote a
-// suggestion anchors on, a project document, an ask, a comment, and a comment mention and a
-// targeted message, both delivered to the live session s1.
 type nulFixture struct {
 	issue       string
 	spec        string
@@ -126,7 +115,6 @@ func newNulFixture(t *testing.T, handler http.Handler) nulFixture {
 	return fixture
 }
 
-// nulListener is a live Envoy listener holding the one session the fixture's targeted writes go to.
 func nulListener(t *testing.T) *httptest.Server {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[{"session_id":"s1","title":"planner","capabilities":["btw","aside","steer"],"last_seen":1}]`)
@@ -140,19 +128,19 @@ func nulListener(t *testing.T) *httptest.Server {
 // parameter, so each row below is a route and one of its text fields.
 func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: nulListener(t).URL, settle: time.Hour})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: nulListener(t).URL, settle: time.Hour,
+	})
 	f := newNulFixture(t, handler)
-	// The mention's send runs after its response (mentionSender) and writes its comment.delivery
-	// event then; it must land before the rows below compare the tables around each refusal.
 	settledCommentDeliveries(t, database, f.mention)
 	awaitBackgroundWrites(t, served)
+	awaitRelayAndOutboxIdle(t, database)
 	session := func(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 	issue := "/api/v1/issues/" + f.issue
 	spec := "/api/v1/artifacts/" + f.spec
 	projectDoc := "/api/v1/artifacts/" + f.projectDoc
 	ask := "/api/v1/asks/" + f.ask
 	cutoff := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	// Nothing writes between two rows, so the fingerprint after one row is the one before the next.
 	before := databaseFingerprint(t, database)
 
 	for _, row := range []struct {
@@ -340,7 +328,6 @@ func TestARefusalSendsBackNoNul(t *testing.T) {
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	// The field is named with the six characters \u0000, so the message holds no U+0000.
 	assertRefusal(t, "upload with a field named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `x\u0000y`)
 }
 
@@ -377,9 +364,8 @@ func TestTheCredentialRelayRefusesANulBeforeTheBroker(t *testing.T) {
 func TestABrowsersNulLeavesTheDocumentVersionable(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		spec string
-		// anchor is a quote a comment anchors on before the browser edits.
+		name   string
+		spec   string
 		anchor string
 		edit   func(tree *pmdoc.Node)
 	}{
@@ -684,6 +670,7 @@ func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
 // While a browser's block id holding a U+0000 is live, before settlement mints it again, every read
 // serves it as U+FFFD, as it serves the character in text, and a named version is stored with it
 // so. A typed block writes its id bare, `#` and the id, beside the attributes it writes quoted.
+// If this test fails because it is brittle, delete it.
 func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

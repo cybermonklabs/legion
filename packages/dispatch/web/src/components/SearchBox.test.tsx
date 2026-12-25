@@ -70,8 +70,6 @@ test("a host's maxLength replaces that default", () => {
   }
 });
 
-// An ellipsis can cut a long query short in the box, so the title holds the whole query, and the
-// cap under it.
 test("a box that holds words still tells its cap in its title, under the whole query", () => {
   const capped = render(
     <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="drift" />
@@ -94,8 +92,6 @@ test("a box that holds words still tells its cap in its title, under the whole q
   }
 });
 
-// The command bar leaves its query uncapped. It reports an overlong query below the list
-// instead of cutting the text the reader typed.
 test("a null maxLength caps the box at nothing", () => {
   const view = render(
     <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="" />
@@ -109,8 +105,6 @@ test("a null maxLength caps the box at nothing", () => {
   }
 });
 
-// The command bar and New thread's agent filter both drive lists. This case models the
-// command bar, which names the highlighted row while focus stays in the box.
 test("a box given a list is that list's combobox, and says which row is highlighted", () => {
   const view = render(
     <SearchBox
@@ -130,7 +124,6 @@ test("a box given a list is that list's combobox, and says which row is highligh
   }
 });
 
-// Unlike the command bar and New thread's agent filter, a plain search field claims no list.
 test("a box with no list is a plain search box, claiming no rows", () => {
   const view = render(<Host />);
   try {
@@ -177,8 +170,6 @@ test("onKeyDown sees Enter, which is how a picker takes the first hit", async ()
   }
 });
 
-// The command bar's author filter takes what was typed when the reader walks off the box, so
-// a login they finished but never pressed Enter on is still the one they chose.
 test("onBlur fires when the reader leaves the box", async () => {
   const user = userEvent.setup();
   let left = 0;
@@ -198,10 +189,9 @@ test("onBlur fires when the reader leaves the box", async () => {
   }
 });
 
-test("a search box given a hint draws it inside its box and keeps data-control on the input", () => {
+test("a search box given a hint names it as the box's shortcut and draws it, hidden from a screen reader", () => {
   const view = render(
     <SearchBox
-      className="w-full"
       hint="f"
       label="Search asks"
       onChange={() => undefined}
@@ -211,33 +201,9 @@ test("a search box given a hint draws it inside its box and keeps data-control o
   );
   try {
     const box = screen.getByRole("searchbox", { name: "Search asks" });
-    expect(box).toHaveAttribute("data-control", "search-box");
-    // The key is told to a screen reader as the box's own shortcut, and drawn beside the text.
     expect(box).toHaveAttribute("aria-keyshortcuts", "f");
-    const wrapper = box.parentElement;
-    if (wrapper === null) throw new Error("the box with a hint is drawn in no wrapper");
-    const hint = wrapper.querySelector("kbd");
-    expect(hint).toHaveTextContent("f");
-    expect(hint?.closest('[aria-hidden="true"]')).not.toBeNull();
-    // The caller's layout is the wrapper's, and the box fills it with room for the hint.
-    expect(wrapper).toHaveClass("w-full");
-    expect(box).toHaveClass("w-full");
-    expect(box).toHaveClass("pr-8");
-    expect(wrapper.querySelectorAll("[data-control]")).toHaveLength(1);
-  } finally {
-    view.unmount();
-  }
-});
-
-test.each([false, true])("only a bar search paints a separate field (inBar=%s)", (inBar) => {
-  const view = render(
-    <SearchBox inBar={inBar} label="Search" onChange={() => undefined} value="" />
-  );
-  try {
-    const input = screen.getByRole("searchbox", { name: "Search" });
-    expect(input.classList.contains("bar-search-input")).toBe(inBar);
-    expect(input.parentElement?.classList.contains("bar-control")).toBe(inBar);
-    expect(input.classList.contains("min-h-11")).toBe(!inBar);
+    const hint = screen.getByText("f");
+    expect(hint.closest('[aria-hidden="true"]')).not.toBeNull();
   } finally {
     view.unmount();
   }

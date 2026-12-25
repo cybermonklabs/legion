@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Run in the builds Job as the evaluation account, against the copy that corpus-copy.sh
-# restores there. Dispatch answers GET /api/v1/search for each query in the file. The Job
-# passes --no-snippets so its output carries no item text. Each answer prints totals,
-# timing on its own line, and rows of `pos kind owner id`. Without the flag, each row also
-# prints up to 60 characters of the snippet, or who deleted the post and when.
-#
-# The server runs with a throwaway HOME, a made-up agent token and a trusted identity header, so it
-# reads no operator configuration and holds no credential; NATS is off. It migrates the database
-# it is given, as it does at every start, so point it only at a copy.
 set -euo pipefail
 
 usage() {
@@ -68,10 +59,7 @@ readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
 . "${root}/scripts/e2e/lib/host-tools.sh"
 
-# held-port.py opens 127.0.0.1:0 and hands the socket to the server, so the port the kernel chose
-# stays held until the server serves on it; it then runs as the server, so $! is the server's PID.
 mkdir "${workdir}/home"
-# The server's HOME is the smoke's own, so held-port.py runs on python3 by its own path.
 python3=$(host_tool python3) || exit 1
 HOME="${workdir}/home" \
   DATABASE_URL="$DATABASE_URL" \
@@ -104,7 +92,6 @@ case $waited in
 esac
 readonly base="http://127.0.0.1:${port}"
 
-# The held socket queues a request until the server serves it, so each poll is bounded.
 for _ in $(seq 1 300); do
   if curl -fsS --max-time 2 "${base}/healthz" >/dev/null 2>&1; then
     break
@@ -125,10 +112,6 @@ while IFS= read -r query || [[ -n "$query" ]]; do
   [[ -z "$query" || "$query" == \#* ]] && continue
   answer="$(curl -fsS -G -H 'X-Dispatch-User: smoke@example.test' "${base}/api/v1/search" \
     --data-urlencode "q=${query}" --data-urlencode "limit=${limit}" --data-urlencode "offset=${offset}")"
-  # An answer from a server that predates totals prints "-" for them. A deleted post is no hit
-  # once its delete commits, since the delete takes its windows with its body; a hit of one all
-  # the same, which the mark is the backstop for, carries an empty snippet and its delete mark,
-  # and prints the mark in the snippet's place.
   jq -r --arg query "$query" --argjson offset "$offset" --argjson no_snippets "$no_snippets" '
     "== \($query)  total=\(.total // "-") reachable=\(.reachable // "-")",
     "   took_ms=\(.took_ms)",

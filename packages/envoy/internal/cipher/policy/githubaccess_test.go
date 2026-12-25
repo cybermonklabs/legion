@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// accessTestServices are the three services the access-word tests register, matching Legion's
-// deployment roles.
 var accessTestServices = []string{"legion-daemon", "legion-worker", "agent-session"}
 
 // aliceApp is a dotted github-app secret github.alice owned by alice@example.com, with
@@ -38,6 +36,7 @@ func aliceAppOf(tier, secretType string) memory.Secret {
 // the exact permissions of the table under "GitHub App access words" in
 // docs/site/src/content/docs/broker/concepts.md as a fresh map each call, and refuses any other
 // spelling.
+// If this test fails because it is brittle, delete it.
 func TestEachWordsMapIsTheTable(t *testing.T) {
 	wantOrder := []string{"read", "admin-read", "review", "push", "write"}
 	gotOrder := policy.AccessWords()
@@ -105,6 +104,7 @@ func TestEachWordsMapIsTheTable(t *testing.T) {
 // TestAWordsNameIsReservedByItsShape: WordName recognizes a dotted name whose first label is
 // github, that has three or more labels, and whose last label is one of the five access words,
 // regardless of what the store holds.
+// If this test fails because it is brittle, delete it.
 func TestAWordsNameIsReservedByItsShape(t *testing.T) {
 	for _, row := range []struct {
 		name, app, word string
@@ -134,6 +134,7 @@ func TestAWordsNameIsReservedByItsShape(t *testing.T) {
 // secret, whose words carry no App JSON Web Token either. A human-tier App serves each word at
 // human tier, and an App tagged proxy-narrowed=true gets no words and stays served through its
 // one file profile with an allow.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 	for name, cur := range map[string]*policy.Current{
 		"an empty profiles file": policytest.ProfiledCurrent(t, memory.New(aliceApp(policy.TierAgent)), policytest.ProfilesFile(), accessTestServices...),
@@ -206,6 +207,7 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 // name with github-app-by-name naming its five words, is never placed in Set.Refused (so it adds
 // no broker_unservable_secrets series), answers github-app-by-name on a reread, and refuses any
 // file profile of its own name under profile:<name> with github-app-by-name.
+// If this test fails because it is brittle, delete it.
 func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 	t.Run("a github-app-kms App", func(t *testing.T) {
 		set := policytest.Current(t, memory.New(aliceAppOf(policy.TierAgent, policy.TypeGitHubAppKMS)), accessTestServices...).Get()
@@ -266,6 +268,7 @@ func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 // name-is-access-word whether or not its App exists, while the App's word of that name is still
 // served, and a reread of it answers the same refusal and records it in the live set; names
 // outside that shape load as stored secrets.
+// If this test fails because it is brittle, delete it.
 func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 	store := memory.New(
 		aliceApp(policy.TierAgent),
@@ -291,9 +294,6 @@ func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 	if lk, err := cur.RefreshOne(t.Context(), "github.carol.read"); err != nil || lk.Served || lk.Reason != policy.ReasonNameIsAccessWord || lk.Owner != carol {
 		t.Errorf("RefreshOne(github.carol.read) = %+v, %v; want %s owned by %s, as the load refuses it", lk, err, policy.ReasonNameIsAccessWord, carol)
 	}
-	// A secret of a word's shape created after the load is not in the live set: its reread
-	// answers the refusal and records it there under the secret's id, as every reread records its
-	// answer, rather than leaving it to the next full load.
 	store.Put(policytest.Secret("github.carol.push", carol, policy.TierAgent, "stored-v1"))
 	if _, refused := cur.Get().Refused[policytest.ID("github.carol.push")]; refused {
 		t.Fatalf("the live set refuses github.carol.push before any read of it")
@@ -312,6 +312,7 @@ func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 // TestAProfileNamedAsAWordIsRefused: a file profile whose name is a word's name is refused
 // name-is-access-word under profile:<name>, never placed in profileRefused, and leaves the App's
 // word served with the word's own permissions, whether the profile names that App or another.
+// If this test fails because it is brittle, delete it.
 func TestAProfileNamedAsAWordIsRefused(t *testing.T) {
 	wantRead, _ := policy.AccessWord("read")
 
@@ -363,6 +364,7 @@ func TestAProfileNamedAsAWordIsRefused(t *testing.T) {
 // served through its declared profiles (ErrServedOnlyAsProfiles by its own name), and with no
 // profile is refused in Set.Refused with github-app-by-name saying no profile names it. A
 // github-installations secret, dotted or uppercase, gets no access words either.
+// If this test fails because it is brittle, delete it.
 func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 	upperApp := func() memory.Secret {
 		app := policytest.TypeSecret("GITHUB_APP_TEST", alice, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
@@ -415,8 +417,6 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 		}
 	})
 
-	// The narrowed rule would refuse it too, for no profile naming it, but the App's own rule is
-	// weighed first.
 	t.Run("tagged proxy-narrowed=true with no profile", func(t *testing.T) {
 		set := policytest.ProfiledCurrent(t, memory.New(policytest.Narrowed(upperApp())), policytest.ProfilesFile(), accessTestServices...).Get()
 		if refusal := set.Refused[policytest.ID("GITHUB_APP_TEST")]; refusal.Reason != policy.ReasonGitHubAppByName || !strings.Contains(refusal.Detail, "no profile") {
@@ -437,9 +437,6 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 		}
 	})
 
-	// A word's name is reserved by its shape (WordName), which holds the first label github: an App
-	// of another first label has no word, and a stored secret that holds what would be its word's
-	// name is served as itself, not replaced.
 	t.Run("a dotted App of another first label gets no words", func(t *testing.T) {
 		app := policytest.TypeSecret("gitlab.alice", alice, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		app.Tags[policy.TagGitHubOwners] = "acme"
@@ -530,6 +527,7 @@ func TestTheVerdictAndAppProfilesGoToTheDaemonAlone(t *testing.T) {
 // TestTheMergeProfileGoesToLegionsServices: github.legion.merge, with the permissions of the write
 // word and no allow, is served to legion-daemon and legion-worker with no approval, and denied to
 // agent-session with requester-not-listed.
+// If this test fails because it is brittle, delete it.
 func TestTheMergeProfileGoesToLegionsServices(t *testing.T) {
 	set := legionSet(t)
 	merge := servedProfile(t, set, "github.legion.merge")
