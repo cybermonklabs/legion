@@ -229,11 +229,11 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 	if state != mergeHeld {
 		return mergeAnswer{state: state}
 	}
-	commit, learned := c.mergeCommitOf(ctx, pull)
-	if !learned {
+	pull, learned := c.mergeCommitOf(ctx, pull)
+	if !learned || pull.BaseRef != branch {
 		return unknown
 	}
-	return mergeAnswer{state: mergeHeld, commit: commit}
+	return mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}
 }
 
 func (c *comparisonReader) selectMergeCandidate(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
@@ -301,7 +301,8 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				continue
 			}
 			if !sourceRead {
-				source, _ = c.mergeCommitOf(ctx, step.pull)
+				landed, _ := c.mergeCommitOf(ctx, step.pull)
+				source = landed.MergeCommitSHA
 				sourceRead = true
 			}
 			if source == "" {
@@ -360,23 +361,18 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 
 func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
 	for landed := 0; ; landed++ {
-		var known bool
-		pull, known = pull.LandedMerge()
-		if !known {
-			return delivery.MergedPullRequest{}, mergeUnknown
-		}
-		merge, learned := c.mergeCommitOf(ctx, pull)
+		var learned bool
+		pull, learned = c.mergeCommitOf(ctx, pull)
 		switch {
 		case !learned || pull.BaseRef == noMergedBranch:
 			return delivery.MergedPullRequest{}, mergeUnknown
 		case pull.BaseRef == branch:
-			pull.MergeCommitSHA = merge
 			return pull, mergeHeld
 		case landed == mergeLandings:
 			return delivery.MergedPullRequest{}, mergeAbsent
 		}
 		var state mergeState
-		if pull, state = c.landingOf(ctx, repo, pull.BaseRef, merge); state != mergeHeld {
+		if pull, state = c.landingOf(ctx, repo, pull.BaseRef, pull.MergeCommitSHA); state != mergeHeld {
 			return delivery.MergedPullRequest{}, state
 		}
 	}
@@ -413,12 +409,15 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 	return set
 }
 
-func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (string, bool) {
-	if pull.MergeCommitSHA != "" {
-		return pull.MergeCommitSHA, true
+func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
+	if pull.MergeCommitSHA == "" {
+		learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
+		if !learned.found || learned.pull.MergeCommitSHA == "" {
+			return delivery.MergedPullRequest{}, false
+		}
+		pull = learned.pull
 	}
-	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
-	return learned.pull.MergeCommitSHA, learned.found && learned.pull.MergeCommitSHA != ""
+	return pull.LandedMerge()
 }
 
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {

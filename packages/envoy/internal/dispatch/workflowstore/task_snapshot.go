@@ -405,8 +405,8 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       `+store.ProtectedPullRequestMerge+`,
 		       coalesce(case when r.default_branch = h.base_ref and j.issue_key is distinct from h.issue_key
 		                     then j.delivered_merge end, ''),
-		       coalesce(case when j.delivered_merge = '' and j.issue_key is distinct from h.issue_key
-		                     then j.repo || '#' || j.number end, '')
+		       coalesce(case when r.default_branch = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
+		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, '')
 		from pull_request_heads h left join merge_window_repositories r on r.repo = lower(h.repo)
 		`+store.PullRequestMergeTargetJoin+`
 		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {

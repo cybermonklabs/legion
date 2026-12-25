@@ -463,6 +463,17 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLMC")
 		writeKnownMergeOnBase(t, rig.database, closeRepo, 73, headCommit, rig.issue, "main", "")
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/workflow", nil, "alice")
+		workflow := decodeBody[struct {
+			PullRequests []struct {
+				Number    int   `json:"number"`
+				Protected *bool `json:"protected"`
+			} `json:"pull_requests"`
+		}](t, wantStatus(t, "read the workflow's merged pull request", response, http.StatusOK))
+		pulls := workflow.PullRequests
+		if len(pulls) != 1 || pulls[0].Number != 73 || pulls[0].Protected == nil || *pulls[0].Protected {
+			t.Fatalf("workflow pull requests = %+v, want one merged pull request with protected false; body = %s", pulls, response.Body)
+		}
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, closeRepo+"#73")
 	})
 	t.Run("no recorded default branch", func(t *testing.T) {
@@ -570,6 +581,95 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 			t.Run("delivered", func(t *testing.T) {
 				wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 			})
+		})
+	}
+}
+
+func TestAVerifiedCloseJudgesTheProductionCheckAtTheJoinersMerge(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLJP")
+	seedJoinedPulls(t, rig.database, rig.issue, nil, false)
+	plan := map[string]any{"tasks": []any{closeTask("input", map[string]any{"merges": true})}}
+	wantStatus(t, "register the input task's plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+	input := uuid.NewString()
+	rig.seedAttempt(t, "input", input, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, closeRepo))
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+	if err != nil || workflow.Plan == nil {
+		t.Fatalf("read the input's plan: %v", err)
+	}
+	key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/input")
+	seedExec(t, rig.database, "the input's production check slot",
+		`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.issue, key)
+
+	rig.seedProductionCheck(t, key, input, "pass", integrationCommit)
+	t.Run("pass at the input's recorded merge", func(t *testing.T) {
+		state := rig.closeState(t, rig.daemon)
+		if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
+			!slices.Equal(state.Blockers[0].Keys, []string{key}) {
+			t.Fatalf("an input-SHA pass left blockers %+v, want %s for %s", state.Blockers, apicode.CloseCheckPending.Name(), key)
+		}
+	})
+	rig.seedProductionCheck(t, key, input, "fail", mergeCommit)
+	t.Run("failure at the joiner's merge", func(t *testing.T) {
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckFailed, key)
+	})
+	rig.seedProductionCheck(t, key, input, "pass", mergeCommit)
+	t.Run("pass at the joiner's merge", func(t *testing.T) {
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	})
+}
+
+func TestAVerifiedCloseDoesNotWaitForAnIneligibleJoiner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, base, state string }{
+		{"a closed joiner", "main", "closed"},
+		{"a joiner on a side branch", "release/1", "open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLJI")
+			seedJoinedPulls(t, rig.database, rig.issue, nil, true)
+			seedExec(t, rig.database, "the ineligible joiner's state and base", `update pull_request_heads
+				set base_ref = $1, state = case when number = 1360 then $2 else state end
+				where repo = $3 and number in (1358, 1359, 1360)`, tc.base, tc.state, closeRepo)
+			refusal := wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing)
+			if strings.Contains(refusal.Reason, "waiting for the protected merge") {
+				t.Fatalf("the refusal promises protected delivery from an ineligible joiner: %q", refusal.Reason)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseFollowsTheProtectedMergeThroughJoiners(t *testing.T) {
+	t.Parallel()
+	for _, tc := range joinedMergeChainCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLJC")
+			commit := tc.seed(t, rig.database, rig.issue)
+			plan := map[string]any{"tasks": []any{closeTask("input", map[string]any{"merges": true})}}
+			wantStatus(t, "register the input task's plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+			rig.seedAttempt(t, "input", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, closeRepo))
+			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatalf("read the input task's delivery evidence: %v", err)
+			}
+			pull := workflow.Pull(closeRepo, 1358)
+			if pull == nil {
+				t.Fatal("the workflow did not read the input pull request")
+			}
+			if tc.pending {
+				commit = ""
+			}
+			if got := pull.DeliveryMerge(); got != commit {
+				t.Errorf("the input's delivery merge = %q, want %q", got, commit)
+			}
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if tc.pending {
+				wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "input", "waiting for the protected merge")
+				return
+			}
+			wantClosed(t, response, closeOutcomeClosed)
 		})
 	}
 }
