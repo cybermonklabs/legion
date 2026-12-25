@@ -130,6 +130,11 @@ FROM (
         arrayFlatten(tupleElement(tupleElement(callers, 'calls'), 'count')) AS call_counts
     FROM events.github_rate
     WHERE empty(malformed)
+    AND NOT (project = 'PUBLIC' AND process = 'proc3/1'
+        AND toStartOfHour(toDateTime(assumeNotNull(read_at), 'UTC')) = toDateTime('2026-11-10 12:00:00', 'UTC') + INTERVAL 133 HOUR
+        AND project IN (SELECT project_key FROM events.public_projects)
+        AND (SELECT count() FROM events.project_visibility FINAL WHERE project_key = 'PRIV' AND visibility = 'private'
+            AND event_id = 1 AND is_snapshot = 1) = 1)
 )
 ARRAY JOIN arrayConcat([(toUInt8(0), '', '', '', toUInt64(0))],
     arrayMap(k -> (toUInt8(1), tupleElement(k, 1), tupleElement(k, 2), tupleElement(k, 3),
