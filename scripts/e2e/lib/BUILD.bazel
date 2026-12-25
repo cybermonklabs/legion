@@ -33,11 +33,10 @@ bun_test(
         "daemon-go-job-run.sh",
         "daemon_go_job_test_selection.py",
         "report-port.sh",
-        "//.github/actions/setup-bazel:downloader.cfg",
-        "//.github/scripts:ci-targets/targets.py",
-        "//.github/scripts:go_build_tags.py",
-        "//.github/scripts:go_name_lists.py",
+        "//:.github/actions/setup-bazel/downloader.cfg",
         "//bazel:bazel_patterns.py",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
@@ -94,7 +93,7 @@ tool_harness_test(
         "daemon-go-job-bazel.py",
         "daemon-go-job-run.sh",
         "daemon-go-job-shared.sh",
-        "//.github/actions/setup-bazel:downloader.cfg",
+        "//:.github/actions/setup-bazel/downloader.cfg",
         "//scripts:e2e/daemon-go-job.sh",
         "//scripts:e2e/daemon-go-job.yaml",
     ],
@@ -246,6 +245,58 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+filegroup(
+    name = "reads_pane_rig",
+    srcs = [
+        "held-port.py",
+        "host-tools.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "nats-server.sh",
+        "pane-rig.sh",
+        "pane-stub.py",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_delivery_rank",
+    srcs = [
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_verification_results",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "port-range.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["dispatch-results-rig.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 exports_files(
     [
         "go-tests-passed.sh",
@@ -267,16 +318,6 @@ exports_files(
     ],
 )
 
-exports_files(
-    [
-        "daemon-go-events.jq",
-        "daemon-go-job-envoy.py",
-        "daemon-go-job-run.sh",
-        "daemon-go-skip-report.jq",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 all_files()
 
 # keep
@@ -294,10 +335,4 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["kind-sandbox.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
 )

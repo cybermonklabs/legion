@@ -386,8 +386,6 @@ else:
       join(toolsLib, "daemon_go_job_test_selection.py")
     );
     symlinkSync(join(repository, "bazel"), join(tools, "bazel"));
-    mkdirSync(join(tools, ".github"));
-    symlinkSync(join(repository, ".github/scripts"), join(tools, ".github/scripts"));
     caller = join(tools, "caller");
   }
   const child = Bun.spawn(

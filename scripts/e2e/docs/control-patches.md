@@ -3,7 +3,6 @@
 A live proof's negative control is a patch that mutates one rule of the product in a private copy of the tree.
 The driver applies it, builds the copy, runs the mutant and requires the proof's named assertion to fail.
 When a patch no longer applies, or its mutant no longer compiles, the driver stops at that control, after every step before it ran.
-The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` and `issue-create-receiver.sh` with their controls.
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
