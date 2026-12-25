@@ -411,17 +411,18 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    size = "medium",
+    size = "small",
+    timeout = "short",
     of = "pmdoc_test",
     args = [
         "-test.run",
         anchored(COUNTED),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_counted_test.tsv",
     data = [
         ":pmdoc_counted_binary",
         ":pmdoc_counted_modules.txt",
     ],
+    deadline = 60,
     env = {
         "PMDOC_COUNTED_BINARY": "$(rootpath :pmdoc_counted_binary)",
         "PMDOC_COUNTED_MODULES": "$(rootpath :pmdoc_counted_modules.txt)",

@@ -574,7 +574,6 @@ func callCountedOperation(run func() countedResult) countedResult {
 	return run()
 }
 
-// runtimeBookkeeping are the runtime functions whose allocations measureCountedOperation leaves out.
 var runtimeBookkeeping = []string{"runtime.buildTypeAssertCache", "runtime.buildInterfaceSwitchCache", "runtime.(*timers).addHeap"}
 
 // runtimeBookkeepingBytes counts bookkeeping on the operation's stack, not on

@@ -898,7 +898,6 @@
 //packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test	medium	moderate	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	medium	moderate	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_cache_heap_test	medium	moderate	300
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	medium	moderate	300
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	medium	moderate	300
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	medium	moderate	300
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test	medium	moderate	300
