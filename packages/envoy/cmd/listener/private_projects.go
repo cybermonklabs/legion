@@ -328,7 +328,7 @@ func (p *privateProjects) recordAbsent(err error) {
 	p.lastErr, p.failing = err, false
 	repeat := false
 	if bus.BucketMissing(err) {
-		repeat = p.missing.Due(p.now(), p.every)
+		p.missing.Due(p.now(), p.every)
 	} else {
 		p.missing.End()
 	}
