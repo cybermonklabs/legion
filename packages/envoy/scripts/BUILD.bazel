@@ -326,34 +326,54 @@ with_tools_test(
     tools = ["jq"],
 )
 
+_FORCED_ORDER_LINKED_STANDALONE = [
+    ("register_after_removal", "./internal/bus", "TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEveryRequestedMessage"),
+    ("rebuild_after_removal", "./cmd/listener", "TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage"),
+    ("start_after_removal", "./cmd/listener", "TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage"),
+    ("relay_restart", "./internal/bus", "TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage"),
+    ("relay_replacement", "./internal/bus", "TestForcedOrderARelayRestartWhoseReplacementLoadsAfterTheHeldWriteDeliversEveryRequestedMessage"),
+]
+
 # keep
-with_tools_test(
-    name = "forced_order_linked_test",
-    size = "small",
-    args = [
-        "packages/envoy",
-        "github.com/sjawhar/envoy",
-        "$(rootpath :forced_order_linked_binaries)",
-        "$(rootpath //bazel/go:test2json)",
-        "-",
-    ] + _FORCED_ORDER_LINKED,
-    data = _FORCED_ORDER_LINKED_SOURCES + [
-        ":forced_order_linked_binaries",
-        "//bazel/go:test2json",
-    ],
-    env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-        "GO_TEST_TIMEOUT": "10m",
-    },
-    services = ["postgres"],
-    shard_count = 8,
-    tags = [
-        "cpu:2",
-        "resources:memory:3300",
-    ],
-    test = ":forced-order-run.sh",
-    tools = ["jq"],
-)
+[
+    with_tools_test(
+        name = "forced_order_linked%s_test" % suffix,
+        size = "small",
+        args = [
+            "packages/envoy",
+            "github.com/sjawhar/envoy",
+            "$(rootpath :forced_order_linked_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "-",
+        ] + packages,
+        data = _FORCED_ORDER_LINKED_SOURCES + [
+            ":forced_order_linked_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "GO_TEST_TIMEOUT": "10m",
+        } | ({"FORCED_ORDER_ONLY": case} if case else {
+            "FORCED_ORDER_EXCLUDE": " ".join([name for _, _, name in _FORCED_ORDER_LINKED_STANDALONE]),
+        }),
+        services = ["postgres"],
+        shard_count = 0 if case else 8,
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for suffix, packages, case in [("", _FORCED_ORDER_LINKED, "")] + [
+        (
+            "_" + suffix,
+            [package],
+            name,
+        )
+        for suffix, package, name in _FORCED_ORDER_LINKED_STANDALONE
+    ]
+]
 
 # keep
 with_tools_test(
