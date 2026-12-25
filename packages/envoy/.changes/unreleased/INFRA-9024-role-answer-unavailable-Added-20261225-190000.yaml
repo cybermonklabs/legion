@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `native.RoleCatchupAnswer` gains `Outcome`, empty for success or `unavailable`, and
+  `RetryAfterMs`, a `uint64` from 1 to `JSONSequenceMax` on unavailable answers. Successful
+  answers keep their six fields with no outcome. Unavailable answers have exactly `v`,
+  `request`, `outcome` and `retry_after_ms`. The encoder refuses nonzero successful fields on
+  unavailable answers and nonzero retry intervals on successful answers instead of dropping them.
+time: 2026-12-25T19:00:00Z
+custom:
+    Issue: INFRA-9024

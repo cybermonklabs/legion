@@ -17,11 +17,13 @@ import (
 // must be the last sequence the answer says it sent: a break or a missing last frame asks again
 // under a new request id. A page larger than the live buffer keeps the prefix the buffer holds and
 // drops the rest; once the answer covers that prefix and the host has it, the next attempt asks for
-// the same page again, from the progress the prefix reported. The copies go to the host one at a
+// the same page again, from the progress the prefix reported, after Periods.Retry where the prefix
+// moved none and so comes again. The copies go to the host one at a
 // time in the order they came, a refused one to the dead-letter intake and a retention gap item as
-// a retention gap report of its predecessor's mailbox, and a predecessor's progress moves only once
-// the host's durable record holds a copy, the intake acknowledges a refusal or the host answers the
-// gap report. A refused copy whose dead letter no retry can store moves none of its own.
+// a retention gap report of its predecessor's mailbox. A predecessor's completed prefix advances
+// when the host's durable record holds a copy, the intake acknowledges its refusal, the host
+// answers its gap report, or an explicit bad_request or copy_not_found excludes the copy. Exclusion
+// reports progress without a handled/refused record and never passes unprocessed or pending work.
 // Predecessor progress is its own: no predecessor's sequence moves read_seq, mailbox_seq or any
 // position write, and catch-up, never the library, writes the progress key. The next tail check or
 // inherited read reports the progress made since the last report that an answer took; one lost on a
@@ -40,7 +42,8 @@ type inheritedState struct {
 
 // inheritedAttempt is one inherited read: its request, the pending request its frames are accepted
 // for, whose Covered its answer fills, the answer, its chain head, validated once the answer and the
-// frames agree, and truncated once the live buffer could hold no more of its frames.
+// frames agree, truncated once the live buffer could hold no more of its frames, and moved once one
+// of its frames moved a predecessor's progress, which a tail check can report before the page ends.
 type inheritedAttempt struct {
 	request   listenerwire.CatchupInheritedRequest
 	pending   native.PendingCatchupRequest
@@ -48,6 +51,7 @@ type inheritedAttempt struct {
 	head      uint64
 	validated bool
 	truncated bool
+	moved     bool
 }
 
 // inheritedFrame says f is a catch-up frame of the inherited read whose answer is still to be
@@ -199,8 +203,8 @@ func (m *Machine) validateInherited(c *contextState) {
 
 // nextInherited takes the next copy of a validated inherited read, and once none is left ends the
 // read, wanting the next page when the answer named the predecessor to go on from, or the same page
-// again when the buffer truncated it.
-func (m *Machine) nextInherited(c *contextState) bool {
+// again when the buffer truncated it, after Periods.Retry where it moved no progress.
+func (m *Machine) nextInherited(c *contextState, now time.Time) bool {
 	a := c.inherited.attempt
 	if a == nil || !a.validated {
 		return false
@@ -215,6 +219,10 @@ func (m *Machine) nextInherited(c *contextState) bool {
 	if a.truncated {
 		c.inherited.from = a.request.From
 		c.inherited.wanted = true
+		if !a.moved {
+			c.inherited.hold = true
+			m.arm(c, TimerInherited, now.Add(m.periods.Retry))
+		}
 		return true
 	}
 	c.inherited.from = a.result.Next
@@ -237,6 +245,9 @@ func (m *Machine) passInherited(c *contextState, f *native.Frame) bool {
 	}
 	if c.replacing != "" || f.MailboxStreamID != c.pos.MailboxStreamID {
 		return true
+	}
+	if a := c.inherited.attempt; a != nil {
+		a.moved = true
 	}
 	for i, p := range c.inherited.progress {
 		if p.Session == f.MailboxSession {

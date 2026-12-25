@@ -199,10 +199,20 @@ func TestLibsVMergedViewAQuietRestoredMailboxTakesItsIdentityBeforeItsNewMarker(
 			before := x.awaitView(s, "the quiet restored identity held before its marker", func(v nativeclient.ContextView) bool {
 				return v.Held == identity && v.MailboxStreamID == identity && !v.Reading
 			})
-			if before.Activated || before.MailboxSeq != 0 || before.ReadSeq != wantTail || before.AccountedSeq != wantTail || len(x.h.agentShown()) != 0 {
+			if before.Activated || before.MailboxSeq != wantTail || before.ReadSeq != wantTail || before.AccountedSeq != wantTail || len(x.h.agentShown()) != 0 {
 				t.Fatalf("before a new marker the restored view is %+v and the agent saw %v", before, x.h.agentShown())
 			}
 			x.settled(t, s, x.tap)
+			var reset *native.NativePosition
+			for _, p := range positionsWritten(t, x.tap.carried.all(), x.ctx) {
+				if p.MailboxStreamID == identity {
+					reset = &p
+					break
+				}
+			}
+			if reset == nil || reset.MailboxSeq != 0 || reset.ReadSeq != 0 || reset.AccountedSeq != 0 || !reset.AccountedAt.IsZero() || reset.Activated {
+				t.Fatalf("the first position under restored identity %s is %+v, want zero cursors, no watermark and no activation before reading the retained mailbox", identity, reset)
+			}
 			marker := storeRestoreMarker(t, x.liveRig, x.pair.Seq)
 			if marker != 5001 {
 				t.Fatalf("rebuilt marker %d, want 5001", marker)

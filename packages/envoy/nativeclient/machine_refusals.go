@@ -92,12 +92,14 @@ func (m *Machine) refuse(c *contextState, e *entry) {
 	c.item = &item{frame: &e.frame, refusal: e.refusal}
 }
 
-// deadLetterRequest is attempt id of the dead letter of refused frame f.
+// deadLetterRequest is attempt id of the dead letter of refused frame f. Its stored time is the
+// frame's to the nanosecond, since catch-up takes a request that names another as one of another copy.
 func deadLetterRequest(id string, f *native.Frame, d *deadLetter) listenerwire.CatchupDeadLetterRequest {
 	return listenerwire.CatchupDeadLetterRequest{
 		RequestID:       id,
 		MailboxStreamID: f.MailboxStreamID,
 		MailboxSeq:      f.Sequence,
+		StoredAt:        f.StoredAt(),
 		Reason:          d.reason,
 		Detail:          d.detail,
 	}
@@ -161,8 +163,8 @@ func (m *Machine) deadLetterAnswer(c *contextState, now time.Time, ans listenerw
 // loseDeadLetter goes on past refused copy it, whose dead letter catch-up refused with code for
 // good. The context passes a copy of its own view in memory alone, so its reads and its live copies
 // go on from it, and its next position write carries the stored position past it; until then a
-// restart meets the copy again where the stream still holds it. A predecessor's copy moves no
-// progress: the progress of a later copy of that predecessor passes it.
+// restart meets the copy again where the stream still holds it. Explicit bad_request and
+// copy_not_found answers pass a predecessor's completed prefix as excluded, without a receipt.
 func (m *Machine) loseDeadLetter(c *contextState, it *item, code listenerwire.CatchupRefusalCode) {
 	f := it.frame
 	m.count(c, CountDeadLetterRefused, string(code))
@@ -176,6 +178,11 @@ func (m *Machine) loseDeadLetter(c *contextState, it *item, code listenerwire.Ca
 		Detail:            it.refusal.detail,
 		Code:              code,
 	})
+	if code == listenerwire.CatchupRefusalBadRequest || code == listenerwire.CatchupRefusalCopyNotFound {
+		if m.passInherited(c, f) {
+			return
+		}
+	}
 	if !m.ofPredecessor(f) {
 		m.pass(c, f)
 	}

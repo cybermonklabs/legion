@@ -32,7 +32,7 @@ var traceModule = regexp.MustCompile(`(?m)^module (\w+Trace) \{`)
 
 // replayedModules are the trace modules the tests below replay, one top-level test each, so that a
 // Bazel part can run each module's single-threaded Quint run on its own.
-var replayedModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace", "forcedRestartTrace"}
+var replayedModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace", "forcedRestartTrace", "notificationsRelandedTrace", "notificationsAgainTrace"}
 
 func TestEachTraceModuleOfTheModelHasAReplayTest(t *testing.T) {
 	t.Parallel()
@@ -75,6 +75,16 @@ func TestTheClientMachineFollowsTheDeliveryPromiseModelRestartTrace(t *testing.T
 func TestTheClientMachineFollowsTheDeliveryPromiseModelForcedRestartTrace(t *testing.T) {
 	t.Parallel()
 	followModule(t, "forcedRestartTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelNotificationsRelandedTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "notificationsRelandedTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelNotificationsAgainTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "notificationsAgainTrace")
 }
 
 // followModule replays each trace of one Quint run of module, which writes its traces to a
@@ -169,29 +179,34 @@ func replayTrace(t *testing.T, trace modelreplay.Trace) {
 	})
 }
 
+// The replay's actPoint, the model's, under rule 32 and the view's restart: a context under a
+// restored identity activates at the first marker of its pair in force stored above
+// restored_through, never at a rebuild_complete, at no marker at or below that bound and at no
+// marker of another pair; with no restore, at its pair's first marker; after its view starts
+// again, only above the mailbox_seq that the restart kept. Each case fails a transcription that
+// takes one of those markers or completions.
 func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		items   []mailboxItem
-		through int64
-		want    int
+		name           string
+		items          []mailboxItem
+		through, floor int64
+		want           int
 	}{
 		{
-			name: "the first new completion wins over a later completion",
+			name: "a completion above the boundary activates nothing",
 			items: []mailboxItem{
 				{ctx: "N", kind: "register", src: 7},
 				{ctx: "N", kind: "rebuild_complete"},
 				{ctx: "N", kind: "copy"},
 				{ctx: "N", kind: "stream_replaced"},
 				{ctx: "N", kind: "rebuild_complete"},
-				{ctx: "N", kind: "rebuild_complete"},
 			},
 			through: 3,
-			want:    5,
+			want:    never,
 		},
 		{
-			name: "a registration above the boundary wins over completion",
+			name: "a registration above the boundary activates before the completion after it",
 			items: []mailboxItem{
 				{ctx: "O", kind: "copy"},
 				{ctx: "N", kind: "stream_replaced"},
@@ -238,6 +253,17 @@ func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 			want:    4,
 		},
 		{
+			name: "the marker of another pair above the boundary activates nothing",
+			items: []mailboxItem{
+				{ctx: "N", kind: "stream_replaced"},
+				{ctx: "N", kind: "register", src: 3},
+				{ctx: "N", kind: "rebuild_complete"},
+				{ctx: "O", kind: "copy"},
+			},
+			through: 0,
+			want:    never,
+		},
+		{
 			name: "kept markers from an earlier restore activate nothing",
 			items: []mailboxItem{
 				{ctx: "N", kind: "stream_replaced"},
@@ -248,6 +274,19 @@ func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 			through: 4,
 			want:    never,
 		},
+		{
+			name: "after the view starts again, its pair's marker at or below the kept mailbox_seq activates nothing",
+			items: []mailboxItem{
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "copy"},
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "rebuild_complete"},
+				{ctx: "N", kind: "register", src: 7},
+			},
+			through: noRestore,
+			floor:   3,
+			want:    5,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -255,7 +294,7 @@ func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 				"st": "up", "reading": false, "gapFlag": false, "live": modelreplay.List{},
 			}
 			for name, value := range map[string]int64{
-				"sid": 2, "restoredThrough": tc.through, "reg": 7,
+				"sid": 2, "restoredThrough": tc.through, "floor": tc.floor, "reg": 7,
 				"mseq": 0, "rseq": 0, "srcSeq": 0, "accAt": 0, "offAt": 0,
 			} {
 				raw[name] = big.NewInt(value)
@@ -266,7 +305,7 @@ func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 			}
 			m := modelState{items: tc.items, clients: map[string]clientState{"N": client}}
 			if got := m.actPoint("N"); got != tc.want {
-				t.Fatalf("activation point = %d, want %d for restored_through %d", got, tc.want, tc.through)
+				t.Fatalf("activation point = %d, want %d for restored_through %d and floor %d", got, tc.want, tc.through, tc.floor)
 			}
 		})
 	}

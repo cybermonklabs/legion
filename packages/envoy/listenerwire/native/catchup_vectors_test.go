@@ -442,6 +442,8 @@ func (v roleCatchupRequestVector) native() native.RoleCatchupRequest {
 
 type roleCatchupAnswerVector struct {
 	Request         string            `json:"request"`
+	Outcome         string            `json:"outcome"`
+	RetryAfterMs    uint64            `json:"retry_after_ms"`
 	MailboxStreamID string            `json:"mailbox_stream_id"`
 	LastSeq         uint64            `json:"last_seq,string"`
 	Frames          int               `json:"frames"`
@@ -449,7 +451,7 @@ type roleCatchupAnswerVector struct {
 }
 
 func (v roleCatchupAnswerVector) native() native.RoleCatchupAnswer {
-	return native.RoleCatchupAnswer{Request: v.Request, MailboxStreamID: v.MailboxStreamID, LastSeq: v.LastSeq, Frames: v.Frames, Gaps: v.Gaps}
+	return native.RoleCatchupAnswer{Request: v.Request, Outcome: v.Outcome, RetryAfterMs: v.RetryAfterMs, MailboxStreamID: v.MailboxStreamID, LastSeq: v.LastSeq, Frames: v.Frames, Gaps: v.Gaps}
 }
 
 func TestRoleCatchupVectors(t *testing.T) {
@@ -470,7 +472,11 @@ func TestRoleCatchupVectors(t *testing.T) {
 			Encoded string                    `json:"encoded"`
 			Answer  roleCatchupAnswerVector   `json:"answer"`
 		} `json:"answers"`
-		AnswerRefusals []catchupRefusalVector `json:"answer_refusals"`
+		AnswerRefusals  []catchupRefusalVector `json:"answer_refusals"`
+		EncoderRefusals []struct {
+			Name   string                  `json:"name"`
+			Answer roleCatchupAnswerVector `json:"answer"`
+		} `json:"encoder_refusals"`
 	}
 	readVectors(t, "role-catchup", &vectors)
 	atLeast(t, "role requests", len(vectors.Requests), 2)
@@ -518,6 +524,9 @@ func TestRoleCatchupVectors(t *testing.T) {
 			if raw, err := native.EncodeRoleCatchupAnswer(want, req); err != nil || string(raw) != v.Encoded {
 				t.Fatalf("role answer bytes = %s (%v), want %s", raw, err, v.Encoded)
 			}
+			if got.Outcome == "unavailable" {
+				return
+			}
 			for _, gap := range got.Gaps {
 				if gap.Form == native.GapFormRange {
 					subject, err := native.RoleMailboxSubject(req.Project, req.Role)
@@ -543,6 +552,13 @@ func TestRoleCatchupVectors(t *testing.T) {
 		t.Run("refuses "+v.Name, func(t *testing.T) {
 			if _, err := native.DecodeRoleCatchupAnswer(v.body(), req); !refusedFor(err, v.Reason) {
 				t.Fatalf("decoded (%v), want a refusal %s", err, v.Reason)
+			}
+		})
+	}
+	for _, v := range vectors.EncoderRefusals {
+		t.Run("refuses encoding "+v.Name, func(t *testing.T) {
+			if raw, err := native.EncodeRoleCatchupAnswer(v.Answer.native(), req); err == nil {
+				t.Fatalf("encoded %s, want a refusal", raw)
 			}
 		})
 	}
