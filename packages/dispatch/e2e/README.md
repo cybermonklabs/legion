@@ -691,12 +691,12 @@ Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_
 
 ### The alone and embedder targets
 
-All six targets use Bazel's PostgreSQL and the browser each profile launches: Chromium, Firefox or WebKit.
-`//packages/dispatch:e2e_chromium_alone` declares every wall-clock spec, and `//packages/dispatch:e2e_iphone_alone` declares the one spec its `iphone-alone` project runs, `e2e/referenced-by-clocks.e2e.ts`.
+All five targets use Bazel's PostgreSQL and the browser each profile launches: Chromium, Firefox or WebKit.
+`//packages/dispatch:e2e_chromium_alone` declares every wall-clock spec and runs two projects in one Playwright run: `chromium-alone`, and `iphone-alone`, which runs `e2e/referenced-by-clocks.e2e.ts` alone at 390 px.
 `e2e/name-files.sh` uses unprivileged user namespaces to bind declared files over `/etc/hosts` and `/etc/resolv.conf`.
 Bazel runs these targets on the job runner rather than a remote executor. If a bind fails, the script stops before launching Playwright.
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
-The five alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
+The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<first project>.zip`, `rows/alone-<first project>.txt`, `e2e/sealed-browser-run.sh`).
 Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.
 The three stub engine targets write the same files through `e2e/stub-browser-run.sh`. They start no Dispatch or PostgreSQL server.
 

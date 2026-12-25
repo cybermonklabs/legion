@@ -83,17 +83,24 @@ function drawnTimes(panel: Locator): Promise<(string | null)[]> {
     );
 }
 
-async function holdTheCount(page: Page): Promise<() => void> {
+interface HeldCount {
+  readonly count: Promise<unknown>;
+  readonly release: () => void;
+}
+
+async function holdTheCount(page: Page): Promise<HeldCount> {
   const released = Promise.withResolvers<void>();
+  const counted = Promise.withResolvers<unknown>();
   await page.route(
     (url) => url.pathname === COUNT_ROUTE,
     async (route) => {
       const response = await route.fetch();
+      counted.resolve((await response.json()).count);
       await released.promise;
       await route.fulfill({ response });
     }
   );
-  return () => released.resolve();
+  return { count: counted.promise, release: () => released.resolve() };
 }
 
 async function firstPageAndNext(
@@ -110,17 +117,13 @@ async function firstPageAndNext(
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(widthOf(testInfo)));
     const traffic = await watchLoad(page);
-    const releaseTheCount = surface === "details" ? await holdTheCount(page) : undefined;
+    const held = surface === "details" ? await holdTheCount(page) : undefined;
     const control = await listControl(page, seeded, surface);
     const pageReads: Request[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === PAGE_ROUTE) pageReads.push(request);
     });
     const firstRead = page.waitForRequest(readsTheList(seeded.reference));
-    const countAnswer =
-      surface === "details"
-        ? page.waitForResponse((response) => new URL(response.url()).pathname === COUNT_ROUTE)
-        : undefined;
     await control.click();
 
     const first = await firstRead;
@@ -140,23 +143,19 @@ async function firstPageAndNext(
       .poll(() => drawnTimes(panel), { message: `${what} draws other rows than its first page` })
       .toEqual(rows.slice(0, PAGE_ROWS).map((edge) => edge.created_at));
     const more = panel.locator(LIST_SHOW_MORE[surface]);
-    if (releaseTheCount === undefined) {
-      await expect(more).toHaveText(CONTROL_LABELS.show_more);
-    } else {
-      await expect(
-        more,
-        `${what}: Show more names a count before the count's read answers`
-      ).toHaveText(CONTROL_LABELS.show_more);
+    await expect(
+      more,
+      `${what}: Show more names a count before the count's read answers`
+    ).toHaveText(CONTROL_LABELS.show_more);
+    if (held !== undefined) {
       await expect(
         control,
         `${what}: the margin's control names a count before the count's read answers`
       ).toHaveText(PROPERTY_LABELS.referenced_by);
-      releaseTheCount();
-      const count = await countAnswer;
-      expect(
-        ((await count?.json()) as { count?: number } | undefined)?.count,
-        `${what}: the count is not the rows the new page's list holds`
-      ).toBe(rows.length);
+      held.release();
+      expect(await held.count, `${what}: the count is not the rows the new page's list holds`).toBe(
+        rows.length
+      );
       await expect(more).toHaveText(showMoreName(rows.length - PAGE_ROWS));
       await expect(control).toHaveText(`${PROPERTY_LABELS.referenced_by} (${rows.length})`);
     }

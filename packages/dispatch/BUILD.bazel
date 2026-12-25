@@ -997,6 +997,7 @@ bun_script_test(
         "--",
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
+        "iphone-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
@@ -1005,33 +1006,6 @@ bun_script_test(
     tags = [
         "cpu:16",
         "e2e-project:chromium-alone",
-        "exclusive-if-local",
-        "requires-userns",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
-)
-
-bun_script_test(
-    name = "e2e_iphone_alone",
-    size = "small",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/sealed-browser-run.sh",
-        "iphone-alone",
-    ],
-    data = _SEALED_BROWSER_DATA + ["e2e/referenced-by-clocks.e2e.ts"],
-    directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
         "e2e-project:iphone-alone",
         "exclusive-if-local",
         "requires-userns",

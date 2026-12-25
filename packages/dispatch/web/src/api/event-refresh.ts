@@ -1,7 +1,7 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import type { Query, QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -396,15 +396,13 @@ function heldPagesChosen(data: unknown, node: NodeTest, edge: EdgeTest | undefin
   );
 }
 
-function pagesOfCount(query: Query, client: QueryClient | undefined): unknown {
+const countOfNoHeldPage: RefreshCheck = (_data, query, client) => {
   const [, reference, surface] = query.queryKey;
-  return client?.getQueryData(
+  const pages = client?.getQueryData(
     referencedByPagesQuery(reference as string, surface as ReferencedBySurface).queryKey
   );
-}
-
-const countOfNoHeldPage: RefreshCheck = (_data, query, client) =>
-  rowsOf(field(pagesOfCount(query, client), "pages")).length === 0;
+  return rowsOf(field(pages, "pages")).length === 0;
+};
 
 function referencePanels(node: NodeTest, edge?: EdgeTest): RefreshTarget[] {
   return [
