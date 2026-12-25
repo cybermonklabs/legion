@@ -3,12 +3,10 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -22,42 +20,9 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || issue == nil {
 			return err
 		}
-		generation := d.Generation
-		switch {
-		case generation == 0:
-			generation = issue.Generation
-		case generation != issue.Generation:
-			stands = false
-			return nil
-		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
+		stands, err = record.DeliveryStepStands(ctx, tx, w.records, *issue, c, d)
+		if err != nil {
 			return err
-		}
-		if !stands && d.ID == "" {
-			stands, err = reportedJoinedStartStands(ctx, tx, w.records, *issue, generation, c, d)
-		}
-		if err != nil || !stands {
-			return err
-		}
-		if d.OwnerStep != nil {
-			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
-				return err
-			}
-		}
-		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
-			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
-			if err != nil {
-				return err
-			}
-			if !found || run.Ref.Generation() != generation ||
-				d.PlanTask != "" && run.Ref.Task().String() != d.PlanTask ||
-				d.Role != "" && run.Role != d.Role {
-				stands = false
-				return nil
-			}
-			if d.Entry > 0 {
-				stands = record.StartEntryHolds(d.Entry, run.Entry.Entry)
-			}
 		}
 		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
 			stands, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
@@ -69,71 +34,12 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if c.Role != claim.RoleTester && c.Role != claim.RoleReviewer {
-		return false, nil
-	}
-	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
-	if err != nil || !found {
-		return false, err
-	}
-	if run.Mark != record.RunOpen || run.Role != c.Role || run.Ref.Kind() != record.PlaceStep ||
-		d.PlanTask != "" && d.PlanTask != run.Ref.Task().String() || d.Role != "" && d.Role != run.Role {
-		return false, nil
-	}
-	stored, err := records.Plan(ctx, tx, issue.Key, generation)
-	if err != nil || stored == nil {
-		return false, err
-	}
-	task, found := stored.TaskOf(run.Ref.Task().String())
-	if !found || task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep ||
-		!slices.Contains(task.JoinReported, run.Ref.Position()) {
-		return false, nil
-	}
-	steps := stored.Steps[task.Task]
-	lead := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Position == task.Place.Position })
-	if lead < 0 || lead+1 >= len(steps) || !steps[lead+1].Together {
-		return false, nil
-	}
-	end := lead + 1
-	for end+1 < len(steps) && steps[end+1].Together {
-		end++
-	}
-	if run.Ref.Position() < steps[lead].Position || run.Ref.Position() > steps[end].Position {
-		return false, nil
-	}
-	leadRole := claim.Role(steps[lead].Role)
-	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
-	if err != nil {
-		return false, err
-	}
-	if found && leadRun.Ref.Generation() == generation &&
-		(leadRun.Mark == record.RunOpen || slices.Contains(task.JoinReported, task.Place.Position)) {
-		leadRole = leadRun.Role
-	}
-	at, ok := pods.RunPhase(record.PlaceStep, leadRole)
-	return ok && at == d.Phase, nil
-}
-
-func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
-	if at == phase.Retro {
-		retro, err := records.RunRetro(ctx, tx, issue, generation)
-		if err != nil {
-			return false, err
-		}
-		if retro != nil && retro.Open() {
-			return retro.Entry > 0 && retro.Agent == token, nil
-		}
-	}
-	return records.StepStands(ctx, tx, issue, generation, token, at, task)
-}
-
 func retroStartTaskHolds(payload record.SuperviseRequest, run record.Run) bool {
 	return payload.Phase != phase.Retro || payload.PlanTask == "" || run.Ref.Task().String() == payload.PlanTask
 }
 
 func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {
-	now, merger, err := roleEntryTx(ctx, tx, records, issue.Key, claim.RoleMerger)
+	now, merger, err := record.RoleEntry(ctx, tx, records, issue.Key, claim.RoleMerger)
 	if err != nil {
 		return false, err
 	}

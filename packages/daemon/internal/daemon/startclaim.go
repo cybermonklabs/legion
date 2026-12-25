@@ -93,3 +93,37 @@ func workflowStart(payload record.SuperviseRequest) bool {
 func checkWaitStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && (payload.WakeKind != "" || payload.ReleaseResume)
 }
+
+func (r *outbox) launchQueuedStart(ctx context.Context, machine *supervise.Machine, key string, q record.SuperviseRequest, event supervise.Event) error {
+	if !workflowStart(q) || q.AfterSignOff {
+		return machine.Handle(ctx, event)
+	}
+	c := machine.Claim()
+	if c.ProjectReleased() {
+		return machine.Handle(ctx, event)
+	}
+	actor := record.StartClaimState{State: c.State, SuspendedBy: c.SuspendedBy, Holder: c.Holder()}
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return supervise.ErrStartLeft
+		}
+		eligible, err := record.CheckQueuedStart(ctx, tx, r.records, *issue, c.Token, q, actor)
+		if err != nil {
+			return err
+		}
+		if eligible.Held {
+			return fmt.Errorf("start %s of %s: %w", q.Role, key, c.RuleHoldError())
+		}
+		if eligible.Refusal != "" {
+			return fmt.Errorf("%s: %w", eligible.Refusal, supervise.ErrStartLeft)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return machine.Handle(ctx, event)
+}

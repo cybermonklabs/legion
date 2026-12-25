@@ -3230,7 +3230,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		retryClaim := func(retry supervise.RequestRetry) error {
 			retry.CheckRetirement = checkRetirement
-			return machine.Handle(ctx, retry)
+			return r.launchQueuedStart(ctx, machine, issue.Key, payload, retry)
 		}
 		current := machine.Claim()
 		state := current.State
@@ -3238,7 +3238,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
+			if err := r.launchQueuedStart(ctx, machine, issue.Key, payload, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateSuspended:
@@ -3251,7 +3251,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
-			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work,
+			if err := r.launchQueuedStart(ctx, machine, issue.Key, payload, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work,
 				Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("resume claim %s: %w", token, err)
 			}
@@ -4567,18 +4567,7 @@ func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, pay
 }
 
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
-	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
-	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
-		payload.Entry != 0 || payload.News || payload.ResumeTask {
-		return stands, err
-	}
-	current, err := records.Issue(ctx, tx, issue)
-	if err != nil || current == nil || current.Generation != payload.Generation {
-		return false, err
-	}
-	return reportedJoinedStartStands(ctx, tx, records, *current, payload.Generation,
-		supervise.Claim{Issue: issue, Role: payload.Role, Token: token},
-		supervise.Delivery{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask})
+	return record.QueuedStartPhaseStands(ctx, tx, records, issue, token, payload)
 }
 
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
@@ -5241,35 +5230,13 @@ func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.
 	var entry int64
 	var run record.Run
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if role == claim.RoleArchitect {
-			var err error
-			entry, run, err = roleEntryTx(ctx, tx, r.records, issue.Key, role)
-			return err
-		}
 		var err error
-		run, _, err = r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
-		entry = run.Entry.Entry
+		entry, run, err = record.QueuedStartEntry(ctx, tx, r.records, issue, role, token)
 		return err
 	}); err != nil {
 		return 0, record.Run{}, fmt.Errorf("read the entry of %s's claim %s: %w", issue.Key, token, err)
 	}
 	return entry, run, nil
-}
-
-func roleEntryTx(ctx context.Context, tx pgx.Tx, records record.Store, issue string, role claim.Role) (int64, record.Run, error) {
-	if role == claim.RoleArchitect {
-		rows, err := records.Phases(ctx, tx, issue)
-		if err != nil {
-			return 0, record.Run{}, err
-		}
-		return record.ArchitectRow(rows).Entry, record.Run{}, nil
-	}
-	runs, err := records.EntryRuns(ctx, tx, []string{issue})
-	if err != nil {
-		return 0, record.Run{}, err
-	}
-	run, _ := record.RoleEntryRun(runs, issue, role)
-	return run.Entry.Entry, run, nil
 }
 
 func (r *outbox) markSignOff(ctx context.Context, machine *supervise.Machine, token claim.Token, row record.OutboxRow,
@@ -5315,7 +5282,7 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 		if err != nil || issue == nil || generation != 0 && generation != issue.Generation {
 			return err
 		}
-		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging, "")
+		stands, err := record.StepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging, "")
 		if err != nil || !stands {
 			return err
 		}

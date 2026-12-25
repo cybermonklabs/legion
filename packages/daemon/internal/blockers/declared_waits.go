@@ -193,18 +193,24 @@ func (w siblingWorker) hasDelivery(ctx context.Context, tx pgx.Tx, store record.
 	if c != nil && !supervise.FailedOrRetired(c.State) && record.PhaseEntryPending(c, w.issue, w.run, w.step.Phase) {
 		return true, nil
 	}
+	var actor record.StartClaimState
+	if c != nil {
+		actor.State, actor.SuspendedBy = c.State, c.SuspendedBy
+		if c.State == supervise.StateSuspended {
+			actor.Holder = c.SuspendedBy
+		}
+	}
 	stop := record.ActingStop(held, w.root)
 	for _, queued := range held.Queued {
 		q := queued.Request
-		if c != nil && (c.State == supervise.StateFailed && q.RuleResume ||
-			supervise.FailedOrRetired(c.State) && q.ExitWake) {
+		if queued.ID <= stop || !record.StartsWork(q) || !w.startServesSibling(q) {
 			continue
 		}
-		stands, err := w.startStands(ctx, tx, store, queued, stop)
+		check, err := record.CheckQueuedStart(ctx, tx, store, w.issue, w.token, q, actor)
 		if err != nil {
 			return false, err
 		}
-		if !stands {
+		if check.Refusal != "" || q.WaitID != "" && check.WaitRun != w.run.Ref {
 			continue
 		}
 		if c == nil || c.State != supervise.StateRetired {
@@ -218,34 +224,19 @@ func (w siblingWorker) hasDelivery(ctx context.Context, tx pgx.Tx, store record.
 	return false, nil
 }
 
-func (w siblingWorker) startStands(ctx context.Context, tx pgx.Tx, store record.Store, queued record.QueuedSupervise, stop int64) (bool, error) {
+func (w siblingWorker) startServesSibling(q record.SuperviseRequest) bool {
+	if q.Role != w.step.Role || q.CheckLook != 0 || !q.CheckOpenedAt.IsZero() || q.RetroRun != 0 || q.RetroWake {
+		return false
+	}
+	if q.WaitID != "" {
+		return true
+	}
+	if q.Phase != "" && q.Phase != w.step.Phase {
+		return false
+	}
 	if w.step.Role != claim.RoleArchitect {
-		return record.PhaseStartActs(queued, stop, w.issue, w.run, w.step.Phase), nil
+		return q.Phase != "" && record.StepWorkMatches(w.run, q.PlanTask, q.Branch)
 	}
-	q := queued.Request
-	if !record.StartActs(queued, stop, q.Phase) || q.Role != w.step.Role || q.Tree != w.issue.Tree ||
-		q.Generation != w.issue.GenerationOf("start", q.Role) ||
-		q.CheckLook != 0 || !q.CheckOpenedAt.IsZero() || q.RetroRun != 0 || q.RetroWake ||
-		q.PlanTask != "" && q.PlanTask != w.step.Task {
-		return false, nil
-	}
-	if q.OwnerStep != nil && (w.run.Mark != record.RunOpen || w.run.Ref.Generation() != w.issue.Generation ||
-		*q.OwnerStep != w.run.Ref.Notice()) {
-		return false, nil
-	}
-	if q.Phase == "" {
-		return true, nil
-	}
-	if q.Phase != w.step.Phase {
-		return false, nil
-	}
-	stands, err := store.StepStands(ctx, tx, w.issue.Key, q.Generation, w.token, q.Phase, w.step.Task)
-	if err != nil || !stands || q.Entry <= 0 {
-		return stands, err
-	}
-	rows, err := store.Phases(ctx, tx, w.issue.Key)
-	if err != nil {
-		return false, err
-	}
-	return record.StartEntryHolds(q.Entry, record.ArchitectRow(rows).Entry), nil
+	return (q.PlanTask == "" || q.PlanTask == w.step.Task) &&
+		(q.OwnerStep == nil || *q.OwnerStep == w.run.Ref.Notice())
 }

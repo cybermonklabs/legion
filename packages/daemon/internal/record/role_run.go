@@ -64,7 +64,7 @@ func StartActs(queued QueuedSupervise, stop int64, current phase.Phase) bool {
 	return StartsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
 }
 
-func stepWorkMatches(run Run, task, branch string) bool {
+func StepWorkMatches(run Run, task, branch string) bool {
 	runTask := run.Ref.Task().String()
 	return (task == runTask || task == "" && runTask == "default") &&
 		cmp.Or(branch, claim.IssueBranch(run.Ref.Issue())) == run.Branch
@@ -74,7 +74,7 @@ func PhaseStartActs(queued QueuedSupervise, stop int64, issue Issue, run Run, cu
 	q := queued.Request
 	return StartActs(queued, stop, current) && q.Role == run.Role && q.Tree == issue.Tree &&
 		q.Generation == issue.GenerationOf("start", run.Role) && q.Entry == run.Entry.Entry &&
-		stepWorkMatches(run, q.PlanTask, q.Branch)
+		StepWorkMatches(run, q.PlanTask, q.Branch)
 }
 
 func PhaseEntryPending(c *RoleClaim, issue Issue, run Run, current phase.Phase) bool {
@@ -85,7 +85,7 @@ func PhaseEntryPending(c *RoleClaim, issue Issue, run Run, current phase.Phase) 
 	return p.StillWorked(issue.GenerationOf("start", run.Role), current, c.State) &&
 		cmp.Or(p.Role, c.Role) == run.Role &&
 		(p.Entry == entry || p.PhaseAssignment && p.PhaseAssignmentEntry == entry) &&
-		stepWorkMatches(run, p.PlanTask, p.Branch)
+		StepWorkMatches(run, p.PlanTask, p.Branch)
 }
 
 func StartsWork(request SuperviseRequest) bool {

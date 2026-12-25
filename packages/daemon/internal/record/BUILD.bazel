@@ -102,6 +102,7 @@ go_library(
         "slot_binding.go",
         "slot_rule.go",
         "slots_reading.go",
+        "start_eligibility.go",
         "status_write.go",
         "status_write_ids.go",
         "step_agent.go",
