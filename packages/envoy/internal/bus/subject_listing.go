@@ -66,15 +66,7 @@ func (c *Client) ListSubjects(ctx context.Context, stream, filter string) (Subje
 			if err != nil {
 				return subjectsPage{}, err
 			}
-			if len(page.State.Subjects) < page.Total {
-				return subjectsPage{}, ErrUnavailable
-			}
-			if first == nil {
-				first = &page
-			} else if pairOf(page) != pairOf(*first) {
-				return subjectsPage{}, fmt.Errorf("%w: the page at %d names last sequence %d and %d messages, the first page %d and %d",
-					errListingMoved, offset, page.State.LastSeq, page.State.Msgs, first.State.LastSeq, first.State.Msgs)
-			}
+			first = &page
 			return page, nil
 		}, errIncompleteSubjectList, func(subject string, count uint64) error {
 			listing.Subjects[subject] = count
