@@ -3222,11 +3222,15 @@ func (a *Attributor) servesWindow(repo string) bool {
 	return slices.ContainsFunc(a.mergeWindow, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
+// refreshPullRequestHead is the merge window's owed read of one pull request. ownPullRequest says
+// the caller names repoFull's own pull request of the number (a link to it, the window's list):
+// a row whose url names another repository's pull request keeps that target, since repoFull's own
+// pull request of the number is another pull request (readOwnRepository).
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
-	repoFull string, number int, now time.Time, owedRead bool,
+	repoFull string, number int, now time.Time, ownPullRequest bool,
 ) (attributed bool, err error) {
-	read, err := a.freshPullRequestHead(ctx, waits, logger, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead, ownPullRequest: owedRead})
+	read, err := a.freshPullRequestHead(ctx, waits, logger, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: true, ownPullRequest: ownPullRequest})
 	return read.answered && read.head.AttributionComplete, err
 }
 

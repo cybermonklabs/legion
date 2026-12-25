@@ -57,7 +57,13 @@ func legacyRouteServer(t *testing.T, rig *checkStatesRig, runs map[string][]map[
 		fmt.Fprint(w, `[]`)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
-		listed := runs[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]
+		repository := strings.ToLower(r.PathValue("owner") + "/" + r.PathValue("repo"))
+		if absent[repository] == "listing failed" {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		listed := runs[repository]
 		if listed == nil {
 			listed = []map[string]any{}
 		}
@@ -153,15 +159,10 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 			writeHead(t, rig.database, matrixParent, 70, eachHeadH1, "open", rig.issue)
 			rig.exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, matrixFork, matrixParent)
 			rig.legacyRecord(t, matrixFork, eachHeadH1, checkStatesJob, 902, "failure")
+			// With "listing failed" the App is installed on the parent and its check-run listing
+			// errors out, so no read says whether the parent holds a fact of the head.
 			runs := map[string][]map[string]any{matrixFork: {completedRun(902, checkStatesJob, "failure")}}
-			absent := map[string]string{matrixParent: absence}
-			if absence == "listing failed" {
-				// The App is installed on the parent and its check-run listing fails, so no read says
-				// whether the parent holds a fact of the head.
-				absent = nil
-				runs[matrixParent] = nil
-			}
-			route := legacyRouteServer(t, rig.checkStatesRig, runs, absent)
+			route := legacyRouteServer(t, rig.checkStatesRig, runs, map[string]string{matrixParent: absence})
 			rig.owe(t, rig.issue)
 			settleOwed(t, rig.checkStatesRig)
 			unknownAt := func(what string, got stateAt) {

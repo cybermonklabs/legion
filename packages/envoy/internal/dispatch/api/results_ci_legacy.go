@@ -85,10 +85,17 @@ func (s *server) readLegacyCIRecord(ctx context.Context, head delivery.NewestHea
 }
 
 func legacyHoldsFact(record *ciRecord) (bool, error) {
-	if errors.Is(record.legacyErr, githubapp.ErrNoInstallation) || errors.Is(record.legacyErr, githubapp.ErrInstallationSuspended) {
+	if legacyHoldsNoFact(record.legacyErr) {
 		return false, nil
 	}
 	return record.legacyListingsRuns, record.legacyErr
+}
+
+// legacyHoldsNoFact is whether err is GitHub's answer that the repository holds no CI of its own
+// to read: the App is not installed on it, or its installation is suspended. Every other failed
+// read leaves it unknown whether the repository holds a fact, and the check reads unread.
+func legacyHoldsNoFact(err error) bool {
+	return errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended)
 }
 
 func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, bool, error) {

@@ -364,8 +364,11 @@ func TestAWindowRetryOfARefusedUrlTargetReadNeverReadsTheForksOwnPullRequest(t *
 	fake.rest[20] = linkTestPull(20, "LINK-1: the work")
 	fake.mu.Unlock()
 	before := readHead(t, ctx, r.pool, forkRepo, 20)
+	// The refusal of the url target's read stamps the row and owes the window a read of it
+	// (stampRefusedWindowHead), with no link naming the fork's own #20.
 	if _, err := r.pool.Exec(ctx, `
-		insert into pull_request_link_reads (repo, number, due_at) values (lower($1), $2, now() - interval '1 second')
+		insert into pull_request_link_reads (repo, number, generation, due_at)
+		values (lower($1), $2, nextval('pull_request_link_read_generations'), now() - interval '1 second')
 		on conflict (repo, number) do update set due_at = excluded.due_at`, forkRepo, 20); err != nil {
 		t.Fatalf("owe the window a read of %s#20: %v", forkRepo, err)
 	}

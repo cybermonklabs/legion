@@ -140,9 +140,16 @@ func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (mod
 	return basis, key
 }
 
-func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string, basis model.CheckBasis, result displaymodel.CheckResult) bool {
+// namedBasisHolds also answers whether the read could tell: a failed read of the issue's
+// repository leaves the result's own unknown, so its caller reads unread rather than taking the
+// result as the basis's own.
+func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string, basis model.CheckBasis, result displaymodel.CheckResult) (holds, answered bool) {
 	own := basis.Repo
-	if resolved, answered := c.repositoryOf(ctx, issueKey); answered && resolved != nil {
+	resolved, answered := c.repositoryOf(ctx, issueKey)
+	if !answered {
+		return false, false
+	}
+	if resolved != nil {
 		own = *resolved
 	}
 	named := ""
@@ -150,7 +157,7 @@ func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string,
 		named = *result.CommitRepo
 	}
 	repo := cmp.Or(c.commitRepositoryName(ctx, issueKey, result.CommitRepo), named, own)
-	return basisNames(basis, own, repo)
+	return basisNames(basis, own, repo), true
 }
 
 type headSubject struct {
@@ -884,7 +891,11 @@ func (c *comparisonReader) commitStands(
 	if basis := compared.derivedAt(result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
-	if basis, repo := c.resultBasisAt(ctx, check.IssueKey, compared, result); basis != nil {
+	basis, repo := c.resultBasisAt(ctx, check.IssueKey, compared, result)
+	if repo == unreadRepositoryOf {
+		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+	}
+	if basis != nil {
 		if compared.unprovenAt(repo, *basis) {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
 		}
@@ -949,6 +960,10 @@ func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
 	return nil
 }
 
+// unreadRepositoryOf is resultBasisAt's repository where the read of the issue's own repository
+// failed: no basis is answered and the caller reads unread (commitStands).
+const unreadRepositoryOf = "\x00unread"
+
 func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, compared comparison, result displaymodel.CheckResult) (*model.CheckBasis, string) {
 	found := basisAt(compared.bases, result.CommitSHA)
 	if found == nil {
@@ -960,8 +975,14 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, c
 		ofRepository = func(basis model.CheckBasis) bool { return basisNames(basis, *own, repo) }
 	}
 	if found.Kind == model.CheckBasisNamed {
-		if found.Repo != "" && !c.namedBasisHolds(ctx, issueKey, *found, result) {
-			return nil, ""
+		if found.Repo != "" {
+			holds, answered := c.namedBasisHolds(ctx, issueKey, *found, result)
+			if !answered {
+				return nil, unreadRepositoryOf
+			}
+			if !holds {
+				return nil, ""
+			}
 		}
 		return found, ""
 	}
