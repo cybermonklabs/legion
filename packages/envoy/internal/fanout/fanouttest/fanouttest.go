@@ -549,10 +549,13 @@ func (u Users) KeepPinned(t testing.TB, urls ...string) *store.PinnedClient {
 
 // KeepPinnedLogging is a replica's pinned connection as fan-out's storage user to urls, kept as a
 // deployment keeps it (store.KeepPinnedClient, which dials each client with store.DialPinned), once
-// its first client is dialled, logging each dial that failed to log. It closes when the test ends.
+// its first client is dialled, logging each dial that failed to log. Its requests and bucket reads
+// each wait bus.RequestTimeout at most, as a deployment's do, so a request whose answer is lost
+// fails at that bound, not at the test's give-up. It closes when the test ends.
 func (u Users) KeepPinnedLogging(t testing.TB, log *slog.Logger, urls ...string) *store.PinnedClient {
 	t.Helper()
-	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, bustest.AnsweredOnTheWallClock(t)...)
+	options := append(bustest.AnsweredOnTheWallClock(t), bus.WithRequestWait(bus.RequestTimeout), bus.WithBucketReadTimeout(bus.RequestTimeout))
+	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, options...)
 	t.Cleanup(pinned.Close)
 	testwait.Until(t, "the replica's first pinned connection", func() (bool, bool) {
 		dialled := pinned.Client() != nil
