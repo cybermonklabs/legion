@@ -361,7 +361,7 @@ export function waitingMembersDetail(sessions: number, limit: number) {
 }
 
 /** Whether the session spans describe `generation`: the checked reader refuses them otherwise. */
-function spansDescribe(db: Database, generation: string) {
+export function spansDescribe(db: Database, generation: string) {
   try {
     sessionSpans(db, generation);
     return true;
