@@ -185,7 +185,7 @@ func writeMeaningGraphsSource(t *testing.T, ctx context.Context, database *store
 			t.Fatalf("embed %s: %v", key, err)
 		}
 	}
-	if err := copyBootWork["meaning_vectors"].run(t, ctx, database); err != nil {
+	if err := buildCopyMeaningGraphs(ctx, database); err != nil {
 		t.Fatalf("make the source's partitions and graphs: %v", err)
 	}
 	indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool, keys)
@@ -540,7 +540,7 @@ func TestTheCopyMarksEachReplicasRepeatedWindows(t *testing.T) {
 			t.Fatalf("embed %s's windows: %v", key, err)
 		}
 	}
-	if err := copyBootWork["meaning_vectors"].run(t, ctx, database); err != nil {
+	if err := buildCopyMeaningGraphs(ctx, database); err != nil {
 		t.Fatalf("make the source's partitions and graphs: %v", err)
 	}
 	sourceMarks, sourceGraphs := copyRepeatMarks(t, ctx, database.Pool), copyGraphsHeld(t, ctx, database.Pool)
@@ -585,4 +585,21 @@ func TestTheCopyMarksEachReplicasRepeatedWindows(t *testing.T) {
 				name, len(got.windows), got.key, got.predicate, want, copyTestMultiple, len(source), len(repeats), repeats)
 		}
 	}
+}
+
+func buildCopyMeaningGraphs(ctx context.Context, database *store.Store) error {
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		return err
+	}
+	for {
+		batch, err := database.FillMeaningVectorsBatch(ctx)
+		if err != nil {
+			return err
+		}
+		if batch.Done || batch.Paused {
+			break
+		}
+	}
+	_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+	return err
 }
