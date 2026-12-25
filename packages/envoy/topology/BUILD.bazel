@@ -6,6 +6,7 @@ go_library(
     name = "topology",
     srcs = [
         "intake.go",
+        "retired.go",
         "rows_infra-3663.go",
         "rows_infra-4015.go",
         "rows_infra-557.go",

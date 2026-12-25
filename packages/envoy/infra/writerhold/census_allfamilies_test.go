@@ -31,8 +31,8 @@ import (
 //     kept as recorded, and the census is done.
 //
 // The control is a census that reads only the --family values: with --family session it reads no
-// dispatch names, removes Dispatch's fresh consumer as an orphan (exit 1, CHANGED ... removed), and
-// its rerun is done.
+// dispatch names, removes Dispatch's fresh consumer as an orphan (CHANGED ... removed) and is
+// done.
 func TestHoldTheCensusTakesEveryFamilyFromTheCutoverRows(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

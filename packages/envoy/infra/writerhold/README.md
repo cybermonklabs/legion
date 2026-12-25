@@ -333,14 +333,34 @@ is `done`, the hold has ended and no command is admitted in it: "the hold has en
 is done".
 
 A held command's stop records every change its runs in the hold made and did not undo: each stream
-it made or changed, each consumer or stream it removed, and this hold's barrier key in each bucket
-the census put it in, which stays until `hold release` or `hold abort` removes it. It records
-`unchanged` only when no run changed anything outside the journal and every reading was whole.
-After an UNKNOWN it records `unknown: read <what the run read since its intent>; unread <what it
+it made or changed, each consumer or stream it removed, a retired stream among them, and this hold's
+barrier key in each bucket the census put it in, which stays until `hold release` or `hold abort`
+removes it. It records `unchanged` only when no run changed anything outside the journal and every
+reading was whole. After an UNKNOWN it records `unknown: read <what the run read since its intent>; unread <what it
 could not read>; <what the runs changed>`, never `unchanged`. `hold release` follows only stops
 that record `unchanged`; over any other, `hold abort` is the way out. `hold set`'s own stops record
 no such account: its restart and its meta barrier change no stored data, and release's rule reads
 none of set's entries.
+
+### Retired streams
+
+Every held command begins with the topology table's retired list (`topology.Retired()`, today
+`ENVOY_CI_REVISIONS`): the streams that no row declares now and a hub can still hold. It deletes each
+one the hub holds, its consumers and messages with it, before it reads or changes anything else on the
+hub, so no census, move or snapshot of that run meets one. The command's `intent` entry names the
+delete first, under `retired.<stream>`, with the messages, bytes and consumers that go, and its `done`
+entry records it under the same key. It prints `DELETED the retired stream ...`.
+
+It deletes nothing where the table declares a stream of that name, or one with a subject that overlaps
+a subject of the stream the hub holds, and prints `KEPT the retired stream ...` with that row. The
+census then leaves the stream alone, a `LEFT` line.
+
+A run cut between the `intent` entry and the delete, or after the delete, ends right when the command
+runs again: it deletes what it still finds, and its `done` entry records the delete either way. A
+command that fails after the delete names it in its stop, so `hold abort` ends that hold. `hold set`
+and `hold measure` delete nothing: the first command run in the hold does. The held grant already
+holds every request this takes (`STREAM.NAMES`, `STREAM.LIST`, `CONSUMER.LIST.*` and
+`STREAM.DELETE.*`).
 
 `streams census` reads and reconciles every family the broker's cutover rows hold (`session`,
 `dispatch` and each `daemon/<P>`), as hub-restore's abort reads the daemon ones, and its convert

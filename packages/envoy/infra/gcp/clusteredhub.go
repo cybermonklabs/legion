@@ -538,7 +538,7 @@ func storeBelowNeed(store int, needGiB *big.Rat, owed []string, streamMaxBytes b
 	if streamMaxBytes {
 		fix = fmt.Sprintf("leave it unset for %s", ceilRat(needGiB))
 	}
-	text := fmt.Sprintf("maxFileStoreGb %d is below the %s GiB the topology table needs: every declared byte limit, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own, "+
+	text := fmt.Sprintf("maxFileStoreGb %d is below the %s GiB the topology table needs: every declared byte limit, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own, each retired stream's last limit, "+
 		"a tenth of their sum for the Raft log, and the held raise's headroom for 3 lossy recoveries and the other holds in 72 hours, and JetStream refuses a store past max_file_store; %s",
 		store, ceilDecimals(needGiB, 1), fix)
 	if len(owed) > 0 {
