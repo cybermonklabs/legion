@@ -204,7 +204,7 @@ func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 		}
 		answer = c.tailCheck()
 	}
-	answersRegistration(t, what, registeredTail(t, what, answer).Registration, inForce, new40, inForce.Watermark.Seq, inForce.Watermark.At)
+	answersRegistration(t, what, registeredTail(t, what, answer).Registration, inForce, new40, 0, time.Time{})
 	committedNothing(t, r, c, what, revision, before)
 }
 
