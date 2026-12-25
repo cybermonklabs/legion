@@ -68,6 +68,35 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	}
 }
 
+func TestRestoreTaskCopiesCompletesAnInterruptedWorkspaceRegistration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const branch = "legion/WIDGETS-42.d"
+	head := pushRemoteBranch(t, run.remote, branch, "d.txt")
+	runSetup(t, issue.Clone, "jj", "git", "fetch", "--branch", "exact:legion/WIDGETS-42.d", "-R", issue.Clone)
+	dir := issue.Dir + ".d"
+	runSetup(t, issue.Clone, "jj", "workspace", "add", "--name", "widgets-42.d", "--revision", head, "--sparse-patterns", "empty", dir, "-R", issue.Clone)
+
+	file := filepath.Join(dir, "d.txt")
+	if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the interrupted copy must have no checkout, got stat error %v", err)
+	}
+	if err := RestoreTaskCopies(ctx, run, req, issue, []string{branch}); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(file); err != nil || string(content) != "pushed from another clone\n" {
+		t.Errorf("the restored checkout contains %q, error %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".jj", "legion-created")); err != nil {
+		t.Errorf("the restored copy has no creation marker: %v", err)
+	}
+}
+
 func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/WIDGETS-42.d"
