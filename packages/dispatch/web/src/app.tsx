@@ -84,7 +84,6 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
-  unknownToShell,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
@@ -728,8 +727,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
-  const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
+  const routeProject = routeProjectOf(location.pathname);
   useKeymap("global", [
     {
       effect: "moves the reader",
@@ -869,7 +867,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
   const pageIdentity =
-    (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
+    parseIssuePath(location.pathname)?.key ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
   const continuesExpired = replaced && continuesExpiredFollowing(location);
@@ -1119,12 +1117,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? (
-          <CreateIssueDialog
-            newPage={issuePageChoice === "outline"}
-            onClose={() => setCreateOpen(false)}
-          />
-        ) : null}
+        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
       </div>
