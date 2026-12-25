@@ -4,6 +4,10 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
+import {
+  issuesAcrossListTarget,
+  issuesAcrossTargets,
+} from "../features/issues-across/issues-across-refresh";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -776,7 +780,17 @@ function issueWriteTargets(
   const created = event.type === "issue.created";
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
-  const targets: RefreshTarget[] = [];
+  const targets = issuesAcrossTargets({
+    key,
+    changes,
+    created,
+    closed,
+    open:
+      !closed &&
+      payloadString(event, "closed_at") === undefined &&
+      payloadString(event, "status") !== "done",
+    blockers: payloadStrings(event, "blocked_by") ?? [],
+  });
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -1387,6 +1401,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
+        issuesAcrossListTarget(key),
         ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
       );
     }

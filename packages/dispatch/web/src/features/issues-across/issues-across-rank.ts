@@ -1,10 +1,13 @@
 import { queryOptions, type UseQueryResult, useQueries } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { Json200, Op } from "../../api/paths";
+import type { RefreshTarget } from "../../api/query-refresh";
 
 type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 type RankAnswer = Json200<Op<"/api/v2/delivery-rank", "post">>;
 type RankPage = Extract<RankAnswer, { order: unknown }>;
+
+const rankQueryPrefix = ["issues-across-rank"] as const;
 
 export type RankExplanation = RankPage["order"][number];
 export type RankStackLoan = RankPage["stack_lending"][number];
@@ -32,15 +35,20 @@ function rankByIssue(reads: readonly UseQueryResult<RankAnswer>[]): IssueRanks {
   return { entries, loans };
 }
 
+export function pageRankKey({ items }: IssuesPage) {
+  if (!items?.length) return undefined;
+  return [...rankQueryPrefix, items.map(({ key }) => key).sort()] as const;
+}
+
 export function useIssuesAcrossRank(pages: readonly IssuesPage[]) {
   return useQueries({
-    queries: pages.flatMap(({ items }) => {
-      if (!items?.length) return [];
-      const keys = items.map(({ key }) => key).sort();
+    queries: pages.flatMap((page) => {
+      const queryKey = pageRankKey(page);
+      if (queryKey === undefined) return [];
       return [
         queryOptions({
-          queryFn: ({ signal }) => api.readDeliveryRank(keys, signal),
-          queryKey: ["issues-across-rank", keys],
+          queryFn: ({ signal }) => api.readDeliveryRank(queryKey[1], signal),
+          queryKey,
           refetchOnReconnect: false,
           refetchOnWindowFocus: false,
           retry: false,
@@ -50,4 +58,21 @@ export function useIssuesAcrossRank(pages: readonly IssuesPage[]) {
     }),
     combine: rankByIssue,
   });
+}
+
+export function deliveryRankTarget(key: string, blockers: readonly string[]): RefreshTarget {
+  return {
+    queryKey: rankQueryPrefix,
+    when: (data) => {
+      const answer = data as RankAnswer | undefined;
+      if (answer === undefined || !("order" in answer)) return false;
+      return answer.order.some(
+        (entry) =>
+          entry.issue === key ||
+          entry.rank_inputs.includes(key) ||
+          entry.done_boundary.includes(key) ||
+          blockers.some((blocker) => blocker === entry.issue || entry.rank_inputs.includes(blocker))
+      );
+    },
+  };
 }

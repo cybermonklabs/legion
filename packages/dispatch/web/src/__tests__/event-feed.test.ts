@@ -443,6 +443,222 @@ function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
+test.each([
+  {
+    name: "a title change on page two",
+    type: "issue.updated",
+    key: "CORE-2",
+    changed: ["title"],
+    stale: true,
+  },
+  {
+    name: "closing a loaded issue",
+    type: "issue.closed",
+    key: "CORE-2",
+    changed: ["status", "closed_at"],
+    status: "done",
+    stale: true,
+  },
+  {
+    name: "closing an unloaded issue",
+    type: "issue.closed",
+    key: "OTHER-1",
+    changed: ["status", "closed_at"],
+    status: "done",
+    stale: true,
+  },
+  {
+    name: "claiming a loaded issue",
+    type: "issue.claimed",
+    key: "CORE-2",
+    changed: [],
+    stale: true,
+  },
+  {
+    name: "releasing a loaded issue",
+    type: "issue.released",
+    key: "CORE-2",
+    changed: [],
+    stale: true,
+  },
+  {
+    name: "claiming an unloaded issue",
+    type: "issue.claimed",
+    key: "OTHER-1",
+    changed: [],
+    stale: false,
+  },
+  {
+    name: "releasing an unloaded issue",
+    type: "issue.released",
+    key: "OTHER-1",
+    changed: [],
+    stale: false,
+  },
+  {
+    name: "starting an unloaded issue without changing rank or membership",
+    type: "issue.updated",
+    key: "OTHER-1",
+    changed: ["status"],
+    status: "in_progress",
+    stale: false,
+  },
+  {
+    name: "creation of an open issue in another project",
+    type: "issue.created",
+    key: "OTHER-1",
+    changed: ["title"],
+    stale: true,
+  },
+  {
+    name: "reopening an unloaded issue",
+    type: "issue.updated",
+    key: "OTHER-1",
+    changed: ["status", "closed_at"],
+    stale: true,
+  },
+  {
+    name: "moving an unloaded open issue in rank",
+    type: "issue.updated",
+    key: "OTHER-1",
+    changed: ["rank"],
+    stale: true,
+  },
+  {
+    name: "a title change on an unloaded open issue",
+    type: "issue.updated",
+    key: "OTHER-1",
+    changed: ["title"],
+    stale: false,
+  },
+  {
+    name: "a rank change on an unloaded done issue",
+    type: "issue.updated",
+    key: "OTHER-1",
+    changed: ["rank"],
+    status: "done",
+    stale: false,
+  },
+] as const)("the across-project List handles $name", ({ type, key, changed, stale, ...state }) => {
+  const queryClient = new QueryClient();
+  const listKey = ["issues-across", "open-rank"] as const;
+  const status = "status" in state ? state.status : "todo";
+  const project = key.startsWith("CORE-") ? "CORE" : "OTHER";
+  queryClient.setQueryData(listKey, {
+    pageParams: [0, 1],
+    pages: [
+      { items: [issue({ key: "CORE-1" })], limit: 1, offset: 0, total: 3 },
+      { items: [issue({ key: "CORE-2" })], limit: 1, offset: 1, total: 3 },
+    ],
+  });
+  const incoming = event(
+    type,
+    issue({
+      changed,
+      key,
+      project,
+      status,
+      ...(status === "done" ? { closed_at: event(type).created_at } : {}),
+    }),
+    { issue_key: key, project }
+  );
+  refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+  expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(stale);
+  queryClient.clear();
+});
+
+test.each([
+  { name: "the issue's rank changes", key: "CORE-1", changed: ["rank"], stale: true },
+  { name: "a rank input's rank changes", key: "CORE-2", changed: ["rank"], stale: true },
+  { name: "the issue's open status changes", key: "CORE-1", changed: ["status"], stale: false },
+  { name: "a rank input's open status changes", key: "CORE-2", changed: ["status"], stale: false },
+  {
+    name: "a rank input is done",
+    key: "CORE-2",
+    changed: ["status", "closed_at"],
+    status: "done",
+    stale: true,
+  },
+  { name: "a done boundary reopens", key: "CORE-3", changed: ["status", "closed_at"], stale: true },
+  { name: "a rank input removes its blocker", key: "CORE-2", changed: ["blocked_by"], stale: true },
+  {
+    name: "an issue adds a blocker already requested",
+    key: "CORE-4",
+    changed: ["blocked_by"],
+    blockers: ["CORE-1"],
+    stale: true,
+  },
+  {
+    name: "an issue adds a blocker in the input chain",
+    key: "CORE-4",
+    changed: ["blocked_by"],
+    blockers: ["CORE-2"],
+    stale: true,
+  },
+  {
+    name: "an unrelated blocker changes",
+    key: "CORE-4",
+    changed: ["blocked_by"],
+    blockers: ["CORE-5"],
+    stale: false,
+  },
+  {
+    name: "only the title of a ranked issue changes",
+    key: "CORE-2",
+    changed: ["title"],
+    blockers: ["CORE-1"],
+    stale: false,
+  },
+] as const)(
+  "the delivery rank read is selective when $name",
+  ({ key, changed, stale, ...state }) => {
+    const queryClient = new QueryClient();
+    const rankKey = ["issues-across-rank", ["CORE-1"]] as const;
+    const unrelated = ["issues-across-rank", ["OTHER-1"]] as const;
+    const unread = ["issues-across-rank", ["CORE-9"]] as const;
+    const incoming = event(
+      "issue.updated",
+      issue({
+        key,
+        changed,
+        blocked_by: "blockers" in state ? state.blockers : [],
+        ...("status" in state ? { status: state.status, closed_at: "2026-12-25T00:00:00Z" } : {}),
+      }),
+      { issue_key: key }
+    );
+    const answer = {
+      read_at: incoming.created_at,
+      stack_lending: [],
+      order: [
+        {
+          done_boundary: ["CORE-3"],
+          inherits: true,
+          issue: "CORE-1",
+          rank_chain: [{ issue: "CORE-2", blocked_by: "CORE-1" }],
+          rank_inputs: ["CORE-2"],
+          rank_source: "CORE-2",
+        },
+      ],
+    };
+    queryClient.setQueryData(rankKey, answer);
+    queryClient.setQueryData(unrelated, {
+      ...answer,
+      order: [
+        { done_boundary: [], inherits: false, issue: "OTHER-1", rank_chain: [], rank_inputs: [] },
+      ],
+    });
+    queryClient.setQueryData(unread, {
+      read_at: incoming.created_at,
+      unread: { code: "RANK_INPUT_MISSING", reason: "An issue key is missing" },
+    });
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+    expect(queryClient.getQueryState(rankKey)?.isInvalidated).toBe(stale);
+    expect(queryClient.getQueryState(unrelated)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(unread)?.isInvalidated).toBe(false);
+    queryClient.clear();
+  }
+);
+
 const documentOwner = { artifact_id: "artifact-1", issue_key: null, project: "CORE" } as const;
 
 function roleUndelivered(owner: Partial<DispatchEvent> = {}): DispatchEvent {
