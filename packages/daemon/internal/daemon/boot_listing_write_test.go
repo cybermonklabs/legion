@@ -276,19 +276,19 @@ func assertBootHoldsPendingWrites(t *testing.T, w *workflowRuntime, js jetstream
 	if got := outboxCount(); got != writes {
 		t.Fatalf("outbox rows for held issue %s = %d, want the original %d", before.Key, got, writes)
 	}
-	var otherWrites []string
-	if err := w.pool.QueryRow(ctx, `select coalesce(array_agg(coalesce(issue, '') || '/' || kind order by id), array[]::text[])
-		from outbox where issue is distinct from $1`, before.Key).Scan(&otherWrites); err != nil {
-		t.Fatalf("read outbox rows for other issues: %v", err)
-	}
-	if len(otherWrites) > 0 {
-		t.Logf("boot queued rows outside held issue %s: %v", before.Key, otherWrites)
-	}
 	if got := writeMatchedAt(t, w.pool, writeID); got != matched {
 		t.Fatalf("write %s matched at %d while %s is held, want the original %d", writeID, got, before.Key, matched)
 	}
+	if before.Phase == phase.Planning {
+		parent := readIssue(t, w.pool, writeRoot)
+		if parent == nil || parent.Phase != phase.AwaitingChildren || parent.ChildrenWait == nil ||
+			!slices.Contains(parent.ChildrenWait.Children, before.Key) {
+			t.Fatalf("parent after boot = %+v, want it waiting on %s before that child releases", parent, before.Key)
+		}
+		slots = slices.DeleteFunc(slots, func(key string) bool { return key == writeRoot })
+	}
 	if got := slotHolders(t, w.pool); !slices.Equal(got, slots) {
-		t.Fatalf("slots while %s is held = %v, want the original %v", before.Key, got, slots)
+		t.Fatalf("slots while %s is held = %v, want %v after any parent slot is returned", before.Key, got, slots)
 	}
 }
 
