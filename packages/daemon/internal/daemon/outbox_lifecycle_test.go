@@ -780,7 +780,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	// Some passes send no task; counted sends finish before their outcome is read.
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)

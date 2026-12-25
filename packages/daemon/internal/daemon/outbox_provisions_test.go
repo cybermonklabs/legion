@@ -41,7 +41,6 @@ func newStoreSteps(issues ...string) *storeSteps {
 	return steps
 }
 
-// The peer's arrival must precede release of the store lock, without a scheduling sleep.
 func storeStep(t *testing.T, request workspace.Request, steps *storeSteps) {
 	t.Helper()
 	if request.StoreLock == nil {
@@ -130,7 +129,6 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 
 func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 	t.Parallel()
-	// Every checkout blocks on a bubble-local channel, so quiescence fixes the running count.
 	synctest.Test(t, func(t *testing.T) {
 		var running, most atomic.Int32
 		release := make(chan struct{})
@@ -284,7 +282,6 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 			}
 		}()
 	}
-	// Hold the missing workspace until both launches contend for its issue turn.
 	testwait.Eventually(t, "the second launch to wait for WIDGETS-7's turn, or to provision it too", func() bool {
 		r.provisions.issues.mu.Lock()
 		defer r.provisions.issues.mu.Unlock()

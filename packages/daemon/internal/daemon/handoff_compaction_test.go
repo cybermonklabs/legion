@@ -299,7 +299,6 @@ func (r *compactionRow) wantTheOwedTaskSentOnceAfter() {
 	r.settled()
 	r.clock.advance(handoffQuiet)
 	r.settled()
-	// The worker stream and Postgres run in real time, outside the machine's clock.
 	if testwait.Holds(handoffQuiet, testwait.Poll, func() bool {
 		_, prompts, _ = r.peer.seen()
 		return len(prompts) != 2
@@ -308,7 +307,6 @@ func (r *compactionRow) wantTheOwedTaskSentOnceAfter() {
 	}
 }
 
-// Send outcomes can start more counted work, so drain the inbox before waiting for that work.
 func (r *compactionRow) settled() {
 	r.t.Helper()
 	sup := r.sup.Load()
@@ -370,7 +368,6 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			r.clock.advance(handoffQuiet)
 			r.settled()
 			var prompts []shimwire.Prompt
-			// The worker stream and Postgres run in real time, outside the machine's clock.
 			if testwait.Holds(handoffQuiet, testwait.Poll, func() bool {
 				_, prompts, _ = r.peer.seen()
 				return len(prompts) != 1

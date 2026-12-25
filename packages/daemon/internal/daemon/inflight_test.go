@@ -567,7 +567,6 @@ func (r *exitingSuspend) Suspend(ctx context.Context, loc runtime.Locator) error
 	return r.Runtime.Suspend(ctx, loc)
 }
 
-// The runtime uses the machines' context, whose cancellation is the halt's last step.
 func machinesContext(o *overrides) <-chan context.Context {
 	machines := make(chan context.Context, 1)
 	build := o.runtime
@@ -942,7 +941,6 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	quietStop(t, stopLog)
 }
 
-// Commit precedes the restoration hold; stopping earlier could cancel the read instead.
 type bootTokenRead struct {
 	hash      []byte
 	committed chan struct{}
