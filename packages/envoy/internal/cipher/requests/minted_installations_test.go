@@ -134,11 +134,12 @@ func repositoryNames(repositories []string) []string {
 // repositories of its account, in any case and order, so such a target is granted and its release
 // hands over the stored token with no token minted; this is how a client that always names a
 // repository, such as agent-secrets github-session, uses a profile of one repository. A target
-// naming fewer of them, or one of them twice, is refused with ErrTargetRepositoriesRefused, which
-// names the account and the repositories to name instead; a target naming one more repository, or
-// another repository, is outside the profile and refused ErrTargetRefused; and none of them
-// writes a request row. The two lists are compared as multisets, so the repeat is refused whether
-// it is written in the profile's case or another.
+// naming fewer of them is refused with ErrTargetRepositoriesRefused, which names the account and
+// the repositories to name instead; a target naming one more repository, or another repository,
+// is outside the profile and refused ErrTargetRefused; and neither writes a request row. A target
+// that names one of the profile's repositories twice, in one spelling or two, names that
+// repository and is granted the same scope and the same stored token, since each repository is
+// counted once on both sides, as it is wherever else a target is read.
 //
 // The named revert: refuse every repository target of a minted profile in gitHubScope again, and
 // the exact target of either profile is refused.
@@ -170,7 +171,6 @@ func TestARepositoryTargetOfAMintedInstallationsProfileNamingExactlyItsRepositor
 			}{
 				{"a superset", append(slices.Clone(profile.exact), "https://github.com/ada/proofs-other"), false},
 				{"another repository", []string{"https://github.com/ada/proofs-other"}, false},
-				{"a repeat in another case", append(slices.Clone(profile.exact), "https://github.com/ada/PROOFS"), true},
 			}
 			if len(profile.exact) > 1 {
 				refusals = append(refusals, struct {
@@ -201,17 +201,34 @@ func TestARepositoryTargetOfAMintedInstallationsProfileNamingExactlyItsRepositor
 				t.Fatalf("Values = %+v, %v; want ada's stored token", release, err)
 			}
 
-			// A signed request's identical repeat never reaches gitHubScope: record.Target sorts
-			// and compacts the locations (record.AuthorizationDetail.Target), so the repeat is
-			// gone before Create reads them. Plant it where the rule is written instead.
+			// Each repeated form names the profile's repositories and nothing else, so each is
+			// granted the same scope and released the same stored token. The identical repeat is
+			// signed as it is sent: record.AuthorizationDetail.Target compacts a request's
+			// locations, as record.TargetLocations compacts a run's --target values before it
+			// signs them, so the repeat names its repository once by the time anything decides.
+			for _, repeated := range [][]string{
+				append(slices.Clone(profile.exact), profile.exact[0]),
+				append(slices.Clone(profile.exact), "https://github.com/ada/"+strings.ToUpper(repositoryNames(profile.repositories)[0])),
+			} {
+				request, err := create(repeated...)
+				if err != nil || request.GrantID == nil {
+					t.Fatalf("Create(TOKENS_REPO, a repeat %v) = %+v, %v; want the grant the target without it gets", repeated, request, err)
+				}
+				release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
+				if err != nil || release.Values["TOKENS_REPO"] != "ghs_stored_ada" {
+					t.Fatalf("Values of the repeat %v = %+v, %v; want ada's stored token", repeated, release, err)
+				}
+			}
+
+			// The scope itself holds the profile's repositories, each once, whatever the target
+			// repeated: the stored token reaches those and no other.
 			served := m.Policy.Get().Secrets["TOKENS_REPO"]
 			names := repositoryNames(profile.repositories)
-			repeated := record.Target{Account: "ada", Repositories: append(slices.Clone(names), names[0])}
-			if _, err := gitHubScope("TOKENS_REPO", served, repeated); !errors.Is(err, ErrTargetRepositoriesRefused) {
-				t.Errorf("gitHubScope(TOKENS_REPO, %v) = %v; want ErrTargetRepositoriesRefused for the repeat", repeated.Repositories, err)
-			}
-			if scope, err := gitHubScope("TOKENS_REPO", served, record.Target{Account: "ada", Repositories: names}); err != nil || scope == nil {
-				t.Errorf("control: gitHubScope(TOKENS_REPO, %v) = %v, %v; want a scope", names, scope, err)
+			for _, repositories := range [][]string{names, append(slices.Clone(names), names[0])} {
+				scope, err := gitHubScope("TOKENS_REPO", served, record.Target{Account: "ada", Repositories: repositories})
+				if err != nil || scope == nil || !slices.Equal(scope.Repositories, profile.repositories) {
+					t.Errorf("gitHubScope(TOKENS_REPO, %v) = %+v, %v; want the scope of %v", repositories, scope, err, profile.repositories)
+				}
 			}
 		})
 	}
