@@ -318,6 +318,61 @@ func TestEachSiteNamesADeclaredStore(t *testing.T) {
 	}
 }
 
+// tablePasses are the functions of internal/topology that send a request on each row of the topology
+// table they are given.
+var tablePasses = []string{"Check", "applyStore"}
+
+// rowSiteFindings names each row of topology.Declared() that the register leaves out of a call of
+// tablePasses. Such a call's store folds to no constant, so the code rule cannot name the row.
+func rowSiteFindings(list storesites.List) []string {
+	stores := map[storesites.SiteKey]map[string]bool{}
+	for _, site := range list.Sites {
+		if site.Package != "github.com/sjawhar/envoy/internal/topology" || !slices.Contains(tablePasses, site.Function) {
+			continue
+		}
+		call := site.SiteKey
+		call.Store = ""
+		if stores[call] == nil {
+			stores[call] = map[string]bool{}
+		}
+		stores[call][site.Store] = true
+	}
+	var findings []string
+	for _, pass := range tablePasses {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(stores)), func(call storesites.SiteKey) bool { return call.Function == pass }) {
+			findings = append(findings, fmt.Sprintf("the register lists no site of internal/topology's %s", pass))
+		}
+	}
+	for call, held := range stores {
+		for _, row := range topology.Declared() {
+			if !held[row.Name()] {
+				findings = append(findings, fmt.Sprintf("sites.json lists the call of %s in internal/topology's %s without %s, a row of topology.Declared(): add the entry its other rows have there, with that store", filepath.Base(call.Call), call.Function, row.Name()))
+			}
+		}
+	}
+	slices.Sort(findings)
+	return findings
+}
+
+// Each request the topology table's Apply and Check send is listed on each row of the table. R's
+// copy is held to no table: it keeps the rows R declared.
+func TestTheTablePassesAreListedOnEachRow(t *testing.T) {
+	t.Parallel()
+	list := load(t)
+	expect(t, "the register", rowSiteFindings(list))
+
+	lacking := copyOf(t, list)
+	lacking.Sites = slices.DeleteFunc(lacking.Sites, func(site storesites.Site) bool {
+		return site.Function == "Check" && site.Store == "OBJ_envoy_intake_bodies"
+	})
+	expect(t, "a register whose Check leaves a row out", rowSiteFindings(lacking),
+		"sites.json lists the call of topology.readConfig in internal/topology's Check without OBJ_envoy_intake_bodies, a row of topology.Declared(): add the entry its other rows have there, with that store")
+
+	renamed := copyOf(t, list)
+	renamed.Sites = slices.DeleteFunc(renamed.Sites, func(site storesites.Site) bool { return site.Function == "applyStore" })
+	expect(t, "a register with no site of the Apply", rowSiteFindings(renamed), "the register lists no site of internal/topology's applyStore")
+}
+
 // missingWords is the message of store missing that its maker's kind gives, before the server's
 // answer, for a process with ENVOY_STREAMS_OPERATOR_MADE=1 that does not make the store with the
 // variable unset: ErrBucketMissing's for a copied bucket, which envoy-infra buckets create makes,
@@ -727,7 +782,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 
 // releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
 // release is read from that copy, so a change to it would move the bar each release is held to.
-const releaseSHA256 = "1be136603e2c2ccc8aaedc06722d9aedc1e8cdba531580e635524a9a138f3c42"
+const releaseSHA256 = "bd27869be6c5f78b0f3272adfc8a52daacdfb2147dc6b1c9cc0b6c02025c70fa"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {
