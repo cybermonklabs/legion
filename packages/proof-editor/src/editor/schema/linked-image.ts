@@ -26,22 +26,27 @@
  * - Read from HTML, the picture takes its link from those attributes, else from an anchor whose
  *   only child it is (a paste of a rendered README), and the link mark skips that anchor, so the
  *   picture holds no link mark. A pasted picture holds no link mark at all
- *   (`linkedImagePastePlugin`): an anchor around a picture and text links the text alone.
+ *   (`withoutImageLinkMarks`): an anchor around a picture and text links the text alone.
+ *
+ * The specs here are plain (`linkedImageNodeSpec`, `linkedImageLinkSpec`), and this module loads no
+ * Milkdown editor package, so the headless engine takes them in place of its preset copies
+ * (../../proof-schema.ts) and the live editor wraps them (../../milkdown-plugins.ts).
  */
 
 import {
+  type Attrs,
   Fragment,
   type MarkType,
   type NodeType,
   type Node as ProseMirrorNode,
+  type Schema,
   Slice,
 } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
-import { $prose } from "@milkdown/kit/utils";
-import { imageAttr, imageSchema, linkSchema, sanitizeLinkHref } from "@milkdown/preset-commonmark";
+import type { MarkSchema, NodeSchema } from "@milkdown/kit/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { Processor } from "unified";
 import { dispatchHrefAttribute } from "../../dispatch-links";
+import { sanitizeLinkHref } from "./headless-schemas";
 
 type MdastNode = {
   type: string;
@@ -188,8 +193,15 @@ export function linkedImageAnchor(
   return { href, title: linkTitle || null, ...dispatch };
 }
 
-const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
-  const image = prev(ctx);
+/**
+ * `image`, the preset's image spec, with the image's `link` and `linkTitle`. `attrsOf` gives the
+ * attributes the drawing spreads on every picture: the preset's `imageAttr` in the live editor,
+ * none in the headless engine, which sets no attribute context.
+ */
+export function linkedImageNodeSpec(
+  image: NodeSchema,
+  attrsOf: (node: ProseMirrorNode) => Attrs = () => ({})
+): NodeSchema {
   return {
     ...image,
     attrs: {
@@ -209,7 +221,7 @@ const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
       const picture = [
         "img",
         {
-          ...ctx.get(imageAttr.key)(node),
+          ...attrsOf(node),
           src,
           alt,
           title,
@@ -248,11 +260,11 @@ const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
       },
     },
   };
-});
+}
 
-/** The link mark, whose `a[href]` rule skips a linked image's anchor: the picture takes its link. */
-const linkedImageLinkSchema = linkSchema.extendSchema((prev) => (ctx) => {
-  const link = prev(ctx);
+/** `link`, the preset's link mark spec, whose `a[href]` rule skips a linked image's anchor: the
+ *  picture takes its link. */
+export function linkedImageLinkSpec(link: MarkSchema): MarkSchema {
   return {
     ...link,
     parseDOM: link.parseDOM?.map((rule) =>
@@ -265,14 +277,10 @@ const linkedImageLinkSchema = linkSchema.extendSchema((prev) => (ctx) => {
         : rule
     ),
   };
-});
-
-/** Both schemas, installed after the commonmark preset's. Each replaces the preset's in place, so
- *  `link` keeps its rank. */
-export const linkedImageSchemas = [linkedImageLinkSchema, linkedImageSchema].flat();
+}
 
 /** `fragment` with no link mark on any image in it; the same fragment when none holds one. */
-function withoutImageLinkMarks(fragment: Fragment, image: NodeType, link: MarkType): Fragment {
+function imagesWithoutLinkMarks(fragment: Fragment, image: NodeType, link: MarkType): Fragment {
   let children: ProseMirrorNode[] | null = null;
   for (let index = 0; index < fragment.childCount; index += 1) {
     const child = fragment.child(index);
@@ -280,7 +288,7 @@ function withoutImageLinkMarks(fragment: Fragment, image: NodeType, link: MarkTy
     if (child.type === image) {
       if (link.isInSet(child.marks)) next = child.mark(link.removeFromSet(child.marks));
     } else if (child.childCount > 0) {
-      const content = withoutImageLinkMarks(child.content, image, link);
+      const content = imagesWithoutLinkMarks(child.content, image, link);
       if (content !== child.content) next = child.copy(content);
     }
     if (next !== child && children === null) {
@@ -293,25 +301,15 @@ function withoutImageLinkMarks(fragment: Fragment, image: NodeType, link: MarkTy
 }
 
 /**
- * A pasted or dropped picture holds no link mark. The link mark's rule reads an anchor around a
- * picture and text over all of it, the picture with it; that picture's link is no attribute of its
- * own, so it holds none, and the anchor links the text alone. Every other mark a picture holds is
- * kept, a reader's comment or ask among them.
+ * `slice`, pasted or dropped into a document of `schema`, with no link mark on any picture. The
+ * link mark's rule reads an anchor around a picture and text over all of it, the picture with it;
+ * that picture's link is no attribute of its own, so it holds none, and the anchor links the text
+ * alone. Every other mark a picture holds is kept, a reader's comment or ask among them.
  */
-export const linkedImagePastePlugin = $prose(
-  () =>
-    new Plugin({
-      key: new PluginKey("linked-image-paste"),
-      props: {
-        transformPasted(slice, view) {
-          const { image } = view.state.schema.nodes;
-          const { link } = view.state.schema.marks;
-          if (image === undefined || link === undefined) return slice;
-          const content = withoutImageLinkMarks(slice.content, image, link);
-          return content === slice.content
-            ? slice
-            : new Slice(content, slice.openStart, slice.openEnd);
-        },
-      },
-    })
-);
+export function withoutImageLinkMarks(slice: Slice, schema: Schema): Slice {
+  const { image } = schema.nodes;
+  const { link } = schema.marks;
+  if (image === undefined || link === undefined) return slice;
+  const content = imagesWithoutLinkMarks(slice.content, image, link);
+  return content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
+}

@@ -1,24 +1,23 @@
-import { editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from "@milkdown/core";
-import { Clock, Container, Ctx } from "@milkdown/ctx";
-import { schema as commonmarkSchema, linkSchema } from "@milkdown/preset-commonmark";
-import { schema as gfmSchema } from "@milkdown/preset-gfm";
-import {
-  type DOMOutputSpec,
-  type Mark,
-  type Node as ProseMirrorNode,
-  Schema,
-} from "@milkdown/prose/model";
-import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
-import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
-import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import { type DOMOutputSpec, type Mark, Schema } from "@milkdown/prose/model";
+import type { MarkSchema, NodeSchema } from "@milkdown/transformer";
 import { relaxAskContentCheck } from "./ask-content";
-import { type BlockSchema, blockSchemaPlugins, type HostBlockRenderer } from "./block-schema";
-import { configureDispatchLinks } from "./dispatch-links";
-import { dispatchMarkPlugins } from "./dispatch-marks";
-import { blockIdSchemas } from "./editor/schema/block-ids";
-import { linkedImageSchemas } from "./editor/schema/linked-image";
-import { sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
+import { dispatchAskSpec } from "./dispatch-marks";
+import { BLOCK_ID_NODES, withBlockIdSpec } from "./editor/schema/block-ids";
+import { codeBlockSpecExt } from "./editor/schema/code-block-ext";
+import { frontmatterSpec } from "./editor/schema/frontmatter";
+import {
+  commonmarkMarks,
+  commonmarkNodes,
+  gfmMarks,
+  gfmNodes,
+  type NamedMarkSchema,
+  type NamedNodeSchema,
+  taskListItemSpec,
+} from "./editor/schema/headless-schemas";
+import { linkedImageLinkSpec, linkedImageNodeSpec } from "./editor/schema/linked-image";
+import { proofMarkSpecs } from "./editor/schema/proof-marks";
+import { sublistOnMarkerLine } from "./empty-list-paragraph";
 
 export const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
 
@@ -34,62 +33,64 @@ export type MarkdownParsedSpec = {
 
 export interface ProofSchemaOptions extends DisplaySchemaOptions {
   wrapSpec?: <Spec extends MarkdownParsedSpec>(spec: Spec) => Spec;
-  viewDoc?: () => ProseMirrorNode | null;
 }
 
-export async function createProofSchema(options: ProofSchemaOptions = {}): Promise<Schema> {
-  const ctx = new Ctx(new Container(), new Clock());
+function upsert<Spec>(list: [string, Spec][], [name, spec]: readonly [string, Spec]): void {
+  const at = list.findIndex(([known]) => known === name);
+  if (at === -1) list.push([name, spec]);
+  else list[at] = [name, spec];
+}
 
-  ctx.inject(nodesCtx, []);
-  ctx.inject(marksCtx, []);
-  ctx.inject(remarkStringifyOptionsCtx, { handlers: {}, encode: [] } as RemarkStringifyOptions);
+function specNamed<Spec>(list: readonly (readonly [string, Spec])[], name: string): Spec {
+  const entry = list.find(([known]) => known === name);
+  if (entry === undefined) throw new Error(`no preset copy is named ${name}`);
+  return entry[1];
+}
 
-  const viewDoc = options.viewDoc ?? (() => null);
-  ctx.inject(editorViewCtx, {
-    state: {
-      get doc() {
-        return viewDoc();
-      },
-    },
-  } as never);
-
-  const plugins = [
-    ...linkSchema,
-    ...commonmarkSchema,
-    // After commonmark's, whose image and link schemas these two replace in place, so `link` keeps
-    // rank 0: the image gains `link` and `linkTitle`, the link around a whole image
-    // (./editor/schema/linked-image.ts).
-    ...linkedImageSchemas,
-    ...gfmSchema,
-    ...frontmatterSchema,
-    ...codeBlockExtPlugins,
-    ...(options.blockSchema ? blockSchemaPlugins(options.blockSchema, options.renderBlock) : []),
-    ...blockIdSchemas,
-    ...sublistOnMarkerLineSchema,
-    ...proofMarkPlugins,
-    ...dispatchMarkPlugins,
-  ].flat();
-
-  for (const plugin of new Set(plugins)) {
-    const runner = plugin(ctx);
-    if (typeof runner === "function") {
-      await runner();
-    }
+function proofNodes(options: ProofSchemaOptions): [string, NodeSchema][] {
+  const nodes: [string, NodeSchema][] = [];
+  const named: NamedNodeSchema[] = [
+    ...commonmarkNodes,
+    // In the preset image's place: the image gains `link` and `linkTitle`, the link around a whole
+    // image (./editor/schema/linked-image.ts).
+    ["image", linkedImageNodeSpec(specNamed(commonmarkNodes, "image"))],
+    ...gfmNodes,
+    ["frontmatter", frontmatterSpec],
+    ["code_block", codeBlockSpecExt],
+    ...(options.blockSchema ? typedBlockSpecs(options.blockSchema, options.renderBlock) : []),
+  ];
+  for (const entry of named) upsert(nodes, entry);
+  for (const name of BLOCK_ID_NODES) {
+    const entry = nodes.find(([known]) => known === name);
+    if (entry !== undefined) upsert(nodes, [name, withBlockIdSpec(entry[1])]);
   }
+  upsert(nodes, ["list_item", sublistOnMarkerLine(taskListItemSpec)]);
+  return nodes;
+}
 
-  configureDispatchLinks(ctx);
+function proofMarks(): [string, MarkSchema][] {
+  const marks: [string, MarkSchema][] = [];
+  const named: NamedMarkSchema[] = [
+    ...commonmarkMarks.filter(([name]) => name === "link"),
+    ...commonmarkMarks,
+    // In the preset link's place, so `link` keeps rank 0: its `a[href]` rule skips a linked
+    // image's anchor (./editor/schema/linked-image.ts).
+    ["link", linkedImageLinkSpec(specNamed(commonmarkMarks, "link"))],
+    ...gfmMarks,
+    ...proofMarkSpecs,
+    ["dispatchAsk", dispatchAskSpec],
+  ];
+  for (const entry of named) upsert(marks, entry);
+  return marks;
+}
+
+export function createProofSchema(options: ProofSchemaOptions = {}): Schema {
   const wrap = options.wrapSpec;
   const nodes = Object.fromEntries(
-    (ctx.get(nodesCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [
-      name,
-      wrap ? wrap(spec) : spec,
-    ])
+    proofNodes(options).map(([name, spec]) => [name, wrap ? wrap(spec) : spec])
   );
   const marks: Record<string, unknown> = Object.fromEntries(
-    (ctx.get(marksCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [
-      name,
-      wrap ? wrap(spec) : spec,
-    ])
+    proofMarks().map(([name, spec]) => [name, wrap ? wrap(spec) : spec])
   );
   if (options.searchHighlightToDOM !== undefined) {
     marks[DISPLAY_HIGHLIGHT_MARK] = { toDOM: options.searchHighlightToDOM };

@@ -70,14 +70,8 @@ export interface PendingSync {
   filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
   frameReceived(frame: Uint8Array): Promise<void>;
   authenticated(readOnly: boolean): void;
-  /**
-   */
   synced(): Promise<void>;
-  /**
-   */
   saved(): Promise<SaveOutcome>;
-  /**
-   */
   unconfirmed(): { at: number; update: Uint8Array }[];
   mayCollect(): boolean;
   refusalSeen(seed: ReadonlyMap<number, number> | undefined): void;
@@ -91,8 +85,6 @@ interface RecordedUpdate {
   seq: number | undefined;
   update: Uint8Array;
   at: number;
-  /**
-   *  committed, in IndexedDB or in the store this tab keeps in memory, and false where it failed. */
   stored: boolean | undefined;
   durable: boolean | undefined;
   written: Promise<void>;
