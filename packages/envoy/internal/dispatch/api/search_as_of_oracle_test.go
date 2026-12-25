@@ -440,28 +440,32 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 		holdScoped(t)
 		return
 	}
-	t.Run("naming_the_project", func(t *testing.T) {
-		t.Parallel()
-		holdScoped(t)
+	// Keep these searches in the reader's slot. Reacquiring a slot for each
+	// search charges unrelated tests' queue time to the reader's case.
+	var searches sync.WaitGroup
+	searches.Go(func() {
+		t.Run("naming_the_project", holdScoped)
 	})
 	for _, other := range others {
-		t.Run(other.name, func(t *testing.T) {
-			t.Parallel()
-			caseLabel := label + " " + other.name
-			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
-			statusFiltered := other.query.Get("status") != ""
-			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
-				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
-			}
-			if controls && statusFiltered {
-				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
-			}
-			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
-			if statusFiltered {
-				cutReadsVersionHolds(t, headReads, "issue", caseLabel)
-			}
+		searches.Go(func() {
+			t.Run(other.name, func(t *testing.T) {
+				caseLabel := label + " " + other.name
+				arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
+				statusFiltered := other.query.Get("status") != ""
+				if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
+					cutControlPostFilters(t, database, other, arms, cut, caseLabel)
+				}
+				if controls && statusFiltered {
+					cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
+				}
+				headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
+				if statusFiltered {
+					cutReadsVersionHolds(t, headReads, "issue", caseLabel)
+				}
+			})
 		})
 	}
+	searches.Wait()
 }
 
 func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
