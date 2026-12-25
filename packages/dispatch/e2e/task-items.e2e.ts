@@ -1,6 +1,7 @@
 /** @stack real asserts inside the live document editor */
 import { answerAsk, createComment, createIssue, createProject } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
+import { openedRecord, recordEntry, threadsPath } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf } from "./touch";
 import { withAlice } from "./users";
@@ -175,11 +176,11 @@ async function openChecklistThread(
   page: Page,
   { commentId, issueKey }: { commentId: string; issueKey: string }
 ): Promise<Locator> {
-  await page.goto(`/issues/${issueKey}/conversation`);
-  const turn = page.locator(`[data-turn="comment:${commentId}"]`);
-  await expect(turn.getByText("Tag the build")).toBeVisible();
-  await turn.getByRole("button", { name: "Expand thread" }).click();
-  return turn;
+  await page.goto(threadsPath(issueKey, commentId));
+  await expect(openedRecord(page)).toHaveAttribute("data-thread-record", commentId);
+  const entry = recordEntry(page, commentId);
+  await expect(entry.getByText("Tag the build")).toBeVisible();
+  return entry;
 }
 
 for (const colorScheme of ["light", "dark"] as const) {
