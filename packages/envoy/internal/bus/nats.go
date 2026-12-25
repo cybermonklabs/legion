@@ -2396,7 +2396,7 @@ func StoredMsgID(item contracts.Envelope) string {
 		return ""
 	}
 	if KeyNamesTheMessage(item) {
-		return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
+		return ""
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""
