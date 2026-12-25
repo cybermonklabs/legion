@@ -90,13 +90,7 @@ type Store interface {
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
 
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	BlockerMergesEnabled() bool
-	PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error
-
-	AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, kind string, keys []string) ([]string, error)
-
-	ReconcileProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, now time.Time, refuted, unread, done []string) ([]string, error)
-
+	PutRankOrder(ctx context.Context, tx pgx.Tx, project string, revision int64, keys []string) error
 	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
 
 	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
@@ -584,8 +578,6 @@ type Store interface {
 
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
 
-	ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
-
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
 
 	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)
@@ -624,8 +616,6 @@ type Store interface {
 	JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error)
 
 	QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project string, block AdmissionBlock) (bool, error)
-	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
-	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)

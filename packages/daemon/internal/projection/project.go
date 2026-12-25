@@ -384,15 +384,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	projected.Admission = api.AdmissionOf(judged.Block)
 	rows, facts, line, trees := judged.Rows, judged.Facts, judged.Line, judged.Live
-	type bandPart struct {
-		band string
-		part record.LinePart
-	}
-	parts := make(map[bandPart]int)
+	parts := make(map[record.LinePart]int)
 	for _, entry := range line {
-		if entry.Band != "" {
-			parts[bandPart{entry.Band, entry.Part}]++
-		}
+		parts[entry.Part]++
 	}
 	for i, entry := range line {
 		key := entry.Issue.Key
@@ -401,20 +395,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			continue
 		}
 		holds := entry.Holds
-		standsIn := bandPart{entry.Band, entry.Part}
 		view.WaitingLine = &api.WaitingLineView{
 			Place: i + 1, Length: len(line),
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
-			PartPlace: entry.PartPlace,
+			PartPlace: entry.PartPlace, PartLength: parts[entry.Part],
 			HoldsSlot: &holds,
 			WaitingOn: entry.WaitingOn,
-		}
-		if entry.Band != "" {
-			view.WaitingLine.PartLength = parts[standsIn]
-			if judged.Block.Rank.Setting == record.PriorityFirst {
-				placed := api.PriorityView(entry.Priority)
-				view.WaitingLine.Priority = &placed
-			}
 		}
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
@@ -424,15 +410,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		returned := bandPart{entry.Band, record.PartReturned}
-		switch {
-		case facts.RankFallback:
-			view.WaitingLine.Reason = fallbackLineReason(entry)
-		case entry.Band == "" && facts.RankRanked > 0:
-			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
-		default:
-			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
-		}
+		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[record.PartReturned])
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
 	}

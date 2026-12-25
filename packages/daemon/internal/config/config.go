@@ -122,7 +122,6 @@ type Config struct {
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	ControllerWakeInterval      time.Duration
-	BlockerMergeEndsWait        bool
 	ControllerLaunch            ControllerLaunch
 	ControllerP0                bool
 	ControllerTurnBound         time.Duration
@@ -216,8 +215,6 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
-
-	BlockerMergeEndsWait *bool
 
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
@@ -1083,7 +1080,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
-	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}

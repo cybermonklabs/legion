@@ -274,7 +274,6 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	r.consumerApply(t, *initial.echo)
 	initial.echoApplied = true
 	settleOwedPasses(t, r.pool, r.handlers...)
-	r.ranked()
 	r.started(mnwChild, 2, claim.RoleController)
 	sequence := d.patch(mnwChild, map[string]any{"status": "needs_review"})
 	standAtAcceptance(t, r, sequence)

@@ -97,15 +97,6 @@ func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) err
 	return nil
 }
 
-func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `with released as (delete from slots where issue = $1 returning issue, index),
-			marked as (update issues set released_for_wait_at = $2 from released where issues.key = released.issue)
-		select index, now() from released`, issue, at)); err != nil {
-		return fmt.Errorf("release the slot of %s for what it waits on: %w", issue, err)
-	}
-	return nil
-}
-
 func (s *Postgres) slotReleased(ctx context.Context, tx pgx.Tx, issue string, deleted pgx.Row) error {
 	var index int
 	var due time.Time

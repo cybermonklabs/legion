@@ -16,19 +16,18 @@ import (
 )
 
 type Row struct {
-	Status             string
-	Blockers           []string
-	Seq                int64
-	Merge              *record.BlockerMerge
-	Accepted           map[string]string
-	acceptedGeneration uint64
+	Status string
+	Unmet  []string
+	Known  bool
+	Seq    int64
+	Place  int
+	Placed bool
 }
 
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
-			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
+		rows[row.Key] = Row{Status: row.Status, Unmet: row.Unmet, Known: row.UnmetKnown, Seq: row.Seq, Place: row.Place, Placed: row.Placed}
 	}
 	return rows
 }
@@ -59,30 +58,27 @@ func Judged(issues, waiting []record.Issue) []string {
 	return keys
 }
 
-func Unfinished(rows map[string]Row, key string) []string {
-	return UnfinishedOf(rows, rows[key].Blockers)
-}
-
-func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
-	unfinished := []string{}
-	for _, blocker := range blockedBy {
-		if !finished(rows, blocker) {
-			unfinished = append(unfinished, blocker)
-		}
+func Unmet(rows map[string]Row, key string) ([]string, bool) {
+	row, mirrored := rows[key]
+	if !mirrored {
+		return []string{}, false
 	}
-	return unfinished
+	if !row.Known {
+		return []string{}, true
+	}
+	return append([]string{}, row.Unmet...), len(row.Unmet) > 0
 }
 
-func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
+func LineWaitsOn(rows map[string]Row, entry record.LineEntry) ([]string, bool) {
 	switch entry.Kind {
 	case record.LineQueuedRoot:
 		return WaitsOn(rows, entry.Issue)
 	case record.LineFirstPhase:
 		return Holds(rows, entry.Issue)
 	case record.LineWaitingOnIssue:
-		return entry.Waits
+		return entry.Waits, entry.Blocked || len(entry.Waits) > 0
 	default:
-		return nil
+		return nil, false
 	}
 }
 
@@ -108,13 +104,13 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 		}
 	}
 	for _, entry := range line {
-		if waits := LineWaitsOn(rows, entry); len(waits) > 0 {
-			add(record.BlockedIssue{Issue: entry.Issue.Key, BlockedBy: waits})
+		if on, waits := LineWaitsOn(rows, entry); waits {
+			add(record.BlockedIssue{Issue: entry.Issue.Key, BlockedBy: on})
 		}
 	}
 	for _, issue := range issues {
-		if waits := Holds(rows, issue); len(waits) > 0 {
-			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
+		if on, waits := Holds(rows, issue); waits {
+			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: on})
 		}
 	}
 	for _, row := range more {
@@ -140,29 +136,29 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 
 func Exempt(issue record.Issue) bool { return issue.CarriesRun() || issue.TakenBack }
 
-func WaitsOn(rows map[string]Row, issue record.Issue) []string {
+func WaitsOn(rows map[string]Row, issue record.Issue) ([]string, bool) {
 	if Exempt(issue) {
-		return nil
+		return nil, false
 	}
-	return Unfinished(rows, issue.Key)
+	return Unmet(rows, issue.Key)
 }
 
 func Holdable(issue record.Issue) bool {
 	return !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Admitted
 }
 
-func Holds(rows map[string]Row, issue record.Issue) []string {
+func Holds(rows map[string]Row, issue record.Issue) ([]string, bool) {
 	if !Holdable(issue) {
-		return nil
+		return nil, false
 	}
-	return Unfinished(rows, issue.Key)
+	return Unmet(rows, issue.Key)
 }
 
 func HeldIssues(rows map[string]Row, issues []record.Issue) map[string][]string {
 	held := make(map[string][]string)
 	for _, issue := range issues {
-		if holds := Holds(rows, issue); len(holds) > 0 {
-			held[issue.Key] = holds
+		if on, waits := Holds(rows, issue); waits {
+			held[issue.Key] = on
 		}
 	}
 	return held
@@ -199,9 +195,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 		return record.StartedWait{}
 	}
 	var waits record.StartedWait
-	if rule.LinkWaitGivesBack {
-		waits.Issues = UnfinishedStarted(rows, issue.Key)
-	}
+	waits.Issues, waits.Blocked = Unmet(rows, issue.Key)
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
 			waits.Issues = append(waits.Issues, child.Key)
@@ -236,10 +230,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	started := startedIssues(issues, slots, facts)
 	judged := Judged(issues, nil)
 	for _, issue := range issues {
-		if row := rows[issue.Key]; row.Accepted != nil && row.acceptedGeneration != issue.Generation {
-			row.Accepted, row.acceptedGeneration = nil, issue.Generation
-			rows[issue.Key] = row
-		}
 		if _, begun := started[issue.Key]; begun {
 			judged = append(judged, issue.Key)
 		}
@@ -252,49 +242,23 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	facts.ChildWaits = record.ChildWaitsOf(facts)
 	facts.Waits = startedWaits(rows, issues, started, facts)
 	line, held := record.Waiting(issues, slots, facts)
-	rows, err = loadMissing(ctx, tx, store, project, Judged(issues, record.WaitingIssues(line)), rows)
+	waiting := record.WaitingIssues(line)
+	keys := Judged(issues, waiting)
+	for _, issue := range waiting {
+		keys = append(keys, issue.Key)
+	}
+	rows, err = loadMissing(ctx, tx, store, project, keys, rows)
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
-	facts.RankState, err = store.RankState(ctx, tx, project)
-	if err != nil {
-		return rows, facts, nil, nil, err
+	return rows, facts, record.LineByOrder(line, Place(rows)), held, nil
+}
+
+func Place(rows map[string]Row) record.OrderPlace {
+	return func(key string) (int, bool) {
+		row := rows[key]
+		return row.Place, row.Placed
 	}
-	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
-	decision, unread := facts.RankState.Decision, facts.RankState.Unread
-	switch {
-	case unread != nil && unread.Reason == record.RankReasonNoRoute:
-		facts.RankReason = unread.Reason
-		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
-		return rows, facts, line, held, nil
-	case decision == nil:
-		facts.RankReason = record.RankReasonNoDecision
-	case decision.Project != project:
-		facts.RankReason = record.RankReasonLineChanged
-	}
-	if facts.RankReason != "" {
-		if unread != nil {
-			facts.RankReason = unread.Reason
-		}
-		return rows, facts, line, held, nil
-	}
-	ordered, ranked, ok := record.RankLine(line, *decision)
-	switch {
-	case unread != nil:
-		facts.RankReason = unread.Reason
-	case !ok || ranked < len(line):
-		facts.RankReason = record.RankReasonLineChanged
-	case decision.Expired(facts.Now):
-		facts.RankReason = record.RankReasonExpired
-	default:
-		facts.RankCurrent = true
-		facts.RankRefresh = !decision.CoversHolders(slots) || !decision.CoversReturned(ordered) ||
-			!decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts)))
-	}
-	if ok {
-		line, facts.RankRanked = ordered, ranked
-	}
-	return rows, facts, line, held, nil
 }
 
 func loadMissing(ctx context.Context, tx pgx.Tx, store record.Store, project string, keys []string,

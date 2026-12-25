@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -323,9 +322,9 @@ func (r *mnwRig) tick() {
 	r.w.applyControllerTick(r.ctx, r.clock())
 }
 
-func (r *mnwRig) ranked() {
+func (r *mnwRig) settled() {
 	r.t.Helper()
-	testrank.Drain(r.t, r.pool, r.handlers...)
+	settleOwedPasses(r.t, r.pool, r.handlers...)
 }
 
 func (r *mnwRig) told(kind string) int {

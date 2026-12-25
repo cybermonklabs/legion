@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -92,7 +91,6 @@ func (a *adoptionHarness) apply(id string, fact intake.Fact) {
 		a.t.Fatalf("apply %s: %v", id, err)
 	}
 	settleOwedPasses(a.t, a.store.Pool(), a.rankHandlers...)
-	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
 }
 
 func (a *adoptionHarness) observe(key string, seq int64, status, parent string, handed bool) {
@@ -109,7 +107,6 @@ func (a *adoptionHarness) release(keys ...string) *httptest.ResponseRecorder {
 	a.t.Helper()
 	recorder := a.releaseUnsettled(keys...)
 	settleOwedPasses(a.t, a.store.Pool(), a.rankHandlers...)
-	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
 	return recorder
 }
 

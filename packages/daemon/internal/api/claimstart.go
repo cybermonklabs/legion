@@ -165,7 +165,8 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 		if err != nil {
 			return err
 		}
-		waits = &slotWait{issue: issue, phase: working, waitsOn: blockers.UnfinishedStarted(rows, issue)}
+		waitsOn, _ := blockers.Unmet(rows, issue)
+		waits = &slotWait{issue: issue, phase: working, waitsOn: waitsOn}
 		return nil
 	})
 	return recorded, waits, err

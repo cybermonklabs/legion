@@ -9,36 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
-
-func unrankedLineReason(ranked int) string {
-	return fmt.Sprintf("Dispatch's last delivery rank decision does not rank it, so it waits behind the %s "+
-		"that decision ranks until the daemon reads the next decision.", issuesCounted(ranked))
-}
-
-const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."
-
-func fallbackLineReason(entry record.LineEntry) string {
-	switch {
-	case entry.Holds:
-		return waitingWithNoRankRoute + holdsItsSlot
-	case entry.Kind == record.LineWaitingOnIssue && entry.WaitingOn != "":
-		return waitingWithNoRankRoute + takesItsRowBack
-	case entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0:
-		return waitingWithNoRankRoute + waitsItsTurn
-	}
-	return waitingWithNoRankRoute
-}
-
 func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) string {
-	if entry.Band == "" {
-		return waitingForRank
-	}
-	placed, band := "", ""
-	if entry.Band != record.BandAll {
-		placed = priorityPlaced(entry) + " "
-		band = " " + bandWords(entry.Priority)
-	}
 	switch entry.Part {
 	case record.PartReturned:
 		came := ""
@@ -68,8 +39,7 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) == 0 && entry.WaitingOn == "" {
 			came += ", and that wait has ended"
 		}
-		place := fmt.Sprintf("%sIt is %s of %s%s whose work came back",
-			placed, englishOrdinal(entry.PartPlace), issuesCounted(partLength), band)
+		place := fmt.Sprintf("It is %s of %s whose work came back", englishOrdinal(entry.PartPlace), issuesCounted(partLength))
 		if entry.Holds {
 			return came + ". " + place + "." + holdsItsSlot
 		}
@@ -83,14 +53,14 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		if partLength == 1 {
 			takes = "it takes"
 		}
-		return fmt.Sprintf("%s. %s, and %s the free slots before the issues%s that have not started.", came, place, takes, band)
+		return fmt.Sprintf("%s. %s, and %s the free slots before the issues that have not started.", came, place, takes)
 	case record.PartStarting:
 		started := "have"
 		if partLength == 1 {
 			started = "has"
 		}
-		place := fmt.Sprintf("%sIt is %s of %s%s that %s not started, in Dispatch's delivery rank",
-			placed, englishOrdinal(entry.PartPlace), issuesCounted(partLength), band, started)
+		place := fmt.Sprintf("It is %s of %s that %s not started, in Dispatch's delivery rank",
+			englishOrdinal(entry.PartPlace), issuesCounted(partLength), started)
 		switch {
 		case entry.Holds:
 			return "It has not started. " + place + "." + holdsItsSlot
@@ -101,35 +71,10 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		if returnedLength == 1 {
 			stand = "stands"
 		}
-		return fmt.Sprintf("It has not started. %s, and %s%s whose work came back %s ahead of all of them.",
-			place, issuesCounted(returnedLength), band, stand)
+		return fmt.Sprintf("It has not started. %s, and %s whose work came back %s ahead of all of them.",
+			place, issuesCounted(returnedLength), stand)
 	}
 	return ""
-}
-
-func bandWords(priority record.Priority) string {
-	if priority == record.NoPriority {
-		return "with no priority"
-	}
-	return "at " + priority.String()
-}
-
-func priorityPlaced(entry record.LineEntry) string {
-	if entry.Priority == record.NoPriority {
-		return "It has no priority, so it waits after every issue at P0 to P3."
-	}
-	at := "It waits at " + entry.Priority.String()
-	base := entry.Issue.AdmissionPriority()
-	switch {
-	case base == record.NoPriority || entry.Priority < base:
-		return at + ", from the rank of an issue it blocks."
-	case base == entry.Priority && entry.Issue.Resolved.Known && entry.Issue.Resolved.From != "":
-		return at + ", the priority of " + entry.Issue.Resolved.From + ", the nearest issue above it in Dispatch that has one."
-	case base == entry.Priority:
-		return at + ", its own priority."
-	default:
-		return at + "."
-	}
 }
 
 const holdsItsSlot = " It already holds its admission slot, so it resumes at the next pass whatever the cap says."

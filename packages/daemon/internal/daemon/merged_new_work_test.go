@@ -38,7 +38,7 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	r.waits(mnwChild, 1, record.RequesterPerson)
 
 	r.readMerge(mnwChild, 20)
-	r.ranked()
+	r.settled()
 
 	got := r.started(mnwChild, 2, record.RequesterPerson)
 	if got.Tree != mnwRoot || got.Parent == nil || *got.Parent != mnwRoot {
@@ -335,7 +335,7 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	before := launches()
 
 	r.apply("dispatch", mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-	r.ranked()
+	r.settled()
 	got := r.started(mnwRoot, 2, record.RequesterPerson)
 	if got.Phase != phase.Admitted || r.slotted(mnwRoot) {
 		t.Fatalf("%s's next change stands in %s holding a slot %t, want it waiting at admitted with none: its tree's cleanup is reserved",
@@ -367,7 +367,7 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	}
 
 	r.tick()
-	r.ranked()
+	r.settled()
 	for range 5 {
 		if launches() > before {
 			break

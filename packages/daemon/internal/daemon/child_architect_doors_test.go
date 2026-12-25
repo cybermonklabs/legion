@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -149,7 +148,6 @@ func (r *childArchitectRig) drain() {
 	began := time.Now().UTC()
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
-		testrank.Drain(r.t, r.pool, r.handlers...)
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)

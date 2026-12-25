@@ -369,13 +369,12 @@ func (p LinePart) String() string {
 type LineEntry struct {
 	Issue     Issue
 	Kind      LineKind
-	Band      string
-	Priority  Priority
 	Part      LinePart
 	PartPlace int
 	Since     time.Time
 	Holds     bool
 	Waits     []string
+	Blocked   bool
 	WaitingOn string
 }
 
@@ -387,12 +386,6 @@ type LineFacts struct {
 	Parents             map[string]Issue
 	Roots               map[string]Issue
 	Now                 time.Time
-	RankState           RankState
-	RankCurrent         bool
-	RankRanked          int
-	RankRefresh         bool
-	RankReason          string
-	RankFallback        bool
 	Held                map[string][]string
 	ChildWaits          map[string]ChildWait
 	Waits               map[string]StartedWait
@@ -795,7 +788,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			}
 			releasedForWait[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
-				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
+				Waits: wait.Issues, Blocked: wait.Blocked, WaitingOn: wait.WaitingOn}, at: at, id: id})
 			continue
 		}
 		if !owes {

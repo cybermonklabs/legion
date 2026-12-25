@@ -2,6 +2,7 @@ package record
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -42,7 +43,7 @@ type SlotHolder struct {
 	Since *time.Time
 }
 
-func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue, decision *RankDecision) SlotsReading {
+func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue, place OrderPlace) SlotsReading {
 	reading := SlotsReading{InUse: len(holders), Cap: cap}
 	counts := map[HolderState]*StateCount{
 		HolderWorking: &reading.Working, HolderStopped: &reading.Stopped, HolderPerson: &reading.Person,
@@ -73,17 +74,13 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		}
 		reading.StartedWithoutSlot.add(since)
 	}
-	if decision != nil {
-		reading.BelowFirstWaiting = &BelowFirstWaiting{First: decision.First}
-		if decision.First != "" {
-			below := make(map[string]bool, len(decision.Holders))
-			for _, holder := range decision.Holders {
-				below[holder.Issue] = holder.BelowFirst
-			}
-			for _, holder := range holders {
-				if below[holder.Issue.Key] {
-					reading.BelowFirstWaiting.Count++
-				}
+	reading.BelowFirstWaiting = &BelowFirstWaiting{}
+	if first := slices.IndexFunc(line, func(member SlotsLineMember) bool { return member.WaitsAlone }); first >= 0 {
+		waiter := line[first].Entry.Issue.Key
+		reading.BelowFirstWaiting.First = waiter
+		for _, holder := range holders {
+			if OrderedBefore(waiter, holder.Issue.Key, place) {
+				reading.BelowFirstWaiting.Count++
 			}
 		}
 	}
@@ -109,9 +106,7 @@ func SlotsLine(r SlotsReading) string {
 	fmt.Fprintf(&line, "Started work without a slot: %s, %s. ", r.WaitOnlyForSlot.said("wait only for a slot"),
 		r.StartedWithoutSlot.said("in all"))
 	switch below := r.BelowFirstWaiting; {
-	case below == nil:
-		line.WriteString("The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.")
-	case below.First == "":
+	case below == nil || below.First == "":
 		line.WriteString("No issue waits for a slot.")
 	case below.Count == 1:
 		fmt.Fprintf(&line, "1 holder ranks below %s, which waits for a slot.", below.First)

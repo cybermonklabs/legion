@@ -125,7 +125,7 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
-func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue, blockers map[string]DispatchIssueRow) map[string]ChildWait {
+func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
@@ -144,10 +144,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
-			var cycle string
-			if len(row.Blockers) > 0 {
-				cycle = cycleAncestor(row, parent, pass.chain(), blockers)
-			}
+			cycle := cycleAncestor(row, parent, pass.chain())
 			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle})
 		}
 		if len(open) > 0 {
@@ -157,8 +154,8 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 	return waits
 }
 
-func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue, blockers map[string]DispatchIssueRow) string {
-	if len(child.Blockers) == 0 {
+func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue) string {
+	if len(child.Unmet) == 0 {
 		return ""
 	}
 	above := map[string]bool{}
@@ -170,15 +167,10 @@ func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue,
 			above[ancestor.Key] = true
 		}
 	}
-	for _, blocker := range child.Blockers {
-		if !above[blocker] || child.Accepted[blocker] != "" {
-			continue
+	for _, blocker := range child.Unmet {
+		if above[blocker] {
+			return blocker
 		}
-		row := blockers[blocker]
-		if row.Status == DoneStatus || row.Merge != nil && row.Merge.MergedAt(row.Merge.ReadAt) {
-			continue
-		}
-		return blocker
 	}
 	return ""
 }
@@ -191,14 +183,9 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, error) {
 	keys := make([]string, 0, len(children))
-	var linked []string
-	readMerges := store.BlockerMergesEnabled()
 	for _, rows := range children {
 		for _, row := range rows {
 			keys = append(keys, row.Key)
-			if readMerges && len(row.Blockers) != 0 {
-				linked = append(linked, row.Key)
-			}
 		}
 	}
 	if len(keys) == 0 {
@@ -209,19 +196,7 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return nil, err
 	}
-	var blockers map[string]DispatchIssueRow
-	if len(linked) != 0 {
-		slices.Sort(linked)
-		mirrored, err := store.DispatchIssuesOf(ctx, tx, slices.Compact(linked))
-		if err != nil {
-			return nil, err
-		}
-		blockers = make(map[string]DispatchIssueRow, len(mirrored))
-		for _, row := range mirrored {
-			blockers[row.Key] = row
-		}
-	}
-	return childWaits(pass, children, byKey(rows), blockers), nil
+	return childWaits(pass, children, byKey(rows)), nil
 }
 
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {

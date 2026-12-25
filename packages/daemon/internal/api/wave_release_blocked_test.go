@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -575,7 +574,6 @@ func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string
 			t.Fatalf("apply close of %s: %v", key, err)
 		}
 		settleOwedPasses(t, h.store.Pool(), h.rankHandlers...)
-		testrank.Drain(t, h.store.Pool(), h.rankHandlers...)
 	}
 }
 

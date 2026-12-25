@@ -95,13 +95,10 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte) (decodedMessage, error) {
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
-		if rankWatch == nil {
-			return decodedMessage{LegacyName: legacy}, nil
-		}
-		return decodeWatchedForeignIssue(key, project, legacy, data, rankWatch), nil
+		return decodedMessage{LegacyName: legacy}, nil
 	}
 	var envelope envoyEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
@@ -159,15 +156,8 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		return decodedMessage{}, err
 	}
 	eventID := envelope.factID()
-	if _, rank := fact.(ProjectUpdated); rank {
-		eventID = rankEventID(project, eventID)
-	}
 	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
 		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
-}
-
-func rankEventID(project, eventID string) string {
-	return "rank:" + project + ":" + eventID
 }
 
 func (e envoyEnvelope) valid() error {
@@ -274,7 +264,7 @@ func roleOfProject(role, project string) (string, bool) {
 
 const projectTopicPrefix = "notifications.dispatch.project."
 
-var projectRankEventTypes = []string{"project.updated", "project.access_changed"}
+var projectFactTypes = []string{"project.updated", "project.access_changed"}
 
 func projectEventSubject(project, eventType string) string {
 	return projectTopicPrefix + project + "." + eventType
@@ -282,7 +272,7 @@ func projectEventSubject(project, eventType string) string {
 
 func projectOfSubject(subject string) string {
 	trimmed := strings.TrimPrefix(subject, projectTopicPrefix)
-	for _, eventType := range projectRankEventTypes {
+	for _, eventType := range projectFactTypes {
 		if key, found := strings.CutSuffix(trimmed, "."+eventType); found {
 			return key
 		}
@@ -323,66 +313,29 @@ func decodeProjectReadBack(project string, payload []byte) (dispatchDecoded, err
 }
 
 func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
-	if !slices.Contains(projectRankEventTypes, event.Type) {
+	if !slices.Contains(projectFactTypes, event.Type) {
 		return dispatchDecoded{id: event.ID, seq: event.Seq}, nil
 	}
 	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectEventSubject(event.Project, event.Type) || !isJSONObject(event.Payload) {
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch %s event", event.Type)
 	}
 	var project struct {
-		RankRevision *int64 `json:"rank_revision"`
+		RankOrder *struct {
+			Revision int64    `json:"revision"`
+			Keys     []string `json:"keys"`
+		} `json:"rank_order"`
 	}
 	if err := json.Unmarshal(event.Payload, &project); err != nil {
-		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project rank revision: %w", err)
+		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project rank order: %w", err)
 	}
-	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
-}
-
-func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
-	decoded := decodedMessage{LegacyName: legacy}
-	var envelope envoyEnvelope
-	if json.Unmarshal(data, &envelope) != nil {
-		return decoded
+	if project.RankOrder == nil {
+		return dispatchDecoded{id: event.ID, seq: event.Seq}, nil
 	}
-	decoded.EnvelopeID = envelope.EventID
-	if envelope.valid() != nil || envelope.Source != "dispatch" {
-		return decoded
+	if project.RankOrder.Revision <= 0 || project.RankOrder.Keys == nil {
+		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch rank order of %s at revision %d", event.Project, project.RankOrder.Revision)
 	}
-	event, err := decodeForeignIssueEvent(key, []byte(envelope.Payload), watch)
-	if err != nil || event.fact == nil {
-		return decoded
-	}
-	decoded.Source, decoded.EventID = envelope.Source, rankEventID(daemon, envelope.factID())
-	decoded.Fact, decoded.IssueKey, decoded.ClaimedSeq = event.fact, key, event.seq
-	return decoded
-}
-
-func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []string) bool) (dispatchDecoded, error) {
-	var event struct {
-		ID       int64  `json:"id"`
-		Type     string `json:"type"`
-		IssueKey string `json:"issue_key"`
-		Seq      int64  `json:"seq"`
-		Payload  struct {
-			Status       string   `json:"status"`
-			RankRevision *int64   `json:"rank_revision"`
-			Blockers     []string `json:"blocked_by"`
-		} `json:"payload"`
-	}
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return dispatchDecoded{}, fmt.Errorf("decode Dispatch foreign issue event: %w", err)
-	}
-	decoded := dispatchDecoded{id: event.ID, seq: event.Seq}
-	if !IsIssueEvent(event.Type) {
-		return decoded, nil
-	}
-	if event.ID <= 0 || event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" {
-		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
-	}
-	if watch != nil && watch(key, event.Payload.Blockers) {
-		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: event.Payload.RankRevision, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
-	}
-	return decoded, nil
+	return dispatchDecoded{fact: RankOrder{Project: event.Project, Seq: event.Seq, Revision: project.RankOrder.Revision,
+		Keys: project.RankOrder.Keys}, id: event.ID, seq: event.Seq}, nil
 }
 
 type dispatchEvent struct {
@@ -451,7 +404,7 @@ func IsIssueEvent(typ string) bool {
 	return slices.Contains(issueEventTypes, typ)
 }
 
-var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
+var dispatchFactTypes = slices.Concat(issueEventTypes, []string{eligibilityChanged,
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
@@ -481,6 +434,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Labels           []string                   `json:"labels"`
 			ResolvedRepo     json.RawMessage            `json:"resolved_repo"`
 			BlockedBy        []string                   `json:"blocked_by"`
+			UnmetBlockers    *[]string                  `json:"unmet_blockers"`
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
 			WriteID          string                     `json:"write_id"`
@@ -521,10 +475,22 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
-			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
+			ResolvedRepoMissing: missing, Unmet: unmetOf(issue.UnmetBlockers), UnmetKnown: issue.UnmetBlockers != nil, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
+	case eligibilityChanged:
+		var eligibility struct {
+			Key           string    `json:"key"`
+			UnmetBlockers *[]string `json:"unmet_blockers"`
+		}
+		if err := json.Unmarshal(event.Payload, &eligibility); err != nil {
+			return nil, fmt.Errorf("decode Dispatch issue eligibility: %w", err)
+		}
+		if eligibility.Key != event.IssueKey || eligibility.UnmetBlockers == nil {
+			return nil, fmt.Errorf("Dispatch issue eligibility of %s names %q with unmet blockers %v", event.IssueKey, eligibility.Key, eligibility.UnmetBlockers)
+		}
+		return DispatchEligibility{Key: event.IssueKey, Seq: event.Seq, Unmet: unmetOf(eligibility.UnmetBlockers)}, nil
 	case report.Event:
 		var wake report.Wake
 		if err := json.Unmarshal(event.Payload, &wake); err != nil {

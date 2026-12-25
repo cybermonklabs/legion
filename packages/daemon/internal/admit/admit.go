@@ -39,7 +39,6 @@ type Admission struct {
 	project           string
 	log               *slog.Logger
 	now               func() time.Time
-	rank              rankReads
 	experiments       []config.Experiment
 	stalledTreeNotice time.Duration
 
@@ -167,14 +166,6 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
-	if read, ok := fact.(intake.RankDecisionRead); ok {
-		matched, err := op.applyRankRead(ctx, tx, read)
-		if err != nil || !matched {
-			return intake.Result{}, err
-		}
-	} else if err := op.observeRankFact(ctx, tx, fact); err != nil {
-		return intake.Result{}, err
-	}
 	released, refusal, err := op.applyFact(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
@@ -227,9 +218,6 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		if err := a.tickWake(ctx, tx, final); err != nil {
 			return err
 		}
-	}
-	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
-		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
 	return nil
 }
@@ -507,8 +495,7 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
-	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted,
-		intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired:
+	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted, intake.RankOrder:
 		return true
 	}
 	return false
@@ -562,7 +549,7 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	held := record.HoldersOf(issues, own)
 	taking := 0
 	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
+		if _, blocked := blockers.LineWaitsOn(judged.rows, candidate); blocked || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
 			rule.StartsOutsideCap(candidate.Issue) {
 			continue
 		}
@@ -903,17 +890,6 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	op.fact = factRun{name: name, began: a.now()}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
-	var rankInputs []rankInput
-	if boot {
-		rankInputs = []rankInput{bootRankInput}
-	} else {
-		for _, s := range summaries {
-			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.RankRevision, s.Status, s.Blockers))
-		}
-	}
-	if err := op.observeRank(ctx, tx, rankInputs...); err != nil {
-		return nil, err
-	}
 	summaries = storetext.Strings(summaries)
 	issues, err := a.store.LiveIssues(ctx, tx, a.project)
 	if err != nil {
@@ -1622,28 +1598,6 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	return released, nil
 }
 
-func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue,
-	slots []record.Slot, facts record.LineFacts, moves *passMoves,
-) ([]string, error) {
-	own := record.OwnSlots(issues, slots)
-	inUse := len(own)
-	var released []string
-	for _, slot := range own {
-		waits, waiting := facts.Waits[slot.Issue]
-		if !waiting {
-			continue
-		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
-			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
-		}
-		inUse--
-		released = append(released, slot.Issue)
-		a.logSlot(ctx, "released", slot.Issue, inUse)
-		moves.take(slot.Issue, waitReason(slot.Issue, waits, facts), inUse)
-	}
-	return released, nil
-}
-
 func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot, facts record.LineFacts,
 	held func(string) bool,
 ) (bool, error) {
@@ -1923,31 +1877,17 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now())
 		return err
 	}
-	acceptancesChanged, err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts, now)
-	if err != nil {
-		return 0, released, err
-	}
-	if acceptancesChanged {
-		if err := refreshLine(); err != nil {
-			return 0, released, err
-		}
-	}
 	read.slots = slots
-	judgement := a.judged(read, rows, facts, line, dropped)
-	waiting, err := a.releaseSlotsForWaits(ctx, tx, issues, slots, facts, &moves)
-	if err != nil {
-		return 0, append(released, waiting...), err
-	}
-	released = append(released, waiting...)
+	a.judged(read, rows, facts, line, dropped)
 	unslotted, err := a.releaseUnslotted(ctx, tx, issues, record.LiveRoots(issues, facts), facts.ChildWaits, respectHolds)
 	if err != nil {
 		return 0, released, err
 	}
-	if len(waiting) > 0 || unslotted {
+	if unslotted {
 		if err := refreshLine(); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
@@ -1957,7 +1897,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if err := refreshLine(); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	restored, err := a.restoreOwedSlots(ctx, tx, issues, slots, facts, &moves)
 	if err != nil {
@@ -1967,7 +1907,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if err := refreshLine(); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	if err := a.markSlotWaits(ctx, tx, issues, slots, rows, facts); err != nil {
 		return 0, released, err
@@ -1978,23 +1918,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
-	if !facts.RankCurrent {
-		if err := a.needRank(ctx, tx, judgement); err != nil {
-			return 0, released, err
-		}
-		if !facts.RankFallback {
-			line = line[:facts.RankRanked]
-		}
-	} else if facts.RankRefresh {
-		a.askRank(ctx, rankAskOf(a.project, judgement))
-	}
 	if a.cap <= 0 {
 		return 0, released, nil
 	}
 	waits := a.readWaits()
-	if !facts.RankCurrent && !facts.RankFallback {
-		waits.stop(judgement.line[facts.RankRanked:])
-	}
 	for {
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
@@ -2009,9 +1936,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				stopped = true
 				break
 			}
-			on := blockers.LineWaitsOn(rows, candidate)
+			on, blocked := blockers.LineWaitsOn(rows, candidate)
 			waits.reach(issue.Key, on)
-			if len(on) > 0 {
+			if blocked {
 				moves.pass(candidate, place, record.PassedWaits)
 				continue
 			}
@@ -2138,12 +2065,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
-				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
+				if err := a.engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 					return admitted, released, err
 				}
-			}
-			if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issue); err != nil {
-				return admitted, released, err
 			}
 			admitted++
 		}
@@ -2153,15 +2077,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if err := refreshLine(); err != nil {
 			return admitted, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
-		if !facts.RankCurrent {
-			if err := a.needRank(ctx, tx, judgement); err != nil {
-				return admitted, released, err
-			}
-			if !facts.RankFallback {
-				line = line[:facts.RankRanked]
-			}
-		}
+		a.judged(read, rows, facts, line, dropped)
 	}
 	a.logWaits(ctx, waits)
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
@@ -2514,7 +2430,7 @@ func (a *Admission) markSlotWaits(ctx context.Context, tx pgx.Tx, issues []recor
 		byKey[issue.Key] = issue
 	}
 	for _, slot := range record.OwnSlots(issues, slots) {
-		waits := len(blockers.KeptWaits(rows, byKey[slot.Issue], facts)) > 0
+		waits := blockers.WaitsOnIssues(rows, byKey[slot.Issue], facts)
 		if waits == (slot.WaitsSince != nil) {
 			continue
 		}

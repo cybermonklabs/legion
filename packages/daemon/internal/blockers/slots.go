@@ -10,21 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
-	given := waitsOf(rows, issue, facts).Issues
-	var kept []string
-	keep := func(key string) {
-		if !slices.Contains(given, key) && !slices.Contains(kept, key) {
-			kept = append(kept, key)
-		}
-	}
-	for _, key := range UnfinishedStarted(rows, issue.Key) {
-		keep(key)
-	}
-	for _, child := range facts.ChildWaits[issue.Key].Open {
-		keep(child.Key)
-	}
-	return kept
+func WaitsOnIssues(rows map[string]Row, issue record.Issue, facts record.LineFacts) bool {
+	waits := waitsOf(rows, issue, facts)
+	return waits.Blocked || len(waits.Issues) > 0
 }
 
 type SlotsInputs struct {
@@ -81,11 +69,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 			waitingParents = append(waitingParents, issue)
 		}
 	}
-	var decision *record.RankDecision
-	if in.Facts.RankCurrent && !in.Facts.RankRefresh {
-		decision = in.Facts.RankState.Decision
-	}
-	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, decision), byHolder
+	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, Place(in.Rows)), byHolder
 }
 
 func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []string {
@@ -116,6 +100,6 @@ func slotHolderState(issue record.Issue, slot record.Slot, claims []record.Holde
 		holder.Person = true
 		holder.PersonSince = record.KnownTime(issue.Awaiting.Since.At)
 	}
-	holder.WaitsOnIssue = len(KeptWaits(rows, issue, facts)) > 0
+	holder.WaitsOnIssue = WaitsOnIssues(rows, issue, facts)
 	return record.HolderStateOf(holder)
 }

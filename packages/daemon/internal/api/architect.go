@@ -1067,16 +1067,8 @@ func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) (
 	if s.pool == nil {
 		return nil, nil, errors.New("record dependencies are unavailable")
 	}
-	var waitedOn []string
-	for _, child := range children {
-		waitedOn = append(waitedOn, child.view.BlockedBy...)
-	}
 	started, held := []string{}, []HeldChild{}
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := blockers.Load(ctx, tx, s.records, s.dispatchProject, waitedOn)
-		if err != nil {
-			return err
-		}
 		for _, child := range children {
 			after, err := s.records.Issue(ctx, tx, child.view.Key)
 			if err != nil {
@@ -1087,8 +1079,8 @@ func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) (
 				started = append(started, child.view.Key)
 			case runsPhase(after):
 			default:
-				if unfinished := blockers.UnfinishedOf(rows, storetext.Strings(child.view.BlockedBy)); len(unfinished) > 0 {
-					held = append(held, HeldChild{Issue: child.view.Key, BlockedBy: unfinished})
+				if unmet := child.view.UnmetBlockers; len(unmet) > 0 {
+					held = append(held, HeldChild{Issue: child.view.Key, BlockedBy: append([]string{}, unmet...)})
 				}
 			}
 		}
@@ -1130,8 +1122,12 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 	var outside []intake.AdoptedChild
 	for _, child := range children {
 		if child.before != nil && child.before.Tree != tree {
-			outside = append(outside, intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
-				Status: child.view.Status, BlockedBy: child.view.BlockedBy, Seq: child.view.LastSeq})
+			adopted := intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
+				Status: child.view.Status, Seq: child.view.LastSeq}
+			if child.view.UnmetKnown {
+				adopted.Unmet, adopted.UnmetKnown = child.view.UnmetBlockers, true
+			}
+			outside = append(outside, adopted)
 		}
 	}
 	return outside

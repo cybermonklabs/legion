@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -2544,10 +2543,7 @@ func (r *keptRun) unblockAndPromote() {
 }
 
 func (r *keptRun) readRank() error {
-	if err := payOwedPasses(r.ctx, r.pool, r.engine, r.admission); err != nil {
-		return err
-	}
-	return testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission)
+	return payOwedPasses(r.ctx, r.pool, r.engine, r.admission)
 }
 
 func (r *keptRun) relaunchAfterRefusal() bool {

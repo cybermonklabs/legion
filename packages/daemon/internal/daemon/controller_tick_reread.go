@@ -28,8 +28,12 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 }
 
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
-	reads, mergeOrder, err := w.waitedOn(ctx)
-	if err != nil {
+	var reads blockers.WaitReads
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow())
+		return err
+	}); err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
 		return intake.ControllerTick{}
 	}
@@ -38,44 +42,7 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.Controller
 	}
 	readings := make(map[string]intake.DispatchIssue)
 	observed := w.readObserved(ctx, reads.IssueKeys, reads.ParentKeys, readings)
-	var merges []record.BlockerMerge
-	if len(mergeOrder) != 0 {
-		byKey := make(map[string]int, len(observed))
-		for i := range observed {
-			byKey[observed[i].Key] = i
-		}
-		merges = w.readBlockerMerges(ctx, mergeOrder, reads.MergeReads, func(issue dispatch.Issue) {
-			i, present := byKey[issue.Key]
-			if present && observed[i].Seq >= issue.LastSeq {
-				return
-			}
-			status, ok := w.observedIssue(issue.Key, issue, readings)
-			if !ok {
-				return
-			}
-			if status.Status != "todo" {
-				delete(readings, issue.Key)
-			}
-			if present {
-				observed[i] = status
-			} else {
-				observed = append(observed, status)
-			}
-		})
-	}
-	observed = w.sourceTodoReadings(ctx, observed, readings)
-	return intake.ControllerTick{Observed: observed, BlockerMerges: merges}
-}
-
-func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, mergeOrder []string, err error) {
-	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow(), w.blockerEvidence != nil)
-		if err == nil && len(reads.MergeReads) != 0 {
-			mergeOrder, err = w.recordStore.BlockerMergeReadOrder(ctx, tx, slices.Collect(maps.Keys(reads.MergeReads)))
-		}
-		return err
-	})
-	return
+	return intake.ControllerTick{Observed: w.sourceTodoReadings(ctx, observed, readings)}
 }
 
 func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []string, readings map[string]intake.DispatchIssue) []intake.IssueStatus {
@@ -225,7 +192,7 @@ func (w *workflowRuntime) observedIssue(key string, issue dispatch.Issue, readin
 	if issue.Status == "todo" {
 		readings[key] = intake.ObservedIssue(issue)
 	}
-	return intake.IssueStatus{Key: key, Project: issue.Project, Status: issue.Status, Blockers: issue.BlockedBy,
+	return intake.IssueStatus{Key: key, Project: issue.Project, Status: issue.Status, Unmet: issue.UnmetBlockers, UnmetKnown: issue.UnmetKnown,
 		Seq: issue.LastSeq, RankRevision: issue.RankRevision, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
 		Labels: issue.Labels, Rank: issue.Rank}, true
 }

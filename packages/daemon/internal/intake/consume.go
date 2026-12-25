@@ -60,8 +60,6 @@ type ConsumerSpec struct {
 	Project      string
 	Repositories []ghrepo.Repository
 
-	RankWatch func(key string, blockers []string) bool
-
 	Renames ghrepo.Renames
 
 	WatchedWorkflows []config.WatchedWorkflow
@@ -184,7 +182,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		}
 	}()
 
-	consumers.dispatch, err = consumers.open(ctx, dispatchConsumerConfig(spec, nil))
+	consumers.dispatch, err = consumers.open(ctx, dispatchConsumerConfig(spec))
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
 	}
@@ -283,14 +281,10 @@ func consumerDeleteSubject(name string) string {
 	return "$JS.API.CONSUMER.DELETE." + notificationStream + "." + name
 }
 
-func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
-	keys := append(slices.Clone(projects), spec.Project)
-	slices.Sort(keys)
+func dispatchConsumerConfig(spec ConsumerSpec) jetstream.ConsumerConfig {
 	filters := []string{"notifications.dispatch.issue.>"}
-	for _, project := range slices.Compact(keys) {
-		for _, eventType := range projectRankEventTypes {
-			filters = append(filters, projectEventSubject(project, eventType))
-		}
+	for _, eventType := range projectFactTypes {
+		filters = append(filters, projectEventSubject(spec.Project, eventType))
 	}
 	return jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
@@ -298,22 +292,6 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	}
-}
-
-func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) error {
-	for _, project := range projects {
-		if !claim.IsProjectKey(project) {
-			return fmt.Errorf("Dispatch intake cannot hear project key %q", project)
-		}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	dispatch, err := c.open(ctx, dispatchConsumerConfig(c.spec, projects))
-	if err != nil {
-		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
-	}
-	c.dispatch = dispatch
-	return nil
 }
 
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
@@ -840,7 +818,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
+	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data())
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1085,7 +1063,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	defer cancel()
 	var event json.RawMessage
 	var found bool
-	_, projectUpdate := decoded.Fact.(ProjectUpdated)
+	_, projectUpdate := decoded.Fact.(RankOrder)
 	if projectUpdate {
 		event, found, err = spec.ReadDispatchProjectEvent(read, decoded.ProjectKey, id)
 	} else {
@@ -1102,12 +1080,9 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer), true
 	}
 	var stored dispatchDecoded
-	switch decoded.Fact.(type) {
-	case ProjectUpdated:
+	if projectUpdate {
 		stored, err = decodeProjectReadBack(decoded.ProjectKey, event)
-	case ForeignIssue:
-		stored, err = decodeForeignIssueEvent(decoded.IssueKey, event, spec.RankWatch)
-	default:
+	} else {
 		stored, err = decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, event)
 	}
 	if err != nil {
@@ -1117,10 +1092,6 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		return decoded, ackOutcome(), true
 	}
 	eventID := DispatchEventID(stored.id)
-	switch decoded.Fact.(type) {
-	case ProjectUpdated, ForeignIssue:
-		eventID = rankEventID(spec.Project, eventID)
-	}
 	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, eventID
 	for _, field := range decoded.Unread {
 		log(slog.LevelWarn, unreadFieldLine, "event_id", decoded.EventID, "field", field)

@@ -70,7 +70,8 @@ type DispatchIssue struct {
 
 	ResolvedRepo string
 
-	Blockers []string
+	Unmet      []string
+	UnmetKnown bool
 
 	ResolvedRepoMissing bool
 
@@ -162,7 +163,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	links, linksKnown := DetailLinks(issue)
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
+		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Unmet: issue.UnmetBlockers, UnmetKnown: issue.UnmetKnown, ClaimedBy: issue.Claim.Holder(),
 		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
 }
 
@@ -194,7 +195,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Unmet: issue.UnmetBlockers, UnmetKnown: issue.UnmetKnown, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
 }
 
 func dispatchPriority(level *int) record.Priority {
@@ -233,11 +234,12 @@ type ChildAdoption struct {
 }
 
 type AdoptedChild struct {
-	Issue     string
-	Parent    string
-	Status    string
-	BlockedBy []string
-	Seq       int64
+	Issue      string
+	Parent     string
+	Status     string
+	Unmet      []string
+	UnmetKnown bool
+	Seq        int64
 }
 
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
@@ -593,7 +595,8 @@ type IssueStatus struct {
 
 	Project      string
 	Status       string
-	Blockers     []string
+	Unmet        []string
+	UnmetKnown   bool
 	Seq          int64
 	RankRevision *int64
 	ClaimedBy    string
@@ -617,8 +620,6 @@ type TodoSource struct {
 
 type ControllerTick struct {
 	Observed []IssueStatus
-
-	BlockerMerges []record.BlockerMerge
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
