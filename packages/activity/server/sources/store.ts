@@ -26,6 +26,21 @@ export class StoreResponseError extends Error {
   }
 }
 
+/**
+ * A read in parts whose parts for these sessions failed after their tries, while the other parts
+ * were read. The reader throws it after the last part, so its caller has every row that it read.
+ */
+export class UnreadSessionsError extends Error {
+  constructor(
+    readonly sessions: readonly { host: string; sessionId: string }[],
+    readonly clickHouseCode: number
+  ) {
+    super(
+      `The activity store did not answer the read of ${sessions.length} sessions (ClickHouse ${clickHouseCode}).`
+    );
+  }
+}
+
 const storeTextChars = 2_000;
 
 async function errorText(response: Response) {
@@ -134,7 +149,7 @@ export function recoveryFailureSummary(error: unknown) {
 }
 
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
-function wait(ms: number, signal: AbortSignal): Promise<void> {
+export function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<void>();
   const abort = () => {

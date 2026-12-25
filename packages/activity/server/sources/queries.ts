@@ -353,7 +353,6 @@ export const queries = {
   ARRAY JOIN if(firstAt = lastAt, [(firstAt, n)], [(firstAt, toUInt64(n - 1)), (lastAt, toUInt64(1))]) AS point
   ORDER BY host, sessionId, at`,
 
-  intervalRevisions: intervalRevisions(memberPairs),
   selectedIntervalRevisions: intervalRevisions(pairs),
   intervalSizes: `SELECT toString(host) AS host, session_id AS sessionId, sum(intervals.size0) AS intervals
   FROM events.session_state_sets
