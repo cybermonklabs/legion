@@ -1,0 +1,127 @@
+import { z } from "zod";
+
+const key = z.string().min(1);
+const revision = z.number().int().nonnegative();
+const timestamp = z.iso.datetime({ offset: true });
+const actor = z.looseObject({ kind: key, id: key });
+
+/**
+ * The rules of Dispatch's verified close (R22, R41, R51), each a refusal of
+ * `POST /api/v2/issues/{key}/close`. `CLOSE_DEFECT_OPEN` holds while a defect's task is
+ * neither delivered nor cancelled with a recorded reason, a defect with no task yet included;
+ * `CLOSE_ASK_OPEN` holds while an ask on the issue is neither answered nor resolved.
+ */
+export const VerifiedCloseRefusalCodes = [
+  "CLOSE_REVISION_STALE",
+  "CLOSE_CHILD_OPEN",
+  "CLOSE_PULL_REQUEST_OPEN",
+  "CLOSE_DELIVERY_MISSING",
+  "CLOSE_CHECK_FAILED",
+  "CLOSE_CHECK_PENDING",
+  "CLOSE_DEFECT_OPEN",
+  "CLOSE_ASK_OPEN",
+] as const;
+
+const refusalCode = z.enum(VerifiedCloseRefusalCodes);
+
+/**
+ * The body of `POST /api/v2/issues/{key}/close`. One request ID names one request at one
+ * expected revision: a repeat of the ID replays its first answer, and a request at a new
+ * revision takes a new ID.
+ */
+export const VerifiedCloseRequestSchema = z.object({
+  request_id: z.uuid(),
+  expected_revision: revision,
+});
+
+/**
+ * Dispatch's record of one close request, the answer of the request and of each repeat of its
+ * ID, a stale refusal included. `reason` names only keys and counts the record's reader may read.
+ * The route answers 200 with `outcome` closed or already_closed and 409 with `outcome` refused.
+ */
+export const VerifiedCloseRecordSchema = z.object({
+  issue: key,
+  request_id: z.uuid(),
+  expected_revision: revision,
+  actor,
+  outcome: z.enum(["closed", "already_closed", "refused"]),
+  code: refusalCode.nullable(),
+  reason: z.string(),
+  revision,
+  answered_at: timestamp,
+});
+
+const blocker = z.object({
+  rule: refusalCode.exclude(["CLOSE_REVISION_STALE"]),
+  keys: z.array(key),
+  count: z.number().int().nonnegative(),
+});
+
+/**
+ * `GET /api/v2/issues/{key}/close`: what blocks the verified close now, in rule order, and how
+ * the issue closed once it has. An open issue with no blocker closes on the next request;
+ * `blockers` lists only keys the reader may read and counts the rest.
+ */
+export const VerifiedCloseStateSchema = z.object({
+  issue: key,
+  revision,
+  state: z.enum(["open", "closed"]),
+  blockers: z.array(blocker),
+  disposition: z.enum(["verified", "ordinary"]).nullable(),
+  request: VerifiedCloseRecordSchema.nullable(),
+});
+
+/**
+ * The `close` member of an `issue.closed` event: `verified` for a close Dispatch's verified close
+ * committed, named by its request, and `ordinary` for any other done write.
+ */
+export const IssueClosedDispositionSchema = z.object({
+  disposition: z.enum(["verified", "ordinary"]),
+  request_id: z.uuid().nullable(),
+  actor,
+});
+
+/**
+ * The payload of `pull_request.finalized`, on the stream of the issue a pull request is attributed
+ * to, once per merged or closed state. `protected` is a merge into the repository's default branch
+ * with a merge commit; `merge` is empty for a pull request closed unmerged.
+ */
+export const PullRequestFinalizedPayloadSchema = z.object({
+  repository: key,
+  number: z.number().int().positive(),
+  head: key,
+  merge: z.string(),
+  state: z.enum(["merged", "closed"]),
+  base: key,
+  protected: z.boolean(),
+});
+
+/**
+ * A plan task's optional `fixes_defect`, in the stored plan record and the plan_task block: the
+ * receipt of the defect report the task fixes. A defect is a new task (R22): `CLOSE_DEFECT_OPEN`
+ * holds until a task naming the defect is delivered or cancelled with a recorded reason.
+ */
+export const PlanTaskFixesDefectSchema = z.object({ fixes_defect: z.uuid().optional() });
+
+/**
+ * One task a plan version removes, named with the reason its architect records. The plan write
+ * carries them as `cancellations`; Dispatch stores each reason on the task's slot as `cancel_reason`.
+ */
+export const PlanTaskCancellationSchema = z.object({ task: key, reason: z.string().min(1) });
+
+export const PlanCancellationsSchema = z.object({
+  cancellations: z.array(PlanTaskCancellationSchema).optional(),
+});
+
+/** A task slot's stored cancellation reason; null while the task is not cancelled or was cancelled without one. */
+export const TaskSlotCancelReasonSchema = z.object({ cancel_reason: z.string().nullable() });
+
+export type VerifiedCloseRefusalCode = z.output<typeof refusalCode>;
+export type VerifiedCloseRequest = z.output<typeof VerifiedCloseRequestSchema>;
+export type VerifiedCloseRecord = z.output<typeof VerifiedCloseRecordSchema>;
+export type VerifiedCloseState = z.output<typeof VerifiedCloseStateSchema>;
+export type IssueClosedDisposition = z.output<typeof IssueClosedDispositionSchema>;
+export type PullRequestFinalizedPayload = z.output<typeof PullRequestFinalizedPayloadSchema>;
+export type PlanTaskFixesDefect = z.output<typeof PlanTaskFixesDefectSchema>;
+export type PlanTaskCancellation = z.output<typeof PlanTaskCancellationSchema>;
+export type TaskSlotCancelReason = z.output<typeof TaskSlotCancelReasonSchema>;
