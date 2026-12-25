@@ -158,6 +158,11 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 
 	at := pull.Head
 	if !red {
+		h.acceptBuildPassForLanding(s)
+		h.awaitLanded(s)
+		h.mu.Lock()
+		pull = h.pulls[0]
+		h.mu.Unlock()
 		h.assert("green-group-merges", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingPassed && pull.Merged && pull.MergeCommit != "",
 			fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
 		at = pull.MergeCommit
@@ -200,9 +205,9 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 				check.Results[0].ID != "" && check.Results[0].BlockID == runtimeGroupCheck &&
 				check.Results[0].Commit == pull.Head && check.Results[0].Verdict == "pass" && check.Results[0].Run == runtimeGroupCheckRun &&
 				check.Results[0].Session == runtimeResultSession, read)
-		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"},
+		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, nil,
 			!pull.Merged, fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
-		h.assert("failed-group-decision", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingUnknown, s)
+		h.assert("failed-group-decision", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"}, s.Verdict == mergebot.StagingUnknown, s)
 		return
 	}
 	h.assert("green-group-leaves-dispatch-check-unsatisfied", runtimeGroupCheckProof, []string{"green-group-for-agent-result"},

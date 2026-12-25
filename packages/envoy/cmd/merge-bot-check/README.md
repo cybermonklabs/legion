@@ -567,11 +567,12 @@ workflow instead publishes `bazel-bep`.
 
 The file records the leg's canonical Bazel command options, its defects and each target's
 defects separately. `--tree FILE` marks targets that a Bazel query shows depend on `//:tree`.
-`--outputs DIR` reads each failed target's `test.log`. `<n>.label` identifies the target,
-`<n>.log` holds its output, and `<n>.cut` marks incomplete output. The writer records one
-part per Gazelle diff hunk or failed Go test case, and one part for the whole output of other
-targets. A missing or cut log, or a line the parser cannot place, yields no records. Only
-Gazelle records for a marked target supply named paths.
+`--outputs DIR` reads the `test.log` of each failed test attempt.
+For each log, `<n>.label` identifies the target, `<n>.log` holds its output, and `<n>.cut` marks incomplete output.
+The writer reads separately framed shard logs independently.
+It records one entry per Gazelle diff hunk or failed Go test case and one entry for the whole log of other targets.
+A missing or cut log, or a line the parser cannot place, leaves the target without failure records.
+Only Gazelle records for a marked target supply named paths.
 
 To fit the reader's size limit, the writer drops records and named paths first, then the
 other optional version-2 fields. Only then does it start dropping targets. Without
@@ -589,6 +590,39 @@ group by (`mergebotgithub.RunFailuresOf`), each failed leg's file, and `git diff
 the head in the checkout, and passes only when `mergebot.FindCause` finds the group's change
 reaching no failed target of a complete run with no job cancelled. `--from-file untouched.json`
 replays a reading.
+
+## The released writer and its executed inputs
+
+Each `legion-envoy-vX.Y.Z` release holds `merge-bot-check-amd64.tar.gz` and
+`merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
+`THIRD_PARTY_NOTICES`. The release's `SHA256SUMS` lists each archive's digest.
+When the deployment pins an archive for a build-service part's architecture, the part checks its digest before running the writer over the staging checkout.
+The released writer can collect evidence even when the staging commit breaks its build.
+The build-service deployment pins the release that reads separate shard logs.
+The manifest records the generation, size and SHA-256 of each `failed-targets.json` the part uploads.
+Dispatch reports an unknown cause when the part cannot produce usable evidence.
+
+To check an archive by hand:
+
+```sh
+gh release download legion-envoy-vX.Y.Z --repo cybermonklabs/legion \
+  --pattern merge-bot-check-amd64.tar.gz --pattern SHA256SUMS
+grep ' merge-bot-check-amd64.tar.gz$' SHA256SUMS | sha256sum --check
+```
+
+`executed-inputs` writes `ci-executed.json`, the `--executed` input of `failed-targets`. It lists
+the checkout's files that the part's command runs outside Bazel: each `--entry`, and each
+script that those files name. A change to one of them reaches every failed target of the part.
+The scan reads text, so it can list a script that a run skips; `failed-targets` adds the
+checkout root's Bazel files (`MODULE.bazel`, `.bazelrc` and the like) on its own.
+
+```sh
+merge-bot-check executed-inputs --workspace "$PWD" --entry bazel/stage-change-base.py \
+  --out ci-executed.json
+```
+
+Where its `Tools` list is not empty, `failed-targets` also needs `--tools`, a Bazel query of
+those tools' inputs.
 
 ## Replay a staging failure
 

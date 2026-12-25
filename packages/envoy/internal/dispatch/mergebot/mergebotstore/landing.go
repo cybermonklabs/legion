@@ -278,12 +278,14 @@ func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.Stagin
 	return err
 }
 
+const allStagingMembersConfirmed = `not exists (select 1 from jsonb_array_elements(s.members) m
+	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
+		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
+
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp()
 		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
-		and s.verdict in ('passed','lands') and not exists (select 1 from jsonb_array_elements(s.members) m
-			where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-				where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
-				and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`, repo, staging)
+		and s.verdict in ('passed','lands') and `+allStagingMembersConfirmed, repo, staging)
 	return tag.RowsAffected() == 1, err
 }

@@ -61,6 +61,9 @@ func (l *landing) step(ctx context.Context) error {
 	if !finishesLanding(mode) {
 		return nil
 	}
+	if mode == ModeLand && l.s.Tester != TesterBuild {
+		return l.stop(ctx, "a GitHub-tested staging cannot merge")
+	}
 	found, err := l.settle(ctx)
 	if err != nil {
 		return err

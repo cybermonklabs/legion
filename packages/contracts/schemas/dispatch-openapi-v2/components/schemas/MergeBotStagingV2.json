@@ -60,6 +60,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "tester": {
+      "enum": [
+        "github",
+        "build"
+      ],
+      "type": "string"
+    },
     "tree": {
       "type": "string"
     },
@@ -81,7 +88,8 @@
     "pushes",
     "cancels",
     "retried",
-    "left"
+    "left",
+    "tester"
   ],
   "type": "object"
 }
