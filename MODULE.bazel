@@ -556,6 +556,10 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_earlier_page_release_source",
+    pin = "EARLIER_PAGE_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_first_rollout_release_source",
     pin = "FIRST_ROLLOUT_COMMIT",
 )
@@ -596,6 +600,7 @@ use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
+    "dispatch_earlier_page_release_source",
     "dispatch_first_rollout_release_source",
     "dispatch_include_parent_release_source",
     "dispatch_issue_create_source",
