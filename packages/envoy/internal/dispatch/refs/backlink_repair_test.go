@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -377,7 +378,7 @@ type restoreScript struct {
 var quotedRestoreMark = regexp.MustCompile(`"([Dd][Oo] [^"]*issue_backlink_mark_every_issue[^"]*)"`)
 
 var corpusCopy = restoreScript{"scripts/corpus-copy.sh",
-	regexp.MustCompile(`(?s)\nmark_every_issue\(\) \{\n  psql_copy >/dev/null <<'SQL'\n(.*?)\nSQL\n\}\n`)}
+	regexp.MustCompile(`(?s)\nmark_every_issue\(\) \{\n  psql_copy >/dev/null (<<(?:'SQL'|SQL)\n.*?\nSQL)\n\}\n`)}
 
 var restoreScripts = []restoreScript{
 	corpusCopy,
@@ -402,8 +403,18 @@ func (script restoreScript) statement(t *testing.T) string {
 	if len(found) != 1 {
 		t.Fatalf("%s holds %d statements that mark every issue, want one", script.path, len(found))
 	}
-	// The shell reads \$ in a double-quoted string as $.
-	return strings.ReplaceAll(found[0][1], `\$`, `$`)
+	capture := "printf '%s' " + found[0][0]
+	if script.mark == corpusCopy.mark {
+		capture = "while IFS= read -r line; do printf '%s\\n' \"$line\"; done " + found[0][1] + "\n"
+	}
+	command := exec.CommandContext(testwait.Context(t), "bash", "--noprofile", "--norc", "-c", capture)
+	command.Env = []string{"PATH=/nonexistent", "BASH_ENV=/dev/null", "ENV=/dev/null"}
+	command.Dir = t.TempDir()
+	statement, err := command.Output()
+	if err != nil {
+		t.Fatalf("interpret %s's restore statement in the shell: %v", script.path, err)
+	}
+	return string(statement)
 }
 
 func plantedOffQ(t *testing.T) (*store.Store, *BacklinkWorker) {
@@ -430,7 +441,6 @@ func TestEveryRestoreScriptMarksEveryIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, script := range restoreScripts {
-		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(filepath.Base(script.path), func(t *testing.T) {
 			mark := script.statement(t)
 			database, worker := plantedOffQ(t)
@@ -469,7 +479,6 @@ func TestEveryRestoreScriptRunsOnASchemaWithoutTheMark(t *testing.T) {
 		t.Fatalf("migrate a database through the base's newest migration, %d: %v", backlinkBaseNewestMigration, err)
 	}
 	for _, script := range restoreScripts {
-		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(filepath.Base(script.path), func(t *testing.T) {
 			mark := script.statement(t)
 			if _, err := migrated.Pool.Exec(ctx, mark); err != nil {

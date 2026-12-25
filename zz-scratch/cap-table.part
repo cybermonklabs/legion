@@ -1,0 +1,274 @@
+| Old test | Cases before | Cases after | New tests: cases, seconds of the test in the new run |
+|---|---|---|---|
+| TestTheWorkerKeepsQ | 108 | 108 | TestTheWorkerKeepsQOfArtifacts: 6, 1.89 s; TestTheWorkerKeepsQOfAskBlockRefs: 8, 2.18 s; TestTheWorkerKeepsQOfAskBlocks: 6, 1.39 s; TestTheWorkerKeepsQOfBlockRefs: 11, 2.66 s; TestTheWorkerKeepsQOfCommentBlockRefs: 8, 1.93 s; TestTheWorkerKeepsQOfCommentBlocks: 6, 1.59 s; TestTheWorkerKeepsQOfDocumentBlocks: 5, 1.32 s; TestTheWorkerKeepsQOfGraphNodes: 9, 2.45 s; TestTheWorkerKeepsQOfGraphTuples: 10, 2.79 s; TestTheWorkerKeepsQOfIssueLinks: 6, 1.57 s; TestTheWorkerKeepsQOfIssues: 6, 1.72 s; TestTheWorkerKeepsQOfMessageBlockRefs: 8, 2.11 s; TestTheWorkerKeepsQOfMessageBlocks: 6, 1.66 s; TestTheWorkerKeepsQOfRefs: 8, 1.77 s; TestTheWorkerKeepsQOfOtherWrites: 5, 1.55 s |
+| TestWorkerStopsAtEachPoint | 7 | 7 | TestWorkerStopsAtEachPoint: 7, 2.37 s |
+| TestAnEarlierSnapshotNeverReplacesALaterCount | 2 | 2 | TestAnEarlierSnapshotNeverReplacesALaterCount: 2, 1.02 s |
+| TestTwoWorkersNeverCountOneIssueAtOnce | 2 | 2 | TestTwoWorkersNeverCountOneIssueAtOnce: 2, 0.82 s |
+| TestVisibilityAndLinkInEitherOrder | 2 | 2 | TestVisibilityAndLinkInEitherOrder: 2, 1.37 s |
+| TestFillOrder | 8 | 8 | TestFillOrder: 6, 3.58 s; TestFillOrderStretchEndsAtItsCap: 1, 5.94 s; TestFillOrderStretchAfterARestart: 1, 5.25 s |
+| TestHotWriteDuringFill | 1 | 1 | TestHotWriteDuringFill: 1, 0.50 s |
+| TestTheIdentityLoopRefreshesOnItsWakes | 5 | 5 | TestTheIdentityLoopRefreshesOnItsWakes: 5, 2.41 s |
+| TestOnlyAStatementTimeoutIsACut | 7 | 7 | TestOnlyAStatementTimeoutIsACut: 7, 0.00 s |
+| TestAnyOtherErrorOfACountStillEndsThePass | 2 | 2 | TestAnyOtherErrorOfACountStillEndsThePass: 2, 1.10 s |
+| TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn | 2 | 2 | TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn: 2, 2.35 s |
+| TestTheFillMovesPastACountTheBoundCuts | 8 | 8 | TestTheFillMovesPastACountTheBoundCuts: 4, 4.70 s; TestTheFillMovesPastACountTheBoundCutsInItsLoop: 4, 4.82 s |
+| TestAPassRetriesOneDueCutIssueAndReadsTheListAgain | 3 | 3 | TestAPassRetriesOneDueCutIssueAndReadsTheListAgain: 3, 10.35 s |
+| TestTheCorpusCopyEndsByMarkingEveryIssue | 3 | 3 | TestEveryRestoreScriptMarksEveryIssue: 2, 2.24 s; TestEveryRestoreScriptRunsOnASchemaWithoutTheMark: 1, 1.96 s |
+| TestAReplacedRelationMarksOldAndNewTargets | 3 | 3 | TestAReplacedRelationMarksOldAndNewTargets: 3, 1.24 s |
+| TestQueueAge | 8 | 8 | TestQueueAgeWhileCounterPaused: 1, 6.44 s; TestQueueAge: 6, 1.26 s; TestQueueAgeLateCommitBetweenReports: 1, 10.29 s |
+| TestTwoReportersInOneMinuteBothRecord | 3 | 3 | TestTwoReportersInOneMinuteBothRecord: 3, 1.24 s |
+| TestSweep | 4 | 4 | TestSweep: 4, 2.58 s |
+| TestClaimIsNotACount | 4 | 4 | TestClaimIsNotACount: 4, 0.80 s |
+| TestPrivateParts | 12 | 12 | TestPrivateParts: 12, 3.31 s |
+| TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues | 3 | 3 | TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues: 3, 0.87 s |
+| TestAProcessAcrossACatalogChange | 7 | 7 | TestAProcessAcrossACatalogChange: 7, 4.12 s |
+| TestAnInitThatSetsAReachedVarIsInTheCredentialRule | 1 | 1 | TestAnInitThatSetsAReachedVarIsInTheCredentialRule: 1, 0.01 s |
+| TestAMethodPromotedThroughAnEmbeddedFieldFailsTheCredentialRuleWalk | 1 | 1 | TestAMethodPromotedThroughAnEmbeddedFieldFailsTheCredentialRuleWalk: 1, 0.02 s |
+| TestAnUnresolvableCallFailsTheCredentialRuleWalk | 1 | 1 | TestAnUnresolvableCallFailsTheCredentialRuleWalk: 1, 0.02 s |
+| TestAnEditToAReachedConstChangesTheCredentialRule | 1 | 1 | TestAnEditToAReachedConstChangesTheCredentialRule: 1, 0.03 s |
+| TestAnEditToAnUnreachedFunctionLeavesTheCredentialRule | 1 | 1 | TestAnEditToAnUnreachedFunctionLeavesTheCredentialRule: 1, 0.04 s |
+| TestAnEditToAReachedFunctionChangesTheCredentialRule | 1 | 1 | TestAnEditToAReachedFunctionChangesTheCredentialRule: 1, 0.03 s |
+| All | 210 | 210 | |
+
+| Old case | New case |
+|---|---|
+| TestWorkerStopsAtEachPoint/distribute-before-commit | TestWorkerStopsAtEachPoint/distribute-before-commit |
+| TestWorkerStopsAtEachPoint/take-after-mark-read | TestWorkerStopsAtEachPoint/take-after-mark-read |
+| TestWorkerStopsAtEachPoint/take-after-expansion | TestWorkerStopsAtEachPoint/take-after-expansion |
+| TestWorkerStopsAtEachPoint/take-after-commit | TestWorkerStopsAtEachPoint/take-after-commit |
+| TestWorkerStopsAtEachPoint/count-after-count | TestWorkerStopsAtEachPoint/count-after-count |
+| TestWorkerStopsAtEachPoint/count-after-store-and-delete | TestWorkerStopsAtEachPoint/count-after-store-and-delete |
+| TestWorkerStopsAtEachPoint/count-after-commit | TestWorkerStopsAtEachPoint/count-after-commit |
+| TestAnEarlierSnapshotNeverReplacesALaterCount/same-xmin-different-writes | TestAnEarlierSnapshotNeverReplacesALaterCount/same-xmin-different-writes |
+| TestAnEarlierSnapshotNeverReplacesALaterCount/fill-pass | TestAnEarlierSnapshotNeverReplacesALaterCount/fill-pass |
+| TestTwoWorkersNeverCountOneIssueAtOnce/two-definitions | TestTwoWorkersNeverCountOneIssueAtOnce/two-definitions |
+| TestTwoWorkersNeverCountOneIssueAtOnce/n-fill-passes-in-one-process | TestTwoWorkersNeverCountOneIssueAtOnce/n-fill-passes-in-one-process |
+| TestVisibilityAndLinkInEitherOrder/visibility-first | TestVisibilityAndLinkInEitherOrder/visibility-first |
+| TestVisibilityAndLinkInEitherOrder/link-first | TestVisibilityAndLinkInEitherOrder/link-first |
+| TestTheWorkerKeepsQ/artifacts/insert | TestTheWorkerKeepsQOfArtifacts/insert |
+| TestTheWorkerKeepsQ/artifacts/update_id | TestTheWorkerKeepsQOfArtifacts/update_id |
+| TestTheWorkerKeepsQ/artifacts/update_issue_key | TestTheWorkerKeepsQOfArtifacts/update_issue_key |
+| TestTheWorkerKeepsQ/artifacts/update_ref_key | TestTheWorkerKeepsQOfArtifacts/update_ref_key |
+| TestTheWorkerKeepsQ/artifacts/delete | TestTheWorkerKeepsQOfArtifacts/delete |
+| TestTheWorkerKeepsQ/artifacts/truncate | TestTheWorkerKeepsQOfArtifacts/truncate |
+| TestTheIdentityLoopRefreshesOnItsWakes/membership | TestTheIdentityLoopRefreshesOnItsWakes/membership |
+| TestTheIdentityLoopRefreshesOnItsWakes/mark-loop-catalog-moved | TestTheIdentityLoopRefreshesOnItsWakes/mark-loop-catalog-moved |
+| TestTheIdentityLoopRefreshesOnItsWakes/fill-catalog-moved | TestTheIdentityLoopRefreshesOnItsWakes/fill-catalog-moved |
+| TestTheIdentityLoopRefreshesOnItsWakes/report-finds-the-row-gone | TestTheIdentityLoopRefreshesOnItsWakes/report-finds-the-row-gone |
+| TestTheIdentityLoopRefreshesOnItsWakes/fallback | TestTheIdentityLoopRefreshesOnItsWakes/fallback |
+| TestSweep/lost-public-mark | TestSweep/lost-public-mark |
+| TestSweep/lost-author-mark | TestSweep/lost-author-mark |
+| TestSweep/missing-part | TestSweep/missing-part |
+| TestSweep/extra-part | TestSweep/extra-part |
+| TestOnlyAStatementTimeoutIsACut/statement-timeout | TestOnlyAStatementTimeoutIsACut/statement-timeout |
+| TestOnlyAStatementTimeoutIsACut/wrapped | TestOnlyAStatementTimeoutIsACut/wrapped |
+| TestOnlyAStatementTimeoutIsACut/cancel-by-request | TestOnlyAStatementTimeoutIsACut/cancel-by-request |
+| TestOnlyAStatementTimeoutIsACut/lock-timeout | TestOnlyAStatementTimeoutIsACut/lock-timeout |
+| TestOnlyAStatementTimeoutIsACut/missing-function | TestOnlyAStatementTimeoutIsACut/missing-function |
+| TestOnlyAStatementTimeoutIsACut/serialization-failure | TestOnlyAStatementTimeoutIsACut/serialization-failure |
+| TestOnlyAStatementTimeoutIsACut/context | TestOnlyAStatementTimeoutIsACut/context |
+| TestAnyOtherErrorOfACountStillEndsThePass/missing-function | TestAnyOtherErrorOfACountStillEndsThePass/missing-function |
+| TestAnyOtherErrorOfACountStillEndsThePass/lost-connection | TestAnyOtherErrorOfACountStillEndsThePass/lost-connection |
+| TestTheFillMovesPastACountTheBoundCuts/round | TestTheFillMovesPastACountTheBoundCuts/round |
+| TestTheFillMovesPastACountTheBoundCuts/loop | TestTheFillMovesPastACountTheBoundCutsInItsLoop/loop |
+| TestTheFillMovesPastACountTheBoundCuts/gate | TestTheFillMovesPastACountTheBoundCuts/gate |
+| TestTheFillMovesPastACountTheBoundCuts/one-at-a-time | TestTheFillMovesPastACountTheBoundCuts/one-at-a-time |
+| TestTheFillMovesPastACountTheBoundCuts/forget | TestTheFillMovesPastACountTheBoundCuts/forget |
+| TestTheFillMovesPastACountTheBoundCuts/wake | TestTheFillMovesPastACountTheBoundCutsInItsLoop/wake |
+| TestTheFillMovesPastACountTheBoundCuts/end | TestTheFillMovesPastACountTheBoundCutsInItsLoop/end |
+| TestTheFillMovesPastACountTheBoundCuts/held | TestTheFillMovesPastACountTheBoundCutsInItsLoop/held |
+| TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn/marks | TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn/marks |
+| TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn/fill | TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn/fill |
+| TestAPassRetriesOneDueCutIssueAndReadsTheListAgain/pass | TestAPassRetriesOneDueCutIssueAndReadsTheListAgain/pass |
+| TestAPassRetriesOneDueCutIssueAndReadsTheListAgain/loop | TestAPassRetriesOneDueCutIssueAndReadsTheListAgain/loop |
+| TestAPassRetriesOneDueCutIssueAndReadsTheListAgain/held | TestAPassRetriesOneDueCutIssueAndReadsTheListAgain/held |
+| TestTwoReportersInOneMinuteBothRecord/snapshots-overlap | TestTwoReportersInOneMinuteBothRecord/snapshots-overlap |
+| TestTwoReportersInOneMinuteBothRecord/seen-at-between | TestTwoReportersInOneMinuteBothRecord/seen-at-between |
+| TestTwoReportersInOneMinuteBothRecord/forced-serialization-failure | TestTwoReportersInOneMinuteBothRecord/forced-serialization-failure |
+| TestQueueAge/while-counter-paused | TestQueueAgeWhileCounterPaused |
+| TestQueueAge/survives-expansion-and-skipped-claim | TestQueueAge/survives-expansion-and-skipped-claim |
+| TestQueueAge/empty-is-zero | TestQueueAge/empty-is-zero |
+| TestQueueAge/separated-by-definition | TestQueueAge/separated-by-definition |
+| TestQueueAge/report-row-ages-agree | TestQueueAge/report-row-ages-agree |
+| TestQueueAge/late-commit-between-reports | TestQueueAgeLateCommitBetweenReports |
+| TestQueueAge/rows-kept-two-hours | TestQueueAge/rows-kept-two-hours |
+| TestQueueAge/mark-committed-before-the-first-statement | TestQueueAge/mark-committed-before-the-first-statement |
+| TestTheCorpusCopyEndsByMarkingEveryIssue/marks-every-issue | TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh |
+| TestTheCorpusCopyEndsByMarkingEveryIssue/export-before-the-migration | TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/corpus-copy.sh |
+| TestTheCorpusCopyEndsByMarkingEveryIssue/control-without-the-stage | TestEveryRestoreScriptMarksEveryIssue/control |
+| TestAReplacedRelationMarksOldAndNewTargets/issue-links-replaced | TestAReplacedRelationMarksOldAndNewTargets/issue-links-replaced |
+| TestAReplacedRelationMarksOldAndNewTargets/issues-rewrite-removes-a-stored-issue | TestAReplacedRelationMarksOldAndNewTargets/issues-rewrite-removes-a-stored-issue |
+| TestAReplacedRelationMarksOldAndNewTargets/issues-rewrite-removes-an-unfilled-issue | TestAReplacedRelationMarksOldAndNewTargets/issues-rewrite-removes-an-unfilled-issue |
+| TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues/comment | TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues/comment |
+| TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues/message | TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues/message |
+| TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues/ask | TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues/ask |
+| TestPrivateParts/two-authors | TestPrivateParts/two-authors |
+| TestPrivateParts/same-person-two-credentials | TestPrivateParts/same-person-two-credentials |
+| TestPrivateParts/proved-session | TestPrivateParts/proved-session |
+| TestPrivateParts/workload | TestPrivateParts/workload |
+| TestPrivateParts/unproved-author | TestPrivateParts/unproved-author |
+| TestPrivateParts/missing-node | TestPrivateParts/missing-node |
+| TestPrivateParts/owner-changes | TestPrivateParts/owner-changes |
+| TestPrivateParts/last-private-link-gone | TestPrivateParts/last-private-link-gone |
+| TestPrivateParts/interaction-credential | TestPrivateParts/interaction-credential |
+| TestPrivateParts/author-and-interaction | TestPrivateParts/author-and-interaction |
+| TestPrivateParts/interaction-part-gone | TestPrivateParts/interaction-part-gone |
+| TestPrivateParts/credential-without-author-part | TestPrivateParts/credential-without-author-part |
+| TestClaimIsNotACount/crash-after-claim-row | TestClaimIsNotACount/crash-after-claim-row |
+| TestClaimIsNotACount/two-first-claims | TestClaimIsNotACount/two-first-claims |
+| TestClaimIsNotACount/completed-zero | TestClaimIsNotACount/completed-zero |
+| TestClaimIsNotACount/other-definition-only | TestClaimIsNotACount/other-definition-only |
+| TestHotWriteDuringFill/n-fill-passes | TestHotWriteDuringFill/n-fill-passes |
+| TestFillOrder/most-links-first | TestFillOrder/most-links-first |
+| TestFillOrder/zero-links-last | TestFillOrder/zero-links-last |
+| TestFillOrder/new-issue-during-fill | TestFillOrder/new-issue-during-fill |
+| TestFillOrder/issue-made-after-the-end | TestFillOrder/issue-made-after-the-end |
+| TestFillOrder/n-passes-most-links-first | TestFillOrder/n-passes-most-links-first |
+| TestFillOrder/n-slots-two-processes | TestFillOrder/n-slots-two-processes |
+| TestFillOrder/stretch-ends-at-its-cap | TestFillOrderStretchEndsAtItsCap |
+| TestFillOrder/stretch-after-a-restart | TestFillOrderStretchAfterARestart |
+| TestAProcessAcrossACatalogChange/counted-function-newer-migration | TestAProcessAcrossACatalogChange/counted-function-newer-migration |
+| TestAProcessAcrossACatalogChange/counted-function-lower-numbered-after-higher | TestAProcessAcrossACatalogChange/counted-function-lower-numbered-after-higher |
+| TestAProcessAcrossACatalogChange/helper-only-after-body-change | TestAProcessAcrossACatalogChange/helper-only-after-body-change |
+| TestAProcessAcrossACatalogChange/unread-column-type-kept | TestAProcessAcrossACatalogChange/unread-column-type-kept |
+| TestAProcessAcrossACatalogChange/counted-column-type | TestAProcessAcrossACatalogChange/counted-column-type |
+| TestAProcessAcrossACatalogChange/unrelated-table | TestAProcessAcrossACatalogChange/unrelated-table |
+| TestAProcessAcrossACatalogChange/unread-column | TestAProcessAcrossACatalogChange/unread-column |
+| TestAnInitThatSetsAReachedVarIsInTheCredentialRule/control | TestAnInitThatSetsAReachedVarIsInTheCredentialRule/control |
+| TestAMethodPromotedThroughAnEmbeddedFieldFailsTheCredentialRuleWalk/control | TestAMethodPromotedThroughAnEmbeddedFieldFailsTheCredentialRuleWalk/control |
+| TestAnUnresolvableCallFailsTheCredentialRuleWalk/control | TestAnUnresolvableCallFailsTheCredentialRuleWalk/control |
+| TestAnEditToAReachedConstChangesTheCredentialRule/control | TestAnEditToAReachedConstChangesTheCredentialRule/control |
+| TestAnEditToAnUnreachedFunctionLeavesTheCredentialRule/control | TestAnEditToAnUnreachedFunctionLeavesTheCredentialRule/control |
+| TestAnEditToAReachedFunctionChangesTheCredentialRule/control | TestAnEditToAReachedFunctionChangesTheCredentialRule/control |
+| TestTheWorkerKeepsQ/ask_block_refs/insert | TestTheWorkerKeepsQOfAskBlockRefs/insert |
+| TestTheWorkerKeepsQ/ask_block_refs/update_to_kind | TestTheWorkerKeepsQOfAskBlockRefs/update_to_kind |
+| TestTheWorkerKeepsQ/ask_block_refs/update_to_id | TestTheWorkerKeepsQOfAskBlockRefs/update_to_id |
+| TestTheWorkerKeepsQ/ask_block_refs/update_ask_id | TestTheWorkerKeepsQOfAskBlockRefs/update_ask_id |
+| TestTheWorkerKeepsQ/ask_block_refs/update_block_id | TestTheWorkerKeepsQOfAskBlockRefs/update_block_id |
+| TestTheWorkerKeepsQ/ask_block_refs/update_from_node | TestTheWorkerKeepsQOfAskBlockRefs/update_from_node |
+| TestTheWorkerKeepsQ/ask_block_refs/delete | TestTheWorkerKeepsQOfAskBlockRefs/delete |
+| TestTheWorkerKeepsQ/ask_block_refs/truncate | TestTheWorkerKeepsQOfAskBlockRefs/truncate |
+| TestTheWorkerKeepsQ/ask_blocks/insert | TestTheWorkerKeepsQOfAskBlocks/insert |
+| TestTheWorkerKeepsQ/ask_blocks/update_position | TestTheWorkerKeepsQOfAskBlocks/update_position |
+| TestTheWorkerKeepsQ/ask_blocks/update_block_id | TestTheWorkerKeepsQOfAskBlocks/update_block_id |
+| TestTheWorkerKeepsQ/ask_blocks/update_ask_id | TestTheWorkerKeepsQOfAskBlocks/update_ask_id |
+| TestTheWorkerKeepsQ/ask_blocks/delete | TestTheWorkerKeepsQOfAskBlocks/delete |
+| TestTheWorkerKeepsQ/ask_blocks/truncate | TestTheWorkerKeepsQOfAskBlocks/truncate |
+| TestTheWorkerKeepsQ/block_refs/insert | TestTheWorkerKeepsQOfBlockRefs/insert |
+| TestTheWorkerKeepsQ/block_refs/update_to_kind | TestTheWorkerKeepsQOfBlockRefs/update_to_kind |
+| TestTheWorkerKeepsQ/block_refs/update_to_id | TestTheWorkerKeepsQOfBlockRefs/update_to_id |
+| TestTheWorkerKeepsQ/block_refs/update_to_types | TestTheWorkerKeepsQOfBlockRefs/update_to_types |
+| TestTheWorkerKeepsQ/block_refs/update_node_kind | TestTheWorkerKeepsQOfBlockRefs/update_node_kind |
+| TestTheWorkerKeepsQ/block_refs/update_node_address | TestTheWorkerKeepsQOfBlockRefs/update_node_address |
+| TestTheWorkerKeepsQ/block_refs/update_from_node | TestTheWorkerKeepsQOfBlockRefs/update_from_node |
+| TestTheWorkerKeepsQ/block_refs/update_kind | TestTheWorkerKeepsQOfBlockRefs/update_kind |
+| TestTheWorkerKeepsQ/block_refs/update_artifact_id | TestTheWorkerKeepsQOfBlockRefs/update_artifact_id |
+| TestTheWorkerKeepsQ/block_refs/delete | TestTheWorkerKeepsQOfBlockRefs/delete |
+| TestTheWorkerKeepsQ/block_refs/truncate | TestTheWorkerKeepsQOfBlockRefs/truncate |
+| TestTheWorkerKeepsQ/comment_block_refs/insert | TestTheWorkerKeepsQOfCommentBlockRefs/insert |
+| TestTheWorkerKeepsQ/comment_block_refs/update_to_kind | TestTheWorkerKeepsQOfCommentBlockRefs/update_to_kind |
+| TestTheWorkerKeepsQ/comment_block_refs/update_to_id | TestTheWorkerKeepsQOfCommentBlockRefs/update_to_id |
+| TestTheWorkerKeepsQ/comment_block_refs/update_comment_id | TestTheWorkerKeepsQOfCommentBlockRefs/update_comment_id |
+| TestTheWorkerKeepsQ/comment_block_refs/update_block_id | TestTheWorkerKeepsQOfCommentBlockRefs/update_block_id |
+| TestTheWorkerKeepsQ/comment_block_refs/update_from_node | TestTheWorkerKeepsQOfCommentBlockRefs/update_from_node |
+| TestTheWorkerKeepsQ/comment_block_refs/delete | TestTheWorkerKeepsQOfCommentBlockRefs/delete |
+| TestTheWorkerKeepsQ/comment_block_refs/truncate | TestTheWorkerKeepsQOfCommentBlockRefs/truncate |
+| TestTheWorkerKeepsQ/comment_blocks/insert | TestTheWorkerKeepsQOfCommentBlocks/insert |
+| TestTheWorkerKeepsQ/comment_blocks/update_position | TestTheWorkerKeepsQOfCommentBlocks/update_position |
+| TestTheWorkerKeepsQ/comment_blocks/update_block_id | TestTheWorkerKeepsQOfCommentBlocks/update_block_id |
+| TestTheWorkerKeepsQ/comment_blocks/update_comment_id | TestTheWorkerKeepsQOfCommentBlocks/update_comment_id |
+| TestTheWorkerKeepsQ/comment_blocks/delete | TestTheWorkerKeepsQOfCommentBlocks/delete |
+| TestTheWorkerKeepsQ/comment_blocks/truncate | TestTheWorkerKeepsQOfCommentBlocks/truncate |
+| TestTheWorkerKeepsQ/document_blocks/insert | TestTheWorkerKeepsQOfDocumentBlocks/insert |
+| TestTheWorkerKeepsQ/document_blocks/update_node_id | TestTheWorkerKeepsQOfDocumentBlocks/update_node_id |
+| TestTheWorkerKeepsQ/document_blocks/update_type | TestTheWorkerKeepsQOfDocumentBlocks/update_type |
+| TestTheWorkerKeepsQ/document_blocks/delete | TestTheWorkerKeepsQOfDocumentBlocks/delete |
+| TestTheWorkerKeepsQ/document_blocks/truncate | TestTheWorkerKeepsQOfDocumentBlocks/truncate |
+| TestTheWorkerKeepsQ/graph_nodes/insert | TestTheWorkerKeepsQOfGraphNodes/insert |
+| TestTheWorkerKeepsQ/graph_nodes/update_attributes | TestTheWorkerKeepsQOfGraphNodes/update_attributes |
+| TestTheWorkerKeepsQ/graph_nodes/update_id | TestTheWorkerKeepsQOfGraphNodes/update_id |
+| TestTheWorkerKeepsQ/graph_nodes/update_kind | TestTheWorkerKeepsQOfGraphNodes/update_kind |
+| TestTheWorkerKeepsQ/graph_nodes/update_made_by | TestTheWorkerKeepsQOfGraphNodes/update_made_by |
+| TestTheWorkerKeepsQ/graph_nodes/update_state | TestTheWorkerKeepsQOfGraphNodes/update_state |
+| TestTheWorkerKeepsQ/graph_nodes/update_visibility | TestTheWorkerKeepsQOfGraphNodes/update_visibility |
+| TestTheWorkerKeepsQ/graph_nodes/delete | TestTheWorkerKeepsQOfGraphNodes/delete |
+| TestTheWorkerKeepsQ/graph_nodes/truncate | TestTheWorkerKeepsQOfGraphNodes/truncate |
+| TestTheWorkerKeepsQ/graph_tuples/insert | TestTheWorkerKeepsQOfGraphTuples/insert |
+| TestTheWorkerKeepsQ/graph_tuples/update_asserted | TestTheWorkerKeepsQOfGraphTuples/update_asserted |
+| TestTheWorkerKeepsQ/graph_tuples/update_from_id | TestTheWorkerKeepsQOfGraphTuples/update_from_id |
+| TestTheWorkerKeepsQ/graph_tuples/update_from_kind | TestTheWorkerKeepsQOfGraphTuples/update_from_kind |
+| TestTheWorkerKeepsQ/graph_tuples/update_kind | TestTheWorkerKeepsQOfGraphTuples/update_kind |
+| TestTheWorkerKeepsQ/graph_tuples/update_seq | TestTheWorkerKeepsQOfGraphTuples/update_seq |
+| TestTheWorkerKeepsQ/graph_tuples/update_to_id | TestTheWorkerKeepsQOfGraphTuples/update_to_id |
+| TestTheWorkerKeepsQ/graph_tuples/update_to_kind | TestTheWorkerKeepsQOfGraphTuples/update_to_kind |
+| TestTheWorkerKeepsQ/graph_tuples/delete | TestTheWorkerKeepsQOfGraphTuples/delete |
+| TestTheWorkerKeepsQ/graph_tuples/truncate | TestTheWorkerKeepsQOfGraphTuples/truncate |
+| TestTheWorkerKeepsQ/issue_links/insert | TestTheWorkerKeepsQOfIssueLinks/insert |
+| TestTheWorkerKeepsQ/issue_links/update_issue_key | TestTheWorkerKeepsQOfIssueLinks/update_issue_key |
+| TestTheWorkerKeepsQ/issue_links/update_kind | TestTheWorkerKeepsQOfIssueLinks/update_kind |
+| TestTheWorkerKeepsQ/issue_links/update_target_key | TestTheWorkerKeepsQOfIssueLinks/update_target_key |
+| TestTheWorkerKeepsQ/issue_links/delete | TestTheWorkerKeepsQOfIssueLinks/delete |
+| TestTheWorkerKeepsQ/issue_links/truncate | TestTheWorkerKeepsQOfIssueLinks/truncate |
+| TestTheWorkerKeepsQ/issues/insert | TestTheWorkerKeepsQOfIssues/insert |
+| TestTheWorkerKeepsQ/issues/update_key | TestTheWorkerKeepsQOfIssues/update_key |
+| TestTheWorkerKeepsQ/issues/update_parent_key | TestTheWorkerKeepsQOfIssues/update_parent_key |
+| TestTheWorkerKeepsQ/issues/update_of_last_seq_alone | TestTheWorkerKeepsQOfIssues/update_of_last_seq_alone |
+| TestTheWorkerKeepsQ/issues/delete | TestTheWorkerKeepsQOfIssues/delete |
+| TestTheWorkerKeepsQ/issues/truncate | TestTheWorkerKeepsQOfIssues/truncate |
+| TestTheWorkerKeepsQ/message_block_refs/insert | TestTheWorkerKeepsQOfMessageBlockRefs/insert |
+| TestTheWorkerKeepsQ/message_block_refs/update_to_kind | TestTheWorkerKeepsQOfMessageBlockRefs/update_to_kind |
+| TestTheWorkerKeepsQ/message_block_refs/update_to_id | TestTheWorkerKeepsQOfMessageBlockRefs/update_to_id |
+| TestTheWorkerKeepsQ/message_block_refs/update_message_id | TestTheWorkerKeepsQOfMessageBlockRefs/update_message_id |
+| TestTheWorkerKeepsQ/message_block_refs/update_block_id | TestTheWorkerKeepsQOfMessageBlockRefs/update_block_id |
+| TestTheWorkerKeepsQ/message_block_refs/update_from_node | TestTheWorkerKeepsQOfMessageBlockRefs/update_from_node |
+| TestTheWorkerKeepsQ/message_block_refs/delete | TestTheWorkerKeepsQOfMessageBlockRefs/delete |
+| TestTheWorkerKeepsQ/message_block_refs/truncate | TestTheWorkerKeepsQOfMessageBlockRefs/truncate |
+| TestTheWorkerKeepsQ/message_blocks/insert | TestTheWorkerKeepsQOfMessageBlocks/insert |
+| TestTheWorkerKeepsQ/message_blocks/update_position | TestTheWorkerKeepsQOfMessageBlocks/update_position |
+| TestTheWorkerKeepsQ/message_blocks/update_block_id | TestTheWorkerKeepsQOfMessageBlocks/update_block_id |
+| TestTheWorkerKeepsQ/message_blocks/update_message_id | TestTheWorkerKeepsQOfMessageBlocks/update_message_id |
+| TestTheWorkerKeepsQ/message_blocks/delete | TestTheWorkerKeepsQOfMessageBlocks/delete |
+| TestTheWorkerKeepsQ/message_blocks/truncate | TestTheWorkerKeepsQOfMessageBlocks/truncate |
+| TestTheWorkerKeepsQ/refs/insert | TestTheWorkerKeepsQOfRefs/insert |
+| TestTheWorkerKeepsQ/refs/update_to_kind | TestTheWorkerKeepsQOfRefs/update_to_kind |
+| TestTheWorkerKeepsQ/refs/update_to_id | TestTheWorkerKeepsQOfRefs/update_to_id |
+| TestTheWorkerKeepsQ/refs/update_from_kind | TestTheWorkerKeepsQOfRefs/update_from_kind |
+| TestTheWorkerKeepsQ/refs/update_from_id | TestTheWorkerKeepsQOfRefs/update_from_id |
+| TestTheWorkerKeepsQ/refs/update_kind | TestTheWorkerKeepsQOfRefs/update_kind |
+| TestTheWorkerKeepsQ/refs/delete | TestTheWorkerKeepsQOfRefs/delete |
+| TestTheWorkerKeepsQ/refs/truncate | TestTheWorkerKeepsQOfRefs/truncate |
+| TestTheWorkerKeepsQ/partitioned-copy | TestTheWorkerKeepsQOfOtherWrites/partitioned-copy |
+| TestTheWorkerKeepsQ/artifacts-cascade | TestTheWorkerKeepsQOfOtherWrites/artifacts-cascade |
+| TestTheWorkerKeepsQ/copy | TestTheWorkerKeepsQOfOtherWrites/copy |
+| TestTheWorkerKeepsQ/citing-node-state | TestTheWorkerKeepsQOfOtherWrites/citing-node-state |
+| TestTheWorkerKeepsQ/citing-node-visibility | TestTheWorkerKeepsQOfOtherWrites/citing-node-visibility |
+
+Cases the old run does not hold:
+
+- TestTheCorpusCopyEndsByMarkingEveryIssue
+- TestTwoMarksInsideTheMarkDelayMakeOneCount
+- TestTheSweepsOrderAndTheIssueItLeaves/most-linked-first
+- TestTheSweepsOrderAndTheIssueItLeaves/mark-taken
+- TestSweep/missing-credential-part
+- TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh
+- TestEveryRestoreScriptMarksEveryIssue/replay.sh
+- TestTheWorkerFollowsANodeReservedForItsAuthor/citing-document
+- TestTheWorkerFollowsANodeReservedForItsAuthor/held-document
+- TestTheWorkerFollowsANodeReservedForItsAuthor/citing-message-block
+- TestEveryRestoreScriptMarksEveryIssue/cluster.sh
+- TestTheWorkerFollowsANodeReservedForItsAuthor/citing-ask-block
+- TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dev-postgres.sh
+- TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/replay.sh
+- TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/cluster.sh
+- TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dispatch_scripts.go
+- TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go
+- TestEveryCountedWriteLeavesItsMark/ask_block_refs/a_link_to_an_issue_beside_another
+- TestEveryCountedWriteLeavesItsMark/ask_block_refs/one_of_two_links_the_count_reads_alike
+- TestEveryCountedWriteLeavesItsMark/block_refs/a_link_to_an_issue_beside_another
+- TestEveryCountedWriteLeavesItsMark/comment_block_refs/a_link_to_an_issue_beside_another
+- TestEveryCountedWriteLeavesItsMark/comment_block_refs/one_of_two_links_the_count_reads_alike
+- TestEveryCountedWriteLeavesItsMark/graph_tuples/a_link_to_an_issue_beside_another
+- TestEveryCountedWriteLeavesItsMark/issue_links/a_link_to_an_issue_beside_another
+- TestEveryCountedWriteLeavesItsMark/message_block_refs/a_link_to_an_issue_beside_another
+- TestEveryCountedWriteLeavesItsMark/message_block_refs/one_of_two_links_the_count_reads_alike
+- TestEveryCountedWriteLeavesItsMark/refs/a_link_to_an_issue_beside_another

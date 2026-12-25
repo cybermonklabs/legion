@@ -966,15 +966,6 @@ func markCases(seed markSeed) map[string][]markCase {
 	return cases
 }
 
-// mixedCases insert, update and delete two links of relation together, each from a source of its
-// own: one that points at an issue the count reads it for, and one that does not. Each of the three
-// marks names that issue and not the other link's target, and the other link's source and not the
-// first's, so each condition in each branch of the relation's mark function decides one of them.
-// The relations with no such condition have none, and graph_nodes' own is markCases' to hold.
-//
-// The key of an item's links holds their kind, which the count does not read, so two of them can be
-// one row to it: a second case updates both and moves one, which a mark function that compared the
-// old and new rows as sets would leave unmarked.
 func mixedCases(seed markSeed, relation string) []markCase {
 	const name = "a link to an issue beside another"
 	links := func(source, node, columns, values, update string) []markCase {

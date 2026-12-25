@@ -1,0 +1,22 @@
+HEAD_SHA=a1eac86e2f490b52d119170ee1fd5de1c56bca6a
+BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7
+CTL_SERVER=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|c_t_paste|AwaitedSave/today/Paste or drop a file into a draft|chromium|head|cpage|
+pair|c_t_accept|AwaitedSave/today/Accept a suggestion|chromium|head|cpage|
+pair|c_t_reject|AwaitedSave/today/Reject a suggestion whose insert cites an issue|chromium|head|cpage|
+pair|c_t_decision|AwaitedSave/today/Change a decision by comment|chromium|head|cpage|
+pair|c_t_request|AwaitedSave/today/Request changes on an open approval request with a reason that cites an issue|chromium|head|cpage|
+pair|c_t_newdoc|AwaitedSave/today/New document or upload|chromium|head|cpage|
+PLAN_EOF
+)
+POOL_IDLE=production
+JUDGES=all
+FROZEN_HEAD=10f439bc9fda6c933814a60863008ff0e9e23fce
+SEED_TREE=10f439bc9fda6c933814a60863008ff0e9e23fce

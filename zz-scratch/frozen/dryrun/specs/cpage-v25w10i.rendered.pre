@@ -1,0 +1,16 @@
+HEAD_SHA=a1eac86e2f490b52d119170ee1fd5de1c56bca6a
+BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7
+CTL_SERVER='ctl10 28a71dc48e62267ffc3bba3eda8c01e6ab73aa64 own'
+CTL_WEB=
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|i_ctl10vpre_version|AwaitedSave/today/New version or rebuild|iphone|ctl10|cpage|SETTLE=2s
+pair|i_ctl10vpre_parent|AwaitedSave/new/Set or clear the parent|iphone|ctl10|cpage|
+pair|i_ctl10vpre_blocked|AwaitedSave/new/Save blocked by|iphone|ctl10|cpage|
+pair|i_ctl10v|AwaitedSave/new/Status move that unlinks children|iphone|ctl10|cpage100|MARK_STATS
+PLAN_EOF
+)
+POOL_IDLE=15s
+JUDGES=first-save
+FROZEN_HEAD=10f439bc9fda6c933814a60863008ff0e9e23fce
+SEED_TREE=10f439bc9fda6c933814a60863008ff0e9e23fce

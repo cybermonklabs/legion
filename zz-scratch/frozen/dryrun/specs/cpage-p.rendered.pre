@@ -1,0 +1,46 @@
+HEAD_SHA=a1eac86e2f490b52d119170ee1fd5de1c56bca6a
+BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7
+CTL_SERVER=$(cat <<'CTL_EOF'
+ctl1 3d9a7912c52ccf9eced04ba290b76bf6eec5e412 head
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+ctl6 3912f0bf098ff4a6928d5a07c160bf81713fbdb7
+CTL_EOF
+)
+HELD=1
+PLAN=$(cat <<'PLAN_EOF'
+group|c_timing|e2e/backlink-count-pages.e2e.ts|the issue read is within 200 ms at the server|chromium|corpus_head|head|
+group|c_timing_main|e2e/backlink-count-pages.e2e.ts|the issue read is within 200 ms at the server|chromium|corpus|base|DISPATCH_E2E_CORPUS_MAIN=1
+group|c_forms|e2e/backlink-count-pages.e2e.ts|each page's read carries its own form|chromium|corpus_head|head|
+group|c_cold|e2e/backlink-count-pages.e2e.ts|with a cold cache, no read of the page's issue leaves either page without its form|chromium|corpus_head|head|
+group|c_header|e2e/backlink-count-pages.e2e.ts|today's header shows Referenced by (N) with the stored count at the first drawing|chromium|corpus_head|head|
+group|c_margin|e2e/backlink-count-pages.e2e.ts|the new margin shows the issue's count at the first drawing with no list read|chromium|corpus_head|head|
+group|c_unfilled|e2e/backlink-count-pages.e2e.ts|an unfilled issue: today's page shows main's live count; the new margin draws Referenced by with no number and draws it when the fill reaches the issue|chromium|corpus_held|head|DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEJ-1 DISPATCH_E2E_SERVER_TEST_ENV=DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEJ-1
+group|c_apart|e2e/backlink-count-pages.e2e.ts|count 5 and list 1 stay apart|chromium|corpus_head|head|
+group|c_three|e2e/backlink-count-pages.e2e.ts|ThreeFormsOneSession|chromium|corpus_head|head|
+group|c_box|e2e/backlink-count-pages.e2e.ts|the count's control keeps its box when the number arrives or changes|chromium|corpus_head|head|
+group|c_shift|e2e/backlink-count-pages.e2e.ts|the load's layout shift is at most 0.1|chromium|corpus_head|head|
+group|c_base|e2e/backlink-count-pages.e2e.ts|against a server of the base, each page reads the issue once more and draws what that read answers|chromium|corpus|basehead|DISPATCH_E2E_CORPUS_MAIN_SERVER=1
+group|c_ctl1|e2e/backlink-count-pages.e2e.ts|the issue read is within 200 ms at the server|chromium|corpus_head|ctl1|
+group|i_timing|e2e/backlink-count-pages.e2e.ts|the issue read is within 200 ms at the server|iphone|corpus_head|head|
+group|i_timing_main|e2e/backlink-count-pages.e2e.ts|the issue read is within 200 ms at the server|iphone|corpus|base|DISPATCH_E2E_CORPUS_MAIN=1
+group|i_forms|e2e/backlink-count-pages.e2e.ts|each page's read carries its own form|iphone|corpus_head|head|
+group|i_cold|e2e/backlink-count-pages.e2e.ts|with a cold cache, no read of the page's issue leaves either page without its form|iphone|corpus_head|head|
+group|i_header|e2e/backlink-count-pages.e2e.ts|today's header shows Referenced by (N) with the stored count at the first drawing|iphone|corpus_head|head|
+group|i_margin|e2e/backlink-count-pages.e2e.ts|the new margin shows the issue's count at the first drawing with no list read|iphone|corpus_head|head|
+group|i_unfilled|e2e/backlink-count-pages.e2e.ts|an unfilled issue: today's page shows main's live count; the new margin draws Referenced by with no number and draws it when the fill reaches the issue|iphone|corpus_held|head|DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEJ-1 DISPATCH_E2E_SERVER_TEST_ENV=DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEJ-1
+group|i_apart|e2e/backlink-count-pages.e2e.ts|count 5 and list 1 stay apart|iphone|corpus_head|head|
+group|i_three|e2e/backlink-count-pages.e2e.ts|ThreeFormsOneSession|iphone|corpus_head|head|
+group|i_box|e2e/backlink-count-pages.e2e.ts|the count's control keeps its box when the number arrives or changes|iphone|corpus_head|head|
+group|i_shift|e2e/backlink-count-pages.e2e.ts|the load's layout shift is at most 0.1|iphone|corpus_head|head|
+group|i_base|e2e/backlink-count-pages.e2e.ts|against a server of the base, each page reads the issue once more and draws what that read answers|iphone|corpus|basehead|DISPATCH_E2E_CORPUS_MAIN_SERVER=1
+group|i_ctl1|e2e/backlink-count-pages.e2e.ts|the issue read is within 200 ms at the server|iphone|corpus_head|ctl1|
+row|row_head|head
+row|row_ctl6|ctl6
+PLAN_EOF
+)
+POOL_IDLE=production
+JUDGES=all
+FROZEN_HEAD=10f439bc9fda6c933814a60863008ff0e9e23fce
+SEED_TREE=10f439bc9fda6c933814a60863008ff0e9e23fce

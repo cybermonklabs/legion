@@ -1,0 +1,195 @@
+legion-remote-test: 17:37:00Z +0s ref 18624123f7c153a3884ec875c4a2254ebd2537a0, run 20261225T173358Z-18624123f7c1-4b6a, class build-nosandbox-c4d, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:27b406d9d9a8a543a85fdc906b873e6e0e1296d941ac3ae352eb20caa13eec08, 64 CPUs visible, kernel 6.12.114+, AppArmor cri-containerd.apparmor.d (enforce)
+legion-remote-test: 17:37:00Z +0s bucket: theorem-build-io, this pod's BUILD_IO_BUCKET
+legion-remote-test: 17:37:00Z +0s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 17:37:06Z +6s deb set: postgresql-client-18 from gs://theorem-build-io/out/legion/assets/debs/4d24375aa0a5db1a1490cdc0b7cc18cdd8a513683dd871ce39f9fd1a3f655c77.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 17:37:06Z +6s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+go version go1.27.3 linux/amd64
+legion-remote-test: 17:37:06Z +6s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 17:37:08Z +8s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 17:37:09Z +9s toolchain: go1.27.3, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 17:37:09Z +9s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 17:37:09Z +9s tool bazelisk: ar-ghcr-remote served 7823520 bytes sha256 37c6c243a5a0
+legion-remote-test: 17:37:11Z +11s tool bazel: ar-ghcr-remote served 65023876 bytes sha256 bc4b5efbaf8b
+legion-remote-test: 17:37:11Z +11s bazel: bazelisk (sha256 37c6c243a5a0…) as /usr/local/bin/bazel, and bazel-8.9.0-linux-x86_64 (sha256 bc4b5efbaf8b…) in its cache
+legion-remote-test: 17:37:55Z +55s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-af89422b87c9ba47081466b8c2cede25de2ae5de-20261225.bundle, in/legion-remote-test/src/run-20261225T173358Z-18624123f7c1-4b6a.bundle and 1 tip pack(s); 10085 commits in 18624123f7c153a3884ec875c4a2254ebd2537a0's history
+legion-remote-test: 17:38:09Z +69s checked out 18624123f7c153a3884ec875c4a2254ebd2537a0 scratch: final candidate with main four refs tests fixed, for case-cap proof (not for merge)
+legion-remote-test: 17:38:09Z +69s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 17:38:09Z +69s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 17:38:11Z +71s go cache: restored gs://theorem-build-io/out/legion/gocache/v2/go1.27.3/bazel.tar.gz, generation 1798220243169351: 14168996 compressed bytes, 482 entries, in 1 s; expired test results and refreshed trim.txt
+legion-remote-test: 17:38:21Z +81s Bazel downloads: restored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-08883be502dd5724.tar.gz, generation 1798207828283029 (225076471 bytes)
+legion-remote-test: 17:38:23Z +83s tool bazel-remote: ar-ghcr-remote served 24318062 bytes sha256 6a6b64666c22
+legion-remote-test: 17:38:23Z +83s Bazel action cache: using CI's R2 cache with uploads off
+legion-remote-test: 17:38:24Z +84s setup done: since the pod started its network received 557370784 bytes and sent 3087064 bytes, every interface but lo
+legion-remote-test: 17:38:24Z +84s running in . as uid 1000: /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts || exit; export LEGION_BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7 ; if [[ -f bazel/stage-change-base.py ]]; then
+		snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX") || exit
+		export LEGION_BASE_SNAPSHOTS="$snapshots/snapshots"
+		python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$LEGION_BASE_SNAPSHOTS" || exit
+	fi; for label in //packages/envoy/internal/dispatch/refs:refs_test ; do q=0; kind=$(bazel query --output=label_kind "$label") || q=$?;
+		suffix=" rule $label"; prefix=${kind%"$suffix"};
+		if ((q != 0)) || [[ $kind != *"$suffix" || ! $prefix =~ ^[^[:space:]]+_test$ ]]; then
+			printf "%s is no test rule: bazel query --output=label_kind exited %s and printed '%s'\n" "$label" "$q" "${kind:0:300}" >/work/rt-bazel/refused;
+			echo "legion-remote-test: --bazel: $(cat /work/rt-bazel/refused)"; exit 2;
+		fi;
+	done; q=0; bazel query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags let\ p\ =\ set\(\"//packages/envoy/internal/dispatch/refs:refs_test\"\)\ in\ kind\(\"\(go\|sh\|service\|timed_service\)_test\ rule\"\,\ \$p\)\ +\ attr\(tags\,\ \"\\bci-inner\\b\"\,\ kind\(\"\^go_test\ rule\$\"\,\ labels\(data\,\ \$p\)\)\) >/work/rt-bazel/query || q=$?; echo "$q" >/work/rt-bazel/query.rc; t=0; bazel test --config=ci --nocache_test_results --build_metadata=COMMIT_SHA=18624123f7c153a3884ec875c4a2254ebd2537a0 --build_event_json_file=/work/out/ordinary/bep.json --nobuild_event_json_file_path_conversion //packages/envoy/internal/dispatch/refs:refs_test || t=$?; echo "$t" >/work/rt-bazel/test.rc; bazel shutdown; exit "$t"
+legion-remote-test: the test command runs on CPUs 31-38
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [17]
+
++ @biomejs/biome@2.5.15
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1121 packages installed [10.43s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+legion-remote-test: bun install --frozen-lockfile --ignore-scripts passed with the npm cache https://us-central1-npm.pkg.dev/theorem-agent-infra/npmjs/ as Bun's registry; Bun's install cache grew by 1138 packages
+Staged 7 change-base snapshots for c565fefa5b249bc4e5f8ba9c747359dbd0bceea7 in /work/runner-temp/change-base.gwkafM/snapshots
+Extracting Bazel installation...
+Starting local Bazel server (8.9.0) and connecting to it...
+ no actions running
+ no actions running
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+    currently loading: packages/envoy/internal/dispatch/refs
+Loading: 0 packages loaded
+Loading: 6 packages loaded
+    currently loading: packages/envoy/internal/dispatch/graphstore
+Loading: 7 packages loaded
+    currently loading: packages/envoy/internal/fold
+Loading: 10 packages loaded
+    currently loading: bazel/go
+Loading: 11 packages loaded
+Loading: 11 packages loaded
+Loading: 11 packages loaded
+INFO: Invocation ID: 6ab3f2d0-4337-4d55-9a68-554c2a73ae0d
+Computing main repo mapping: 
+Loading: 
+Loading: 1 packages loaded
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (1 packages loaded, 0 targets configured)
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (1 packages loaded, 0 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (26 packages loaded, 1586 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (26 packages loaded, 1586 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (97 packages loaded, 3057 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (99 packages loaded, 3079 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (100 packages loaded, 3085 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (100 packages loaded, 3085 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (100 packages loaded, 3085 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (100 packages loaded, 3085 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (263 packages loaded, 13450 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (266 packages loaded, 21326 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (266 packages loaded, 21326 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (366 packages loaded, 22590 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/refs:refs_test (481 packages loaded, 23291 targets configured)
+
+INFO: Analyzed target //packages/envoy/internal/dispatch/refs:refs_test (516 packages loaded, 23928 targets configured).
+[55 / 875] Compiling bazel/sh/test-path-refuse.c; 0s remote-cache ... (5 actions, 0 running)
+[93 / 875] GoStdlib external/rules_go+/stdlib_/pkg [for tool]; 1s remote-cache ... (64 actions, 0 running)
+[185 / 875] GoCompilePkg external/gazelle++go_deps+com_github_jackc_pgx_v5/pgtype/pgtype.a; 0s remote-cache ... (64 actions, 0 running)
+[235 / 875] [Sched] GoCompilePkg packages/envoy/internal/dispatch/graphstore/graphstoretest/graphstoretest.a [for tool]; Downloading external/rules_go+/stdlib_/pkg/linux_amd64/go/types.a ... (44 actions, 0 running)
+[236 / 875] [Sched] GoCompilePkg packages/envoy/internal/dispatch/graphstore/graphstoretest/graphstoretest.a [for tool]; Downloading external/rules_go+/stdlib_/pkg/linux_amd64/internal/poll.a ... (44 actions, 0 running)
+[236 / 875] [Sched] GoCompilePkg packages/envoy/internal/dispatch/graphstore/graphstoretest/graphstoretest.a [for tool]; Downloading external/rules_go+/stdlib_/pkg/linux_amd64/vendor/golang.org/x/net/internal/http3.a, 896.0 KiB / 1.7 MiB; 4s ... (44 actions, 0 running)
+[268 / 875] GoCompilePkg packages/envoy/internal/logtest/logtest.a; 4s remote-cache ... (35 actions, 0 running)
+[326 / 875] GoCompilePkg external/gazelle++go_deps+org_golang_x_tools/go/analysis/passes/asmdecl/asmdecl.a [for tool]; 0s remote-cache ... (34 actions, 0 running)
+[425 / 875] GoCompilePkg external/gazelle++go_deps+org_golang_google_protobuf/reflect/protoregistry/protoregistry.a [for tool]; 0s remote-cache ... (24 actions, 1 running)
+[511 / 875] GoCompilePkg packages/envoy/agentloop/agentloop.a; 0s remote-cache ... (4 actions, 0 running)
+[525 / 875] GoCompilePkg packages/envoy/internal/dispatch/store/store.a; 0s remote-cache, processwrapper-sandbox ... (2 actions running)
+[528 / 875] [Sched] GoCompilePkg packages/envoy/internal/dispatch/events/events.a; Downloading packages/envoy/internal/dispatch/model/model.x ... (6 actions, 1 running)
+[539 / 875] [Sched] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; Downloading external/gazelle++go_deps+com_github_jackc_pgx_v5/pgtype/pgtype.a, 1.8 MiB / 21.5 MiB ... (3 actions, 1 running)
+[540 / 875] [Sched] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; Downloading external/gazelle++go_deps+org_golang_google_protobuf/internal/impl/impl.a, 4.3 MiB / 5.9 MiB ... (3 actions, 0 running)
+[540 / 875] [Sched] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; Downloading external/gazelle++go_deps+org_golang_x_text/secure/precis/precis.a ... (3 actions, 0 running)
+[540 / 875] [Sched] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; Downloading packages/envoy/internal/lint/projectionwrites/projectionwrites.a, 576.0 KiB / 676.5 KiB ... (3 actions, 0 running)
+[541 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 0s remote-cache, processwrapper-sandbox ... (3 actions running)
+[543 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 2s remote-cache, processwrapper-sandbox ... (2 actions running)
+[544 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 7s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+[545 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 8s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+[547 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 9s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+[547 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 10s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+[547 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 11s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+[547 / 875] GoLink bazel/go/nogo_full_actual_/nogo_full_actual [for tool]; 19s remote-cache, processwrapper-sandbox ... (2 actions running)
+[548 / 875] GoLink packages/envoy/internal/dispatch/refs/refs_test_inner_/refs_test_inner; 1s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[569 / 875] GoLink packages/envoy/internal/dispatch/refs/refs_test_inner_/refs_test_inner; 2s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[681 / 875] GoLink packages/envoy/internal/dispatch/refs/refs_test_inner_/refs_test_inner; 3s remote-cache, processwrapper-sandbox ... (25 actions, 9 running)
+[722 / 875] Running nogo on @com_github_reearth_ygo//crdt:crdt; 0s remote-cache, processwrapper-sandbox ... (13 actions, 8 running)
+[736 / 875] Running nogo on //packages/envoy/internal/oidc:oidc; 1s remote-cache, processwrapper-sandbox ... (16 actions, 9 running)
+[746 / 875] Running nogo on @@gazelle++go_deps+com_github_tetratelabs_wazero//internal/sysfs:sysfs; 1s remote-cache, processwrapper-sandbox ... (13 actions, 6 running)
+[776 / 875] Running nogo on @org_golang_x_text//secure/precis:precis; 0s remote-cache, processwrapper-sandbox ... (9 actions, 1 running)
+[778 / 875] Running nogo on @org_golang_google_protobuf//internal/filedesc:filedesc; 1s remote-cache, processwrapper-sandbox ... (8 actions, 5 running)
+[793 / 875] [Sched] Running nogo on @org_golang_google_protobuf//internal/impl:impl; Downloading external/gazelle++go_deps+org_golang_google_protobuf/encoding/prototext/prototext.x ... (6 actions, 1 running)
+[813 / 875] Running nogo on //packages/envoy/internal/dispatch/asof:asof; 0s remote-cache, processwrapper-sandbox ... (8 actions, 6 running)
+[830 / 875] Validating nogo output for //packages/envoy/agentloop:agentloop; 0s remote-cache ... (3 actions, 0 running)
+[838 / 875] Validating nogo output for //packages/envoy/internal/dispatch/store:store; 0s remote-cache ... (7 actions, 0 running)
+[864 / 875] Running nogo on //packages/envoy/internal/dispatch/refs:refs; 0s remote-cache, processwrapper-sandbox ... (3 actions, 1 running)
+[870 / 875] Running nogo on //packages/envoy/internal/dispatch/refs:refs_test_inner; 0s remote-cache, processwrapper-sandbox ... (2 actions running)
+[874 / 875] [Prepa] Validating nogo output for //packages/envoy/internal/dispatch/refs:refs_test_inner
+[875 / 876] Testing //packages/envoy/internal/dispatch/refs:refs_test; 1s processwrapper-sandbox
+[875 / 876] Testing //packages/envoy/internal/dispatch/refs:refs_test; 11s processwrapper-sandbox
+[875 / 876] Testing //packages/envoy/internal/dispatch/refs:refs_test; 41s processwrapper-sandbox
+[875 / 876] Testing //packages/envoy/internal/dispatch/refs:refs_test; 101s processwrapper-sandbox
+[875 / 876] 1 / 1 tests; Testing //packages/envoy/internal/dispatch/refs:refs_test; 124s processwrapper-sandbox
+INFO: Found 1 test target...
+Target //packages/envoy/internal/dispatch/refs:refs_test up-to-date:
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/refs/refs_test
+INFO: Elapsed time: 232.049s, Critical Path: 165.76s
+INFO: 876 processes: 547 remote cache hit, 56 internal, 273 processwrapper-sandbox.
+INFO: Build completed successfully, 876 total actions
+INFO: 
+//packages/envoy/internal/dispatch/refs:refs_test                        PASSED in 123.6s
+
+Executed 1 out of 1 test: 1 test passes.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 17:43:11Z +371s the test command exited 0
+legion-remote-test: 17:43:11Z +371s WARNING: NAT: the command: git fetched older files from github.com through the Cloud NAT 1 time(s), on demand
+legion-remote-test: 17:43:11Z +371s --bazel: stored gs://theorem-build-io/out/legion/20261225T173358Z-18624123f7c1-4b6a/artifacts.tar.gz, 121283 bytes, sha256 cb6376286cb1514b68173b45229475552db622432f9d41f13ceb816ec3769b90
+legion-remote-test: usage: 287 s, mean 1.73 cores, busiest minute 3.05 cores, memory peak 3.73 GiB (the test container cgroup), PostgreSQL data peak 0.04 GiB of its 8Gi memory-backed volume
+legion-remote-test: 17:43:12Z +372s disk: /work/src 2.5G, /work/gopath 4.0K, /work/gocache 49M, /work/tmp 36K, /work/home 38M, /work/cache 3.4G, 
+legion-remote-test: 17:43:12Z +372s go cache: no used or new entries remain; nothing stored
+LEGION_REMOTE_TEST_EXIT=0
+legion-remote-test: run record {"runner":{"script_sha256":"492eb935e72a5babc0b5a8af1d8ca383fddb9c2ac3ec55e9805ab3847a859eda","agent_infra_commit":"unknown"},"test_run":{"commit":"18624123f7c153a3884ec875c4a2254ebd2537a0","base_sha":"c565fefa5b249bc4e5f8ba9c747359dbd0bceea7","base_rule":"merge-base","labels":["//packages/envoy/internal/dispatch/refs:refs_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=18624123f7c153a3884ec875c4a2254ebd2537a0","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"label":"//packages/envoy/internal/dispatch/refs:refs_test","evidence":{"object":"gs://theorem-build-io/out/legion/20261225T173358Z-18624123f7c1-4b6a/artifacts.tar.gz","sha256":"cb6376286cb1514b68173b45229475552db622432f9d41f13ceb816ec3769b90"},"job":{"name":"legion-rt-r647v","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261225T173358Z-18624123f7c1-4b6a/run-record.json generation 1798220654122595 size 860 sha256 a797191a315d38ffe24c7d85b2eaae75d5fe7e4d9ad57cedd92c9b6752ba01df

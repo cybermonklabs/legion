@@ -1,0 +1,904 @@
+legion-remote-test: 17:40:45Z +0s ref 3c460b4e9c0abb08d415ba3abeb4c06443e71eb7, run 20261225T173154Z-3c460b4e9c0a-a1ff, class build-nosandbox-c4d, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:27b406d9d9a8a543a85fdc906b873e6e0e1296d941ac3ae352eb20caa13eec08, 64 CPUs visible, kernel 6.12.114+, AppArmor cri-containerd.apparmor.d (enforce)
+legion-remote-test: 17:40:45Z +0s bucket: theorem-build-io, this pod's BUILD_IO_BUCKET
+legion-remote-test: 17:40:45Z +0s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 17:42:16Z +91s deb set: postgresql-client-18 from gs://theorem-build-io/out/legion/assets/debs/4d24375aa0a5db1a1490cdc0b7cc18cdd8a513683dd871ce39f9fd1a3f655c77.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 17:42:16Z +91s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+go version go1.27.3 linux/amd64
+legion-remote-test: 17:42:16Z +91s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 17:42:20Z +95s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 17:42:22Z +97s toolchain: go1.27.3, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 17:42:23Z +98s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 17:45:31Z +286s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-af89422b87c9ba47081466b8c2cede25de2ae5de-20261225.bundle, in/legion-remote-test/src/run-20261225T173154Z-3c460b4e9c0a-a1ff.bundle and 1 tip pack(s); 10085 commits in 3c460b4e9c0abb08d415ba3abeb4c06443e71eb7's history
+legion-remote-test: 17:46:23Z +338s checked out 3c460b4e9c0abb08d415ba3abeb4c06443e71eb7 scratch: the working tree of review-fixed as it stands (not for merge)
+legion-remote-test: 17:46:23Z +338s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 17:46:23Z +338s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 17:47:07Z +382s go cache: restored gs://theorem-build-io/out/legion/gocache/v2/go1.27.3/sh.tar.gz, generation 1798220656577034: 200840165 compressed bytes, 7972 entries, in 37 s; expired test results and refreshed trim.txt
+legion-remote-test: 17:47:08Z +383s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20261225T173154Z-3c460b4e9c0a-a1ff/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 17:47:25Z +400s go module cache: gs://theorem-build-io/out/legion/gomod/593adc2b62f0dd3d73a5250af7a6cb406aaf871db677b4b308e776d5306b4d79.tar as the command's first GOPROXY, file:///work/gomodproxy, 665 modules
+legion-remote-test: 17:47:26Z +401s setup done: since the pod started its network received 1115944211 bytes and sent 3411961 bytes, every interface but lo
+legion-remote-test: 17:47:26Z +401s running in . as uid 1000: bash zz-scratch/go-proof.sh
+legion-remote-test: the test command runs on CPUs 19-26
+=== GO-CHECK vet ===
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
+go: downloading github.com/jackc/pgx/v5 v5.13.0
+go: downloading golang.org/x/sync v0.25.0
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.28
+go: downloading github.com/yuin/goldmark v1.8.6
+go: downloading github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
+go: downloading golang.org/x/text v0.45.0
+go: downloading golang.org/x/sys v0.51.0
+go: downloading golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
+go: downloading github.com/jackc/pgpassfile v1.0.0
+go: downloading github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+go: downloading github.com/jackc/puddle/v2 v2.2.3
+go: downloading golang.org/x/net v0.65.0
+go: downloading github.com/pganalyze/pg_query_go/v6 v6.2.5
+go: downloading github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
+go: downloading google.golang.org/protobuf v1.36.12
+go: downloading github.com/grafana/ai-sdk v0.1.0-alpha.5
+go: downloading github.com/grafana/ai-sdk/providers/openai-compatible v0.1.0-alpha.2
+go: downloading github.com/coreos/go-oidc/v3 v3.21.0
+go: downloading github.com/go-jose/go-jose/v4 v4.1.6
+go: downloading golang.org/x/oauth2 v0.38.0
+go: downloading github.com/tetratelabs/wazero v1.12.0
+go: downloading github.com/wasilibs/wazero-helpers v0.0.0-20250123031827-cd30c44769bb
+go: downloading github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+go: downloading github.com/invopop/jsonschema v0.14.0
+go: downloading github.com/pb33f/ordered-map/v2 v2.3.2
+go: downloading github.com/pb33f/go-yaml v0.1.1
+go: downloading github.com/buger/jsonparser v1.6.1
+go: downloading github.com/bahlo/generic-list-go v0.2.0
+GO-CHECK vet exit=0
+=== GO-CHECK named ===
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_kind_written_at leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_kind_written_at took=5.00422ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_name_bm25_issue leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_name_bm25_issue took=2.9765ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_name_bm25_document leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_name_bm25_document took=2.18772ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_name_bm25 leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_name_bm25 took=2.653711ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_bm25_ask leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_bm25_ask took=2.71152ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_bm25_message leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_bm25_message took=2.592339ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_bm25_issue leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_bm25_issue took=1.95486ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_bm25_comment leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_bm25_comment took=2.01576ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_bm25_document leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_bm25_document took=1.91436ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_search leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_search took=1.98075ms
+2026/12/25 17:48:22 INFO dispatch: building a search index index=search_items_bm25 leftover=false
+2026/12/25 17:48:22 INFO dispatch: built a search index index=search_items_bm25 took=1.89427ms
+2026/12/25 17:48:22 INFO dispatch: dropping a retired index concurrently index=public.embeddings_cosine as="retired index"
+2026/12/25 17:48:22 INFO dispatch: dropped a retired index index=public.embeddings_cosine took=3.24218ms
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 made in 3.46s
+=== RUN   TestEveryRestoreScriptMarksEveryIssue
+=== PAUSE TestEveryRestoreScriptMarksEveryIssue
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark
+=== PAUSE TestEveryRestoreScriptRunsOnASchemaWithoutTheMark
+=== RUN   TestTheCorpusCopyEndsByMarkingEveryIssue
+=== PAUSE TestTheCorpusCopyEndsByMarkingEveryIssue
+=== RUN   TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== PAUSE TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== RUN   TestTwoMarksInsideTheMarkDelayMakeOneCount
+=== PAUSE TestTwoMarksInsideTheMarkDelayMakeOneCount
+=== RUN   TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== PAUSE TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== CONT  TestEveryRestoreScriptMarksEveryIssue
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh
+=== CONT  TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== CONT  TestTheCorpusCopyEndsByMarkingEveryIssue
+=== CONT  TestEveryRestoreScriptRunsOnASchemaWithoutTheMark
+--- PASS: TestTheCorpusCopyEndsByMarkingEveryIssue (0.00s)
+=== CONT  TestAPassWaitsOnlyForTheFirstIssueItLeaves
+storetest: the sweep of the databases that ended runs left ended (run 6c84d9af4d82b0d9, pid 9322): 0 dropped, 0 kept, 0 failed
+    backlink_worker_test.go:1452: storetest: dispatch_test_run_6c84d9af4d82b0d9_f6c0616724f09f01 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 101ms
+=== NAME  TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+    backlink_worker_test.go:1357: storetest: dispatch_test_run_6c84d9af4d82b0d9_9e1f5b907d6d34af cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 113ms
+=== NAME  TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_6c84d9af4d82b0d9_9404834ec379e3c0 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 117ms
+--- PASS: TestTheMarkLoopCountsAFreshMarkOnceItHasWaited (0.61s)
+=== CONT  TestTwoMarksInsideTheMarkDelayMakeOneCount
+--- PASS: TestAPassWaitsOnlyForTheFirstIssueItLeaves (0.63s)
+=== NAME  TestTwoMarksInsideTheMarkDelayMakeOneCount
+    backlink_worker_test.go:1407: storetest: dispatch_test_run_6c84d9af4d82b0d9_83159ddde73c95da cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 120ms
+--- PASS: TestTwoMarksInsideTheMarkDelayMakeOneCount (0.35s)
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_6c84d9af4d82b0d9_42e274ef3d0c7c72 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 68ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/replay.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_6c84d9af4d82b0d9_7f6cc05b8acbb6fd cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 77ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/cluster.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_6c84d9af4d82b0d9_7d8023f867f5747e cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 68ms
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/corpus-copy.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dev-postgres.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/replay.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/cluster.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dispatch_scripts.go
+--- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark (2.93s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/corpus-copy.sh (0.00s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dev-postgres.sh (0.00s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/replay.sh (0.00s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/cluster.sh (0.00s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dispatch_scripts.go (0.00s)
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go
+    backlink_repair_test.go:446: storetest: dispatch_test_run_6c84d9af4d82b0d9_dbb988485fb42ebe cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 57ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/control
+    backlink_repair_test.go:457: storetest: dispatch_test_run_6c84d9af4d82b0d9_e2d0ce4f8f68de0c cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 55ms
+--- PASS: TestEveryRestoreScriptMarksEveryIssue (3.55s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh (1.05s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh (0.49s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/replay.sh (0.50s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/cluster.sh (0.90s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go (0.34s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/control (0.27s)
+PASS
+storetest clones: n=10 wait_s=0.024 wait_max_s=0.006 create_s=0.785 create_max_s=0.120 open_s=0.060 in_progress_s=0.608 tests_s=3.555
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	7.078s
+GO-CHECK named exit=0
+=== GO-CHECK issue-links-mixed ===
+testdb: took 5 of 62 test connection slots on localhost:5432 after 631ms
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 269ms
+=== RUN   TestEveryCountedWriteLeavesItsMark
+=== PAUSE TestEveryCountedWriteLeavesItsMark
+=== CONT  TestEveryCountedWriteLeavesItsMark
+storetest: the sweep of the databases that ended runs left ended (run 73aba72bb55f60ed, pid 9465): 0 dropped, 0 kept, 0 failed
+    backlink_marks_test.go:1039: storetest: dispatch_test_run_73aba72bb55f60ed_1f268d02dda46d6b cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 158ms
+=== RUN   TestEveryCountedWriteLeavesItsMark/issue_links
+=== RUN   TestEveryCountedWriteLeavesItsMark/issue_links/a_link_to_an_issue_beside_another
+--- PASS: TestEveryCountedWriteLeavesItsMark (0.30s)
+    --- PASS: TestEveryCountedWriteLeavesItsMark/issue_links (0.01s)
+        --- PASS: TestEveryCountedWriteLeavesItsMark/issue_links/a_link_to_an_issue_beside_another (0.01s)
+PASS
+storetest clones: n=1 wait_s=0.004 wait_max_s=0.004 create_s=0.154 create_max_s=0.154 open_s=0.011 in_progress_s=0.169 tests_s=0.297
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	1.252s
+GO-CHECK issue-links-mixed exit=0
+=== GO-CHECK relation-splits ===
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 264ms
+=== RUN   TestTheWorkerKeepsQOfArtifacts
+=== PAUSE TestTheWorkerKeepsQOfArtifacts
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs
+=== PAUSE TestTheWorkerKeepsQOfAskBlockRefs
+=== RUN   TestTheWorkerKeepsQOfAskBlocks
+=== PAUSE TestTheWorkerKeepsQOfAskBlocks
+=== RUN   TestTheWorkerKeepsQOfBlockRefs
+=== PAUSE TestTheWorkerKeepsQOfBlockRefs
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs
+=== PAUSE TestTheWorkerKeepsQOfCommentBlockRefs
+=== RUN   TestTheWorkerKeepsQOfCommentBlocks
+=== PAUSE TestTheWorkerKeepsQOfCommentBlocks
+=== RUN   TestTheWorkerKeepsQOfDocumentBlocks
+=== PAUSE TestTheWorkerKeepsQOfDocumentBlocks
+=== RUN   TestTheWorkerKeepsQOfGraphNodes
+=== PAUSE TestTheWorkerKeepsQOfGraphNodes
+=== RUN   TestTheWorkerKeepsQOfGraphTuples
+=== PAUSE TestTheWorkerKeepsQOfGraphTuples
+=== RUN   TestTheWorkerKeepsQOfIssueLinks
+=== PAUSE TestTheWorkerKeepsQOfIssueLinks
+=== RUN   TestTheWorkerKeepsQOfIssues
+=== PAUSE TestTheWorkerKeepsQOfIssues
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs
+=== PAUSE TestTheWorkerKeepsQOfMessageBlockRefs
+=== RUN   TestTheWorkerKeepsQOfMessageBlocks
+=== PAUSE TestTheWorkerKeepsQOfMessageBlocks
+=== RUN   TestTheWorkerKeepsQOfRefs
+=== PAUSE TestTheWorkerKeepsQOfRefs
+=== RUN   TestTheWorkerKeepsQOfOtherWrites
+=== PAUSE TestTheWorkerKeepsQOfOtherWrites
+=== CONT  TestTheWorkerKeepsQOfArtifacts
+=== CONT  TestTheWorkerKeepsQOfGraphTuples
+=== CONT  TestTheWorkerKeepsQOfMessageBlocks
+=== RUN   TestTheWorkerKeepsQOfArtifacts/insert
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/insert
+=== CONT  TestTheWorkerKeepsQOfMessageBlockRefs
+=== RUN   TestTheWorkerKeepsQOfMessageBlocks/insert
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/insert
+storetest: the sweep of the databases that ended runs left ended (run d67571f866c71b59, pid 9595): 0 dropped, 0 kept, 0 failed
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_93d05bca95c166f5 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 59ms
+=== NAME  TestTheWorkerKeepsQOfArtifacts/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_d7a0652a7dc0b286 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 60ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlocks/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_e9dfa9a30c5c797c cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 64ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_d97f4451110de6f5 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 64ms
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/update_to_kind
+=== RUN   TestTheWorkerKeepsQOfArtifacts/update_id
+=== RUN   TestTheWorkerKeepsQOfMessageBlocks/update_position
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/update_asserted
+=== NAME  TestTheWorkerKeepsQOfArtifacts/update_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_b80668a48540f62d cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 125ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/update_to_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_c62a76a9cacbbe5b cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 126ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlocks/update_position
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_250894aa10fb6177 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 171ms
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/update_asserted
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_cfbe36265299aaec cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 128ms
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/update_to_id
+=== RUN   TestTheWorkerKeepsQOfArtifacts/update_issue_key
+=== RUN   TestTheWorkerKeepsQOfMessageBlocks/update_block_id
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/update_from_id
+=== NAME  TestTheWorkerKeepsQOfArtifacts/update_issue_key
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_09f67c131be42789 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 192ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/update_to_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_5b861f8c8ad149a0 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 195ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlocks/update_block_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_f43c036ada945546 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 195ms
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/update_from_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_6fe8516ecf10b1fb cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 196ms
+=== RUN   TestTheWorkerKeepsQOfMessageBlocks/update_message_id
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/update_message_id
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/update_from_kind
+=== RUN   TestTheWorkerKeepsQOfArtifacts/update_ref_key
+=== NAME  TestTheWorkerKeepsQOfMessageBlocks/update_message_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_29b27b5022347f57 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 143ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/update_message_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_0d829e79114ddb5b cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 116ms
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/update_from_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_3f4846decf7c78e0 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 197ms
+=== NAME  TestTheWorkerKeepsQOfArtifacts/update_ref_key
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_9c384afd691d881a cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 121ms
+=== RUN   TestTheWorkerKeepsQOfMessageBlocks/delete
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/update_block_id
+=== RUN   TestTheWorkerKeepsQOfArtifacts/delete
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/update_kind
+=== NAME  TestTheWorkerKeepsQOfMessageBlocks/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_f40323b71970c709 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 214ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/update_block_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_c805a46a18753aed cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 123ms
+=== NAME  TestTheWorkerKeepsQOfArtifacts/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_a760a90568e28082 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 181ms
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/update_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_7232e38bfa9bc9a4 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 120ms
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/update_from_node
+=== RUN   TestTheWorkerKeepsQOfMessageBlocks/truncate
+=== RUN   TestTheWorkerKeepsQOfArtifacts/truncate
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/update_seq
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/update_from_node
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_02b8e6105d922df1 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 185ms
+=== NAME  TestTheWorkerKeepsQOfMessageBlocks/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_14bb1182b9fca54e cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 113ms
+=== NAME  TestTheWorkerKeepsQOfArtifacts/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_89e2e3f2c34688a2 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 129ms
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/update_seq
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_7eed46bac5a4fd93 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 133ms
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/delete
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/update_to_id
+--- PASS: TestTheWorkerKeepsQOfMessageBlocks (4.45s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlocks/insert (0.66s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlocks/update_position (0.69s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlocks/update_block_id (0.77s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlocks/update_message_id (0.73s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlocks/delete (0.87s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlocks/truncate (0.72s)
+=== CONT  TestTheWorkerKeepsQOfRefs
+=== RUN   TestTheWorkerKeepsQOfRefs/insert
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_249cd6d1ae6a4a5e cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 180ms
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/update_to_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_9ff3af3513e0c4d2 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 193ms
+=== NAME  TestTheWorkerKeepsQOfRefs/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_91bd0cbc599a8215 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 224ms
+--- PASS: TestTheWorkerKeepsQOfArtifacts (4.76s)
+    --- PASS: TestTheWorkerKeepsQOfArtifacts/insert (0.64s)
+    --- PASS: TestTheWorkerKeepsQOfArtifacts/update_id (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfArtifacts/update_issue_key (0.89s)
+    --- PASS: TestTheWorkerKeepsQOfArtifacts/update_ref_key (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfArtifacts/delete (0.77s)
+    --- PASS: TestTheWorkerKeepsQOfArtifacts/truncate (1.03s)
+=== CONT  TestTheWorkerKeepsQOfOtherWrites
+=== RUN   TestTheWorkerKeepsQOfOtherWrites/partitioned-copy
+    backlink_worker_test.go:325: storetest: dispatch_test_run_d67571f866c71b59_91904cde597b9e17 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 108ms
+=== RUN   TestTheWorkerKeepsQOfMessageBlockRefs/truncate
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/update_to_kind
+=== NAME  TestTheWorkerKeepsQOfMessageBlockRefs/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_b787c90aeef41e07 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 109ms
+=== RUN   TestTheWorkerKeepsQOfRefs/update_to_kind
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/update_to_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_b6adaeea8cbf9c28 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 101ms
+=== NAME  TestTheWorkerKeepsQOfRefs/update_to_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_b735b0d68c7fd81f cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 110ms
+=== RUN   TestTheWorkerKeepsQOfOtherWrites/artifacts-cascade
+    backlink_worker_test.go:341: storetest: dispatch_test_run_d67571f866c71b59_f576a362155c6da5 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 115ms
+--- PASS: TestTheWorkerKeepsQOfMessageBlockRefs (5.96s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/insert (0.64s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/update_to_kind (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/update_to_id (0.81s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/update_message_id (0.79s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/update_block_id (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/update_from_node (0.70s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/delete (0.80s)
+    --- PASS: TestTheWorkerKeepsQOfMessageBlockRefs/truncate (0.80s)
+=== CONT  TestTheWorkerKeepsQOfIssues
+=== RUN   TestTheWorkerKeepsQOfIssues/insert
+=== RUN   TestTheWorkerKeepsQOfRefs/update_to_id
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/delete
+=== NAME  TestTheWorkerKeepsQOfIssues/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_6d5303d1de6c784e cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 173ms
+=== NAME  TestTheWorkerKeepsQOfRefs/update_to_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_2da256789d892220 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 185ms
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_690bd7ba0d888971 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 173ms
+=== RUN   TestTheWorkerKeepsQOfOtherWrites/copy
+    backlink_worker_test.go:346: storetest: dispatch_test_run_d67571f866c71b59_ff5669d30970352a cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 174ms
+=== RUN   TestTheWorkerKeepsQOfGraphTuples/truncate
+=== RUN   TestTheWorkerKeepsQOfIssues/update_key
+=== NAME  TestTheWorkerKeepsQOfGraphTuples/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_2a53343f369823d5 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 157ms
+=== RUN   TestTheWorkerKeepsQOfRefs/update_from_kind
+=== NAME  TestTheWorkerKeepsQOfIssues/update_key
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_bb509ca4c1ec8926 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 177ms
+=== NAME  TestTheWorkerKeepsQOfRefs/update_from_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_2ac20201cd956e16 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 110ms
+=== RUN   TestTheWorkerKeepsQOfOtherWrites/citing-node-state
+    backlink_worker_test.go:366: storetest: dispatch_test_run_d67571f866c71b59_ddf65ec198beacae cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 162ms
+--- PASS: TestTheWorkerKeepsQOfGraphTuples (7.56s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/insert (0.74s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/update_asserted (0.70s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/update_from_id (0.73s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/update_from_kind (0.87s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/update_kind (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/update_seq (0.70s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/update_to_id (0.80s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/update_to_kind (0.82s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/delete (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfGraphTuples/truncate (0.78s)
+=== CONT  TestTheWorkerKeepsQOfAskBlocks
+=== RUN   TestTheWorkerKeepsQOfAskBlocks/insert
+=== RUN   TestTheWorkerKeepsQOfIssues/update_parent_key
+=== NAME  TestTheWorkerKeepsQOfAskBlocks/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_29502c61d9633d94 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 172ms
+=== RUN   TestTheWorkerKeepsQOfRefs/update_from_id
+=== NAME  TestTheWorkerKeepsQOfIssues/update_parent_key
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_a6214412df2a0804 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 118ms
+=== NAME  TestTheWorkerKeepsQOfRefs/update_from_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_ead9964be7db5398 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 105ms
+=== RUN   TestTheWorkerKeepsQOfOtherWrites/citing-node-visibility
+    backlink_worker_test.go:384: storetest: dispatch_test_run_d67571f866c71b59_5cbab74cda937f25 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 126ms
+=== RUN   TestTheWorkerKeepsQOfAskBlocks/update_position
+=== RUN   TestTheWorkerKeepsQOfIssues/update_of_last_seq_alone
+=== NAME  TestTheWorkerKeepsQOfAskBlocks/update_position
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_9956ca76bb40fe6d cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 179ms
+=== RUN   TestTheWorkerKeepsQOfRefs/update_kind
+=== NAME  TestTheWorkerKeepsQOfIssues/update_of_last_seq_alone
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_edd07f47a07ce096 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 195ms
+=== NAME  TestTheWorkerKeepsQOfRefs/update_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_8705a4379aabc0a1 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 194ms
+--- PASS: TestTheWorkerKeepsQOfOtherWrites (4.12s)
+    --- PASS: TestTheWorkerKeepsQOfOtherWrites/partitioned-copy (0.78s)
+    --- PASS: TestTheWorkerKeepsQOfOtherWrites/artifacts-cascade (0.83s)
+    --- PASS: TestTheWorkerKeepsQOfOtherWrites/copy (0.80s)
+    --- PASS: TestTheWorkerKeepsQOfOtherWrites/citing-node-state (0.88s)
+    --- PASS: TestTheWorkerKeepsQOfOtherWrites/citing-node-visibility (0.84s)
+=== CONT  TestTheWorkerKeepsQOfIssueLinks
+=== RUN   TestTheWorkerKeepsQOfIssueLinks/insert
+=== RUN   TestTheWorkerKeepsQOfAskBlocks/update_block_id
+=== NAME  TestTheWorkerKeepsQOfIssueLinks/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_eb064dd21087a380 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 184ms
+=== RUN   TestTheWorkerKeepsQOfIssues/delete
+=== NAME  TestTheWorkerKeepsQOfAskBlocks/update_block_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_22652e3953ae75fa cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 133ms
+=== RUN   TestTheWorkerKeepsQOfRefs/delete
+=== NAME  TestTheWorkerKeepsQOfIssues/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_4ded5bdfebde2972 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 160ms
+=== NAME  TestTheWorkerKeepsQOfRefs/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_351fcb4c96639f73 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 156ms
+=== RUN   TestTheWorkerKeepsQOfIssueLinks/update_issue_key
+=== RUN   TestTheWorkerKeepsQOfIssues/truncate
+=== RUN   TestTheWorkerKeepsQOfAskBlocks/update_ask_id
+=== NAME  TestTheWorkerKeepsQOfIssueLinks/update_issue_key
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_b52873da169ccad8 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 198ms
+=== NAME  TestTheWorkerKeepsQOfIssues/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_81c85804359b6f55 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 105ms
+=== RUN   TestTheWorkerKeepsQOfRefs/truncate
+=== NAME  TestTheWorkerKeepsQOfAskBlocks/update_ask_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_02284e3040c8a9a6 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 196ms
+=== NAME  TestTheWorkerKeepsQOfRefs/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_1e14396659522507 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 168ms
+=== RUN   TestTheWorkerKeepsQOfIssueLinks/update_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_4bcd9cc2d36ad5ce cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 191ms
+--- PASS: TestTheWorkerKeepsQOfRefs (6.30s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/insert (0.89s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/update_to_kind (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/update_to_id (0.90s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/update_from_kind (0.79s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/update_from_id (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/update_kind (0.81s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/delete (0.70s)
+    --- PASS: TestTheWorkerKeepsQOfRefs/truncate (0.78s)
+=== CONT  TestTheWorkerKeepsQOfBlockRefs
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/insert
+=== RUN   TestTheWorkerKeepsQOfAskBlocks/delete
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_ba3e4e682a458841 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 107ms
+--- PASS: TestTheWorkerKeepsQOfIssues (4.97s)
+    --- PASS: TestTheWorkerKeepsQOfIssues/insert (0.89s)
+    --- PASS: TestTheWorkerKeepsQOfIssues/update_key (0.78s)
+    --- PASS: TestTheWorkerKeepsQOfIssues/update_parent_key (0.80s)
+    --- PASS: TestTheWorkerKeepsQOfIssues/update_of_last_seq_alone (0.73s)
+    --- PASS: TestTheWorkerKeepsQOfIssues/delete (0.67s)
+    --- PASS: TestTheWorkerKeepsQOfIssues/truncate (1.08s)
+=== CONT  TestTheWorkerKeepsQOfCommentBlockRefs
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/insert
+=== NAME  TestTheWorkerKeepsQOfAskBlocks/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_4d7f4894ad5b59cd cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 117ms
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_fe2ff64f4b21fc4c cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 105ms
+=== RUN   TestTheWorkerKeepsQOfIssueLinks/update_target_key
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_to_kind
+=== NAME  TestTheWorkerKeepsQOfIssueLinks/update_target_key
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_50e2589f5551a0b7 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 104ms
+=== RUN   TestTheWorkerKeepsQOfAskBlocks/truncate
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/update_to_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_916227d90593885c cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 106ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/update_to_kind
+=== NAME  TestTheWorkerKeepsQOfAskBlocks/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_7c401e93de0bbab7 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 172ms
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/update_to_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_c1789f4b793647d7 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 119ms
+=== RUN   TestTheWorkerKeepsQOfIssueLinks/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_7a0bdf8ba03a6922 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 114ms
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_to_id
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/update_to_id
+--- PASS: TestTheWorkerKeepsQOfAskBlocks (4.80s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlocks/insert (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlocks/update_position (0.77s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlocks/update_block_id (0.82s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlocks/update_ask_id (0.97s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlocks/delete (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlocks/truncate (0.80s)
+=== CONT  TestTheWorkerKeepsQOfDocumentBlocks
+=== RUN   TestTheWorkerKeepsQOfDocumentBlocks/insert
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/update_to_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_761968b3e930e239 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 113ms
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/update_to_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_6786d8fba3c946d5 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 112ms
+=== NAME  TestTheWorkerKeepsQOfDocumentBlocks/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_06ce9076692f6a53 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 191ms
+=== RUN   TestTheWorkerKeepsQOfIssueLinks/truncate
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_to_types
+=== NAME  TestTheWorkerKeepsQOfIssueLinks/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_775371fd1850d77d cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 182ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/update_comment_id
+=== RUN   TestTheWorkerKeepsQOfDocumentBlocks/update_node_id
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/update_to_types
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_8183f8dc19ac3196 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 177ms
+=== NAME  TestTheWorkerKeepsQOfDocumentBlocks/update_node_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_57cc322d67014a9b cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 186ms
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/update_comment_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_00287e971ae0e428 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 191ms
+--- PASS: TestTheWorkerKeepsQOfIssueLinks (4.87s)
+    --- PASS: TestTheWorkerKeepsQOfIssueLinks/insert (0.87s)
+    --- PASS: TestTheWorkerKeepsQOfIssueLinks/update_issue_key (0.79s)
+    --- PASS: TestTheWorkerKeepsQOfIssueLinks/update_kind (0.83s)
+    --- PASS: TestTheWorkerKeepsQOfIssueLinks/update_target_key (0.78s)
+    --- PASS: TestTheWorkerKeepsQOfIssueLinks/delete (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfIssueLinks/truncate (0.88s)
+=== CONT  TestTheWorkerKeepsQOfCommentBlocks
+=== RUN   TestTheWorkerKeepsQOfCommentBlocks/insert
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_node_kind
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/update_block_id
+=== NAME  TestTheWorkerKeepsQOfCommentBlocks/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_76546731c90d9c65 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 187ms
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/update_node_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_13dbb3df1b346e38 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 188ms
+=== RUN   TestTheWorkerKeepsQOfDocumentBlocks/update_type
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/update_block_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_783e123fa7ebf7b3 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 126ms
+=== NAME  TestTheWorkerKeepsQOfDocumentBlocks/update_type
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_a212205f52328fdf cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 127ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlocks/update_position
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_node_address
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/update_from_node
+=== NAME  TestTheWorkerKeepsQOfCommentBlocks/update_position
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_d018edff72372d04 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 123ms
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/update_node_address
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_8e549fa164d31801 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 114ms
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/update_from_node
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_bedb0d3c9608e5c9 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 200ms
+=== RUN   TestTheWorkerKeepsQOfDocumentBlocks/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_5b9079b348a5d4b0 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 109ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/delete
+=== RUN   TestTheWorkerKeepsQOfCommentBlocks/update_block_id
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_a607bd1991a7ae51 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 123ms
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_from_node
+=== NAME  TestTheWorkerKeepsQOfCommentBlocks/update_block_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_baf0f7c1fc587b08 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 199ms
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/update_from_node
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_5e6f0052ff46fc70 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 171ms
+=== RUN   TestTheWorkerKeepsQOfDocumentBlocks/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_3273755da20416e5 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 108ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlockRefs/truncate
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_kind
+=== NAME  TestTheWorkerKeepsQOfCommentBlockRefs/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_82954984ead73c73 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 109ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlocks/update_comment_id
+=== NAME  TestTheWorkerKeepsQOfBlockRefs/update_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_63c2d01f46360ac7 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 179ms
+=== NAME  TestTheWorkerKeepsQOfCommentBlocks/update_comment_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_5d8ca2e362fbb327 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 112ms
+--- PASS: TestTheWorkerKeepsQOfDocumentBlocks (4.10s)
+    --- PASS: TestTheWorkerKeepsQOfDocumentBlocks/insert (0.79s)
+    --- PASS: TestTheWorkerKeepsQOfDocumentBlocks/update_node_id (0.80s)
+    --- PASS: TestTheWorkerKeepsQOfDocumentBlocks/update_type (0.90s)
+    --- PASS: TestTheWorkerKeepsQOfDocumentBlocks/delete (0.81s)
+    --- PASS: TestTheWorkerKeepsQOfDocumentBlocks/truncate (0.80s)
+=== CONT  TestTheWorkerKeepsQOfGraphNodes
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_8c096b61b45ba3e3 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 112ms
+--- PASS: TestTheWorkerKeepsQOfCommentBlockRefs (5.91s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/insert (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/update_to_kind (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/update_to_id (0.79s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/update_comment_id (0.70s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/update_block_id (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/update_from_node (0.77s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/delete (0.73s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlockRefs/truncate (0.78s)
+=== CONT  TestTheWorkerKeepsQOfAskBlockRefs
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/insert
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_0dab31163e66023d cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 116ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlocks/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_d3d74cedbdd0bb1f cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 107ms
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/update_artifact_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_f2e3a5b71176af0e cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 103ms
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/update_attributes
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_016c604222e6c5b0 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 110ms
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/update_to_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_e5c984c088188e05 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 105ms
+=== RUN   TestTheWorkerKeepsQOfCommentBlocks/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_c53afb41f2ce1cb2 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 103ms
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_d83ca7421b0bf0b0 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 182ms
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/update_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_ca11ed4ca3b0cd8a cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 105ms
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/update_to_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_62cfca91c2e3b50a cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 162ms
+--- PASS: TestTheWorkerKeepsQOfCommentBlocks (4.78s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlocks/insert (0.78s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlocks/update_position (0.90s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlocks/update_block_id (0.80s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlocks/update_comment_id (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlocks/delete (0.78s)
+    --- PASS: TestTheWorkerKeepsQOfCommentBlocks/truncate (0.80s)
+=== RUN   TestTheWorkerKeepsQOfBlockRefs/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_21b4c9e825abe832 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 125ms
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/update_kind
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/update_ask_id
+=== NAME  TestTheWorkerKeepsQOfGraphNodes/update_kind
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_0c8051cc66739cc1 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 102ms
+=== NAME  TestTheWorkerKeepsQOfAskBlockRefs/update_ask_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_985592424d67e019 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 117ms
+--- PASS: TestTheWorkerKeepsQOfBlockRefs (8.52s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/insert (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_to_kind (0.87s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_to_id (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_to_types (0.70s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_node_kind (0.79s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_node_address (0.92s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_from_node (0.69s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_kind (0.92s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/update_artifact_id (0.78s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/delete (0.80s)
+    --- PASS: TestTheWorkerKeepsQOfBlockRefs/truncate (0.62s)
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/update_made_by
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_34429960ae7a8db1 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 59ms
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/update_block_id
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_f1f6e5c887c2ce11 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 53ms
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/update_state
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_a1e4f05ce6c5f3dd cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 63ms
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/update_from_node
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_d0762469c64893a0 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 70ms
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/update_visibility
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_fd497b278f443c7f cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 84ms
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_7079ba5898f4245a cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 62ms
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/delete
+    backlink_worker_test.go:229: storetest: dispatch_test_run_d67571f866c71b59_9f8a2c1468dbab46 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 57ms
+=== RUN   TestTheWorkerKeepsQOfAskBlockRefs/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_6fc9052eba55f529 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 59ms
+=== RUN   TestTheWorkerKeepsQOfGraphNodes/truncate
+    backlink_worker_test.go:241: storetest: dispatch_test_run_d67571f866c71b59_3503a2daef7dcaae cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 60ms
+--- PASS: TestTheWorkerKeepsQOfAskBlockRefs (4.07s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/insert (0.72s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/update_to_kind (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/update_to_id (0.66s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/update_ask_id (0.50s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/update_block_id (0.36s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/update_from_node (0.38s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/delete (0.34s)
+    --- PASS: TestTheWorkerKeepsQOfAskBlockRefs/truncate (0.39s)
+--- PASS: TestTheWorkerKeepsQOfGraphNodes (4.82s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/insert (0.89s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/update_attributes (0.71s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/update_id (0.78s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/update_kind (0.51s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/update_made_by (0.37s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/update_state (0.35s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/update_visibility (0.34s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/delete (0.34s)
+    --- PASS: TestTheWorkerKeepsQOfGraphNodes/truncate (0.52s)
+PASS
+storetest clones: n=108 wait_s=1.070 wait_max_s=0.095 create_s=13.695 create_max_s=0.198 open_s=1.847 in_progress_s=10.840 tests_s=21.273
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	21.609s
+GO-CHECK relation-splits exit=0
+=== GO-CHECK race ===
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 1.91s
+=== RUN   TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== PAUSE TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== RUN   TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== PAUSE TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== CONT  TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== CONT  TestAPassWaitsOnlyForTheFirstIssueItLeaves
+storetest: the sweep of the databases that ended runs left ended (run 82d3c5d037d3eb5f, pid 18080): 0 dropped, 0 kept, 0 failed
+    backlink_worker_test.go:1452: storetest: dispatch_test_run_82d3c5d037d3eb5f_6d373f06352ceba9 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 81ms
+=== NAME  TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+    backlink_worker_test.go:1357: storetest: dispatch_test_run_82d3c5d037d3eb5f_7d15e9c208f8a3d9 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 81ms
+--- PASS: TestTheMarkLoopCountsAFreshMarkOnceItHasWaited (0.37s)
+--- PASS: TestAPassWaitsOnlyForTheFirstIssueItLeaves (0.41s)
+PASS
+storetest clones: n=2 wait_s=0.045 wait_max_s=0.023 create_s=0.117 create_max_s=0.059 open_s=0.051 in_progress_s=0.109 tests_s=0.409
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	3.478s
+GO-CHECK race exit=0
+=== GO-CONTROLS ===
+CHECK baseline/TestAPassWaitsOnlyForTheFirstIssueItLeaves COMMAND go test -count=1 -timeout=3m -v -run ^TestAPassWaitsOnlyForTheFirstIssueItLeaves$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 252ms
+=== RUN   TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== PAUSE TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== CONT  TestAPassWaitsOnlyForTheFirstIssueItLeaves
+storetest: the sweep of the databases that ended runs left ended (run 5e64ab5859b5eb1a, pid 18200): 0 dropped, 0 kept, 0 failed
+    backlink_worker_test.go:1452: storetest: dispatch_test_run_5e64ab5859b5eb1a_fa3a09446790fd2f cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 60ms
+--- PASS: TestAPassWaitsOnlyForTheFirstIssueItLeaves (0.32s)
+PASS
+storetest clones: n=1 wait_s=0.004 wait_max_s=0.004 create_s=0.056 create_max_s=0.056 open_s=0.009 in_progress_s=0.069 tests_s=0.319
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	0.624s
+CHECK baseline/TestAPassWaitsOnlyForTheFirstIssueItLeaves EXIT 0
+CHECK baseline/TestTheMarkLoopCountsAFreshMarkOnceItHasWaited COMMAND go test -count=1 -timeout=3m -v -run ^TestTheMarkLoopCountsAFreshMarkOnceItHasWaited$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 270ms
+=== RUN   TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== PAUSE TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== CONT  TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+storetest: the sweep of the databases that ended runs left ended (run 61534ae849234fbd, pid 18307): 0 dropped, 0 kept, 0 failed
+    backlink_worker_test.go:1357: storetest: dispatch_test_run_61534ae849234fbd_9ee5340502b5cc5a cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 55ms
+--- PASS: TestTheMarkLoopCountsAFreshMarkOnceItHasWaited (0.28s)
+PASS
+storetest clones: n=1 wait_s=0.005 wait_max_s=0.005 create_s=0.051 create_max_s=0.051 open_s=0.009 in_progress_s=0.064 tests_s=0.279
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	0.606s
+CHECK baseline/TestTheMarkLoopCountsAFreshMarkOnceItHasWaited EXIT 0
+CHECK baseline/TestEveryRestoreScriptMarksEveryIssue COMMAND go test -count=1 -timeout=3m -v -run ^TestEveryRestoreScriptMarksEveryIssue$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 37ms
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 261ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue
+=== PAUSE TestEveryRestoreScriptMarksEveryIssue
+=== CONT  TestEveryRestoreScriptMarksEveryIssue
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh
+storetest: the sweep of the databases that ended runs left ended (run fa73cee81feb54a7, pid 18413): 0 dropped, 0 kept, 0 failed
+    backlink_repair_test.go:446: storetest: dispatch_test_run_fa73cee81feb54a7_f88bd2f36935e8f9 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 56ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_fa73cee81feb54a7_4e4fd3208ed2c5fd cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 53ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/replay.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_fa73cee81feb54a7_384c426e83190879 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 60ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/cluster.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_fa73cee81feb54a7_c8fbe3e6a16fef80 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 68ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go
+    backlink_repair_test.go:446: storetest: dispatch_test_run_fa73cee81feb54a7_fa7c306dad563da7 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 50ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/control
+    backlink_repair_test.go:457: storetest: dispatch_test_run_fa73cee81feb54a7_f137b68936a5cda9 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 52ms
+--- PASS: TestEveryRestoreScriptMarksEveryIssue (2.35s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh (0.38s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh (0.37s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/replay.sh (0.54s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/cluster.sh (0.37s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go (0.42s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/control (0.27s)
+PASS
+storetest clones: n=6 wait_s=0.008 wait_max_s=0.005 create_s=0.329 create_max_s=0.067 open_s=0.057 in_progress_s=0.395 tests_s=2.350
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	2.701s
+CHECK baseline/TestEveryRestoreScriptMarksEveryIssue EXIT 0
+CHECK baseline/TestEveryRestoreScriptRunsOnASchemaWithoutTheMark COMMAND go test -count=1 -timeout=3m -v -run ^TestEveryRestoreScriptRunsOnASchemaWithoutTheMark$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 256ms
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark
+=== PAUSE TestEveryRestoreScriptRunsOnASchemaWithoutTheMark
+=== CONT  TestEveryRestoreScriptRunsOnASchemaWithoutTheMark
+storetest: the sweep of the databases that ended runs left ended (run 58f53eb5b1ed371a, pid 18537): 0 dropped, 0 kept, 0 failed
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/corpus-copy.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dev-postgres.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/replay.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/cluster.sh
+=== RUN   TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dispatch_scripts.go
+--- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark (2.26s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/corpus-copy.sh (0.01s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dev-postgres.sh (0.00s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/replay.sh (0.00s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/cluster.sh (0.00s)
+    --- PASS: TestEveryRestoreScriptRunsOnASchemaWithoutTheMark/dispatch_scripts.go (0.01s)
+PASS
+storetest clones: n=1 wait_s=0.004 wait_max_s=0.004 create_s=0.011 create_max_s=0.011 open_s=0.000 in_progress_s=0.015 tests_s=2.263
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+ok  	github.com/sjawhar/envoy/internal/dispatch/refs	2.569s
+CHECK baseline/TestEveryRestoreScriptRunsOnASchemaWithoutTheMark EXIT 0
+CHECK full-delay-instead-of-returned-wait COMMAND go test -count=1 -timeout=3m -v -run ^TestAPassWaitsOnlyForTheFirstIssueItLeaves$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 80ms
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 247ms
+=== RUN   TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== PAUSE TestAPassWaitsOnlyForTheFirstIssueItLeaves
+=== CONT  TestAPassWaitsOnlyForTheFirstIssueItLeaves
+storetest: the sweep of the databases that ended runs left ended (run 9f21e400098f32f9, pid 18724): 0 dropped, 0 kept, 0 failed
+    backlink_worker_test.go:1452: storetest: dispatch_test_run_9f21e400098f32f9_a508c57bbcccb899 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 54ms
+    backlink_worker_test.go:1498: the mark loop owes [ACME-2 ACME-5], want [ACME-5]
+--- FAIL: TestAPassWaitsOnlyForTheFirstIssueItLeaves (0.25s)
+FAIL
+storetest clones: n=1 wait_s=0.004 wait_max_s=0.004 create_s=0.050 create_max_s=0.050 open_s=0.009 in_progress_s=0.063 tests_s=0.251
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	0.631s
+FAIL
+CHECK full-delay-instead-of-returned-wait EXIT 1
+CHECK count-a-fresh-mark-at-once COMMAND go test -count=1 -timeout=3m -v -run ^TestTheMarkLoopCountsAFreshMarkOnceItHasWaited$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 248ms
+=== RUN   TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== PAUSE TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== CONT  TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+storetest: the sweep of the databases that ended runs left ended (run a5512f43e68ada4c, pid 18905): 0 dropped, 0 kept, 0 failed
+    backlink_worker_test.go:1357: storetest: dispatch_test_run_a5512f43e68ada4c_e3f8a930c9ab4f0c cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 55ms
+    backlink_worker_test.go:1387: before the mark's delay the loop owes [], want ACME-4
+--- FAIL: TestTheMarkLoopCountsAFreshMarkOnceItHasWaited (0.26s)
+FAIL
+storetest clones: n=1 wait_s=0.004 wait_max_s=0.004 create_s=0.050 create_max_s=0.050 open_s=0.008 in_progress_s=0.063 tests_s=0.263
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	0.665s
+FAIL
+CHECK count-a-fresh-mark-at-once EXIT 1
+CHECK never-arm-the-mark-timer COMMAND go test -count=1 -timeout=3m -v -run ^TestTheMarkLoopCountsAFreshMarkOnceItHasWaited$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 20ms
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 250ms
+=== RUN   TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== PAUSE TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+=== CONT  TestTheMarkLoopCountsAFreshMarkOnceItHasWaited
+storetest: the sweep of the databases that ended runs left ended (run b0898e74d68ef34d, pid 19088): 0 dropped, 0 kept, 0 failed
+    backlink_worker_test.go:1357: storetest: dispatch_test_run_b0898e74d68ef34d_260327bc9d432e1b cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 54ms
+    backlink_worker_test.go:1394: once the mark's delay ends the loop owes 0 raw marks and 1 issue marks, want none
+--- FAIL: TestTheMarkLoopCountsAFreshMarkOnceItHasWaited (0.26s)
+FAIL
+storetest clones: n=1 wait_s=0.004 wait_max_s=0.004 create_s=0.050 create_max_s=0.050 open_s=0.009 in_progress_s=0.063 tests_s=0.258
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	0.585s
+FAIL
+CHECK never-arm-the-mark-timer EXIT 1
+CHECK unescaped-dollar-delimiters/loadtest/cluster/cluster.sh COMMAND go test -count=1 -timeout=3m -v -run ^TestEveryRestoreScriptMarksEveryIssue$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 19ms
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 276ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue
+=== PAUSE TestEveryRestoreScriptMarksEveryIssue
+=== CONT  TestEveryRestoreScriptMarksEveryIssue
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh
+storetest: the sweep of the databases that ended runs left ended (run 8190d1427985b14b, pid 19191): 0 dropped, 0 kept, 0 failed
+    backlink_repair_test.go:446: storetest: dispatch_test_run_8190d1427985b14b_d35eb6b412277c0b cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 55ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_8190d1427985b14b_c6d5aa54a1eab828 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 55ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/replay.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_8190d1427985b14b_79977f8e5718c2d5 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 67ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/cluster.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_8190d1427985b14b_deccf173a8b0c8e2 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 71ms
+    backlink_repair_test.go:448: run the script's mark of every issue: ERROR: syntax error at or near "19205" (SQLSTATE 42601)
+        do 19205 begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end 19205
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go
+    backlink_repair_test.go:446: storetest: dispatch_test_run_8190d1427985b14b_944d0c66ba18cde3 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 52ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/control
+    backlink_repair_test.go:457: storetest: dispatch_test_run_8190d1427985b14b_6acf2528ac8ac230 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 66ms
+--- FAIL: TestEveryRestoreScriptMarksEveryIssue (2.27s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh (0.40s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh (0.42s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/replay.sh (0.47s)
+    --- FAIL: TestEveryRestoreScriptMarksEveryIssue/cluster.sh (0.29s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go (0.36s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/control (0.33s)
+FAIL
+storetest clones: n=6 wait_s=0.010 wait_max_s=0.005 create_s=0.355 create_max_s=0.071 open_s=0.056 in_progress_s=0.422 tests_s=2.273
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	2.628s
+FAIL
+CHECK unescaped-dollar-delimiters/loadtest/cluster/cluster.sh EXIT 1
+CHECK unescaped-dollar-delimiters/loadtest/replay.sh COMMAND go test -count=1 -timeout=3m -v -run ^TestEveryRestoreScriptMarksEveryIssue$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 0s
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 261ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue
+=== PAUSE TestEveryRestoreScriptMarksEveryIssue
+=== CONT  TestEveryRestoreScriptMarksEveryIssue
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh
+storetest: the sweep of the databases that ended runs left ended (run 0a70187a6bccbada, pid 19316): 0 dropped, 0 kept, 0 failed
+    backlink_repair_test.go:446: storetest: dispatch_test_run_0a70187a6bccbada_db752d55fe3ad05e cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 58ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_0a70187a6bccbada_678090afbacdd694 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 54ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/replay.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_0a70187a6bccbada_c4c2cd721daed376 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 51ms
+    backlink_repair_test.go:448: run the script's mark of every issue: ERROR: syntax error at or near "19329" (SQLSTATE 42601)
+        do 19329 begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end 19329
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/cluster.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_0a70187a6bccbada_173b1d008058a33a cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 55ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go
+    backlink_repair_test.go:446: storetest: dispatch_test_run_0a70187a6bccbada_bf4d83e193319dfd cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 56ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/control
+    backlink_repair_test.go:457: storetest: dispatch_test_run_0a70187a6bccbada_c6404ae07f089153 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 60ms
+--- FAIL: TestEveryRestoreScriptMarksEveryIssue (3.84s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh (0.69s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh (1.13s)
+    --- FAIL: TestEveryRestoreScriptMarksEveryIssue/replay.sh (0.82s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/cluster.sh (0.54s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go (0.38s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/control (0.28s)
+FAIL
+storetest clones: n=6 wait_s=0.009 wait_max_s=0.005 create_s=0.324 create_max_s=0.056 open_s=0.053 in_progress_s=0.388 tests_s=3.838
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	4.155s
+FAIL
+CHECK unescaped-dollar-delimiters/loadtest/replay.sh EXIT 1
+CHECK unescaped-dollar-delimiters/scripts/dev-postgres.sh COMMAND go test -count=1 -timeout=3m -v -run ^TestEveryRestoreScriptMarksEveryIssue$ ./internal/dispatch/refs
+testdb: took 5 of 62 test connection slots on localhost:5432 after 506ms
+storetest: Open's template dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf on localhost:5432 found in 280ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue
+=== PAUSE TestEveryRestoreScriptMarksEveryIssue
+=== CONT  TestEveryRestoreScriptMarksEveryIssue
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh
+storetest: the sweep of the databases that ended runs left ended (run 30089d595f117a69, pid 19443): 0 dropped, 0 kept, 0 failed
+    backlink_repair_test.go:446: storetest: dispatch_test_run_30089d595f117a69_3ab6f39120cf8b39 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 59ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_30089d595f117a69_191dcd31bcee55eb cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 52ms
+    backlink_repair_test.go:448: run the script's mark of every issue: ERROR: syntax error at or near "19455" (SQLSTATE 42601)
+        do 19455 begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end 19455
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/replay.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_30089d595f117a69_aacfefcc984d68b4 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 62ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/cluster.sh
+    backlink_repair_test.go:446: storetest: dispatch_test_run_30089d595f117a69_97466552721a3742 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 63ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go
+    backlink_repair_test.go:446: storetest: dispatch_test_run_30089d595f117a69_9707b7772ecf3c53 cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 52ms
+=== RUN   TestEveryRestoreScriptMarksEveryIssue/control
+    backlink_repair_test.go:457: storetest: dispatch_test_run_30089d595f117a69_fb66eca51e8a748f cloned from dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf in 66ms
+--- FAIL: TestEveryRestoreScriptMarksEveryIssue (4.58s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/corpus-copy.sh (0.92s)
+    --- FAIL: TestEveryRestoreScriptMarksEveryIssue/dev-postgres.sh (0.28s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/replay.sh (1.01s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/cluster.sh (0.86s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/dispatch_scripts.go (1.22s)
+    --- PASS: TestEveryRestoreScriptMarksEveryIssue/control (0.28s)
+FAIL
+storetest clones: n=6 wait_s=0.004 wait_max_s=0.004 create_s=0.350 create_max_s=0.066 open_s=0.053 in_progress_s=0.408 tests_s=4.581
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_9d94f6158c259b27_a942b37ccfaf
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	5.423s
+FAIL
+CHECK unescaped-dollar-delimiters/scripts/dev-postgres.sh EXIT 1
+Traceback (most recent call last):
+  File "/work/src/zz-scratch/go-controls.py", line 64, in <module>
+    mutation("interpolated-corpus-heredoc", "packages/envoy/scripts/corpus-copy.sh", "psql_copy >/dev/null <<'SQL'", "psql_copy >/dev/null <<SQL", restore,
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+             'syntax error at or near')
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/src/zz-scratch/go-controls.py", line 34, in mutation
+    raise RuntimeError(label + ": expected one mutation location, got " + str(count))
+RuntimeError: interpolated-corpus-heredoc: expected one mutation location, got 4
+GO-CONTROLS exit=1
+GO-DONE failed=1
+legion-remote-test: 17:52:06Z +681s the test command exited 1
+legion-remote-test: 17:52:07Z +682s --artifacts: /work/out packed, 108 bytes, sha256 98e753e1ef5816179e1b45459db0d473da935de8e9002bf712e27ea3af389acd
+legion-remote-test: 17:52:07Z +682s --artifacts: stored as gs://theorem-build-io/out/legion/20261225T173154Z-3c460b4e9c0a-a1ff/artifacts.tar.gz
+legion-remote-test: usage: 281 s, mean 1.48 cores, busiest minute 3.08 cores, memory peak 1.94 GiB (the test container cgroup), PostgreSQL data peak 0.19 GiB of its 8Gi memory-backed volume
+legion-remote-test: 17:52:08Z +683s disk: /work/src 738M, /work/gopath 304M, /work/gocache 1.5G, /work/tmp 36K, /work/home 76K, /work/cache 4.0K, 
+legion-remote-test: 17:52:50Z +725s go cache: not stored: gs://theorem-build-io/out/legion/gocache/v2/go1.27.3/sh.tar.gz no longer matches generation 1798220656577034; a prior upload attempt may already have succeeded
+LEGION_REMOTE_TEST_EXIT=1

@@ -1,0 +1,19 @@
+HEAD_SHA=a1eac86e2f490b52d119170ee1fd5de1c56bca6a
+BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7
+CTL_SERVER=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|c_t_edit_tr1|AwaitedSave/today/Edit a comment that adds or removes a citation|chromium|head|cpage100|
+pair|c_t_edit_tr2|AwaitedSave/today/Edit a comment that adds or removes a citation|chromium|head|cpage100|
+pair|c_t_edit_tr3|AwaitedSave/today/Edit a comment that adds or removes a citation|chromium|head|cpage100|
+PLAN_EOF
+)
+POOL_IDLE=production
+JUDGES=requests
+FROZEN_HEAD=10f439bc9fda6c933814a60863008ff0e9e23fce
+SEED_TREE=10f439bc9fda6c933814a60863008ff0e9e23fce

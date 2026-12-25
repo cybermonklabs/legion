@@ -1,0 +1,40 @@
+NOTICE step1-csame-4b: 6fc96d114486e5df0453ce069ea37207d0c79c24 rebuilt onto 10f439bc9fda6c933814a60863008ff0e9e23fce as 508b2814de4d5cf3b4d1989e9c9848f5a5729df3 by the skip rule: TestTheLandingIssuePartsAnswerAsTheReadWithNoForm added to the end of the list of
+the one anchored value after "-test.skip" in packages/envoy/internal/dispatch/api/BUILD.bazel's go_test args at the head; nothing else changed.
+--- the original change (6fc96d114486e5df0453ce069ea37207d0c79c24 against f98ad18bfd4b4450651e43e4d316429197eb8cc0)
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index 8a4adf1503..6a4e0a27b1 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -229,7 +229,7 @@ go_test(
+     # is here.
+     args = [
+         "-test.skip",
+-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
++        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + ["TestTheLandingIssuePartsAnswerAsTheReadWithNoForm"]),
+     ],  # keep
+     # After its tests pass, the database-skip count over this run's log.
+     check = "//packages/envoy/scripts:database_skips_check",  # keep
+--- the rebuilt change (508b2814de4d5cf3b4d1989e9c9848f5a5729df3 against 10f439bc9fda6c933814a60863008ff0e9e23fce)
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index 3f0beddf8d..10e1691e8b 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -191,7 +191,7 @@ go_test(
+     srcs = glob(["*_test.go"]),  # keep
+     args = [
+         "-test.skip",
+-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
++        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ["TestTheLandingIssuePartsAnswerAsTheReadWithNoForm"]),
+     ],  # keep
+     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
+     check = "//packages/envoy/scripts:database_skips_check",  # keep
+END NOTICE
+V1SAME-ROUTES the #6916 part reads packages/envoy/internal/dispatch/api/testdata/v1-same-routes.txt from the rebuilt LIMITS_MEASURE a9795f7df72dfaa699a62dee67cf4eb481ad674f (64362df294a166412fa5c5908d0b32e3fb960de6), the same list as aff0b937ba3a5b22f75716ea2a7a6a3d527b1fcb's
+rebuilt 30 commits of 28 series onto 10f439bc9fda6c933814a60863008ff0e9e23fce; params /legion/scratch/tmp/i7290/review-fixes/frozen/params.conf; legion/INFRA-7290.rebuilt-10f439bc-8a6e4d9a at 8a6e4d9a83f27d37226fc3e8782cd6c80de13656; notices /legion/scratch/tmp/i7290/review-fixes/frozen/params.notices.txt
+remote: 
+remote: Create a pull request for 'legion/INFRA-7290.rebuilt-10f439bc-8a6e4d9a' on GitHub by visiting:        
+remote:      https://github.com/cybermonklabs/legion/pull/new/legion/INFRA-7290.rebuilt-10f439bc-8a6e4d9a        
+remote: 
+To https://github.com/cybermonklabs/legion
+ * [new branch]            8a6e4d9a83f27d37226fc3e8782cd6c80de13656 -> legion/INFRA-7290.rebuilt-10f439bc-8a6e4d9a
+pushed legion/INFRA-7290.rebuilt-10f439bc-8a6e4d9a at 8a6e4d9a83f27d37226fc3e8782cd6c80de13656, read back

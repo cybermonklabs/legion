@@ -1,0 +1,21 @@
+HEAD_SHA=a1eac86e2f490b52d119170ee1fd5de1c56bca6a
+BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7
+CTL_SERVER=$(cat <<'CTL_EOF'
+ctl2 bba596c8f5a762b7f30c835544f42524b6537978 head
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+ctl4 863000b9d465a03af0c5fc18fbc0f5bc28c368a4
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|c_n_request|AwaitedSave/new/Request changes on an open approval request with a reason that cites an issue|chromium|head|cpage|
+pair|c_ctl2|AwaitedSave/new/Request changes on an open approval request with a reason that cites an issue|chromium|ctl2|cpage|
+pair|c_ctl4|AwaitedSave/today/Set or clear the parent|chromium|head|cpage|WEB=ctl4
+PLAN_EOF
+)
+POOL_IDLE=production
+JUDGES=all
+FROZEN_HEAD=10f439bc9fda6c933814a60863008ff0e9e23fce
+SEED_TREE=10f439bc9fda6c933814a60863008ff0e9e23fce

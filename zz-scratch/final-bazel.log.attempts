@@ -1,0 +1,969 @@
+legion-remote-test: 17:37:09Z +0s ref 10f439bc9fda6c933814a60863008ff0e9e23fce, run 20261225T173358Z-10f439bc9fda-7777, class build-nosandbox-c4d, image ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de, 64 CPUs visible, kernel 6.12.114+, AppArmor cri-containerd.apparmor.d (enforce)
+legion-remote-test: 17:37:09Z +0s bucket: theorem-build-io, this pod's BUILD_IO_BUCKET
+legion-remote-test: 17:37:09Z +0s browser image: apt-get skipped to preserve its browser host packages
+legion-remote-test: 17:37:09Z +0s browser image: keeping Node v26.13.0, browsers at /ms-playwright and PostgreSQL binaries at /usr/lib/postgresql/18/bin
+go version go1.27.3 linux/amd64
+legion-remote-test: 17:37:11Z +2s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 17:37:12Z +3s toolchain: go1.27.3, bun 1.4.4, node v26.13.0, npm 11.20.0, git version 2.43.0, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e; optional tmux, zsh and stress-ng are not supplied by browser mode
+legion-remote-test: 17:37:13Z +4s tool bazelisk: ar-ghcr-remote served 7823520 bytes sha256 37c6c243a5a0
+legion-remote-test: 17:37:17Z +8s tool bazel: ar-ghcr-remote served 65023876 bytes sha256 bc4b5efbaf8b
+legion-remote-test: 17:37:17Z +8s bazel: bazelisk (sha256 37c6c243a5a0…) as /usr/local/bin/bazel, and bazel-8.9.0-linux-x86_64 (sha256 bc4b5efbaf8b…) in its cache
+legion-remote-test: 17:38:08Z +59s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-af89422b87c9ba47081466b8c2cede25de2ae5de-20261225.bundle, in/legion-remote-test/src/run-20261225T173358Z-10f439bc9fda-7777.bundle and 1 tip pack(s); 10084 commits in 10f439bc9fda6c933814a60863008ff0e9e23fce's history
+legion-remote-test: 17:38:19Z +70s checked out 10f439bc9fda6c933814a60863008ff0e9e23fce test(dispatch): regenerate the document fixtures of the awaited saves
+legion-remote-test: 17:38:19Z +70s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 17:38:20Z +71s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 17:38:25Z +76s go cache: restored gs://theorem-build-io/out/legion/gocache/v2/go1.27.3/bazel.tar.gz, generation 1798220243169351: 14168996 compressed bytes, 482 entries, in 2 s; expired test results and refreshed trim.txt
+legion-remote-test: 17:38:26Z +77s Bazel downloads: gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-071299cdc68ebf07.tar.gz does not exist yet
+legion-remote-test: 17:38:27Z +78s tool bazel-remote: ar-ghcr-remote served 24318062 bytes sha256 6a6b64666c22
+legion-remote-test: 17:38:28Z +79s Bazel action cache: using CI's R2 cache with uploads off
+legion-remote-test: 17:38:28Z +79s setup done: since the pod started its network received 324346733 bytes and sent 1661365 bytes, every interface but lo
+legion-remote-test: 17:38:28Z +79s running in . as uid 1000: /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts || exit; export LEGION_BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7 ; if [[ -f bazel/stage-change-base.py ]]; then
+		snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX") || exit
+		export LEGION_BASE_SNAPSHOTS="$snapshots/snapshots"
+		python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$LEGION_BASE_SNAPSHOTS" || exit
+	fi; for label in //:gazelle_test //.github/scripts:dispatch_boundary //packages/envoy/internal/dispatch/refs:go_sleep_test //packages/dispatch:typecheck_e2e //packages/dispatch:e2e_full_shard_1045 ; do q=0; kind=$(bazel query --output=label_kind "$label") || q=$?;
+		suffix=" rule $label"; prefix=${kind%"$suffix"};
+		if ((q != 0)) || [[ $kind != *"$suffix" || ! $prefix =~ ^[^[:space:]]+_test$ ]]; then
+			printf "%s is no test rule: bazel query --output=label_kind exited %s and printed '%s'\n" "$label" "$q" "${kind:0:300}" >/work/rt-bazel/refused;
+			echo "legion-remote-test: --bazel: $(cat /work/rt-bazel/refused)"; exit 2;
+		fi;
+	done; q=0; bazel query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags let\ p\ =\ set\(\"//:gazelle_test\"\ \"//.github/scripts:dispatch_boundary\"\ \"//packages/envoy/internal/dispatch/refs:go_sleep_test\"\ \"//packages/dispatch:typecheck_e2e\"\ \"//packages/dispatch:e2e_full_shard_1045\"\)\ in\ kind\(\"\(go\|sh\|service\|timed_service\)_test\ rule\"\,\ \$p\)\ +\ attr\(tags\,\ \"\\bci-inner\\b\"\,\ kind\(\"\^go_test\ rule\$\"\,\ labels\(data\,\ \$p\)\)\) >/work/rt-bazel/query || q=$?; echo "$q" >/work/rt-bazel/query.rc; t=0; bazel test --config=ci --nocache_test_results --build_metadata=COMMIT_SHA=10f439bc9fda6c933814a60863008ff0e9e23fce --build_event_json_file=/work/out/ordinary/bep.json --nobuild_event_json_file_path_conversion //:gazelle_test //.github/scripts:dispatch_boundary //packages/envoy/internal/dispatch/refs:go_sleep_test //packages/dispatch:typecheck_e2e //packages/dispatch:e2e_full_shard_1045 || t=$?; echo "$t" >/work/rt-bazel/test.rc; bazel shutdown; exit "$t"
+legion-remote-test: the test command runs on CPUs 29-36
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [17]
+
++ @biomejs/biome@2.5.15
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1121 packages installed [12.14s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+legion-remote-test: bun install --frozen-lockfile --ignore-scripts passed with the npm cache https://us-central1-npm.pkg.dev/theorem-agent-infra/npmjs/ as Bun's registry; Bun's install cache grew by 1138 packages
+Staged 7 change-base snapshots for c565fefa5b249bc4e5f8ba9c747359dbd0bceea7 in /work/runner-temp/change-base.2MQTxZ/snapshots
+Extracting Bazel installation...
+Starting local Bazel server (8.9.0) and connecting to it...
+ no actions running
+ no actions running
+ no actions running
+ no actions running
+ no actions running
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+    currently loading: 
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+WARNING: Download from file:/nonexistent/bun-10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235 failed: class java.io.FileNotFoundException /nonexistent/bun-10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235 (No such file or directory)
+Loading: 5 packages loaded
+Loading: 5 packages loaded
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [17]
+Loading: 6 packages loaded
+
++ @biomejs/biome@2.5.15
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1121 packages installed [6.94s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+finalize-cyclic-bins: added node_modules/.bun/browserslist@4.28.2/node_modules/.bin/update-browserslist-db -> ../update-browserslist-db/cli.js
+finalize-cyclic-bins: added 1 missing cyclic dependency bin link(s)
+Loading: 6 packages loaded
+Loading: 6 packages loaded
+Loading: 8 packages loaded
+Loading: 9 packages loaded
+Loading: 19 packages loaded
+INFO: Invocation ID: ffd1b4a9-4419-4272-9fcf-463af47aab51
+Computing main repo mapping: 
+Loading: 
+Loading: 1 packages loaded
+Analyzing: 5 targets (1 packages loaded, 0 targets configured)
+Analyzing: 5 targets (1 packages loaded, 0 targets configured)
+
+Analyzing: 5 targets (572 packages loaded, 11366 targets configured)
+
+Analyzing: 5 targets (935 packages loaded, 19722 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+Analyzing: 5 targets (1000 packages loaded, 20263 targets configured)
+
+WARNING: Download from file:/nonexistent/node-4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb failed: class java.io.FileNotFoundException /nonexistent/node-4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb (No such file or directory)
+Analyzing: 5 targets (1053 packages loaded, 36725 targets configured)
+
+Analyzing: 5 targets (1062 packages loaded, 58791 targets configured)
+[1 / 1] no actions running
+Analyzing: 5 targets (1062 packages loaded, 61914 targets configured)
+[8 / 14] [Prepa] Linking bazel/sh/test_path_refuse
+Analyzing: 5 targets (1062 packages loaded, 61914 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 0s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1062 packages loaded, 61914 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 8s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1063 packages loaded, 63902 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 10s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1063 packages loaded, 63902 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 12s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1090 packages loaded, 64334 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 13s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1107 packages loaded, 64454 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 14s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1132 packages loaded, 64721 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 15s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1161 packages loaded, 65436 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 16s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1213 packages loaded, 65641 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 17s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1235 packages loaded, 65974 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 18s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+Analyzing: 5 targets (1282 packages loaded, 66284 targets configured)
+[9 / 14] Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts); 19s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+INFO: From Building //packages/contracts:api_generated (bun packages/contracts/scripts/gen-api.ts):
+bun-checkout.sh: published 16 of 16 member(s) of the declared Bun install into /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/4/execroot/_main/bun-output.r0bTEC/ws
+Analyzing: 5 targets (1431 packages loaded, 66900 targets configured)
+[10 / 14] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 20s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+Analyzing: 5 targets (1650 packages loaded, 68536 targets configured)
+[10 / 14] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 21s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+Analyzing: 5 targets (1902 packages loaded, 69893 targets configured)
+[10 / 14] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 22s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+Analyzing: 5 targets (2156 packages loaded, 70676 targets configured)
+[10 / 14] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 23s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+Analyzing: 5 targets (2181 packages loaded, 70758 targets configured)
+[10 / 14] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 24s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+Analyzing: 5 targets (2279 packages loaded, 71326 targets configured)
+[10 / 14] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 25s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+Analyzing: 5 targets (2313 packages loaded, 75088 targets configured)
+[14 / 32] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 27s remote-cache, processwrapper-sandbox ... (3 actions, 1 running)
+Analyzing: 5 targets (2313 packages loaded, 78333 targets configured)
+[209 / 4,699] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 28s remote-cache, processwrapper-sandbox ... (11 actions, 4 running)
+Analyzing: 5 targets (2313 packages loaded, 78333 targets configured)
+[223 / 4,699] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 29s remote-cache, processwrapper-sandbox ... (11 actions, 3 running)
+INFO: Analyzed 5 targets (2313 packages loaded, 78333 targets configured).
+[251 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 30s remote-cache, processwrapper-sandbox ... (64 actions, 5 running)
+[251 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 31s remote-cache, processwrapper-sandbox ... (64 actions, 5 running)
+[292 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 32s remote-cache, processwrapper-sandbox ... (64 actions, 6 running)
+[364 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 33s remote-cache, processwrapper-sandbox ... (64 actions, 4 running)
+[369 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 35s remote-cache, processwrapper-sandbox ... (64 actions, 3 running)
+[369 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 36s remote-cache, processwrapper-sandbox ... (64 actions, 3 running)
+[436 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 37s remote-cache, processwrapper-sandbox ... (62 actions, 3 running)
+[474 / 13,973] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 38s remote-cache, processwrapper-sandbox ... (64 actions, 3 running)
+[533 / 13,974] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 40s remote-cache, processwrapper-sandbox ... (64 actions, 3 running)
+[596 / 13,974] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 41s remote-cache, processwrapper-sandbox ... (64 actions, 3 running)
+[658 / 13,974] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 42s remote-cache, processwrapper-sandbox ... (64 actions, 3 running)
+[727 / 13,974] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 43s remote-cache, processwrapper-sandbox ... (64 actions, 3 running)
+INFO: From Building //packages/contracts:dist (bun run build in packages/contracts):
+bun-checkout.sh: published 16 of 16 member(s) of the declared Bun install into /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/8/execroot/_main/bun-build.bALFSa/ws
+$ bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/envoy-native.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm
+Bundled 174 modules in 133ms
+
+  index.js                      0.85 MB    (entry point)
+  log-text.js                   2.95 KB    (entry point)
+  held-secrets.js               5.41 KB    (entry point)
+  daemon-contract.js            1.58 KB    (entry point)
+  daemon-api-records.js         155.61 KB  (entry point)
+  http-status.js                0.70 KB    (entry point)
+  elapsed-text.js               2.0 KB     (entry point)
+  ids.js                        4.1 KB     (entry point)
+  text-cut.js                   1.34 KB    (entry point)
+  dispatch-text-rules.js        2.58 KB    (entry point)
+  dispatch-writing-boxes.js     11.78 KB   (entry point)
+  github-addresses.js           7.96 KB    (entry point)
+  github-repository-names.js    2.89 KB    (entry point)
+  legion-roles.js               15.1 KB    (entry point)
+  related-forms.js              1.55 KB    (entry point)
+  reference-spans.js            1.60 KB    (entry point)
+  step-answers.js               0.61 KB    (entry point)
+  dispatch-api-graph.js         0.64 KB    (entry point)
+  dispatch-api-limits.js        7.41 KB    (entry point)
+  dispatch-block-ref.js         62.35 KB   (entry point)
+  dispatch-href.js              7.35 KB    (entry point)
+  dispatch-issue-tabs.js        197 bytes  (entry point)
+  dispatch-mention-sign.js      172 bytes  (entry point)
+  dispatch-mentions.js          1.72 KB    (entry point)
+  dispatch-text-references.js   107.27 KB  (entry point)
+  envoy-native.js               0.32 MB    (entry point)
+  trailing-slash.js             219 bytes  (entry point)
+  actor-label.js                11.84 KB   (entry point)
+  agent-stream.js               29.39 KB   (entry point)
+  check-results-words.js        2.67 KB    (entry point)
+  claim-holds.js                11.45 KB   (entry point)
+  dispatch-api.js               0.28 MB    (entry point)
+  dispatch-api-constants.js     12.59 KB   (entry point)
+  repo.js                       0.63 KB    (entry point)
+  dispatch-snippet.js           1.33 KB    (entry point)
+  dispatch-api-v2.js            8 bytes    (entry point)
+  dispatch-tools.js             0.45 MB    (entry point)
+  dispatch-tools-constants.js   17.63 KB   (entry point)
+  go-blank.js                   499 bytes  (entry point)
+  legion-api.js                 0.52 MB    (entry point)
+
+[821 / 13,974] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 44s remote-cache, processwrapper-sandbox ... (64 actions, 2 running)
+[875 / 13,974] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 45s remote-cache, processwrapper-sandbox ... (64 actions, 2 running)
+[958 / 13,974] Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch); 46s remote-cache, processwrapper-sandbox ... (64 actions, 2 running)
+INFO: From Building //packages/dispatch:typecheck_declarations (bun run typecheck:declarations in packages/dispatch):
+bun-checkout.sh: published 16 of 16 member(s) of the declared Bun install into /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/5/execroot/_main/bun-build.z7wrXc/ws
+$ bun ../contracts/scripts/gen-api.ts && bunx tsc -b --clean web/tsconfig.test.json && bunx tsc -b web/tsconfig.test.json --noCheck && find .tsbuild -name '*.tsbuildinfo' -delete
+[1,041 / 13,974] Extracting the Bun install @bun_checkout//:store; 46s remote-cache ... (64 actions, 1 running)
+[1,155 / 13,974] Extracting the Bun install @bun_checkout//:store; 47s remote-cache ... (64 actions, 2 running)
+[1,233 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 48s remote-cache ... (64 actions, 1 running)
+[1,321 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 49s remote-cache ... (64 actions, 1 running)
+[1,407 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 50s remote-cache ... (64 actions, 1 running)
+[1,509 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 51s remote-cache ... (64 actions, 1 running)
+[1,600 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 52s remote-cache ... (64 actions, 1 running)
+[1,687 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 53s remote-cache ... (63 actions, 1 running)
+[1,761 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 54s remote-cache ... (64 actions, 1 running)
+[1,807 / 13,974] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 55s remote-cache ... (64 actions, 1 running)
+[1,846 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 56s remote-cache ... (63 actions, 2 running)
+[1,917 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 57s remote-cache ... (64 actions, 1 running)
+[2,006 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 59s remote-cache ... (61 actions, 1 running)
+[2,126 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 60s remote-cache ... (64 actions, 1 running)
+[2,243 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 61s remote-cache ... (64 actions, 1 running)
+[2,356 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 62s remote-cache ... (64 actions, 1 running)
+[2,451 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 63s remote-cache ... (64 actions, 1 running)
+[2,517 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 64s remote-cache ... (64 actions, 2 running)
+[2,619 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 65s remote-cache ... (64 actions, 1 running)
+[2,637 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 66s remote-cache ... (64 actions, 1 running)
+[2,652 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 67s remote-cache ... (64 actions, 2 running)
+[2,718 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 68s remote-cache ... (64 actions, 2 running)
+[2,774 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 69s remote-cache ... (64 actions, 3 running)
+[2,822 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 70s remote-cache ... (64 actions, 2 running)
+[2,835 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 71s remote-cache ... (64 actions, 2 running)
+[2,909 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 72s remote-cache ... (64 actions, 2 running)
+[2,982 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 73s remote-cache ... (64 actions, 3 running)
+[3,057 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 74s remote-cache ... (63 actions, 4 running)
+[3,110 / 13,975] 1 / 5 tests; Extracting the Bun install @bun_checkout//:store; 75s remote-cache ... (64 actions, 5 running)
+INFO: From Building //packages/dispatch:web_dist (bun run build:web in packages/dispatch):
+bun-checkout.sh: published 16 of 16 member(s) of the declared Bun install into /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws
+$ bun --bun vite build --config web/vite.config.ts
+Found 1 warning while optimizing generated CSS:
+
+│   }
+│ }
+│ .dispatch-doc ::highlight(dispatch-search) {
+┆                           ^-- 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?
+┆
+│   background-color: var(--color-search-highlight);
+│   color: var(--color-root-ink);
+
+
+/logo.svg referenced in /logo.svg didn't resolve at build time, it will remain unchanged to be resolved at runtime
+[plugin:vite:reporter] [plugin vite:reporter] 
+(!) /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws/packages/proof-editor/src/pending-edits.ts is dynamically imported by /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws/packages/dispatch/web/src/features/kept-edits/kept-rows.ts but also statically imported by /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws/packages/proof-editor/src/transport.ts, /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws/packages/proof-editor/src/unload-fallback.ts, dynamic import will not move module into another chunk.
+
+[plugin:vite:reporter] [plugin vite:reporter] 
+(!) /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws/packages/proof-editor/src/unload-fallback.ts is dynamically imported by /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws/packages/dispatch/web/src/features/kept-edits/kept-rows.ts but also statically imported by /work/cache/bazel/_bazel_ubuntu/b4fad12e4d39dcae4e4214c3f53a995e/sandbox/processwrapper-sandbox/10/execroot/_main/bun-build.VcLc4Q/ws/packages/dispatch/web/src/features/doc/ProofDocument.tsx, dynamic import will not move module into another chunk.
+
+
+(!) Some chunks are larger than 600 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+vite v5.4.21 building for production...
+transforming...
+✓ 4507 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/assets/diff-jW5kmiru.js                            2.57 kB
+dist/assets/json-B8JryHcM.js                            2.83 kB
+dist/index.html                                         3.44 kB │ gzip:   1.10 kB
+dist/assets/lean4-C4RHkN41.js                           5.77 kB
+dist/assets/coq-BCHkhgh6.js                             5.99 kB
+dist/assets/toml-Ms459DBw.js                            6.43 kB
+dist/assets/engine-oniguruma-tNTKucFf.js                7.53 kB
+dist/assets/yaml-Bopit2L3.js                           10.51 kB
+dist/assets/red-CpKM9nmm.png                           14.17 kB
+dist/assets/yellow-Cqs3RO8y.png                        14.18 kB
+dist/assets/orange-DNPDYFnN.png                        14.23 kB
+dist/assets/lime-yGjjd5q7.png                          14.23 kB
+dist/assets/blue-9G6WUvQj.png                          14.24 kB
+dist/assets/pink-B4Z0x11G.png                          14.25 kB
+dist/assets/mint-BzrTML3a.png                          14.26 kB
+dist/assets/purple-BywmGZGt.png                        14.27 kB
+dist/assets/github-light-high-contrast-CRF1wyLy.js     14.27 kB
+dist/assets/github-dark-default-DLWDM7FH.js            14.43 kB
+dist/assets/rust-Pj9ynUQO.js                           15.17 kB
+dist/assets/sql-B4Ro-HO0.js                            23.67 kB
+dist/assets/bash-DgJyDXW6.js                           41.48 kB
+dist/assets/go-B7VTfpnm.js                             46.82 kB
+dist/assets/InterVariable-subset-B97wJtk1.woff2        55.91 kB
+dist/assets/markdown-DX-TNHnc.js                       59.34 kB
+dist/assets/python-B6Ihcp-E.js                         69.96 kB
+dist/assets/c-BG-tZi7o.js                              72.12 kB
+dist/assets/code-highlighting.worker-C1faIJfo.js      170.79 kB
+dist/assets/javascript-WyGyM1wV.js                    174.83 kB
+dist/assets/typescript-BqvgUolh.js                    181.08 kB
+dist/THIRD_PARTY_NOTICES.txt                          479.28 kB │ gzip:  41.06 kB
+dist/assets/markdown-parse.worker-DCjoT1Q6.js         568.71 kB
+dist/assets/wasm-CG6Dc4jp.js                          622.34 kB
+dist/assets/cpp-jvSrPFZo.js                           797.00 kB
+dist/assets/mermaid-render.worker-zV4qaloj.js       1,563.52 kB
+dist/assets/lib-CJaJe2eK.css                           19.24 kB │ gzip:   4.88 kB
+dist/assets/index-B94pMv1Q.css                        172.49 kB │ gzip:  31.74 kB
+dist/assets/stored-messages-zUi5eBSC.js                 0.08 kB │ gzip:   0.10 kB │ map:     0.29 kB
+dist/assets/keys-DoZc6kBh.js                            0.14 kB │ gzip:   0.13 kB │ map:     0.36 kB
+dist/assets/useTextBelowHeading-DctY-wFg.js             0.22 kB │ gzip:   0.18 kB │ map:     0.45 kB
+dist/assets/ScrollingText-Bms56tGZ.js                   0.24 kB │ gzip:   0.20 kB │ map:     0.45 kB
+dist/assets/KeptEditsPage-Bpv32g4m.js                   0.25 kB │ gzip:   0.22 kB │ map:     0.47 kB
+dist/assets/classes-BadNTCSW.js                         0.59 kB │ gzip:   0.38 kB │ map:     0.59 kB
+dist/assets/ArtifactQueryStates-CLF_pRZ6.js             0.78 kB │ gzip:   0.47 kB │ map:     1.20 kB
+dist/assets/useHoldUntilDrawn-CFqwYBvL.js               0.82 kB │ gzip:   0.41 kB │ map:     1.39 kB
+dist/assets/ModalForm-Drbj95mw.js                       0.83 kB │ gzip:   0.51 kB │ map:     0.85 kB
+dist/assets/AgentArtifactPage-BfENoufK.js               0.93 kB │ gzip:   0.55 kB │ map:     1.10 kB
+dist/assets/proof-schema-Dj51IJ8l.js                    0.95 kB │ gzip:   0.56 kB │ map:     1.72 kB
+dist/assets/FileText-Bzde7JMG.js                        1.05 kB │ gzip:   0.64 kB │ map:     1.50 kB
+dist/assets/PushBrowser-B3sCVRgA.js                     1.34 kB │ gzip:   0.68 kB │ map:     2.02 kB
+dist/assets/markdown-serializer-nLEY0Rak.js             1.55 kB │ gzip:   0.85 kB │ map:     2.55 kB
+dist/assets/Tabs-DbW3NPO_.js                            1.62 kB │ gzip:   0.89 kB │ map:     2.34 kB
+dist/assets/MachinesPage-B-LwyHbD.js                    1.64 kB │ gzip:   0.84 kB │ map:     1.89 kB
+dist/assets/BroadcastsPage-BMTrci7C.js                  1.83 kB │ gzip:   0.95 kB │ map:     1.95 kB
+dist/assets/PhoneNotifications-CLQElocv.js              1.86 kB │ gzip:   0.99 kB │ map:     2.20 kB
+dist/assets/lib-headless-NGUIa1UQ.js                    1.95 kB │ gzip:   1.07 kB │ map:     2.90 kB
+dist/assets/ReplyTurn-CAjcGg4g.js                       1.95 kB │ gzip:   0.95 kB │ map:     2.49 kB
+dist/assets/PersonPage-DjJ9vNEm.js                      2.48 kB │ gzip:   1.31 kB │ map:     3.02 kB
+dist/assets/usePriorityPick-HuD9pkae.js                 2.57 kB │ gzip:   1.25 kB │ map:     4.45 kB
+dist/assets/RevocableList-B2wfPUAI.js                   2.58 kB │ gzip:   1.38 kB │ map:     3.95 kB
+dist/assets/machine-model-Czwyu6QX.js                   2.67 kB │ gzip:   1.15 kB │ map:     4.57 kB
+dist/assets/typed-block-views-BWERbSq-.js               2.67 kB │ gzip:   1.31 kB │ map:     3.62 kB
+dist/assets/DocumentPage-BKXJHldh.js                    3.29 kB │ gzip:   1.56 kB │ map:     4.58 kB
+dist/assets/WindowControl-D5PbQV6o.js                   3.44 kB │ gzip:   1.56 kB │ map:     5.52 kB
+dist/assets/TableShell-BvlRHIG1.js                      3.58 kB │ gzip:   1.45 kB │ map:     4.90 kB
+dist/assets/reference-titles-B1p8iejc.js                3.67 kB │ gzip:   1.66 kB │ map:     6.29 kB
+dist/assets/conversation-model-D5x1Gs_E.js              4.22 kB │ gzip:   1.69 kB │ map:     7.04 kB
+dist/assets/ArtifactDetails-CDOdRXN9.js                 4.56 kB │ gzip:   1.63 kB │ map:     5.68 kB
+dist/assets/BroadcastPage-B1vhLDKu.js                   4.98 kB │ gzip:   2.20 kB │ map:     6.36 kB
+dist/assets/ask-block-CtfYzNkN.js                       5.00 kB │ gzip:   2.23 kB │ map:     7.14 kB
+dist/assets/task-check-outside-item-MLmW4WgJ.js         5.22 kB │ gzip:   2.14 kB │ map:     9.84 kB
+dist/assets/browser-push-BXLFXU9h.js                    5.34 kB │ gzip:   2.28 kB │ map:     6.49 kB
+dist/assets/useParentStatusMove-BjI9aKkV.js             5.48 kB │ gzip:   2.36 kB │ map:     8.73 kB
+dist/assets/TargetedMessageCard-Bv4315_4.js             6.03 kB │ gzip:   2.39 kB │ map:     8.26 kB
+dist/assets/PriorityPage-DQtaRUOD.js                    6.28 kB │ gzip:   2.76 kB │ map:     7.97 kB
+dist/assets/ArchitectureSourcesSection-CtS6B_LU.js      6.84 kB │ gzip:   2.58 kB │ map:     8.22 kB
+dist/assets/SubscribedAgents-TE_9Fq6T.js                7.26 kB │ gzip:   3.02 kB │ map:     9.28 kB
+dist/assets/DeliverySettingsForm-Da5qplyA.js            9.28 kB │ gzip:   2.99 kB │ map:    10.29 kB
+dist/assets/activity-model-fo_G0Bde.js                 11.51 kB │ gzip:   3.44 kB │ map:     9.79 kB
+dist/assets/event-description-DIK4K4_W.js              12.29 kB │ gzip:   4.10 kB │ map:    10.99 kB
+dist/assets/MachinePage-BvwRmBtm.js                    12.66 kB │ gzip:   4.60 kB │ map:    16.33 kB
+dist/assets/MachineLoginPage-COCr1J2s.js               13.10 kB │ gzip:   4.66 kB │ map:    13.41 kB
+dist/assets/PriorityDescription-pg7zhMYa.js            13.57 kB │ gzip:   5.37 kB │ map:    20.00 kB
+dist/assets/DashboardTab-DiBsAqtN.js                   14.54 kB │ gzip:   5.53 kB │ map:    20.81 kB
+dist/assets/IssueMap-BNy-ORNy.js                       15.84 kB │ gzip:   6.73 kB │ map:    26.39 kB
+dist/assets/PrioritiesPage-xXzctvr0.js                 16.04 kB │ gzip:   6.65 kB │ map:    22.73 kB
+dist/assets/PriorityChip-CKk5NVbf.js                   19.28 kB │ gzip:   8.52 kB │ map:    31.11 kB
+dist/assets/ParentStatusDialog-DbvpajSl.js             19.65 kB │ gzip:   7.64 kB │ map:    25.03 kB
+dist/assets/hard-break-before-html-DH9TC-Av.js         29.10 kB │ gzip:  10.66 kB │ map:    48.75 kB
+dist/assets/AgentsPage-DVZSpBB1.js                     31.50 kB │ gzip:  11.58 kB │ map:    44.19 kB
+dist/assets/syntax-BdOb8ZM-.js                         33.62 kB │ gzip:  10.16 kB │ map:    60.18 kB
+dist/assets/IssuesTable-DtRArklh.js                    48.32 kB │ gzip:  17.87 kB │ map:    68.81 kB
+dist/assets/ThreadCard-Bq10N-Kw.js                     48.84 kB │ gzip:  17.07 kB │ map:    70.60 kB
+dist/assets/DeliveryPage-Bv9WRQcn.js                   50.27 kB │ gzip:  17.76 kB │ map:    63.61 kB
+dist/assets/SettingsPage-Ox_4F0U3.js                   51.21 kB │ gzip:  16.78 kB │ map:    56.70 kB
+dist/assets/empty-list-paragraph-HvwiRqjE.js           52.50 kB │ gzip:  16.57 kB │ map:    82.70 kB
+dist/assets/Margin-BdAWZR_k.js                         53.02 kB │ gzip:  17.94 kB │ map:    72.48 kB
+dist/assets/transport-BizXj8Eu.js                      64.65 kB │ gzip:  20.70 kB │ map:    95.25 kB
+dist/assets/focused-node-B5bGMENb.js                   72.48 kB │ gzip:  25.75 kB │ map:    83.90 kB
+dist/assets/ProjectPage-BTPLN-3p.js                    77.09 kB │ gzip:  24.47 kB │ map:    89.85 kB
+dist/assets/yjs-BRkHZNKf.js                            88.11 kB │ gzip:  27.42 kB │ map:   154.04 kB
+dist/assets/IssuePage-DolFL8KW.js                     158.67 kB │ gzip:  49.69 kB │ map:   189.93 kB
+dist/assets/dispatch-rum-sdk-BkmHHppW.js              164.93 kB │ gzip:  57.74 kB │ map:   294.34 kB
+dist/assets/block-ids-DGe6uJs7.js                     272.44 kB │ gzip:  87.25 kB │ map:   433.10 kB
+dist/assets/AgentConversationPage-BbZzCxzF.js         432.91 kB │ gzip: 134.03 kB │ map:   695.57 kB
+dist/assets/IssueOutlinePage-kaa-r5JA.js              461.31 kB │ gzip: 150.42 kB │ map:   629.66 kB
+dist/assets/lib-CClG6FDi.js                           475.48 kB │ gzip: 151.68 kB │ map:   635.23 kB
+dist/assets/echarts-parts-DaY-j2H-.js                 541.16 kB │ gzip: 186.46 kB │ map:   982.19 kB
+dist/assets/index-B7VwmMYe.js                       2,309.03 kB │ gzip: 754.94 kB │ map: 3,339.10 kB
+✓ built in 26.98s
+[3,164 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 76s remote-cache ... (61 actions, 1 running)
+[3,236 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 77s remote-cache ... (64 actions, 0 running)
+[3,277 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 78s remote-cache ... (64 actions, 2 running)
+[3,301 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 79s remote-cache ... (64 actions, 1 running)
+[3,354 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 80s remote-cache ... (64 actions, 1 running)
+[3,454 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 81s remote-cache ... (64 actions, 1 running)
+[3,541 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 82s remote-cache ... (64 actions, 6 running)
+[3,659 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 83s remote-cache ... (64 actions, 3 running)
+[3,750 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 84s remote-cache ... (64 actions, 3 running)
+[3,861 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 85s remote-cache ... (64 actions, 4 running)
+[3,935 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 87s remote-cache ... (64 actions, 4 running)
+[4,031 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 88s remote-cache ... (64 actions, 1 running)
+[4,144 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 89s remote-cache ... (64 actions, 4 running)
+[4,264 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 90s remote-cache ... (64 actions, 3 running)
+[4,381 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 91s remote-cache ... (64 actions, 3 running)
+[4,472 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 92s remote-cache ... (63 actions, 1 running)
+[4,597 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 93s remote-cache ... (64 actions, 3 running)
+[4,688 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 94s remote-cache ... (64 actions, 2 running)
+[4,795 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 95s remote-cache ... (64 actions, 4 running)
+[4,885 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 96s remote-cache ... (64 actions, 3 running)
+[4,993 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 97s remote-cache ... (63 actions, 4 running)
+[5,085 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 98s remote-cache ... (64 actions, 3 running)
+[5,183 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 99s remote-cache ... (64 actions, 3 running)
+[5,284 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 100s remote-cache ... (64 actions, 4 running)
+[5,401 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 101s remote-cache ... (64 actions, 0 running)
+[5,502 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 102s remote-cache ... (64 actions, 1 running)
+[5,617 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 103s remote-cache ... (64 actions, 3 running)
+[5,719 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 104s remote-cache ... (64 actions, 2 running)
+[5,742 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 105s remote-cache ... (64 actions, 2 running)
+[5,761 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 106s remote-cache ... (64 actions, 2 running)
+[5,776 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 107s remote-cache ... (64 actions, 2 running)
+[5,782 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 108s remote-cache ... (64 actions, 2 running)
+[5,798 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 109s remote-cache ... (64 actions, 2 running)
+[5,806 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 110s remote-cache ... (64 actions, 2 running)
+[5,816 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 111s remote-cache ... (64 actions, 0 running)
+[5,827 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 112s remote-cache ... (63 actions, 1 running)
+[5,841 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 113s remote-cache ... (64 actions, 0 running)
+[5,850 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 115s remote-cache ... (64 actions, 1 running)
+[5,852 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 116s remote-cache ... (64 actions, 0 running)
+[5,858 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 117s remote-cache ... (64 actions, 0 running)
+[5,860 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 118s remote-cache ... (64 actions, 0 running)
+[5,861 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 119s remote-cache ... (64 actions, 1 running)
+[5,869 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 120s remote-cache ... (63 actions, 1 running)
+[5,908 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 121s remote-cache ... (64 actions, 2 running)
+[5,946 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 123s remote-cache ... (64 actions, 0 running)
+[5,948 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 125s remote-cache ... (63 actions, 0 running)
+[5,957 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 126s remote-cache ... (64 actions, 0 running)
+[5,967 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 128s remote-cache ... (64 actions, 0 running)
+[5,968 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 129s remote-cache ... (64 actions, 2 running)
+[5,970 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 130s remote-cache ... (64 actions, 0 running)
+[5,973 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 131s remote-cache ... (63 actions, 0 running)
+[5,981 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 132s remote-cache ... (64 actions, 0 running)
+[5,988 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 133s remote-cache ... (64 actions, 0 running)
+[5,988 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 135s remote-cache ... (64 actions, 0 running)
+[5,988 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 136s remote-cache ... (64 actions, 0 running)
+[5,992 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 138s remote-cache ... (64 actions, 2 running)
+[6,002 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 139s remote-cache ... (64 actions, 0 running)
+[6,005 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 140s remote-cache ... (64 actions, 0 running)
+[6,005 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 141s remote-cache ... (64 actions, 1 running)
+[6,011 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 142s remote-cache ... (64 actions, 0 running)
+[6,020 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 144s remote-cache ... (64 actions, 0 running)
+[6,020 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 145s remote-cache ... (64 actions, 1 running)
+[6,028 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 146s remote-cache ... (64 actions, 0 running)
+[6,032 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 147s remote-cache ... (62 actions, 0 running)
+[6,033 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 149s remote-cache ... (64 actions, 0 running)
+[6,035 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 150s remote-cache ... (64 actions, 0 running)
+[6,042 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 151s remote-cache ... (64 actions, 0 running)
+[6,045 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 152s remote-cache ... (64 actions, 0 running)
+[6,051 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 153s remote-cache ... (64 actions, 1 running)
+[6,052 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 154s remote-cache ... (64 actions, 0 running)
+[6,055 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 155s remote-cache ... (64 actions, 0 running)
+[6,056 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 156s remote-cache ... (64 actions, 0 running)
+[6,062 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 158s remote-cache ... (64 actions, 0 running)
+[6,066 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 160s remote-cache ... (64 actions, 0 running)
+[6,068 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 161s remote-cache ... (64 actions, 1 running)
+[6,069 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 162s remote-cache ... (64 actions, 4 running)
+[6,076 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 164s remote-cache ... (64 actions, 1 running)
+[6,077 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 166s remote-cache ... (64 actions, 0 running)
+[6,096 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 167s remote-cache ... (64 actions, 0 running)
+[6,130 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 168s remote-cache ... (62 actions, 2 running)
+[6,139 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 170s remote-cache ... (64 actions, 0 running)
+[6,143 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 171s remote-cache ... (62 actions, 0 running)
+[6,160 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 172s remote-cache ... (64 actions, 0 running)
+[6,174 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 174s remote-cache ... (64 actions, 0 running)
+[6,179 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 175s remote-cache ... (64 actions, 1 running)
+[6,192 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 176s remote-cache ... (64 actions, 0 running)
+[6,196 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 177s remote-cache ... (64 actions, 1 running)
+[6,201 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 178s remote-cache ... (64 actions, 1 running)
+[6,210 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 179s remote-cache ... (64 actions, 1 running)
+[6,213 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 180s remote-cache ... (64 actions, 0 running)
+[6,219 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 182s remote-cache ... (64 actions, 1 running)
+[6,220 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 183s remote-cache ... (64 actions, 1 running)
+[6,236 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 185s remote-cache ... (64 actions, 2 running)
+[6,238 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 186s remote-cache ... (64 actions, 8 running)
+[6,249 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 187s remote-cache ... (64 actions, 1 running)
+[6,253 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 188s remote-cache ... (64 actions, 1 running)
+[6,255 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 189s remote-cache ... (64 actions, 1 running)
+[6,256 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 191s remote-cache ... (63 actions, 1 running)
+[6,265 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 192s remote-cache ... (64 actions, 2 running)
+[6,269 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 194s remote-cache ... (64 actions, 1 running)
+[6,273 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 195s remote-cache ... (64 actions, 1 running)
+[6,286 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 196s remote-cache ... (64 actions, 3 running)
+[6,290 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 197s remote-cache ... (64 actions, 2 running)
+[6,295 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 198s remote-cache ... (64 actions, 0 running)
+[6,305 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 200s remote-cache ... (63 actions, 0 running)
+[6,313 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 201s remote-cache ... (64 actions, 1 running)
+[6,317 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 202s remote-cache ... (64 actions, 0 running)
+[6,319 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 203s remote-cache ... (64 actions, 0 running)
+[6,328 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 205s remote-cache ... (64 actions, 2 running)
+[6,340 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 206s remote-cache ... (64 actions, 1 running)
+[6,352 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 207s remote-cache ... (64 actions, 4 running)
+[6,361 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 208s remote-cache ... (64 actions, 0 running)
+[6,410 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 210s remote-cache ... (64 actions, 6 running)
+[6,434 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 211s remote-cache ... (64 actions, 4 running)
+[6,453 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 212s remote-cache ... (64 actions, 7 running)
+[6,475 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 213s remote-cache ... (64 actions, 7 running)
+[6,499 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 214s remote-cache ... (64 actions, 8 running)
+[6,561 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 215s remote-cache ... (64 actions, 9 running)
+[6,594 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 216s remote-cache ... (64 actions, 5 running)
+[6,626 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 217s remote-cache ... (64 actions, 4 running)
+[6,684 / 13,975] 2 / 5 tests; Extracting the Bun install @bun_checkout//:store; 218s remote-cache ... (64 actions, 7 running)
+[6,756 / 13,975] 2 / 5 tests; GoCompilePkg packages/envoy/cmd/dispatch/dispatch_test_plain.a; 0s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[6,805 / 13,975] 2 / 5 tests; GoCompilePkg packages/envoy/cmd/dispatch/dispatch_test_plain.a; 1s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[6,831 / 13,975] 2 / 5 tests; Creating runfiles tree bazel-out/k8-fastbuild/bin/packages/dispatch/e2e_full_shard_1045.runfiles; 2s local ... (64 actions, 9 running)
+[6,876 / 13,975] 2 / 5 tests; [Sched] GoCompilePkg packages/envoy/internal/dispatch/privateprojects/privateprojects.a ... (64 actions, 9 running)
+[6,912 / 13,975] 2 / 5 tests; [Sched] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; Downloading external/gazelle++go_deps+com_github_anthropics_anthropic_sdk_go/anthropic-sdk-go.a ... (64 actions, 1 running)
+[6,916 / 13,976] 2 / 5 tests; [Sched] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; Downloading external/gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_ssooidc/types/types.a ... (64 actions, 0 running)
+[6,919 / 13,976] 2 / 5 tests; [Sched] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; Downloading external/gazelle++go_deps+com_github_openai_openai_go_v3/openai-go.a, 14.6 MiB / 157.7 MiB; 4s ... (64 actions, 0 running)
+[6,921 / 13,976] 2 / 5 tests; [Sched] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; Downloading external/gazelle++go_deps+org_golang_google_grpc/encoding/internal/internal.a; 5s ... (64 actions, 0 running)
+[6,924 / 13,976] 2 / 5 tests; [Sched] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; Downloading external/gazelle++go_deps+org_golang_google_protobuf/types/known/structpb/structpb.imports; 6s ... (64 actions, 0 running)
+[6,930 / 13,976] 2 / 5 tests; [Sched] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; Downloading packages/envoy/internal/legionclaim/legionclaim.a; 7s ... (64 actions, 0 running)
+[6,973 / 13,976] 2 / 5 tests; GoCompilePkg external/gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_endpoints_v2/endpoints.a; 1s remote-cache ... (64 actions, 9 running)
+[7,045 / 13,976] 2 / 5 tests; GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; 1s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[7,104 / 13,976] 2 / 5 tests; GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; 3s remote-cache, processwrapper-sandbox ... (63 actions, 8 running)
+[7,132 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/adapters/suggestion.d.ts.map ... (64 actions, 0 running)
+[7,132 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/interactables-legacy/useAssistantInteractable.d.ts.map; 4s ... (64 actions, 0 running)
+[7,133 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/model-context/useAssistantContext.d.ts.map; 5s ... (64 actions, 0 running)
+[7,133 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/model-context/useAssistantTool.d.ts.map; 7s ... (64 actions, 0 running)
+[7,135 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/model-context/useAssistantTool.d.ts.map; 8s ... (64 actions, 0 running)
+[7,136 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/primitive-hooks/useMessageError.js; 10s ... (64 actions, 0 running)
+[7,136 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/primitives/chainOfThought/ChainOfThoughtParts.d.ts.map; 11s ... (64 actions, 0 running)
+[7,136 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/providers/MessageByIndexProvider.js; 13s ... (64 actions, 0 running)
+[7,136 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/react/runtimes/assistant-transport/commandQueue.js; 14s ... (64 actions, 0 running)
+[7,138 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/runtime/api/message-runtime.js, 6.0 KiB / 6.0 KiB; 16s ... (64 actions, 0 running)
+[7,139 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/runtime/utils/attachment-send-operations.d.ts.map; 17s ... (64 actions, 0 running)
+[7,141 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/runtime/utils/tool-interactions.d.ts.map; 18s ... (64 actions, 0 running)
+[7,142 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/runtimes/local/local-runtime-options.d.ts, 2.0 KiB / 2.0 KiB; 20s ... (64 actions, 0 running)
+[7,142 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/store/clients/chain-of-thought-client.js.map; 21s ... (64 actions, 0 running)
+[7,142 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/store/runtime-clients/message-part-runtime-client.js.map, 2.6 KiB / 2.6 KiB; 23s ... (64 actions, 0 running)
+[7,143 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/dist/types/error.js; 24s ... (64 actions, 1 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/react/interactables-legacy/useAssistantInteractable.test.tsx; 26s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/react/primitives/composer/ComposerQueue.test.tsx; 27s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/react/types/scopes/tools.ts; 29s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/runtime/utils/attachment-send-operations.ts; 30s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/store/runtime-clients/handle-thread-list-action.ts; 32s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/tests/MessageRepository.test.ts; 33s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/tests/external-store-thread-runtime-core.test.ts; 35s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/tests/groupMessageParts.test.ts; 36s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+core@0.3.21+28dd57b4674eef0c/node_modules/@assistant-ui/core/src/utils/invoke-user-callback.ts; 38s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/context/providers/AttachmentByIndexProvider.d.ts; 39s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/context/react/ThreadViewportContext.js.map, 1.4 KiB / 1.4 KiB; 40s ... (64 actions, 0 running)
+[7,149 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/internal.js.map; 41s ... (64 actions, 0 running)
+[7,152 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/legacy-runtime/runtime-cores/core/ThreadRuntimeCore.d.ts; 42s ... (64 actions, 0 running)
+[7,152 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/legacy-runtime/runtime-cores/local/LocalRuntimeOptions.d.ts; 43s ... (64 actions, 0 running)
+[7,152 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/legacy-runtime/runtime-cores/utils/MessageRepository.d.ts; 45s ... (64 actions, 0 running)
+[7,152 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/mcp-apps/McpAppsRemoteHost.d.ts.map; 46s ... (64 actions, 0 running)
+[7,153 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/mcp-apps/types.js; 47s ... (64 actions, 0 running)
+[7,153 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/primitives/actionBar/ActionBarEdit.d.ts.map, 457 B / 457 B; 48s ... (64 actions, 1 running)
+[7,153 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/primitives/actionBar/ActionBarRoot.js.map; 49s ... (64 actions, 2 running)
+[7,154 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/primitives/actionBarMore/ActionBarMoreItem.js.map; 51s ... (64 actions, 1 running)
+[7,156 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/primitives/attachment/AttachmentRoot.js.map; 52s ... (64 actions, 0 running)
+[7,156 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/primitives/composer/trigger/TriggerPopoverBack.d.ts; 53s ... (64 actions, 2 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/primitives/messagePart.js.map; 54s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/primitives/thread/ThreadSuggestion.js; 56s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/unstable/useSlashCommandAdapter.d.ts.map; 58s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/dist/utils/getSelectionMessageId.d.ts.map; 59s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/src/context/ReadonlyStore.ts; 60s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/src/legacy-runtime/runtime-cores/external-store/ExternalStoreAdapter.ts; 61s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/src/primitives/error.ts; 62s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+react@0.15.22+ebc4661491f6cbda/node_modules/@assistant-ui/react/src/primitives/threadListItem/ThreadListItemTrigger.tsx; 64s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+store@0.3.15+543b9bbfadc515d1/node_modules/@assistant-ui/store/dist/utils/destroy-signal-context.js.map; 65s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+tap@0.9.19+03aa47d54245a271/node_modules/@assistant-ui/tap/src/__tests__/react-dispatcher.test.ts, 4.5 KiB / 4.5 KiB; 67s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@assistant-ui+tap@0.9.19+03aa47d54245a271/node_modules/@assistant-ui/tap/standalone-shim/package.json; 69s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@astrojs+markdown-satteri@0.4.2/node_modules/@astrojs/markdown-satteri/dist/mdx/charset.d.ts; 70s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@astrojs+mdx@8.0.2+6c92522f1d63995b/node_modules/@astrojs/mdx/dist/server.js; 72s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@astrojs+starlight@0.42.5+612d36f5c9df5cf9/node_modules/@astrojs/starlight/dist/components-internals/TableOfContents/starlight-toc.d.ts; 73s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@astrojs+starlight@0.42.5+612d36f5c9df5cf9/node_modules/@astrojs/starlight/dist/style/layers.css; 74s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@astrojs+starlight@0.42.5+be3b9d641243f1fa/node_modules/@astrojs/starlight/dist/components/SidebarSublist.astro; 76s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@astrojs+starlight@0.42.5+be3b9d641243f1fa/node_modules/@astrojs/starlight/dist/translations/hu.js; 77s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws+lambda-invoke-store@0.3.0/node_modules/@aws/lambda-invoke-store/dist-cjs/invoke-store.js; 78s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+client-s3@3.1129.0/node_modules/@aws-sdk/client-s3/dist-es/commands/PutBucketMetricsConfigurationCommand.js; 80s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+client-s3@3.1129.0/node_modules/@aws-sdk/client-s3/dist-types/commands/PutBucketAnalyticsConfigurationCommand.d.ts; 82s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+client-s3@3.1129.0/node_modules/@aws-sdk/client-s3/dist-types/endpoint/EndpointParameters.d.ts; 84s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+client-s3@3.1129.0/node_modules/@aws-sdk/client-s3/dist-types/ts3.4/commands/PutBucketEncryptionCommand.d.ts; 85s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+core@3.978.0/node_modules/@aws-sdk/core/dist-types/submodules/protocols/json/JsonSettings.d.ts; 87s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+core@3.978.0/node_modules/@aws-sdk/core/dist-types/ts3.4/submodules/protocols/json/AwsRestJsonProtocol.d.ts; 88s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+credential-provider-node@3.972.83/node_modules/@aws-sdk/credential-provider-node/dist-types/ts3.4/defaultProvider.d.ts; 89s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+nested-clients@3.997.45/node_modules/@aws-sdk/nested-clients/dist-es/submodules/sts/STS.js; 91s ... (64 actions, 0 running)
+[7,158 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+nested-clients@3.997.45/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/runtimeConfig.d.ts; 92s ... (64 actions, 0 running)
+[7,159 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@aws-sdk+types@3.974.5/node_modules/@aws-sdk/types/dist-types/middleware.d.ts, 1.2 KiB / 1.2 KiB; 94s ... (64 actions, 0 running)
+[7,159 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@babel+generator@7.29.1/node_modules/@babel/generator/lib/generators/methods.js.map; 96s ... (64 actions, 0 running)
+[7,159 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@babel+helpers@7.29.2/node_modules/@babel/helpers/lib/helpers/classExtractFieldDescriptor.js; 97s ... (64 actions, 0 running)
+[7,159 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@babel+runtime@7.29.7/node_modules/@babel/runtime/helpers/checkInRHS.js; 98s ... (64 actions, 0 running)
+[7,160 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@babel+types@7.29.0/node_modules/@babel/types/lib/comments/addComments.js; 100s ... (64 actions, 0 running)
+[7,162 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@babel+types@7.29.8/node_modules/@babel/types/lib/converters/toIdentifier.js; 101s ... (64 actions, 0 running)
+[7,162 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/avatar/index.parts.d.ts; 103s ... (64 actions, 0 running)
+[7,162 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/combobox/chip/ComboboxChip.mjs; 105s ... (64 actions, 0 running)
+[7,162 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/combobox/root/AriaCombobox.js; 107s ... (64 actions, 0 running)
+[7,162 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/context-menu/trigger/ContextMenuTrigger.d.ts; 109s ... (64 actions, 0 running)
+[7,163 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/dialog/trigger/DialogTriggerDataAttributes.d.ts; 110s ... (64 actions, 0 running)
+[7,163 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/docs/react/overview/releases/v1-0-0-alpha-5.md; 111s ... (64 actions, 0 running)
+[7,163 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/drawer/popup/DrawerPopup.d.ts; 113s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/field/description/FieldDescription.js; 114s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/floating-ui-react/hooks/useFloatingRootContext.d.mts; 116s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/floating-ui-react/utils/createEventEmitter.js; 118s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/internals/composite/root/CompositeRootContext.d.ts; 120s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/internals/form-context/index.js; 121s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/internals/useInitialLiveRegionTextMutation.mjs; 123s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/menu/empty/MenuEmpty.d.mts; 124s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/menu/popup/MenuPopup.d.mts; 125s ... (64 actions, 0 running)
+[7,164 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/otp-field/index.parts.d.ts; 127s ... (64 actions, 0 running)
+[7,165 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/scroll-area/viewport/ScrollAreaViewportContext.d.mts; 129s ... (64 actions, 0 running)
+[7,165 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/slider/thumb/prehydrationScript.min.js; 130s ... (64 actions, 0 running)
+[7,166 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/toolbar/link/ToolbarLink.d.ts; 132s ... (64 actions, 0 running)
+[7,166 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+react@1.9.0+8fa0c0869acb2741/node_modules/@base-ui/react/utils/hideMiddleware.js; 133s ... (64 actions, 0 running)
+[7,166 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@base-ui+utils@0.5.0+8fa0c0869acb2741/node_modules/@base-ui/utils/clamp.js; 134s ... (64 actions, 0 running)
+[7,166 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@datadog+browser-core@7.19.0/node_modules/@datadog/browser-core/cjs/browser/xhrObservable.d.ts; 136s ... (64 actions, 0 running)
+[7,168 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@datadog+browser-core@7.19.0/node_modules/@datadog/browser-core/esm/browser/pageMayExitObservable.mjs.map; 137s ... (64 actions, 0 running)
+[7,168 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@datadog+browser-rum-core@7.19.0/node_modules/@datadog/browser-rum-core/cjs/domain/event/eventCollection.js; 139s ... (64 actions, 0 running)
+[7,168 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@datadog+browser-rum-core@7.19.0/node_modules/@datadog/browser-rum-core/cjs/domain/view/viewMetrics/trackScrollMetrics.js; 140s ... (64 actions, 0 running)
+[7,168 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@datadog+browser-rum-core@7.19.0/node_modules/@datadog/browser-rum-core/esm/browser/performanceObservable.mjs.map; 142s ... (64 actions, 0 running)
+[7,169 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@datadog+browser-rum-core@7.19.0/node_modules/@datadog/browser-rum-core/src/domain/tracing/tracer.ts; 143s ... (64 actions, 0 running)
+[7,169 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@dnd-kit+sortable@10.0.0+aa16547a6710a63f/node_modules/@dnd-kit/sortable/dist/sortable.cjs.development.js.map; 145s ... (64 actions, 0 running)
+[7,169 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@fontsource+ibm-plex-sans@5.3.0/node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-cyrillic-700-italic.woff; 146s ... (64 actions, 0 running)
+[7,170 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@handlewithcare+prosemirror-suggest-changes@0.1.8+42263786fc34e4b5/node_modules/@handlewithcare/prosemirror-suggest-changes/dist/replaceStep.js; 147s ... (64 actions, 0 running)
+[7,170 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@hocuspocus+provider@2.15.3+3aea7c7010563d1e/node_modules/@hocuspocus/provider/dist/tests/server/getMessageLogs.d.ts; 149s ... (64 actions, 0 running)
+[7,170 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@iconify+utils@3.1.7/node_modules/@iconify/utils/lib/colors/index.js, 7.3 KiB / 7.3 KiB; 151s ... (64 actions, 0 running)
+[7,170 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@jridgewell+sourcemap-codec@1.6.0/node_modules/@jridgewell/sourcemap-codec/types/vlq.d.cts; 153s ... (64 actions, 0 running)
+[7,170 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@mermaid-js+parser@1.2.1/node_modules/@mermaid-js/parser/dist/chunks/mermaid-parser.esm.min/wardley-52OBY6EM.mjs; 154s ... (64 actions, 0 running)
+[7,170 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@milkdown+kit@7.22.1+89f2fff0d60cfa7f/node_modules/@milkdown/kit/lib/component/table-block.js.map, 148 B / 148 B; 156s ... (64 actions, 0 running)
+[7,170 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@milkdown+kit@7.22.1+89f2fff0d60cfa7f/node_modules/@milkdown/kit/lib/prose/schema-list.d.ts.map; 158s ... (64 actions, 0 running)
+[7,171 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@milkdown+preset-commonmark@7.22.1/node_modules/@milkdown/preset-commonmark/lib/index.js; 159s ... (64 actions, 0 running)
+[7,173 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@milkdown+prose@7.22.1/node_modules/@milkdown/prose/src/transform.ts; 161s ... (64 actions, 2 running)
+[7,175 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@modelcontextprotocol+sdk@1.30.0/node_modules/@modelcontextprotocol/sdk/dist/cjs/client/stdio.d.ts.map; 162s ... (64 actions, 0 running)
+[7,175 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@modelcontextprotocol+sdk@1.30.0/node_modules/@modelcontextprotocol/sdk/dist/cjs/server/express.js.map; 164s ... (64 actions, 0 running)
+[7,176 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@modelcontextprotocol+sdk@1.30.0/node_modules/@modelcontextprotocol/sdk/dist/esm/examples/shared/inMemoryEventStore.js; 165s ... (64 actions, 0 running)
+[7,176 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@mswjs+interceptors@0.45.11/node_modules/@mswjs/interceptors/src/interceptors/fetch/web.ts; 167s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-agent-core@18.8.3/node_modules/@oh-my-pi/pi-agent-core/dist/types/compaction/shake.d.ts; 168s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-ai@18.8.3/node_modules/@oh-my-pi/pi-ai/src/dialect/demotion.ts; 170s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-catalog@18.8.3/node_modules/@oh-my-pi/pi-catalog/dist/types/models.d.ts; 172s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-catalog@18.8.3/node_modules/@oh-my-pi/pi-catalog/src/compat/rules/providers/groq.kdl; 173s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-tui@18.8.3/node_modules/@oh-my-pi/pi-tui/dist/types/mouse.d.ts; 175s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-tui@18.8.3/node_modules/@oh-my-pi/pi-tui/src/components/composer/pi.ts; 177s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-utils@18.8.3/node_modules/@oh-my-pi/pi-utils/dist/types/ar/cpio.d.ts; 179s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@oh-my-pi+pi-utils@18.8.3/node_modules/@oh-my-pi/pi-utils/src/turndown/service.ts; 180s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@opentelemetry+api@1.9.1/node_modules/@opentelemetry/api/build/src/baggage/internal/symbol.js.map; 182s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@pagefind+linux-x64@1.5.2/node_modules/@pagefind/linux-x64/bin/pagefind_extended, 18.6 MiB / 56.1 MiB; 184s ... (64 actions, 0 running)
+[7,177 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@radix-ui+react-toast@1.2.23+7e9dce1c88b42eaf/node_modules/@radix-ui/react-toast/dist/index.js; 186s ... (64 actions, 0 running)
+[7,178 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@radix-ui+react-use-layout-effect@1.1.4+03aa47d54245a271/node_modules/@radix-ui/react-use-layout-effect/dist/index.js.map; 187s ... (64 actions, 0 running)
+[7,179 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@redocly+ajv@8.11.2/node_modules/@redocly/ajv/dist/ajv.d.ts; 188s ... (64 actions, 0 running)
+[7,179 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@redocly+ajv@8.11.2/node_modules/@redocly/ajv/dist/vocabularies/unevaluated/unevaluatedProperties.js; 190s ... (64 actions, 0 running)
+[7,179 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@redocly+openapi-core@1.34.24/node_modules/@redocly/openapi-core/src/__tests__/fixtures/resolve/External2.yaml; 192s ... (64 actions, 0 running)
+[7,180 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@shikijs+langs@4.5.0/node_modules/@shikijs/langs/dist/angular-expression.mjs; 193s ... (64 actions, 0 running)
+[7,180 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@shikijs+langs@4.5.0/node_modules/@shikijs/langs/dist/julia.mjs; 195s ... (64 actions, 0 running)
+[7,181 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@shikijs+themes@4.5.0/node_modules/@shikijs/themes/dist/material-theme-palenight.mjs; 197s ... (64 actions, 0 running)
+[7,182 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@smithy+core@3.33.3/node_modules/@smithy/core/dist-es/submodules/retry/middleware-retry/retry-pre-sra-deprecated/StandardRetryStrategy.js; 198s ... (64 actions, 0 running)
+[7,182 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@smithy+core@3.33.3/node_modules/@smithy/core/dist-types/submodules/schema/schemas/translateTraits.d.ts; 200s ... (64 actions, 0 running)
+[7,182 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@smithy+core@3.33.3/node_modules/@smithy/core/dist-types/ts3.4/submodules/serde/util-hex-encoding/hex-encoding.d.ts; 201s ... (64 actions, 0 running)
+[7,182 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@smithy+types@4.18.0/node_modules/@smithy/types/dist-types/ts3.4/crypto.d.ts; 203s ... (64 actions, 0 running)
+[7,184 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/mutationObserver.cjs.map; 205s ... (64 actions, 0 running)
+[7,184 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@tanstack+react-query@5.102.8+0f58469d5b3bd39f/node_modules/@tanstack/react-query/build/modern/suspense.cjs; 207s ... (64 actions, 0 running)
+[7,184 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/src/features/ColumnFaceting.ts; 208s ... (64 actions, 0 running)
+[7,184 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@types+d3-scale-chromatic@3.1.0/node_modules/@types/d3-scale-chromatic/package.json; 210s ... (64 actions, 0 running)
+[7,184 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@types+lodash-es@4.17.12/node_modules/@types/lodash-es/keyBy.d.ts; 211s ... (64 actions, 0 running)
+[7,184 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@types+lodash-es@4.17.12/node_modules/@types/lodash-es/stubObject.d.ts; 212s ... (64 actions, 0 running)
+[7,184 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@types+lodash@4.17.25/node_modules/@types/lodash/fp/endsWith.d.ts; 213s ... (64 actions, 0 running)
+[7,185 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@types+node@25.6.0/node_modules/@types/node/fs.d.ts; 215s ... (64 actions, 0 running)
+[7,185 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@typescript+native-preview-linux-x64@7.0.0-dev.20260707.2/node_modules/@typescript/native-preview-linux-x64/lib/tsgo; 217s ... (64 actions, 0 running)
+[7,185 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@typescript+native-preview@7.0.0-dev.20260707.2/node_modules/@typescript/native-preview/dist/enums/commentDirectiveType.enum.d.ts; 219s ... (64 actions, 0 running)
+[7,185 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/@typescript+native-preview@7.0.0-dev.20260707.2/node_modules/@typescript/native-preview/vendor/vscode-jsonrpc/lib/common/cancellation.js; 221s ... (64 actions, 0 running)
+[7,192 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/acorn-jsx@5.3.2+80376b35159c2655/node_modules/acorn-jsx/index.js; 222s ... (64 actions, 0 running)
+[7,192 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/ajv@8.20.0/node_modules/ajv/dist/vocabularies/jtd/metadata.js; 223s ... (64 actions, 0 running)
+[7,192 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/ansi-styles@4.3.0/node_modules/ansi-styles/index.d.ts; 225s ... (64 actions, 0 running)
+[7,192 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/assistant-cloud@0.2.3+e40b0dfdd726a224/node_modules/assistant-cloud/dist/runTelemetry.js.map; 227s ... (64 actions, 0 running)
+[7,192 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/assistant-stream@0.3.45/node_modules/assistant-stream/src/core/tool/ToolCallReader.forEach.test.ts, 1.9 KiB / 1.9 KiB; 229s ... (64 actions, 0 running)
+[7,193 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/astro@7.3.5+01a644b3c0bd86eb/node_modules/astro/dist/cli/info/infra/cli-debug-info-provider.d.ts; 231s ... (64 actions, 0 running)
+[7,193 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/astro@7.3.5+01a644b3c0bd86eb/node_modules/astro/dist/core/dev/update-check.js; 232s ... (64 actions, 0 running)
+[7,193 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/astro@7.3.5+01a644b3c0bd86eb/node_modules/astro/dist/runtime/server/render/instruction.js; 234s ... (64 actions, 0 running)
+[7,193 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/astro@7.3.5+f2033327a3f33932/node_modules/astro/dist/cli/dev/logs.d.ts; 236s ... (64 actions, 0 running)
+[7,193 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/astro@7.3.5+f2033327a3f33932/node_modules/astro/dist/core/routing/match-request.js; 238s ... (64 actions, 0 running)
+[7,195 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/astro@7.3.5+f2033327a3f33932/node_modules/astro/dist/runtime/server/astro-island.prebuilt-dev.d.ts; 239s ... (64 actions, 0 running)
+[7,196 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/astro@7.3.5+f2033327a3f33932/node_modules/astro/dist/vite-plugin-astro/index.js; 240s ... (64 actions, 0 running)
+[7,196 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/better-sqlite3@12.11.1/node_modules/better-sqlite3/deps/sqlite3/sqlite3.c; 241s ... (64 actions, 0 running)
+[7,196 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/bun-types@1.4.4/node_modules/bun-types/docs/guides/streams/node-readable-to-arraybuffer.mdx; 243s ... (64 actions, 0 running)
+[7,196 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/bun-types@1.4.4/node_modules/bun-types/docs/lint/rules/markdown/no-missing-label-refs.mdx; 245s ... (64 actions, 0 running)
+[7,197 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/bun-types@1.4.4/node_modules/bun-types/docs/lint/rules/unicorn/prefer-dom-node-text-content.mdx; 247s ... (64 actions, 0 running)
+[7,197 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/caniuse-lite@1.0.30001793/node_modules/caniuse-lite/data/features/intrinsic-width.js; 248s ... (64 actions, 0 running)
+[7,197 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/compound-engineering@github+EveryInc+compound-engineering-plugin+bea80fc/node_modules/compound-engineering/docs/plans/2026-08-12-001-fix-product-contract-section-catalog-plan.md; 250s ... (64 actions, 0 running)
+[7,198 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/compound-engineering@github+EveryInc+compound-engineering-plugin+bea80fc/node_modules/compound-engineering/skills/ce-work/scripts/cross-model-work.sh, 62.4 KiB / 62.4 KiB; 252s ... (64 actions, 0 running)
+[7,198 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/compound-engineering@github+EveryInc+compound-engineering-plugin+bea80fc/node_modules/compound-engineering/tests/fixtures/sample-plugin/commands/command-one.md; 253s ... (64 actions, 0 running)
+[7,198 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/compound-engineering@github+EveryInc+compound-engineering-plugin+bea80fc/node_modules/compound-engineering/tests/skill-eval-cell/fixtures/debug-caller-edits/src/seat-cap.js; 254s ... (64 actions, 0 running)
+[7,198 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/compound-engineering@github+EveryInc+compound-engineering-plugin+bea80fc/node_modules/compound-engineering/tests/skills/ce-brainstorm-visual-probes.test.ts; 256s ... (64 actions, 0 running)
+[7,199 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/css-tree@2.2.1/node_modules/css-tree/cjs/syntax/node/index-generate.cjs; 258s ... (64 actions, 0 running)
+[7,199 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/cytoscape@3.34.3/node_modules/cytoscape/src/core/animation/spring.mjs; 260s ... (64 actions, 0 running)
+[7,199 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/d3-force@3.0.0/node_modules/d3-force/src/manyBody.js; 261s ... (64 actions, 0 running)
+[7,200 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/dagre-d3-es@7.0.14/node_modules/dagre-d3-es/src/dagre-js/create-edge-paths.js; 263s ... (64 actions, 0 running)
+[7,200 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/dependency-cruiser@18.9.0/node_modules/dependency-cruiser/src/analyze/summarize/verify-environment.mjs; 265s ... (64 actions, 0 running)
+[7,200 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/dom-accessibility-api@0.6.3/node_modules/dom-accessibility-api/dist/is-inaccessible.mjs.map; 267s ... (64 actions, 1 running)
+[7,201 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/echarts@6.1.0/node_modules/echarts/lib/component/toolbox/feature/DataView.js; 268s ... (64 actions, 0 running)
+[7,201 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/echarts@6.1.0/node_modules/echarts/types/src/chart/lines/LinesView.d.ts; 269s ... (64 actions, 0 running)
+[7,201 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/entities@4.5.0/node_modules/entities/lib/index.js; 271s ... (64 actions, 0 running)
+[7,202 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/compat/curry.mjs; 272s ... (64 actions, 0 running)
+[7,203 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/compat/spread.d.ts; 274s ... (64 actions, 0 running)
+[7,203 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/dist/array/intersectionBy.js; 276s ... (64 actions, 0 running)
+[7,203 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/dist/compat/array/fill.mjs; 278s ... (64 actions, 0 running)
+[7,203 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/dist/compat/array/unzipWith.d.mts; 279s ... (64 actions, 0 running)
+[7,203 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/dist/compat/predicate/isArrayLike.js; 280s ... (64 actions, 0 running)
+[7,203 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/dist/fp/array/shuffle.mjs; 282s ... (64 actions, 0 running)
+[7,203 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/es-toolkit@1.52.0/node_modules/es-toolkit/dist/server/colors/ansi256.mjs; 284s ... (64 actions, 1 running)
+[7,204 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/esbuild@0.21.5/node_modules/esbuild/lib/main.js; 285s ... (64 actions, 0 running)
+[7,204 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/browser/BrowserContext.js; 286s ... (64 actions, 0 running)
+[7,205 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/dom-implementation/DOMImplementation.d.ts.map; 288s ... (64 actions, 0 running)
+[7,205 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/fetch/cache/response/ICacheableRequest.d.ts.map; 289s ... (64 actions, 0 running)
+[7,205 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/nodes/html-quote-element/HTMLQuoteElement.js; 291s ... (64 actions, 1 running)
+[7,206 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/query-selector/ISelectorMatch.d.ts; 292s ... (64 actions, 0 running)
+[7,206 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/src/screen/Screen.ts; 294s ... (64 actions, 0 running)
+[7,206 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/hono@4.13.2/node_modules/hono/dist/types/adapter/bun/server.d.ts, 309 B / 309 B; 296s ... (64 actions, 0 running)
+[7,207 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/iconv-lite@0.6.3/node_modules/iconv-lite/encodings/utf16.js; 297s ... (64 actions, 0 running)
+[7,207 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/json-schema-traverse@1.0.0/node_modules/json-schema-traverse/spec/.eslintrc.yml; 298s ... (64 actions, 0 running)
+[7,207 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/knip@6.49.0+fce4c56305a04f2a/node_modules/knip/dist/plugins/gatsby/types.d.ts; 300s ... (64 actions, 0 running)
+[7,208 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/knip@6.49.0+fce4c56305a04f2a/node_modules/knip/dist/util/glob-core.js; 302s ... (64 actions, 0 running)
+[7,208 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/lib0@0.2.119/node_modules/lib0/dist/time.test.d.ts.map, 185 B / 185 B; 304s ... (64 actions, 0 running)
+[7,210 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/lodash-es@4.18.1/node_modules/lodash-es/toString.js; 306s ... (64 actions, 0 running)
+[7,211 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/mdurl@2.1.0/node_modules/mdurl/lib/index.d.ts; 308s ... (64 actions, 0 running)
+[7,212 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/mermaid@11.17.2/node_modules/mermaid/dist/rendering-util/layout-algorithms/swimlanes/direction/geometry.d.ts; 310s ... (64 actions, 0 running)
+[7,215 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/micromark-extension-gfm-footnote@2.1.0/node_modules/micromark-extension-gfm-footnote/index.js; 311s ... (64 actions, 0 running)
+[7,219 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/nanoid@3.3.12/node_modules/nanoid/index.cjs; 312s ... (64 actions, 0 running)
+[7,224 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/nth-check@2.1.1/node_modules/nth-check/lib/parse.js.map; 314s ... (64 actions, 0 running)
+[7,225 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/oxc-parser@0.160.0/node_modules/oxc-parser/src-js/wasm.js; 315s ... (64 actions, 0 running)
+[7,225 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/postcss@8.5.15/node_modules/postcss/package.json; 316s ... (64 actions, 0 running)
+[7,227 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/prismjs@1.30.0/node_modules/prismjs/components/prism-solution-file.min.js; 318s ... (64 actions, 0 running)
+[7,227 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/proof-sdk@.+proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz+ecca97fcff4a143d/node_modules/proof-sdk/src/ui/context-menu.ts; 320s ... (64 actions, 0 running)
+[7,228 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/refractor@5.0.0/node_modules/refractor/lang/gherkin.js; 322s ... (64 actions, 0 running)
+[7,228 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/regexp-tree@0.1.27/node_modules/regexp-tree/dist/interpreter/finite-automaton/dfa/dfa-minimizer.js; 323s ... (64 actions, 0 running)
+[7,229 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/shiki@4.5.0/node_modules/shiki/dist/langs/actionscript-3.mjs; 324s ... (64 actions, 0 running)
+[7,231 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/spdx-license-list@6.12.0/node_modules/spdx-license-list/licenses/BSD-3-Clause.json; 326s ... (64 actions, 0 running)
+[7,231 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/spdx-license-list@6.12.0/node_modules/spdx-license-list/licenses/fwlw.json; 327s ... (64 actions, 0 running)
+[7,232 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/type-fest@4.41.0/node_modules/type-fest/source/internal/tuple.d.ts; 329s ... (64 actions, 0 running)
+[7,233 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/undici@8.11.2/node_modules/undici/lib/dispatcher/client.js; 330s ... (64 actions, 0 running)
+[7,234 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/uuid@14.0.3/node_modules/uuid/package.json; 331s ... (64 actions, 0 running)
+[7,236 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/yaml@2.9.1/node_modules/yaml/dist/stringify/stringifyNumber.js; 333s ... (64 actions, 0 running)
+[7,236 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/zod@4.6.5/node_modules/zod/src/v4/locales/es.ts; 335s ... (64 actions, 0 running)
+[7,236 / 13,976] 2 / 5 tests; [Sched] Testing //packages/dispatch:typecheck_e2e; Downloading external/+_repo_rules15+bun_checkout/store/node_modules/.bun/zustand@5.0.15+3fb8cf64e657886c/node_modules/zustand/vanilla/shallow.d.ts; 336s ... (64 actions, 1 running)
+[7,252 / 13,976] 2 / 5 tests; [Sched] Running nogo on @com_github_openai_openai_go_v3//:openai-go; Downloading external/gazelle++go_deps+com_github_openai_openai_go_v3/conversations/conversations.x, 64.0 KiB / 535.6 KiB; 69s ... (64 actions, 8 running)
+[7,273 / 13,976] 2 / 5 tests; [Sched] Collecting the static Go binaries of //packages/envoy:dispatch_e2e_binaries; Downloading packages/envoy/internal/cipher/ciphertest/requestseed/requestseed_/requestseed, 5.5 MiB / 7.2 MiB; 58s ... (63 actions, 9 running)
+[7,291 / 13,976] 2 / 5 tests; [Sched] Collecting the static Go binaries of //packages/envoy:dispatch_e2e_binaries; Downloading packages/envoy/internal/testnats/cmd/natsd/natsd_/natsd, 18.1 MiB / 18.9 MiB; 59s ... (64 actions, 8 running)
+[7,312 / 13,976] 2 / 5 tests; [Sched] Collecting the static Go binaries of //packages/envoy:dispatch_e2e_binaries; 60s ... (63 actions, 8 running)
+[7,333 / 13,976] 2 / 5 tests; [Sched] Collecting the static Go binaries of //packages/envoy:dispatch_e2e_binaries; 61s ... (64 actions, 8 running)
+[7,349 / 13,976] 2 / 5 tests; [Sched] Collecting the static Go binaries of //packages/envoy:dispatch_e2e_binaries; 62s ... (64 actions, 8 running)
+[7,365 / 13,976] 2 / 5 tests; [Sched] Collecting the static Go binaries of //packages/envoy:dispatch_e2e_binaries; 63s ... (64 actions, 8 running)
+[7,377 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 8s processwrapper-sandbox ... (64 actions, 8 running)
+[7,392 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 10s processwrapper-sandbox ... (64 actions, 8 running)
+[7,407 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 11s processwrapper-sandbox ... (64 actions, 9 running)
+[7,421 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 12s processwrapper-sandbox ... (64 actions, 9 running)
+[7,436 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 13s processwrapper-sandbox ... (64 actions, 8 running)
+[7,452 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 14s processwrapper-sandbox ... (64 actions, 8 running)
+[7,474 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 16s processwrapper-sandbox ... (64 actions, 8 running)
+[7,490 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 17s processwrapper-sandbox ... (64 actions, 8 running)
+[7,496 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 18s processwrapper-sandbox ... (64 actions, 10 running)
+[7,514 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 19s processwrapper-sandbox ... (62 actions, 8 running)
+[7,520 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 20s processwrapper-sandbox ... (64 actions, 8 running)
+[7,534 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 21s processwrapper-sandbox ... (64 actions, 8 running)
+[7,545 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 22s processwrapper-sandbox ... (63 actions, 8 running)
+[7,565 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 24s processwrapper-sandbox ... (64 actions, 8 running)
+[7,568 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 25s processwrapper-sandbox ... (64 actions, 8 running)
+[7,578 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 26s processwrapper-sandbox ... (64 actions, 8 running)
+[7,593 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 27s processwrapper-sandbox ... (64 actions, 8 running)
+[7,599 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 28s processwrapper-sandbox ... (64 actions, 8 running)
+[7,609 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 30s processwrapper-sandbox ... (64 actions, 8 running)
+[7,619 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 31s processwrapper-sandbox ... (64 actions, 8 running)
+[7,633 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 32s processwrapper-sandbox ... (64 actions, 8 running)
+[7,643 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 33s processwrapper-sandbox ... (64 actions, 9 running)
+[7,656 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 34s processwrapper-sandbox ... (64 actions, 8 running)
+[7,669 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 35s processwrapper-sandbox ... (64 actions, 8 running)
+[7,688 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 36s processwrapper-sandbox ... (64 actions, 8 running)
+[7,706 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 37s processwrapper-sandbox ... (64 actions, 8 running)
+[7,720 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 38s processwrapper-sandbox ... (64 actions, 8 running)
+[7,742 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 40s processwrapper-sandbox ... (64 actions, 8 running)
+[7,817 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 41s processwrapper-sandbox ... (64 actions, 8 running)
+[7,875 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 42s processwrapper-sandbox ... (64 actions, 7 running)
+[7,906 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 43s processwrapper-sandbox ... (64 actions, 9 running)
+[7,952 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 44s processwrapper-sandbox ... (64 actions, 8 running)
+[7,985 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 45s processwrapper-sandbox ... (64 actions, 8 running)
+[8,061 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 46s processwrapper-sandbox ... (64 actions, 8 running)
+[8,080 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 47s processwrapper-sandbox ... (64 actions, 9 running)
+[8,147 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 48s processwrapper-sandbox ... (64 actions, 9 running)
+[8,170 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 49s processwrapper-sandbox ... (64 actions, 9 running)
+[8,235 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 50s processwrapper-sandbox ... (64 actions, 8 running)
+[8,259 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 51s processwrapper-sandbox ... (64 actions, 9 running)
+[8,317 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 52s processwrapper-sandbox ... (64 actions, 8 running)
+[8,378 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 53s processwrapper-sandbox ... (64 actions, 8 running)
+[8,433 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 55s processwrapper-sandbox ... (64 actions, 8 running)
+[8,468 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 56s processwrapper-sandbox ... (64 actions, 8 running)
+[8,523 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 57s processwrapper-sandbox ... (64 actions, 7 running)
+[8,554 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 58s processwrapper-sandbox ... (64 actions, 9 running)
+[8,601 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 59s processwrapper-sandbox ... (64 actions, 8 running)
+[8,659 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 60s processwrapper-sandbox ... (64 actions, 9 running)
+[8,730 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 61s processwrapper-sandbox ... (64 actions, 8 running)
+[8,784 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 62s processwrapper-sandbox ... (64 actions, 8 running)
+[8,832 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 64s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[8,846 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 65s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[8,865 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 66s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[8,885 / 13,976] 2 / 5 tests; Testing //packages/dispatch:typecheck_e2e; 67s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[8,948 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 4s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,033 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 5s remote-cache, processwrapper-sandbox ... (64 actions, 7 running)
+[9,086 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 6s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,134 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 7s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,187 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 8s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,279 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_github_grafana_ai_sdk//:ai-sdk ... (64 actions, 8 running)
+[9,338 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 1s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,429 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 2s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,449 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 3s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[9,491 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 4s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,522 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 5s remote-cache, processwrapper-sandbox ... (64 actions, 7 running)
+[9,548 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 6s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,574 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 7s remote-cache, processwrapper-sandbox ... (64 actions, 9 running)
+[9,617 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 8s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,642 / 13,976] 3 / 5 tests; GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 9s remote-cache, processwrapper-sandbox ... (64 actions, 8 running)
+[9,680 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_cncf_xds_go//xds/data/orca/v3:orca ... (64 actions, 9 running)
+[9,735 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/cipher/secretstore/backends:backends ... (64 actions, 9 running)
+[9,824 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_cncf_xds_go//xds/type/v3:type ... (64 actions, 8 running)
+[9,863 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//internal/xds/balancer/priority:priority ... (64 actions, 8 running)
+[9,944 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//internal/envconfig:envconfig ... (64 actions, 8 running)
+[10,032 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_google_cloud_go_monitoring//apiv3/v2/monitoringpb:monitoringpb ... (64 actions, 9 running)
+[10,121 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/dispatch/refs:refs ... (64 actions, 8 running)
+[10,159 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_x_text//internal/language/compact:compact ... (64 actions, 8 running)
+[10,265 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_tetratelabs_wazero//internal/engine/wazevo/ssa:ssa ... (64 actions, 8 running)
+[10,332 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/dispatch/decisionread:decisionread ... (64 actions, 8 running)
+[10,399 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_envoyproxy_go_control_plane_envoy//service/discovery/v3:discovery ... (64 actions, 9 running)
+[10,528 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//stats/opentelemetry:opentelemetry ... (64 actions, 8 running)
+[10,587 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_envoyproxy_go_control_plane_envoy//extensions/filters/http/fault/v3:fault ... (63 actions, 8 running)
+[10,654 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_x_tools//internal/diff:diff ... (64 actions, 8 running)
+[10,664 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_tetratelabs_wazero//internal/engine/wazevo:wazevo ... (64 actions, 8 running)
+[10,749 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_tetratelabs_wazero//:wazero ... (64 actions, 8 running)
+[10,812 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+org_golang_google_genproto//googleapis/type/expr:expr ... (64 actions, 8 running)
+[10,831 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//balancer/rls/internal/keys:keys ... (64 actions, 8 running)
+[10,924 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_envoyproxy_go_control_plane_envoy//extensions/filters/http/router/v3:router ... (64 actions, 9 running)
+[10,969 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_x_text//internal/stringset:stringset ... (64 actions, 8 running)
+[11,034 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//credentials/alts/internal/authinfo:authinfo ... (64 actions, 8 running)
+[11,140 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_github_aws_aws_sdk_go_v2_credentials//processcreds:processcreds ... (64 actions, 8 running)
+[11,217 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_google_cloud_go_storage//experimental:experimental ... (63 actions, 8 running)
+[11,327 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/cipher/jws:jws ... (64 actions, 9 running)
+[11,387 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/dispatch/issuelist:issuelist ... (63 actions, 9 running)
+[11,426 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_tetratelabs_wazero//internal/wasmruntime:wasmruntime ... (64 actions, 9 running)
+[11,580 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_google_cloud_go_storage//internal/apiv2:apiv2 ... (64 actions, 8 running)
+[11,617 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//internal/xds/grpcservice:grpcservice ... (64 actions, 8 running)
+[11,638 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//internal/xds/clients/xdsclient/internal/xdsresource:xdsresource ... (64 actions, 8 running)
+[11,734 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_x_tools//internal/testenv:testenv ... (64 actions, 8 running)
+[11,808 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_dgraph_io_ristretto//z:z ... (64 actions, 9 running)
+[11,933 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/cipher/kmssign:kmssign ... (64 actions, 9 running)
+[12,063 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_github_docker_docker//api/types/container:container ... (64 actions, 8 running)
+[12,169 / 13,976] 3 / 5 tests; Running nogo on @com_github_nats_io_nats_server_v2//server:server; 0s remote-cache, processwrapper-sandbox ... (63 actions, 8 running)
+[12,282 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//xds/bootstrap:bootstrap ... (64 actions, 8 running)
+[12,407 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_github_aws_smithy_go//document/json:json ... (64 actions, 8 running)
+[12,492 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/cipher/api:api ... (64 actions, 9 running)
+[12,598 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_github_anthropics_anthropic_sdk_go//internal/tracing:tracing ... (64 actions, 8 running)
+[12,650 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/cmd/listener:listener_test_relay_check ... (64 actions, 8 running)
+[12,679 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//encoding/gzip:gzip ... (64 actions, 8 running)
+[12,807 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/testnats/cmd/calloutd:calloutd ... (64 actions, 8 running)
+[12,937 / 13,976] 3 / 5 tests; [Sched] Running nogo on @com_github_testcontainers_testcontainers_go//internal/core/network:network ... (64 actions, 8 running)
+[13,000 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/dispatch/pmdoc/genviews:genviews_lib ... (64 actions, 8 running)
+[13,117 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//internal/credentials/xds:xds ... (64 actions, 8 running)
+[13,165 / 13,976] 3 / 5 tests; [Sched] Running nogo on @org_golang_google_grpc//internal/xds/httpfilter/extproc:extproc ... (64 actions, 7 running)
+[13,290 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+org_golang_google_genproto_googleapis_api//monitoredres:monitoredres ... (55 actions, 9 running)
+[13,396 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/internal/dispatch/api:api; 1s remote-cache, processwrapper-sandbox ... (46 actions, 7 running)
+[13,457 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/internal/dispatch/api:api; 2s remote-cache, processwrapper-sandbox ... (39 actions, 7 running)
+[13,531 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/internal/dispatch/api:api; 3s remote-cache, processwrapper-sandbox ... (57 actions, 9 running)
+[13,571 / 13,976] 3 / 5 tests; [Sched] Running nogo on //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes ... (50 actions, 9 running)
+[13,679 / 13,976] 3 / 5 tests; [Sched] Running nogo on @@gazelle++go_deps+com_github_google_s2a_go//internal/v2/remotesigner:remotesigner ... (27 actions, 8 running)
+[13,752 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/internal/dispatch/delivery:delivery; 0s remote-cache, processwrapper-sandbox ... (23 actions, 9 running)
+[13,799 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/cmd/dispatch:dispatch_lib; 0s remote-cache, processwrapper-sandbox ... (28 actions, 8 running)
+[13,831 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/cmd/dispatch:dispatch_lib; 1s remote-cache, processwrapper-sandbox ... (22 actions, 7 running)
+[13,862 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/internal/dispatch/api:api; 1s remote-cache, processwrapper-sandbox ... (14 actions, 8 running)
+[13,905 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/internal/dispatch/api:api; 2s remote-cache, processwrapper-sandbox ... (2 actions running)
+[13,918 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/cmd/dispatch-seed:dispatch-seed_lib; 0s remote-cache, processwrapper-sandbox ... (6 actions, 4 running)
+[13,939 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/internal/dispatch/api:api; 2s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+[13,949 / 13,976] 3 / 5 tests; Validating nogo output for //packages/envoy/internal/dispatch/routes:routes; 0s remote-cache ... (2 actions, 0 running)
+[13,952 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/cmd/dispatch:dispatch_test_basebuild_head; 1s remote-cache, processwrapper-sandbox ... (12 actions, 8 running)
+[13,952 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/cmd/dispatch:dispatch_test_basebuild_head; 2s remote-cache, processwrapper-sandbox ... (12 actions, 9 running)
+[13,969 / 13,976] 3 / 5 tests; Running nogo on //packages/envoy/cmd/dispatch:dispatch_test_facts_c1; 0s remote-cache, processwrapper-sandbox ... (4 actions, 3 running)
+[13,976 / 13,977] 3 / 5 tests; Testing //.github/scripts:dispatch_boundary; 0s local
+[13,976 / 13,977] 3 / 5 tests; Testing //.github/scripts:dispatch_boundary; 10s local
+[13,976 / 13,977] 3 / 5 tests; Testing //.github/scripts:dispatch_boundary; 40s local, remote-cache
+[13,977 / 13,978] 4 / 5 tests; Testing //packages/dispatch:e2e_full_shard_1045; 0s processwrapper-sandbox
+[13,977 / 13,978] 5 / 5 tests; Testing //packages/dispatch:e2e_full_shard_1045; 34s processwrapper-sandbox
+INFO: Found 5 test targets...
+INFO: Elapsed time: 828.909s, Critical Path: 625.76s
+INFO: 13978 processes: 7476 remote cache hit, 242 internal, 2 local, 6258 processwrapper-sandbox.
+INFO: Build completed successfully, 13978 total actions
+INFO: 
+//:gazelle_test                                                          PASSED in 3.4s
+//.github/scripts:dispatch_boundary                                      PASSED in 40.8s
+//packages/dispatch:e2e_full_shard_1045                                  PASSED in 31.4s
+//packages/dispatch:typecheck_e2e                                        PASSED in 25.0s
+//packages/envoy/internal/dispatch/refs:go_sleep_test                    PASSED in 0.1s
+
+Executed 5 out of 5 tests: 5 tests pass.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 17:53:42Z +993s the test command exited 0
+legion-remote-test: 17:53:42Z +993s WARNING: NAT: the command: git fetched older files from github.com through the Cloud NAT 1 time(s), on demand
+legion-remote-test: 17:53:42Z +993s --bazel: stored gs://theorem-build-io/out/legion/20261225T173358Z-10f439bc9fda-7777/artifacts.tar.gz, 73774 bytes, sha256 5ac9b9d147e9da3e45fca25087a564428348727fc292895ab6746379e46f89cc
+legion-remote-test: usage: 914 s, mean 2.47 cores, busiest minute 8.02 cores, memory peak 18.04 GiB (the test container cgroup), PostgreSQL data peak 0.04 GiB of its 8Gi memory-backed volume
+legion-remote-test: 17:53:45Z +996s disk: /work/src 2.5G, /work/gopath 1.5G, /work/gocache 687M, /work/tmp 4.0K, /work/home 38M, /work/cache 16G, 
+legion-remote-test: 17:53:53Z +1004s go cache: stored gs://theorem-build-io/out/legion/gocache/v2/go1.27.3/bazel.tar.gz, generation 1798221233938639: 9544 selected entries, 196787827 compressed bytes, in 8 s
+legion-remote-test: 17:54:02Z +1013s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-071299cdc68ebf07.tar.gz (310644868 bytes)
+LEGION_REMOTE_TEST_EXIT=0
+legion-remote-test: 17:54:03Z +1014s log copied to gs://theorem-build-io/out/legion/20261225T173358Z-10f439bc9fda-7777/pod.log

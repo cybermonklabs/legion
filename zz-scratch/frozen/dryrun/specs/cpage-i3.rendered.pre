@@ -1,0 +1,21 @@
+HEAD_SHA=a1eac86e2f490b52d119170ee1fd5de1c56bca6a
+BASE_SHA=c565fefa5b249bc4e5f8ba9c747359dbd0bceea7
+CTL_SERVER=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|i_t_version|AwaitedSave/today/New version or rebuild|iphone|head|cpage|SETTLE=2s
+pair|i_n_parent|AwaitedSave/new/Set or clear the parent|iphone|head|cpage|
+pair|i_n_blocked|AwaitedSave/new/Save blocked by|iphone|head|cpage|
+pair|i_n_post|AwaitedSave/new/Post a comment, reply, suggestion, ask or message that cites an issue|iphone|head|cpage|
+pair|i_n_edit|AwaitedSave/new/Edit a comment that adds or removes a citation|iphone|head|cpage|
+PLAN_EOF
+)
+POOL_IDLE=production
+JUDGES=all
+FROZEN_HEAD=10f439bc9fda6c933814a60863008ff0e9e23fce
+SEED_TREE=10f439bc9fda6c933814a60863008ff0e9e23fce

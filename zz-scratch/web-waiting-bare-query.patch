@@ -1,0 +1,21 @@
+diff --git a/packages/dispatch/web/src/features/dashboard/useWaitingItems.ts b/packages/dispatch/web/src/features/dashboard/useWaitingItems.ts
+--- a/packages/dispatch/web/src/features/dashboard/useWaitingItems.ts
++++ b/packages/dispatch/web/src/features/dashboard/useWaitingItems.ts
+@@ -2,7 +2,7 @@
+ import { useMemo } from "react";
+ 
+ import { api } from "../../api/client";
+-import { issueCoverageQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
++import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+ import type {
+   AskApprovalDocument,
+   Comment,
+@@ -233,7 +233,7 @@
+ export function useWaitingItems(issueKey: string): WaitingView {
+   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
+   const viewer = whoAmI?.login;
+-  const issue = useIssueRead(issueKey, EVENT_FRESH).data;
++  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
+   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
+   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
+   const changeDocuments = useMemo(

@@ -1,0 +1,21 @@
+diff --git a/packages/dispatch/web/src/features/activity/ActivityLine.tsx b/packages/dispatch/web/src/features/activity/ActivityLine.tsx
+--- a/packages/dispatch/web/src/features/activity/ActivityLine.tsx
++++ b/packages/dispatch/web/src/features/activity/ActivityLine.tsx
+@@ -2,7 +2,7 @@
+ import type { ReactNode } from "react";
+ import { Link } from "react-router-dom";
+ 
+-import { issueArtifactsQuery } from "../../api/queries";
++import { issueArtifactsQuery, issueQuery } from "../../api/queries";
+ import type { DispatchEvent } from "../../api/types";
+ import { linkText } from "../../theme/shell-classes";
+ import { useIssueRead } from "../issue/issue-page-read";
+@@ -60,7 +60,7 @@
+   issueKey: string;
+   oneLine: boolean;
+ }): ReactNode {
+-  const issue = useIssueRead(issueKey);
++  const issue = useQuery(issueQuery(issueKey));
+   const id = event.payload.artifact_id;
+   const document = issue.data?.artifacts?.find((artifact) => artifact.id === id);
+   const attachments = useQuery({

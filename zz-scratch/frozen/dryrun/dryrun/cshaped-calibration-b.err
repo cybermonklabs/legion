@@ -1,0 +1,3 @@
+Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "run" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "run" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "run" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "run" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+Warning: Key 'topology.kubernetes.io/zone' is not recommended with node affinity; Consider using Custom Compute Classes mechanisms, simultaneous use of both may lead to unexpected behavior, use with caution.
+Warning: Cannot get compute class "build-timing-n4d"
