@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -224,7 +226,17 @@ func (r *ciRepairs) foldStatuses(ctx context.Context, answer *contracts.CIRepair
 
 func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, observation contracts.CIObservation) bool {
 	if observation.CheckName == "" {
-		if observation.Status != "completed" || !contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.verdictAppID) {
+		targeted := answer.Attempt > 0 && (answer.Need == "2" || answer.Need == "9")
+		if targeted {
+			if answer.Status != http.StatusOK || observation.SuiteID != strconv.FormatInt(answer.ObjectID, 10) ||
+				observation.SHA != answer.HeadSHA || observation.Status == "" || !contracts.IsGithubAppID(observation.AppID) {
+				r.unread("the suite answer does not match its requested identity", answer, nil)
+				return true
+			}
+			observation.RunAttempt = answer.Attempt
+		}
+		appEvidence := targeted && answer.Need == "9" && !contracts.GithubSuiteCanHold(observation.AppID)
+		if !appEvidence && (observation.Status != "completed" || !contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.verdictAppID)) {
 			r.unread("the record takes no such suite", answer, nil)
 			return true
 		}

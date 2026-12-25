@@ -116,16 +116,17 @@ type Head struct {
 
 // Suite is one check suite as the record holds it (plan D4): the fields check_suite owns; its
 // newest attempt, the highest run_attempt of the workflow-run attempts whose own check_suite_id is
-// its id (1 with none held); CompletedAttempt, the newest attempt the record held when it stored the
-// suite's completed state (0 while it is not stored completed); and Workflow, the facts its workflow
-// run's attempts give, nil for a suite no attempt names (a suite of another App).
+// its id (1 with none held); CompletedAttempt, the attempt a targeted repair read or the newest
+// attempt known when a delivery or legacy answer recorded the completion; and Workflow, the facts
+// its workflow run's attempts give, nil for a suite no attempt names.
 //
 // Current and Short are the store's rule, the one the CI repair's needs read too (the functions
 // ci_suite_current and ci_suite_short, plan D5). Current: the suite is stored completed by its newest
-// attempt n. For n = 1 a completion always is; for n > 1 it is where its updated_at is after attempt
-// n's run_started_at; where the two are the same second, or the start is not stored, lane order
-// decides: the completion is current only where the intake stored it after attempt n's row
-// (CompletedAttempt >= n) and no run placed in attempt n started or completed after its updated_at.
+// attempt n. A targeted repair's attempt must match n. For n = 1 a matching completion is current.
+// For n > 1 it is current where its updated_at is after n's run_started_at. At an equal second or
+// with no stored start, lane order decides: the intake must have stored the completion after
+// attempt n's row (CompletedAttempt >= n), and no run placed in attempt n may have started or
+// completed after that updated_at.
 // A completion that is not current is an earlier attempt's, and the suite reads as running. Short:
 // a current completion holds fewer check-run ids of its newest attempt than its
 // latest_check_runs_count (decision 5): for attempt 1 every held id of the suite counts (every held

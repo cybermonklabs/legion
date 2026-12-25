@@ -73,6 +73,55 @@ func (rig *readerRig) read(t *testing.T, o lanerepair.Object) ([]lanerepair.Answ
 	return reader(t.Context(), rig.client, "ghs_repair", o)
 }
 
+func TestATargetedSuiteRepairRequiresTheRequestedIdentity(t *testing.T) {
+	t.Parallel()
+	want := lanerepair.Object{Kind: contracts.GithubCheckSuite, ID: 9001, Repo: "octo-org/octo-repo", HeadSHA: readerSHA}
+	for _, row := range []struct {
+		name        string
+		id, appID   int64
+		head        string
+		expectedApp int64
+		wantError   bool
+	}{
+		{"an unknown App can be resolved", 9001, 93217, readerSHA, 0, false},
+		{"the known App agrees", 9001, 15368, readerSHA, 15368, false},
+		{"another suite", 9002, 15368, readerSHA, 15368, true},
+		{"omitted suite ID", 0, 15368, readerSHA, 15368, true},
+		{"another head", 9001, 15368, "6dcb09b5b57875f334f61aebed695e2e4193db5f", 15368, true},
+		{"another App", 9001, 93217, readerSHA, 15368, true},
+		{"no positive App", 9001, 0, readerSHA, 0, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body := map[string]any{"head_sha": row.head, "status": "in_progress", "app": map[string]any{"id": row.appID}}
+			if row.id != 0 {
+				body["id"] = row.id
+			}
+			answer := lanerepair.Answer{
+				Kind: contracts.GithubCheckSuite, ID: want.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+				Body: mustJSON(t, body),
+			}
+			state, err := validateSuiteAnswer(want, suiteRepairTarget{appID: row.expectedApp}, answer)
+			if row.wantError {
+				if err == nil {
+					t.Errorf("accepted repair answer with suite %d, head %s and App %d", row.id, row.head, row.appID)
+				}
+			} else if err != nil || state.AppID != row.appID {
+				t.Errorf("decoded App %d and error %v, want App %d", state.AppID, err, row.appID)
+			}
+			if row.id == 0 {
+				message := Message{Repair: &contracts.CIRepair{
+					Kind: want.Kind, ObjectID: want.ID, Repo: want.Repo, HeadSHA: want.HeadSHA,
+					Need: missingCheckSuiteNeed, Attempt: 1, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: answer.Body,
+				}}
+				if _, err := incomingSuiteOf(message); err == nil {
+					t.Error("suite intake accepted a targeted body with no ID of its own")
+				}
+			}
+		})
+	}
+}
+
 // Readers holds one reader for each kind the repair reads, the check run's being lanerepair's.
 func TestReadersHoldOneReaderOfEachRepairKind(t *testing.T) {
 	readers := Readers()

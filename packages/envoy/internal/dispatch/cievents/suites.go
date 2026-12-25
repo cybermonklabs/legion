@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,10 +32,10 @@ func init() { Register(CheckSuiteHandler()) }
 //     the incoming state is newer by GitHub's updated_at, then status rank (compareUpdates), a
 //     repair answer included; arrival orders nothing.
 //   - A payload's explicit null clears a stored value; a member it does not carry keeps it.
-//   - completed_attempt is the newest workflow-run attempt of the suite (ci_workflow_runs whose
-//     check_suite_id is the suite's) that the record held when the intake stored the suite's
-//     completed state, or saw it again; null while the suite is not stored completed. At an equal
-//     second or a null start, it is how lane order decides whether a completion is current (D5).
+//   - An answer of a targeted read keeps the attempt the read can prove. For deliveries and legacy
+//     answers, completed_attempt records the newest workflow-run attempt known when the intake
+//     stored or confirmed the completion. At an equal second or with no start time, it orders the
+//     completion against that attempt (D5).
 //   - A marker stores the suite body_omitted; a read answer with a body begun after the marker
 //     clears it. GitHub's 404 or 410 to the suite's own read marks it gone; a delivery or a 200
 //     answer clears it.
@@ -81,14 +82,26 @@ func applyCheckSuite(ctx context.Context, tx pgx.Tx, msg Message) (Applied, erro
 		if err != nil {
 			return Applied{}, err
 		}
+		if in.repairAttempt > 0 && found && (!strings.EqualFold(held.Repo, in.repo) || held.HeadSHA != in.sha ||
+			(held.AppID > 0 && in.repairAppID > 0 && held.AppID != in.repairAppID)) {
+			return Applied{}, nil
+		}
 		next, completed := in.onto(held, found)
-		if completed {
+		if completed || in.repairAttempt > 0 {
 			newest, err := newestAttempt(ctx, tx, in.id)
 			if err != nil {
 				return Applied{}, err
 			}
-			if next.CompletedAttempt == nil || *next.CompletedAttempt < newest {
-				next.CompletedAttempt = &newest
+			if in.repairAttempt > 0 && in.repairAttempt < newest {
+				return Applied{}, nil
+			}
+			if completed {
+				switch {
+				case in.repairAttempt > 0:
+					next.CompletedAttempt, next.RepairAttempt = &in.repairAttempt, &in.repairAttempt
+				case next.RepairAttempt == nil && (next.CompletedAttempt == nil || *next.CompletedAttempt < newest):
+					next.CompletedAttempt = &newest
+				}
 			}
 		}
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
@@ -134,24 +147,25 @@ type suiteRow struct {
 	CompletedAttempt  *int16
 	BodyOmitted, Gone bool
 	rowFacts
-	Stub      bool
-	CreatedAt *time.Time
+	Stub          bool
+	CreatedAt     *time.Time
+	RepairAttempt *int16
 }
 
 const suiteColumns = `check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion, head_branch,
 	latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, body_omitted, gone, first_stored_at,
 	first_delivery_at, last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery,
-	stub, ok_read_at, created_at`
+	stub, ok_read_at, created_at, repair_attempt`
 
 const suiteSelect = `check_suite_id, coalesce(repository_id, 0), repo, head_sha, coalesce(app_id, 0), coalesce(app_slug, ''),
 	coalesce(status, ''), conclusion, head_branch, latest_check_runs_count, coalesce(lists_pull_request, false),
 	coalesce(updated_at, 'epoch'), completed_attempt, body_omitted, gone, first_stored_at, first_delivery_at,
 	last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, ok_read_at,
-	created_at`
+	created_at, repair_attempt`
 
 const upsertSuite = `insert into ci_check_suites (` + suiteColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26, $27, $28)
+		$22, $23, $24, $25, $26, $27, $28, $29)
 	on conflict (check_suite_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		status = excluded.status, conclusion = excluded.conclusion, head_branch = excluded.head_branch,
@@ -162,21 +176,21 @@ const upsertSuite = `insert into ci_check_suites (` + suiteColumns + `)
 		last_message_at = excluded.last_message_at, read_at = excluded.read_at, read_status = excluded.read_status,
 		read_phase = excluded.read_phase, stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch,
 		delivery = excluded.delivery, stub = excluded.stub, ok_read_at = excluded.ok_read_at,
-		created_at = excluded.created_at
-	where $29::boolean`
+		created_at = excluded.created_at, repair_attempt = excluded.repair_attempt
+	where $30::boolean`
 
 func (r *suiteRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.AppID, &r.AppSlug, &r.Status, &r.Conclusion,
 		&r.HeadBranch, &r.LatestRuns, &r.ListsPullRequest, &r.UpdatedAt, &r.CompletedAttempt, &r.BodyOmitted, &r.Gone,
 		&r.FirstStoredAt, &r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus,
-		&r.ReadPhase, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.OKReadAt, &r.CreatedAt}
+		&r.ReadPhase, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.OKReadAt, &r.CreatedAt, &r.RepairAttempt}
 }
 
 func (r *suiteRow) values() []any {
 	values := []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.AppID, r.AppSlug, r.Status, r.Conclusion, r.HeadBranch,
 		r.LatestRuns, r.ListsPullRequest, r.UpdatedAt, r.CompletedAttempt, r.BodyOmitted, r.Gone, r.FirstStoredAt,
 		r.FirstDeliveryAt, r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq,
-		r.StreamEpoch, r.Delivery, r.Stub, r.OKReadAt, r.CreatedAt}
+		r.StreamEpoch, r.Delivery, r.Stub, r.OKReadAt, r.CreatedAt, r.RepairAttempt}
 	if r.Stub {
 		for _, i := range []int{1, 4, 5, 6, 10, 11} {
 			values[i] = nil
@@ -201,6 +215,7 @@ type suiteServed struct {
 	state             suiteState
 	updatedAt         int64
 	completedAttempt  int16
+	repairAttempt     int16
 	bodyOmitted, gone bool
 }
 
@@ -209,6 +224,9 @@ func (r *suiteRow) served() suiteServed {
 	s.state.UpdatedAt = time.Time{}
 	if r.CompletedAttempt != nil {
 		s.completedAttempt = *r.CompletedAttempt
+	}
+	if r.RepairAttempt != nil {
+		s.repairAttempt = *r.RepairAttempt
 	}
 	return s
 }
@@ -241,12 +259,14 @@ func derefText(p *string) string {
 }
 
 type incomingSuite struct {
-	id     int64
-	repo   string
-	repoID int64
-	sha    string
-	marker bool
-	fields object
+	id            int64
+	repo          string
+	repoID        int64
+	sha           string
+	marker        bool
+	fields        object
+	repairAttempt int16
+	repairAppID   int64
 	laneFacts
 }
 
@@ -260,17 +280,28 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 			return incomingSuite{}, fmt.Errorf("the answer names %s %d, no check suite", r.Kind, r.ObjectID)
 		}
 		in.id, in.repo, in.sha = r.ObjectID, clean(r.Repo), clean(r.HeadSHA)
+		if r.Attempt > 0 && (r.Need == workflowCompletionNeed || r.Need == missingCheckSuiteNeed) {
+			if r.Attempt > math.MaxInt16 {
+				return incomingSuite{}, fmt.Errorf("the suite answer names attempt %d, which exceeds %d", r.Attempt, math.MaxInt16)
+			}
+			in.repairAttempt = int16(r.Attempt)
+		}
 		if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 			return in, nil
 		}
-		var body object
-		if err := json.Unmarshal(r.Body, &body); err != nil {
-			return incomingSuite{}, fmt.Errorf("decode GitHub's answer: %w", err)
+		if in.repairAttempt > 0 {
+			in.id, in.sha = 0, ""
 		}
-		if repository, _, err := body.object("repository"); err == nil && repository != nil {
-			_ = repository.number("id", &in.repoID)
+		in, err := in.withReadBody(r.Body, r.ObjectID)
+		if err != nil || in.repairAttempt == 0 {
+			return in, err
 		}
-		return in.withSuite(body, r.ObjectID)
+		in.repairAppID = mergeSuite(suiteState{}, in.fields).AppID
+		if in.sha == "" || in.sha != r.HeadSHA || in.repairAppID <= 0 ||
+			(r.Need == workflowCompletionNeed && !isActionsApp(in.repairAppID)) {
+			return incomingSuite{}, errors.New("the targeted suite answer does not match its requested identity")
+		}
+		return in, nil
 	}
 	var top object
 	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
@@ -306,6 +337,17 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 		return incomingSuite{}, errors.New("the payload names no repository")
 	}
 	return in.withSuite(suite, 0)
+}
+
+func (in incomingSuite) withReadBody(raw json.RawMessage, want int64) (incomingSuite, error) {
+	var body object
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return incomingSuite{}, fmt.Errorf("decode GitHub's answer: %w", err)
+	}
+	if repository, _, err := body.object("repository"); err == nil && repository != nil {
+		_ = repository.number("id", &in.repoID)
+	}
+	return in.withSuite(body, want)
 }
 
 func (in incomingSuite) withSuite(suite object, want int64) (incomingSuite, error) {
@@ -364,11 +406,14 @@ func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
 	order := cievidence.Newer
 	if found && held.Status != "" {
 		order = compareUpdates(held.UpdatedAt, held.Status, state.UpdatedAt, state.Status)
+		if order == cievidence.Equal && held.RepairAttempt != nil && in.repairAttempt > *held.RepairAttempt {
+			order = cievidence.Newer
+		}
 	}
 	switch order {
 	case cievidence.Newer:
 		next.suiteState = state
-		next.CompletedAttempt = nil
+		next.CompletedAttempt, next.RepairAttempt = nil, nil
 		in.observe(&next.rowFacts, !next.BodyOmitted)
 		return &next, state.Status == statusCompleted
 	case cievidence.Equal:
