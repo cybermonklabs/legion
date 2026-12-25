@@ -21,6 +21,7 @@ The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
 
 At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
+A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, whose output a deployment's pin rule can compare across releases.
 `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host` take these, each under `notifications.envoy.`:
 
 - `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;
@@ -227,17 +228,17 @@ other set built on these entries:
   publishes it: that listener's webhook route publishes each `workflow_job` and `workflow_run` delivery there, and
   the `ENVOY_CI_EVENTS` stream stores it. `WebhookListenerHostPermissions` and the
   `webhook-listener` kind take this lane off their deny. `DispatchPermissions` and the `dispatch`
-  kind keep it open too, though Dispatch publishes nothing there: the deployment repository's pin
-  mover moves the broker only to a release whose Dispatch grant still contains the grant of every
-  Dispatch build that may serve, and the Dispatch release in production holds a grant with no deny
-  of the CI lane, so Dispatch's grant keeps the lane open until Dispatch's server pin passes this
-  release. No session connects as Dispatch's user. `HostPermissions` also denies a subscription to
+  kind keep it open too, though Dispatch publishes nothing there: a deployment's pin rule can
+  compare that set across releases, and a deny added to it would fail the rule. No session connects
+  as Dispatch's user. `HostPermissions` also denies a subscription to
   the lane (below).
 - `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, the stream
   barriers, which the writer hold stores on `ENVOY_NOTIFICATIONS` and on `ENVOY_MAILBOXES` to mark
-  where the hold began. Only the held operator publishes them (`held`, below). No set built on
-  these entries takes either off its deny, and every other grant `natsgrant` builds either cannot
-  publish them or denies both. A hub refuses to render a static user whose publish rules admit
+  where the hold began. Only the held operator publishes them (`held`, below). `DispatchPermissions`
+  alone takes both off its own deny, since a pin rule can compare that set; the
+  [protected families](#permission-sets) deny both to Dispatch's user where a hub renders it or the
+  auth service issues it. Every other grant `natsgrant` builds either cannot publish them or denies
+  both. A hub refuses to render a static user whose publish rules admit
   either unless it denies it explicitly ([The hub's users](nats-hub.md#the-hubs-users)).
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
@@ -289,8 +290,8 @@ a listener of an earlier release subscribes in and a listener refused the shared
 to. It denies a subscription to the CI lane, `notifications.ci.>`, in every set built on it, the
 `notifications.>` subscribe of `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 included, but `EdgePermissions` and `DispatchPermissions`, whose subscribe names no lane subject
-(`DispatchPermissions` takes no new deny, since the pin mover moves the broker only to a release
-whose Dispatch grant contains every serving Dispatch build's): no program reads the
+(`DispatchPermissions` takes no new deny, since a deployment's pin rule can compare that set across
+releases): no program reads the
 lane but through JetStream (the webhook listener publishes it, and its readers pull a durable of
 `ENVOY_CI_EVENTS`). nats-server delivers a push consumer's messages on its deliver subject only
 while a client holds a subscription to that very subject. No set here and no grant `natsgrant`
@@ -742,7 +743,8 @@ binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci` and
 `merge-bot-runner-events`. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
-`notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.
+`notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
+entries' deny; the protected families deny the barriers where the grant leaves Envoy.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record

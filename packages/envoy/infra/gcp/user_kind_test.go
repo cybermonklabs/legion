@@ -62,7 +62,8 @@ func TestTheHubSetsEachUsersKind(t *testing.T) {
 			continue
 		}
 		require.True(t, ok, "%s's kind has no grant", u.Name)
-		require.Equal(t, grant.Publish, *u.Publish, "%s's publish", u.Name)
+		require.Equal(t, grant.Publish.Allow, u.Publish.Allow, "%s's publish allow", u.Name)
+		require.Equal(t, grant.Publish.Deny, u.Publish.Deny[:len(grant.Publish.Deny)], "%s's publish deny before the protected consumers'", u.Name)
 		require.Equal(t, grant.Subscribe, *u.Subscribe, "%s's subscribe", u.Name)
 	}
 }

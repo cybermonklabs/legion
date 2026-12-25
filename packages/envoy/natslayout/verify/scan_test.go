@@ -27,9 +27,18 @@ import (
 // appended to the kept capture's bare prefix.
 var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 
-// denyTable is the function of natsgrant whose patterns grants refuse. A pattern there can name a
-// family no program publishes yet; the publisher's own constant is still judged.
-const denyTable = "protectedFamilies"
+const scanFixtureHeader = `package scanfixture
+
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+var _ = strings.HasPrefix
+
+`
 
 // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
 // every constant string value under a capture of the notification stream or of the control store
@@ -54,18 +63,7 @@ func TestEveryConstantSubjectUnderACaptureLiesUnderARow(t *testing.T) {
 
 	fixture := func(t *testing.T, body string) *scanResult {
 		t.Helper()
-		return m.scanFixture(t, `package scanfixture
-
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-)
-
-var _ = strings.HasPrefix
-
-`+body)
+		return m.scanFixtureIn(t, "scanfixture", scanFixtureHeader+body)
 	}
 	t.Run("translator-result-appended", func(t *testing.T) {
 		s := fixture(t, `func Kept(topic string) string {
@@ -85,9 +83,12 @@ var _ = strings.HasPrefix
 		s := fixture(t, `func KeptZZ(s string) string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz." + s }`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
-	t.Run("deny-table-outside-natsgrant", func(t *testing.T) {
-		s := fixture(t, `func protectedFamilies() string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz.>" }`)
-		require.Len(t, s.findings, 1, "%v", s.findings)
+	t.Run("deny-table", func(t *testing.T) {
+		const table = `func protectedFamilies() string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz.>" }`
+		const beside = `func otherFamilies() string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz.>" }`
+		require.Empty(t, m.scanFixtureIn(t, "natsgrant", scanFixtureHeader+table).findings, "natsgrant's deny table")
+		require.Len(t, m.scanFixtureIn(t, "natsgrant", scanFixtureHeader+beside).findings, 1, "natsgrant outside its deny table")
+		require.Len(t, fixture(t, table).findings, 1, "a function of the table's name in another package")
 	})
 	t.Run("uncovered-named-constant", func(t *testing.T) {
 		s := fixture(t, `var _ = contracts.CanonicalTopic
@@ -310,20 +311,21 @@ func (m *scanModule) scan(t *testing.T) *scanResult {
 	t.Helper()
 	s := &scanResult{}
 	for _, path := range m.order {
-		m.scanPackage(path, m.packages[path].files, s)
+		m.scanFiles(path, m.infos[path], m.packages[path].files, s)
 	}
 	return s
 }
 
-// scanFixture type-checks source as one more package of the module, beside it, and scans it alone.
-func (m *scanModule) scanFixture(t *testing.T, source string) *scanResult {
+// scanFixtureIn type-checks source as one more package of the module, beside it, and scans it alone,
+// as a file of the module's package dir.
+func (m *scanModule) scanFixtureIn(t *testing.T, dir, source string) *scanResult {
 	t.Helper()
 	file, err := parser.ParseFile(m.fset, "scanfixture.go", source, parser.SkipObjectResolution)
 	require.NoError(t, err)
 	path := m.path + "/scanfixture"
 	m.checkPackage(path, []*ast.File{file})
 	s := &scanResult{}
-	m.scanPackage(path, []*ast.File{file}, s)
+	m.scanFiles(m.path+"/"+dir, m.infos[path], []*ast.File{file}, s)
 	return s
 }
 
@@ -349,14 +351,13 @@ func governedCaptures() []governedCapture {
 	return out
 }
 
-// scanPackage judges every constant string value of path's files that begins with a governed
+// scanFiles judges every constant string value of path's files that begins with a governed
 // capture's bare prefix: (a) it lies under a covered row; (b) for a capture no one row covers
 // whole, a value equal to its pattern or bare prefix passes only as a filter or a named constant's
 // declaration; (c) for such a capture, a + of its bare prefix and a value that is not constant
 // passes only inside a reviewed translator, or when that value is the first result of a call of
 // one. A bare prefix that is the left operand of a + is judged with that +.
-func (m *scanModule) scanPackage(path string, files []*ast.File, s *scanResult) {
-	info := m.infos[path]
+func (m *scanModule) scanFiles(path string, info *types.Info, files []*ast.File, s *scanResult) {
 	captures := governedCaptures()
 	contracts := m.path + "/internal/contracts"
 	for _, file := range files {
@@ -515,6 +516,10 @@ func enclosingTranslator(stack []ast.Node, inContracts bool) string {
 	}
 	return ""
 }
+
+// denyTable is the function of natsgrant whose patterns grants refuse. A pattern there can name a
+// family no program publishes yet; the publisher's own constant is still judged.
+const denyTable = "protectedFamilies"
 
 func insideFunc(stack []ast.Node, name string) bool {
 	return slices.ContainsFunc(stack, func(n ast.Node) bool {

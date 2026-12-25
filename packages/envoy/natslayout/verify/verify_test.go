@@ -61,11 +61,11 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		var grant natsgrant.Permissions
 		switch p.Kind {
 		case natsgrant.KindDispatch:
-			grant = natsgrant.Dispatch(testMachine)
+			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
 		case natsgrant.KindListener:
-			grant = natsgrant.Listener(testMachine)
+			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine), natsgrant.FamilyGrantListener)
 		case natsgrant.KindWebhookListener:
-			grant = natsgrant.WebhookListener(testMachine)
+			grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(testMachine), natsgrant.FamilyGrantListener)
 		case natsgrant.KindIntakeReceiver:
 			grant = natsgrant.IntakeReceiver()
 		case natsgrant.KindDaemon:
@@ -923,7 +923,7 @@ func verifierRows() []verifierRow {
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 			static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-			grant := natsgrant.Dispatch(testMachine)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
 			grant.Publish = append(grant.Publish, controlKeyGets)
 			in.Grants[static] = grant
 			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
@@ -981,7 +981,7 @@ func verifierRows() []verifierRow {
 			}, RuleControlDirectGet, get.subject, false},
 			verifierRow{"control-direct-get-" + get.label + "-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 				static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-				grant := natsgrant.Dispatch(testMachine)
+				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
 				grant.Publish = append(grant.Publish, get.subject)
 				in.Grants[static] = grant
 				in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}

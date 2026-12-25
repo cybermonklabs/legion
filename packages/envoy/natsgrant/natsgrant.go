@@ -520,18 +520,15 @@ func DispatchReservedDurables() []string {
 // Stream info and stored-message reads are in listenerGrant.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
-// (ciLane) and GitHub's lane (githubLane) taken off, then the listener's resume lane (resumeLane).
-// So both stream barriers, which the listener grant names, and the resume lane are all it denies.
-// It allows Dispatch's lane, since envoy-dispatch's outbox publishes every event there as this
-// user. It allows the CI lane, which Dispatch never publishes, because the deployment repository's
-// pin mover moves the broker, whose auth service answers Dispatch with this grant, only to a
-// release whose Dispatch grant still contains the grant of every Dispatch build that may serve,
-// and the Dispatch release in production holds a grant with no deny of the CI lane: this grant
-// keeps the lane open until Dispatch's server pin passes this release. No session connects as this
-// user, so no session publishes on the CI lane through it. It holds no subscribe deny: its
-// subscribe reaches no subject of the CI lane, and the pin mover's rule above holds the broker at
-// a release before one whose Dispatch grant adds a subscribe deny, until Dispatch's server and
-// listener pins pass it, so add one only after they have.
+// (ciLane), GitHub's lane (githubLane) and both stream barriers taken off, then the listener's
+// resume lane (resumeLane), which is all it denies. It allows Dispatch's lane, since
+// envoy-dispatch's outbox publishes every event there as this user.
+//
+// The auth service issues this grant, and a hub renders it, with the protected families' denies
+// (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
+// (cmd/dispatch-grant) across releases, so a deny that Dispatch's grant gains goes there and not
+// here. For the same reason this grant allows the CI lane, which Dispatch never publishes. No
+// session connects as this user, so no session publishes on that lane through it.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
@@ -555,7 +552,7 @@ func DispatchReservedDurables() []string {
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
-	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
+	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)

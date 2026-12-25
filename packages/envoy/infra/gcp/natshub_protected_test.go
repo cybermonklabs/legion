@@ -28,6 +28,13 @@ func protectedHubUser(t *testing.T, name string) NATSUserArgs {
 	return NATSUserArgs{Name: name, NKey: key}
 }
 
+func protectedHubKind(t *testing.T, kind core.UserKind, machineID string) core.Permissions {
+	t.Helper()
+	grant, ok := core.KindGrant(kind, machineID, false)
+	require.True(t, ok, "%s has no grant", kind)
+	return grant
+}
+
 func protectedHubRules(t *testing.T, auth core.Authorization, name string) core.Permissions {
 	t.Helper()
 	for _, user := range auth.Users {
@@ -100,8 +107,8 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]core.Permissions{
-		"dispatch":   core.WithFamilyDenies(core.DispatchPermissions("dispatch"), natsgrant.FamilyGrantListener),
-		"host-a":     core.WithFamilyDenies(core.HostPermissions("host-a"), natsgrant.FamilyGrantHost),
+		"dispatch":   protectedHubKind(t, core.KindDispatch, "dispatch"),
+		"host-a":     protectedHubKind(t, core.KindHost, "host-a"),
 		"clickhouse": core.ClickHousePermissions(),
 		"explicit":   {Publish: *explicit.Permissions.Publish.Core(), Subscribe: *explicit.Permissions.Subscribe.Core()},
 	} {
@@ -138,9 +145,9 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 			var want core.Permissions
 			switch kind {
 			case "dispatchMachineId":
-				user.DispatchMachineID, want = pulumi.StringRef("dispatch"), core.WithFamilyDenies(core.DispatchPermissions("dispatch"), natsgrant.FamilyGrantListener)
+				user.DispatchMachineID, want = pulumi.StringRef("dispatch"), protectedHubKind(t, core.KindDispatch, "dispatch")
 			case "machineId":
-				user.MachineID, want = pulumi.StringRef("host-a"), core.WithFamilyDenies(core.HostPermissions("host-a"), natsgrant.FamilyGrantHost)
+				user.MachineID, want = pulumi.StringRef("host-a"), protectedHubKind(t, core.KindHost, "host-a")
 			case "clickHouse":
 				user.ClickHouse, want = true, core.ClickHousePermissions()
 			case "permissions":
@@ -216,7 +223,7 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 		user.MachineID = pulumi.StringRef("host-b")
 		auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, protectedHubArgs())
 		require.NoError(t, err)
-		require.Equal(t, core.WithFamilyDenies(core.HostPermissions("host-b"), natsgrant.FamilyGrantHost), protectedHubRules(t, auth, "host-b"))
+		require.Equal(t, protectedHubKind(t, core.KindHost, "host-b"), protectedHubRules(t, auth, "host-b"))
 	})
 	for _, path := range []string{"projects", "listenerMachineIds"} {
 		t.Run("seed in "+path, func(t *testing.T) {

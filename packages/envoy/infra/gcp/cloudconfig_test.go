@@ -189,20 +189,25 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 	args := exampleArgs()
 	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
 	require.NoError(t, err)
+	kindGrant := func(kind core.UserKind, machineID string) core.Permissions {
+		grant, ok := core.KindGrant(kind, machineID, false)
+		require.True(t, ok, "%s has no grant", kind)
+		return grant
+	}
 	users := make([]core.User, 0, len(args.Users)+2)
 	for _, row := range []struct {
 		user  gcp.NATSUserArgs
 		grant core.Permissions
 	}{
-		{args.Users[0], core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.HostPermissions("example-host-a"), pc, natsgrant.ListenerPairOwner("example-host-a")), natsgrant.FamilyGrantHost)},
+		{args.Users[0], core.WithProtectedConsumerDenies(kindGrant(core.KindHost, "example-host-a"), pc, natsgrant.ListenerPairOwner("example-host-a"))},
 		{args.Users[1], core.Permissions{Publish: *args.Users[1].Permissions.Publish.Core(), Subscribe: *args.Users[1].Permissions.Subscribe.Core()}},
-		{args.Users[2], core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.DispatchPermissions("example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch")), natsgrant.FamilyGrantListener)},
-		{args.Users[3], core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.ListenerHostPermissions("example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a")), natsgrant.FamilyGrantListener)},
+		{args.Users[2], core.WithProtectedConsumerDenies(kindGrant(core.KindDispatch, "example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch"))},
+		{args.Users[3], core.WithProtectedConsumerDenies(kindGrant(core.KindListenerHost, "example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a"))},
 	} {
 		users = append(users, core.User{Name: row.user.Name, NKey: row.user.NKey,
 			Publish: &row.grant.Publish, Subscribe: &row.grant.Subscribe, HasSeed: true})
 	}
-	listener := core.WithFamilyDenies(core.WithProtectedConsumerDenies(core.ListenerPermissions(args.Hostname), pc, natsgrant.SessionListenerOwner(args.Hostname)), natsgrant.FamilyGrantListener)
+	listener := core.WithProtectedConsumerDenies(kindGrant(core.KindListener, args.Hostname), pc, natsgrant.SessionListenerOwner(args.Hostname))
 	session := core.SessionPermissions()
 	users = append(users,
 		core.User{Name: args.Hostname, NKey: keyListener, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true, Label: "listener"},

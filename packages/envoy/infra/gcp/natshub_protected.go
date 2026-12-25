@@ -21,17 +21,16 @@ func (p *ProtectedConsumersArgs) Annotate(a infer.Annotator) {
 }
 
 type protectedUserKind struct {
-	families natsgrant.FamilyGrant
 	required bool
 	listed   bool
 	explicit bool
 }
 
 var protectedUserKinds = map[core.UserKind]protectedUserKind{
-	core.KindHost:         {families: natsgrant.FamilyGrantHost},
-	core.KindListenerHost: {families: natsgrant.FamilyGrantListener, required: true, listed: true},
-	core.KindListener:     {families: natsgrant.FamilyGrantListener, required: true, listed: true},
-	core.KindDispatch:     {families: natsgrant.FamilyGrantListener, listed: true},
+	core.KindHost:         {},
+	core.KindListenerHost: {required: true, listed: true},
+	core.KindListener:     {required: true, listed: true},
+	core.KindDispatch:     {listed: true},
 	core.KindDaemon:       {required: true},
 	core.KindClickHouse:   {},
 	core.KindPermissions:  {explicit: true},

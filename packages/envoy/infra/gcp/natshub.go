@@ -514,7 +514,6 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		if err != nil {
 			return core.Authorization{}, err
 		}
-		perms = core.WithFamilyDenies(perms, protectedUserKinds[kind.kind].families)
 		auth.Users = append(auth.Users, core.User{
 			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true, Kind: kind.kind,
 		})
@@ -534,7 +533,6 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		}
 		perms, _ := core.KindGrant(core.KindListener, l.machineID, false)
 		perms = core.WithProtectedConsumerDenies(perms, pc, kindOwner(core.KindListener, l.machineID, false))
-		perms = core.WithFamilyDenies(perms, protectedUserKinds[core.KindListener].families)
 		auth.Users = append(auth.Users, core.User{
 			Name: l.machineID, NKey: l.nkey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
 			Label: "listener", Kind: core.KindListener,

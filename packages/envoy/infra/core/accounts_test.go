@@ -125,9 +125,9 @@ var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM
 
 // With no layout step the render is default-render-main.golden but the barrier deny and Dispatch's
 // two reads of the control store: the render of defaultRenderInput differs from that frozen text
-// only by the two barrier entries each deny list built on the listener grant holds and by the two
-// reads, which end the publish allow list of the user built on natsgrant.Dispatch and no other
-// user's. It declares no account and carries no step tag, and no rendered grant takes a
+// only by the entries of its publish denies that name a barrier, which are the frozen text's one
+// omission, and by the two reads, which end the publish allow list of the user built on
+// natsgrant.Dispatch and no other user's. It declares no account and carries no step tag, and no rendered grant takes a
 // flow-control entry. no-roll: the render with the two reads and without them carries the same
 // pod-template annotations, so the reads roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
@@ -139,19 +139,18 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	main := golden(t, defaultRenderGolden)
 	require.NotEqual(t, main, text, "the head renders main's text: the barrier deny is missing")
 
-	barriers := `"` + bus.NotificationsHoldBarrier + `", "` + bus.MailboxHoldBarrier + `"`
-	withoutBarriers := strings.ReplaceAll(text, `, "deny": [`+barriers+"]", "")
-	withoutBarriers = strings.ReplaceAll(withoutBarriers, "["+barriers+", ", "[")
-	withoutBarriers = strings.ReplaceAll(withoutBarriers, ", "+barriers, "")
+	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
+	withoutBarriers := text
+	for _, barrier := range barriers {
+		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
+	}
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
 	requireSameText(t, main, strings.Replace(withoutBarriers, reads, "]", 1))
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {
-		if u.Publish != nil && len(u.Publish.Deny) > 0 {
-			require.Subset(t, u.Publish.Deny, []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, "%s's publish deny lacks a barrier", u.Name)
-		}
+		require.Empty(t, core.AdmittedSubjects(u.Publish, barriers), "%s may publish a barrier", u.Name)
 		for _, read := range controlReads {
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)

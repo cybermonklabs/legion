@@ -12,8 +12,7 @@ body: |-
   subscription to `notifications.ci.>`, so no grant `natsgrant` builds can subscribe a lane subject
   and give a push consumer aimed at the CI lane a subscriber; a hub's operator user, which
   `envoy-infra buckets` runs as, still subscribes every subject. `Edge`'s and `Dispatch`'s
-  subscribe reach no lane subject; `Dispatch` takes no deny,
-  so the pin mover's grant-containment rule still moves the broker past this release. Upgrading a
+  subscribe reach no lane subject, and `Dispatch` takes no deny. Upgrading a
   VM hub with a `listener`, `machineId` or `listenerMachineId` user replaces its VM once; a
   clustered hub reloads its users.
 time: 2026-12-19T09:47:39Z

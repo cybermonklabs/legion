@@ -10,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -72,8 +73,13 @@ func TestEarlyFamilyHub(t *testing.T) {
 						gcp.NATSUserArgs{Name: "daemon", NKey: daemon, Daemon: true})
 					listeners, others = append(listeners, keyD, keyListener), append(others, daemon)
 				}
-				denied := publishDenies(t, hub.authConf(t, users, inventory))
-				require.Len(t, denied, 1+len(listeners)+len(others))
+				rules := publishRules(t, hub.authConf(t, users, inventory))
+				require.Len(t, rules, 1+len(listeners)+len(others))
+				denied := make(map[string][]string)
+				for key, publish := range rules {
+					require.Empty(t, core.AdmittedRequiredDenySubjects(&publish), key)
+					denied[key] = publish.Deny
+				}
 				require.Subset(t, denied[keyA], slices.Concat(families, hostOnly))
 				for _, key := range listeners {
 					require.Subset(t, denied[key], families, key)
@@ -92,16 +98,16 @@ func TestEarlyFamilyHub(t *testing.T) {
 	}
 }
 
-func publishDenies(t *testing.T, conf string) map[string][]string {
+func publishRules(t *testing.T, conf string) map[string]core.Rules {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "nats-server.conf")
 	require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
 	options, err := natsserver.ProcessConfigFile(path)
 	require.NoError(t, err)
-	denies := make(map[string][]string)
+	rules := make(map[string]core.Rules)
 	for _, user := range options.Nkeys {
 		require.NotNil(t, user.Permissions, user.Nkey)
-		denies[user.Nkey] = user.Permissions.Publish.Deny
+		rules[user.Nkey] = core.Rules{Allow: user.Permissions.Publish.Allow, Deny: user.Permissions.Publish.Deny}
 	}
-	return denies
+	return rules
 }

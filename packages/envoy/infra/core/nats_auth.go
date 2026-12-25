@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -59,25 +60,26 @@ func UserKindOfInput(input string) (UserKind, bool) {
 
 // KindGrant is the grant a hub builds for a user of kind on machine machineID, githubWebhook taking
 // the webhook listener's set for a listener's own user: the one map from a builder kind to its
-// grant. It is false for KindPermissions, whose grant is the user's own rules, and for a kind no
-// builder holds.
+// grant, with the protected-family denies that a grant built on the listener grant takes where a
+// hub renders it (natsgrant.FamilyDeny). It is false for KindPermissions, whose grant is the user's
+// own rules, and for a kind no builder holds.
 func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions, bool) {
 	switch kind {
 	case KindHost:
-		return HostPermissions(machineID), true
+		return withFamilyDenies(HostPermissions(machineID), natsgrant.FamilyGrantHost), true
 	case KindListenerHost:
 		if githubWebhook {
-			return WebhookListenerHostPermissions(machineID), true
+			return withFamilyDenies(WebhookListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
 		}
-		return ListenerHostPermissions(machineID), true
+		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDispatch:
-		return DispatchPermissions(machineID), true
+		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDaemon:
 		return DaemonPermissions(), true
 	case KindClickHouse:
 		return ClickHousePermissions(), true
 	case KindListener:
-		return ListenerPermissions(machineID), true
+		return withFamilyDenies(ListenerPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindSession:
 		return SessionPermissions(), true
 	}

@@ -1,22 +1,14 @@
-# nats-barrier-admitted-kind-deny-dropped: the listener's grant, as this service takes it, loses its deny of the mailbox barrier, so an admitted kind whose allow admits both barriers denies only one.
+# nats-barrier-admitted-kind-deny-dropped: the service issues Dispatch's grant without the protected-family denies, which alone deny it the stream barriers, so an admitted kind may publish both.
 # package: ./internal/cipher/natscallout/
 # must fail: TestEveryAdmittedKindIsDeniedTheBarriers
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -253,7 +253,15 @@
- 	case config.NATSDispatch:
- 		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
- 	case config.NATSListener:
--		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
-+		grant := withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
-+		var deny []string
-+		for _, subject := range grant.PublishDeny {
-+			if subject != "notifications.envoy.mailbox.hold.barrier" {
-+				deny = append(deny, subject)
-+			}
-+		}
-+		grant.PublishDeny = deny
-+		return grant
- 	case config.NATSWebhookListener:
- 		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
- 	case config.NATSIntakeReceiver:
+@@ -205,7 +205,7 @@
+ 
+ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
+ 	switch kind {
+-	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
++	case config.NATSListener, config.NATSWebhookListener:
+ 		return natsgrant.FamilyGrantListener
+ 	default:
+ 		return natsgrant.FamilyGrantNone

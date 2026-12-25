@@ -1043,8 +1043,8 @@ where the notification stream and the buckets it opens already exist.
 The release that adds the stream barriers' deny adds `notifications.envoy.hold.barrier` and
 `notifications.envoy.mailbox.hold.barrier` to the publish deny of every set built on the listener
 grant, `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
-`HostPermissions`, `DispatchPermissions` and `EdgePermissions`, and of the auth service's kinds
-built on them; that changes the rendered users of every hub with a `listener`, a `machineId`, a
+`HostPermissions` and `EdgePermissions`, and of the auth service's kinds built on them, and denies
+both to Dispatch's user where a hub renders it and where the auth service issues it; that changes the rendered users of every hub with a `listener`, a `machineId`, a
 `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM once,
 with the outage below, and a hub with none of them keeps its VM. A clustered hub rolls its pods
 once instead ([The stream barriers' release](#the-stream-barriers-release)).

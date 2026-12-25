@@ -473,11 +473,15 @@ func asRefusal(err error) *Refusal {
 
 const userLife = 900 * time.Second
 
+func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
+	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
+}
+
 func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
-	decision.Grant = natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
+	decision.Grant = issued(protected, decision)
 	if decision.Account != "" {
 		account = decision.Account
 	}

@@ -131,10 +131,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	require.Equal(t, pinned.PublishDeny, built.PublishDeny)
 	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
 	require.Equal(t, pinned.PublishDeny, earlyFamilyBuilder(t, "Edge").PublishDeny)
-	for _, row := range earlyFamilyRows() {
-		require.Equal(t, row.deny == "notifications.envoy.hold.barrier", slices.Contains(natsgrant.Dispatch(machine).PublishDeny, row.deny),
-			"%s in the builder's own list", row.deny)
-	}
+	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine).PublishDeny, "a pin rule compares the builder's own list")
 
 	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"PRIV"})
 	require.NoError(t, err)
