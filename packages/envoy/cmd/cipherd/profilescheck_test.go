@@ -907,8 +907,8 @@ func TestProfilesCheckServesNoTagByAKindAFileOfNoKindsMadeForABlock(t *testing.T
 	old := profilesFile(t, `{"profiles": [{"name": "TOKEN", "proxy": {"hosts": ["api.example.com"]}}, {"name": "OTHER", "source": "OTHER_SRC"}]}`)
 	now := profilesFile(t, `{"generation": 1, "kinds": [{"name": "token", "hosts": ["api.example.com"], "ways": ["swap", "mint"]}], "profiles": [{"name": "TOKEN", "proxy": "token"}, {"name": "OTHER", "source": "OTHER_SRC"}]}`)
 	tags := writeTempFile(t, "secrets.json", []byte(`[
-  {"name": "projects/1/secrets/agent-secrets-token", "annotations": {"tier": "agent"}},
-  {"name": "projects/1/secrets/agent-secrets-other-src", "annotations": {"tier": "agent", "proxy": "token"}}
+  {"name": "projects/1/secrets/agent-secrets-token", "annotations": {"owner": "shared", "tier": "agent"}},
+  {"name": "projects/1/secrets/agent-secrets-other-src", "annotations": {"owner": "shared", "tier": "agent", "proxy": "token"}}
 ]`))
 	code, stdout, stderr := runCheck(t, now, "--against", old, "--secrets-json", tags)
 	if code != 0 || stderr != "" {
