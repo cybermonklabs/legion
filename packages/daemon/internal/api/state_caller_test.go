@@ -811,7 +811,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			}
 			for _, issue := range want["issues"].(map[string]any) {
 				issue := issue.(map[string]any)
-				for _, key := range []string{"heldFrom", "lingerUntil", "ancestry"} {
+				for _, key := range []string{"heldFrom", "ancestry"} {
 					delete(issue, key)
 				}
 				delete(issue, "phaseEntry")

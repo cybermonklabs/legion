@@ -233,7 +233,6 @@ func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree 
 	if err != nil {
 		t.Fatal(err)
 	}
-	linger := time.Now().Add(-time.Minute)
 	h.recordIssue(record.Issue{Key: oldTree, Project: testDispatchProject, Tree: oldTree, Title: oldTree,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
 		Generation: 1, Phase: phase.Done, Status: "done"})

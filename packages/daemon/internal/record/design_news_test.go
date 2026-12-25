@@ -69,7 +69,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	t.Parallel()
 	specOnly := []DesignStep{DesignStepSpec}
 	child, sibling, third := "LEGION-101", "LEGION-102", "LEGION-103"
-	lingering := newsMember(newsRoot, phase.Done)
+	leftRoot := newsMember(newsRoot, phase.Done)
 	heldImplementing := newsMember(sibling, phase.Held)
 	heldImplementing.Hold = &Hold{From: phase.Implementing}
 	heldFromMerging := newsMember(child, phase.Held)
@@ -121,7 +121,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeldBack, child: UntoldHeldBack}},
+			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldDone, child: UntoldHeldBack}},
 		},
 		{
 			name: "a row owing the opening alone while the gate stands open is owed that opening",
@@ -152,7 +152,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeldBack, child: UntoldHeldBack}},
+			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldDone, child: UntoldHeldBack}},
 		},
 		{
 			name: "the second of two approvals owes both, once",
@@ -217,10 +217,10 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		{
 			name: "a tree that left the workflow owes nothing, its architect included",
 			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
-				Members: []Issue{lingering, newsMember(child, phase.Implementing)},
+				Members: []Issue{leftRoot, newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeldBack, child: UntoldHeldBack}},
+			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldDone, child: UntoldHeldBack}},
 		},
 		{
 			name: "an unknown baseline owes, with no version to start from",

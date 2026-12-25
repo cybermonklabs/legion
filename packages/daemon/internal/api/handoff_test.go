@@ -1350,10 +1350,10 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 	}
 }
 
-func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
+func TestHandoffCompleteAppliesAfterReadmissionTheCompletionATreeThatLeftTheWorkflowRefused(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
-	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
+	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 left the workflow"})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
 	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: planner.report("plan", 1)}

@@ -76,7 +76,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	waitingParent := treeMember("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: releasedAt}
 	readingRoot := treeRoot("LEGION-198", "todo", phase.Done)
-	readingRoot.LingerUntil, readingRoot.MergeReadWaits = &releasedAt, true
+	readingRoot.MergeReadWaits = true
 	readingMember := treeMember("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted)
 
 	store := projectionStore{
@@ -224,16 +224,8 @@ func heldRow(t *testing.T, state api.State, key string) api.HeldIssue {
 
 func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
-	lingering, expired := projectedAt.Add(time.Hour), projectedAt.Add(-time.Hour)
 	openRoot := treeRoot("LEGION-1", "todo", phase.Admitted)
 	slotted := []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: projectedAt}}
-
-	parkedWithLinger := func(until time.Time) projectionStore {
-		root := treeRoot("LEGION-1", "backlog", phase.Admitted)
-		root.LingerUntil = &until
-		return projectionStore{issues: []record.Issue{root,
-			treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}}
-	}
 
 	for _, tc := range []struct {
 		name  string
@@ -242,10 +234,10 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 		want  api.HeldIssue
 	}{
 		{
-			name: "a root whose request waits for its merge read while its linger runs",
+			name: "a root that left the workflow whose request waits for its merge read",
 			store: projectionStore{issues: []record.Issue{func() record.Issue {
 				root := treeRoot("LEGION-1", "todo", phase.Done)
-				root.LingerUntil, root.MergeReadWaits = &lingering, true
+				root.MergeReadWaits = true
 				return root
 			}(), treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}},
 			issue: "LEGION-2",
@@ -255,11 +247,11 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			name: "a root moved to backlog while its merge read stands",
 			store: projectionStore{issues: []record.Issue{func() record.Issue {
 				root := treeRoot("LEGION-1", "backlog", phase.Done)
-				root.LingerUntil, root.MergeReadWaits = &lingering, true
+				root.MergeReadWaits = true
 				return root
 			}(), treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}},
 			issue: "LEGION-2",
-			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-1"}},
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeParked, HeldBy: []string{"LEGION-1"}},
 		},
 		{
 			name: "a closed tree under a shut gate",
@@ -343,14 +335,9 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		},
 		{
-			name:  "a member of a parked tree whose linger is still running",
-			store: parkedWithLinger(lingering),
-			issue: "LEGION-2",
-			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-1"}},
-		},
-		{
-			name:  "a member of a parked tree whose linger has run out",
-			store: parkedWithLinger(expired),
+			name: "a member of a stopped tree",
+			store: projectionStore{issues: []record.Issue{treeRoot("LEGION-1", "backlog", phase.Done),
+				treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}},
 			issue: "LEGION-2",
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeParked, HeldBy: []string{"LEGION-1"}},
 		},

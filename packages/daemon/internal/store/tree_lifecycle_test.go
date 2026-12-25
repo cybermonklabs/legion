@@ -22,18 +22,18 @@ import (
 
 const rootIssue, childIssue = "LEGION-208", "LEGION-209"
 
-func seedLingeringRoot(t *testing.T, store *Store, generation int) {
+func seedLeftRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
 	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Done,
 		Generation: uint64(generation), Status: "done", Rank: "A", LastDispatchSeq: 1})
 }
 
-func openLingeringTree(t *testing.T, store *Store) {
+func openLeftTree(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.OpenTreeLifecycle(context.Background(), "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open lifecycle of %s: %v", rootIssue, err)
 	}
-	seedLingeringRoot(t, store, 1)
+	seedLeftRoot(t, store, 1)
 }
 
 type countingReleaser struct{ calls int }
@@ -47,7 +47,7 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, store)
+	openLeftTree(t, store)
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved || lifecycle.Epoch != 1 {
 		t.Fatalf("reserve before any claim = %+v, reserved %t, err %v", lifecycle, reserved, err)
@@ -74,11 +74,11 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	}
 }
 
-func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) {
+func TestACloseOfAGenerationTheRootNeverLeftAtReservesNothing(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, store)
+	openLeftTree(t, store)
 	for _, generation := range []uint64{0, 2, 1 << 63} {
 		if lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, generation); err != nil || reserved {
 			t.Fatalf("reserve at generation %d = %+v, reserved %t, err %v; want nothing reserved and no error", generation, lifecycle, reserved, err)
@@ -94,7 +94,7 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, store)
+	openLeftTree(t, store)
 	exec := func(what, statement string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool().Exec(ctx, statement, args...); err != nil {
@@ -136,7 +136,7 @@ func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
 		t.Fatal(err)
 	}
-	seedLingeringRoot(t, store, 1)
+	seedLeftRoot(t, store, 1)
 	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err == nil || reserved || !strings.Contains(err.Error(), "authority") {
 		t.Fatalf("workflow reserve against operator tree: reserved %t, err %v", reserved, err)
 	}
@@ -194,7 +194,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, store)
+	openLeftTree(t, store)
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = %+v, reserved %t, err %v", lifecycle, reserved, err)
@@ -219,7 +219,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, store)
+	openLeftTree(t, store)
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
 	first, err := store.AdmitClaim(ctx, c)
 	if err != nil || first.TreeEpoch != 1 {
@@ -309,7 +309,7 @@ func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 	t.Run("reservation", func(t *testing.T) {
 		store := migratedStore(t)
 		ctx := context.Background()
-		openLingeringTree(t, store)
+		openLeftTree(t, store)
 		holdSerializerThenLock(t, store, lifecycleRow, func() error {
 			_, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 			if err == nil && !reserved {
@@ -321,7 +321,7 @@ func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 	t.Run("cleanup", func(t *testing.T) {
 		store := migratedStore(t)
 		ctx := context.Background()
-		openLingeringTree(t, store)
+		openLeftTree(t, store)
 		lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 		if err != nil || !reserved {
 			t.Fatalf("reserve = reserved %t, err %v", reserved, err)
@@ -336,7 +336,7 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, store)
+	openLeftTree(t, store)
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = reserved %t, err %v", reserved, err)

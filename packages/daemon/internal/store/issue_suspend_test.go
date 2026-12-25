@@ -29,7 +29,7 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		{name: "held turn", state: supervise.StateWorking, wantWait: "stored claim"},
 		{name: "initial launch", state: supervise.StateLaunching, wantWait: "stored claim"},
 		{name: "uncertain launch", state: supervise.StateLaunching, wantWait: "stored claim"},
-		{name: "root readmitted before a new claim", state: supervise.StateQueued, change: "update issues set generation=2, linger_until=null where key='LEGION-208'"},
+		{name: "root readmitted before a new claim", state: supervise.StateQueued, change: "update issues set generation=2, phase='admitted' where key='LEGION-208'"},
 		{name: "newer start already ran", state: supervise.StateWorking, start: 11},
 		{name: "a queued start the outbox will decline", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantAct: true},
 		{name: "a queued check look start", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"checkLook":1}',0,now(),'')`},
@@ -42,14 +42,14 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		{name: "a failed claim does not hold the close", state: supervise.StateFailed, wantAct: true},
 		{name: "every claim retired", state: supervise.StateQueued, wantAct: true},
 		{name: "a close of a run a newer start superseded", state: supervise.StateQueued, start: 11},
-		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateQueued, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+		{name: "a member of a tree that left the workflow", issue: childIssue, state: supervise.StateQueued, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
 			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
-			openLingeringTree(t, st)
+			openLeftTree(t, st)
 			issue := tc.issue
 			if issue == "" {
 				issue = rootIssue
@@ -109,7 +109,7 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
-			openLingeringTree(t, st)
+			openLeftTree(t, st)
 			putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 1,
 				Status: "done", Rank: "B", LastDispatchSeq: 1})
 			implementer, err := claim.NewToken("legion", childIssue, claim.RoleImplementer)

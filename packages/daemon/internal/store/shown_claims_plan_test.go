@@ -13,15 +13,19 @@ import (
 func TestEveryClaimLookupReadsByAnIndex(t *testing.T) {
 	t.Parallel()
 	f := newPlanFixture(t, pgplan.HistoryFixture, `
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'ended', 'done', 0, 'done', n::text, 0, now() - interval '1 hour'
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'cleaned up', 'done', 0, 'done', n::text, 0
 from generate_series(1000,1049) n on conflict (key) do nothing;
+insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at)
+select 'legion', 'LEGION-'||n, 1, 'workflow', true, now() - interval '1 hour'
+from generate_series(1000,1049) n on conflict do nothing;
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'closed', 'done', 0, 'done', n::text, 0
 from generate_series(20000,24999) n on conflict (key) do nothing;
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
- ('LEGION-1','LEGION-1','LEGION','open','implementing',0,'in_progress','1',0,null),
- ('LEGION-2','LEGION-2','LEGION','lingering','done',0,'done','2',0,now()+interval '1 hour');
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+ ('LEGION-1','LEGION-1','LEGION','open','implementing',0,'in_progress','1',0),
+ ('LEGION-2','LEGION-2','LEGION','left','done',0,'done','2',0);
+insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-2', 1, 'workflow') on conflict do nothing;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
  ('live','legion','LEGION-1','LEGION-1','architect',0,'','','idle',0,0,0,0),
  ('over','legion','LEGION-2','LEGION-2','tester',0,'','','queued',0,0,0,0);
@@ -71,7 +75,7 @@ analyze claims; analyze issues`)
 					t.Errorf("%s plan did not enumerate any issues index scans", measured.Form)
 				}
 				for _, scan := range issueScans {
-					if (scan.Index != "issues_live" && scan.Index != "issues_lingering_roots" && scan.Index != "issues_pkey" && scan.Index != "issues_tree") || !scan.HasIndexCond {
+					if (scan.Index != "issues_live" && scan.Index != "issues_pkey" && scan.Index != "issues_tree") || !scan.HasIndexCond {
 						t.Errorf("%s plan reads issues via unexpected index %s", measured.Form, scan.Index)
 					}
 				}

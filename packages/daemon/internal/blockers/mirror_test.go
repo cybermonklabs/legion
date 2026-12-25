@@ -85,7 +85,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.TaskConfirmed{},
 		intake.OlderPluginTask{},
 		intake.GateRequestFound{},
-		intake.CatchUpApplied{}, intake.TreeCloseDue{}, intake.LingerDeadline{}, intake.OwedPass{}, intake.DaemonBooted{},
+		intake.CatchUpApplied{}, intake.TreeCloseDue{}, intake.OwedPass{}, intake.DaemonBooted{},
 		intake.OwnersAcceptanceRepair{}, intake.CheckReport{}, intake.CheckWakeDue{}, intake.CheckLookEnded{},
 		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
 		intake.PendingBasisRead{}, intake.BasisChangesRead{},

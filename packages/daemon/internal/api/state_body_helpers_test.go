@@ -33,6 +33,6 @@ var (
 	recordFieldClaimKeys = []string{
 		"servingGeneration", "updateReasons", "providerErrorRun", "pendingTask", "failure", "pendingCause",
 	}
-	recordFieldIssueKeys = []string{"heldFrom", "lingerUntil", "ancestry"}
+	recordFieldIssueKeys = []string{"heldFrom", "ancestry"}
 	recordFieldKeys      = slices.Concat(recordFieldClaimKeys, recordFieldIssueKeys)
 )

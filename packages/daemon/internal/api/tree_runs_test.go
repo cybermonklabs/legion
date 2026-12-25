@@ -66,31 +66,29 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 		return record.Issue{Key: key, Tree: key, Project: treeRunsProject, Title: key, Phase: at, Generation: generation, Status: status,
 			Rank: rank, HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	const running, lingering, readmitted, answered, child, parked = "LEGION-300", "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
-	lingerUntil := treeRunsNow.Add(time.Hour)
+	const running, closed, readmitted, answered, child, parked = "LEGION-300", "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
 	answeredAt := treeRunsNow.Add(-10 * time.Minute)
 	parent := running
 
 	issues := []record.Issue{
 		root(running, phase.Planning, "in_progress", 1, "A"),
-		root(lingering, phase.Done, "done", 1, "B"),
+		root(closed, phase.Done, "done", 1, "B"),
 		root(readmitted, phase.Admitted, "todo", 2, "C"),
 		root(answered, phase.AwaitingPerson, "in_progress", 1, "D"),
 		{Key: child, Tree: running, Parent: &parent, Project: treeRunsProject, Title: child, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", Rank: "E", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		root(parked, phase.Done, "backlog", 1, "F"),
 	}
-	issues[1].LingerUntil = &lingerUntil
 	issues[3].Awaiting = &record.Awaiting{Ask: "ask-303", Since: record.EventMark{Seq: 5, At: treeRunsNow.Add(-time.Hour)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
-	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
+	issues[5].DispatchStatus = "backlog"
 	if err := store.TransactScoped(ctx, st.Pool(), "record the roots", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
-		for _, tree := range []string{running, lingering, readmitted, answered, parked} {
+		for _, tree := range []string{running, closed, readmitted, answered, parked} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -137,7 +135,7 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 		runs bool
 	}{
 		{running, true},
-		{lingering, false},
+		{closed, false},
 		{parked, false},
 		{readmitted, false},
 		{answered, true},

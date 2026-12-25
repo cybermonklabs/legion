@@ -18,9 +18,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	approved := 1
 	held := lineIssue("LEGION-703", "LEGION-700", "in_progress", phase.Held, "S")
 	held.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldEscalated}
-	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Implementing, "U")
-	lingerUntil := projectedAt.Add(time.Hour)
-	parked.LingerUntil = &lingerUntil
+	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Done, "U")
 	store := projectionStore{
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
@@ -157,9 +155,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			Reason: "The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, " +
 				"so no slot has been offered to it. No rule of the held list says what it waits for."},
 		"LEGION-711": {State: api.WhyUnlisted,
-			Reason: "Its tree is closed: LEGION-710 has finished, or lingers after leaving the workflow, " +
-				"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
-				"in the last case that root's promotion ends this hold."},
+			Reason: "Its tree is parked: LEGION-710 stands in backlog or icebox, and the daemon starts no issue of that tree until that root is put back at todo."},
 	}
 	for key, view := range got.Issues {
 		answer, answered := answers[key]

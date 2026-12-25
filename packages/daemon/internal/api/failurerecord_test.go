@@ -29,9 +29,9 @@ import (
 )
 
 const (
-	failureHeldIssue      = "LEGION-220"
-	failureLingeringIssue = "LEGION-221"
-	failureStatusRoot     = "LEGION-225"
+	failureHeldIssue     = "LEGION-220"
+	failureLeftTreeIssue = "LEGION-221"
+	failureStatusRoot    = "LEGION-225"
 )
 
 func failedWorker(t *testing.T, h *harness, issue, session string) supervise.Claim {
@@ -108,12 +108,12 @@ func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits su
 					}},
 				},
 			},
-			failureLingeringIssue: {
-				Key:        failureLingeringIssue,
+			failureLeftTreeIssue: {
+				Key:        failureLeftTreeIssue,
 				Generation: 1,
 				Phase:      phase.Held,
 				Status:     "in_progress",
-				Tree:       failureLingeringIssue,
+				Tree:       failureLeftTreeIssue,
 				Repo:       "acme/widgets",
 				HeldFrom:   string(phase.Implementing),
 				Workers: map[claim.Role]PhaseView{
@@ -173,11 +173,11 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	h := newHarness(t)
 	limits := h.supervisor.deps.Limits
 	failed := failedWorker(t, h, failureHeldIssue, "ses_implementer_220")
-	retired := retiredAfterFailure(t, h, failureLingeringIssue, "ses_implementer_221")
+	retired := retiredAfterFailure(t, h, failureLeftTreeIssue, "ses_implementer_221")
 	if _, err := h.store.Pool().Exec(h.ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-		values ($1, $1, $2, 'lingering', 'done', 1, 'done', '1', 0, now() + interval '1 hour')`,
-		failureLingeringIssue, testDispatchProject); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, $2, 'left', 'done', 1, 'done', '1', 0)`,
+		failureLeftTreeIssue, testDispatchProject); err != nil {
 		t.Fatal(err)
 	}
 	state := failureRecordState(t, failed, retired, limits)
@@ -220,14 +220,14 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 				served.Settings, limits)
 		}
 
-		lingering := served.Issues[failureLingeringIssue]
-		if lingering.HeldFrom != string(phase.Implementing) || lingering.HoldReason != "" {
-			t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s for no reason served",
-				lingering.HeldFrom, lingering.HoldReason, phase.Implementing)
+		left := served.Issues[failureLeftTreeIssue]
+		if left.HeldFrom != string(phase.Implementing) || left.HoldReason != "" {
+			t.Errorf("the root of the tree that left the workflow is held from %q for %q, want held from %s for no reason served",
+				left.HeldFrom, left.HoldReason, phase.Implementing)
 		}
-		retiredView := lingering.Workers[string(claim.RoleImplementer)].Claim
+		retiredView := left.Workers[string(claim.RoleImplementer)].Claim
 		if retiredView.State != string(supervise.StateQueued) {
-			t.Fatalf("the lingering tree's implementer is %q, want it retired", retiredView.State)
+			t.Fatalf("the implementer of the tree that left the workflow is %q, want it retired", retiredView.State)
 		}
 		kept := retiredView.Failure
 		if want := FailureViewOf(retired); kept == nil || kept.Cause != want.Cause || kept.Detail != want.Detail ||

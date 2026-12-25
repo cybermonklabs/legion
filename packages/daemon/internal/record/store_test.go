@@ -1031,28 +1031,25 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 	}
 }
 
-func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
+func TestStoreRoundTripsAHoldAndRefusesHeldFromHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	until := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
 	hold := Hold{From: phase.Implementing, Reason: HoldEscalated}
-	lingering := issueFixture("LEGION-210")
-	lingering.LingerUntil = &until
-	lingering.Hold = &hold
+	held := issueFixture("LEGION-210")
+	held.Hold = &hold
 
 	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, lingering, phase.Held)
-		got, err := records.Issue(ctx, tx, lingering.Key)
+		seedAt(t, tx, held, phase.Held)
+		got, err := records.Issue(ctx, tx, held.Key)
 		must(t, err)
-		if got == nil || got.LingerUntil == nil || !got.LingerUntil.Equal(until) || got.Hold == nil || *got.Hold != hold {
-			t.Fatalf("lingering issue state = %#v, want linger until %s and hold %+v", got, until, hold)
+		if got == nil || got.Hold == nil || *got.Hold != hold {
+			t.Fatalf("held issue state = %#v, want hold %+v", got, hold)
 		}
 	})
 
-	cleared := lingering
-	cleared.LingerUntil = nil
+	cleared := held
 	cleared.Hold = nil
 	want := cleared
 	want.Running = fixtureRunning
@@ -2119,7 +2116,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		removalID = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1})
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""))
 		enqueue(tx, "LEGION-209", TreeCloseDue{Generation: 1})
-		all := []string{"supervise:LEGION-208:end_session", "workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}
+		all := []string{"supervise:LEGION-208:end_session", "workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "tree_close_due:LEGION-209"}
 		if got := due(tx, "", nil); !reflect.DeepEqual(got, all) {
 			t.Fatalf("due rows with nothing leased = %v, want %v", got, all)
 		}
@@ -2133,7 +2130,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		suspend = leased
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:done", "tree_close_due:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows while the suspend runs = %v, want %v: 208's board row and 209's close, not 208's removal", got, want)
 		}
 		if got := due(tx, "LEGION-208", LaneKinds(LaneLifecycle)); len(got) != 0 {
@@ -2148,7 +2145,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.FinishOutbox(ctx, tx, suspend.ID, suspend.LeaseToken))
-		if got, want := due(tx, "", nil), []string{"workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", nil), []string{"workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "tree_close_due:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows once the suspend finished = %v, want %v", got, want)
 		}
 		var ok bool

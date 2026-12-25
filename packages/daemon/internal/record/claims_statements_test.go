@@ -556,13 +556,17 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'a finished issue', 'done', 0, 'done', lpad(n::text, 6, '0'), 0
 		from generate_series(1, 2500) as n;
-		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
-		('LEGION-9001', 'LEGION-9001', 'LEGION', 'ended', 'done', 0, 'done', '1', 0, now() - interval '1 hour'),
-		('LEGION-9002', 'LEGION-9002', 'LEGION', 'lingering', 'done', 0, 'done', '2', 0, now() + interval '1 hour'),
-		('LEGION-9004', 'LEGION-9004', 'LEGION', 'lingering', 'done', 0, 'done', '4', 0, now() + interval '1 hour'),
-		('LEGION-9005', 'LEGION-9005', 'LEGION', 'open', 'implementing', 0, 'in_progress', '5', 0, null),
-		('LEGION-9006', 'LEGION-9006', 'LEGION', 'slotted', 'done', 0, 'done', '6', 0, null),
-		('LEGION-9007', 'LEGION-9005', 'LEGION', 'carried', 'done', 0, 'done', '7', 0, null);
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-9001', 'LEGION-9001', 'LEGION', 'closed', 'done', 0, 'done', '1', 0),
+		('LEGION-9002', 'LEGION-9002', 'LEGION', 'left', 'done', 0, 'done', '2', 0),
+		('LEGION-9004', 'LEGION-9004', 'LEGION', 'left', 'done', 0, 'done', '4', 0),
+		('LEGION-9005', 'LEGION-9005', 'LEGION', 'open', 'implementing', 0, 'in_progress', '5', 0),
+		('LEGION-9006', 'LEGION-9006', 'LEGION', 'slotted', 'done', 0, 'done', '6', 0),
+		('LEGION-9007', 'LEGION-9005', 'LEGION', 'carried', 'done', 0, 'done', '7', 0);
+		insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at) values
+		('legion', 'LEGION-9001', 1, 'workflow', true, now()),
+		('legion', 'LEGION-9002', 1, 'workflow', false, null),
+		('legion', 'LEGION-9004', 1, 'workflow', false, null);
 		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
@@ -627,7 +631,7 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 		}
 	}
 	if slices.Contains(issues, "LEGION-9001") {
-		t.Errorf("RecentClaimIssues included the ended tree: %v", issues)
+		t.Errorf("RecentClaimIssues included the closed tree: %v", issues)
 	}
 }
 

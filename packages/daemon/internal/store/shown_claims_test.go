@@ -10,19 +10,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-func TestShownClaimsKeepsOnlyOpenAndLingeringTrees(t *testing.T) {
+func TestShownClaimsKeepsOnlyOpenTreesAndLeftTreesNotCleanedUp(t *testing.T) {
 	t.Parallel()
 	const seed = `
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
- ('LEGION-1', 'LEGION-1', 'legion', 'open', 'implementing', 0, 'in_progress', '1', 0, null),
- ('LEGION-2', 'LEGION-2', 'legion', 'lingering', 'done', 0, 'done', '2', 0, '2026-12-11 00:00:01+00'),
- ('LEGION-3', 'LEGION-3', 'legion', 'ended', 'done', 0, 'done', '3', 0, '2026-12-10 23:59:59+00'),
- ('LEGION-4', 'LEGION-4', 'legion', 'boundary', 'done', 0, 'done', '4', 0, '2026-12-11 00:00:00+00'),
- ('LEGION-5', 'LEGION-5', 'legion', 'slotted', 'done', 0, 'done', '5', 0, null),
- ('LEGION-6', 'LEGION-1', 'legion', 'carried child', 'done', 0, 'done', '6', 0, null),
- ('LEGION-8', 'LEGION-8', 'legion', 'closed operator tree', 'done', 0, 'done', '8', 0, null);
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+ ('LEGION-1', 'LEGION-1', 'legion', 'open', 'implementing', 0, 'in_progress', '1', 0),
+ ('LEGION-2', 'LEGION-2', 'legion', 'left', 'done', 0, 'done', '2', 0),
+ ('LEGION-3', 'LEGION-3', 'legion', 'cleaned up', 'done', 0, 'done', '3', 0),
+ ('LEGION-4', 'LEGION-4', 'legion', 'cleaned up at the read', 'done', 0, 'done', '4', 0),
+ ('LEGION-5', 'LEGION-5', 'legion', 'slotted', 'done', 0, 'done', '5', 0),
+ ('LEGION-6', 'LEGION-1', 'legion', 'carried child', 'done', 0, 'done', '6', 0),
+ ('LEGION-8', 'LEGION-8', 'legion', 'closed operator tree', 'done', 0, 'done', '8', 0);
 insert into slots (issue, index, admitted_at) values ('LEGION-1', 0, now()), ('LEGION-5', 1, now());
 insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at) values
+ ('legion', 'LEGION-2', 1, 'workflow', false, null),
+ ('legion', 'LEGION-3', 1, 'workflow', true, '2026-12-10 23:59:59+00'),
+ ('legion', 'LEGION-4', 1, 'workflow', true, '2026-12-11 00:00:00+00'),
  ('legion', 'LEGION-7', 1, 'operator', false, null),
  ('legion', 'LEGION-8', 1, 'operator', true, now());
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values

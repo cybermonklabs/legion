@@ -431,13 +431,13 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
-	t.Run("an issue of a lingering tree is refused TREE_LINGERING", func(t *testing.T) {
+	t.Run("an issue of a tree that left the workflow is refused TREE_LINGERING", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
 		acceptPhase(t, h, statusChild, phase.Retro)
 		implementer := newLiveClaimIn(t, h, statusRoot, statusChild, claim.RoleImplementer)
 		grant := implementer.grant(t)
-		setIssueColumns(t, h, statusRoot, "linger_until = $2", time.Now().Add(time.Hour))
+		setIssueColumns(t, h, statusRoot, "phase = $2", string(phase.Done))
 		refused(t, reportDefectAs(h, grant, statusChild, defectText, defectHead, ""), http.StatusConflict, "TREE_LINGERING")
 		if rows := defectRows(t, h, statusChild); len(rows) != 0 {
 			t.Fatalf("defects = %+v, want none", rows)

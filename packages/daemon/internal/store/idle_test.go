@@ -827,13 +827,13 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
-		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', null, 1),
-		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', null, 1),
-		('LEGION-300', 'LEGION-300', 'LEGION', 'a root lingering after its close', 'done', 1, 'done', 'C', now() + interval '1 hour', 1),
-		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'D', null, 1),
-		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', null, 1),
-		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', null, 1)`); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', 1),
+		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', 1),
+		('LEGION-300', 'LEGION-300', 'LEGION', 'a root that left the workflow', 'done', 1, 'done', 'C', 1),
+		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the tree that left', 'implementing', 1, 'in_progress', 'D', 1),
+		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', 1),
+		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', 1)`); err != nil {
 		t.Fatalf("seed the issues: %v", err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
@@ -853,7 +853,7 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	}{
 		{name: "an issue in the workflow stands", issue: "LEGION-301", stands: true},
 		{name: "an issue that left the workflow does not stand", issue: "LEGION-302", stands: false},
-		{name: "a member of a lingering tree does not stand", issue: "LEGION-303", stands: false},
+		{name: "a member of a tree that left the workflow does not stand", issue: "LEGION-303", stands: false},
 		{name: "a closed issue whose production check is open stands", issue: "LEGION-304", stands: true},
 		{name: "a closed issue whose retro after its close is open does not stand", issue: "LEGION-305", stands: false},
 	} {

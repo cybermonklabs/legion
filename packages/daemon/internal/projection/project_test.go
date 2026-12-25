@@ -1285,25 +1285,23 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 }
 
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
-	running, lingering := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
+	running, stopped := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
 	unfailed := realToken("LEGION-220", claim.RoleTester)
-	lingerUntil := projectedAt.Add(time.Hour)
 	failedAt := projectedAt.Add(-10 * time.Minute)
-	held := func(key string, from phase.Phase) record.Issue {
-		issue := lineIssue(key, key, "in_progress", phase.Held, "A")
+	held := func(key, tree string, from phase.Phase) record.Issue {
+		issue := lineIssue(key, tree, "in_progress", phase.Held, "A")
 		issue.Hold = &record.Hold{From: from, Reason: record.HoldEscalated}
 		return issue
 	}
-	lingers := held("LEGION-221", phase.Testing)
-	lingers.LingerUntil = &lingerUntil
 	store := projectionStore{
-		issues: []record.Issue{held("LEGION-220", phase.Implementing), lingers},
+		issues: []record.Issue{held("LEGION-220", "LEGION-220", phase.Implementing), lineIssue("LEGION-222", "LEGION-222", "done", phase.Done, "B"),
+			held("LEGION-221", "LEGION-222", phase.Testing)},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-220": {
 				{Issue: "LEGION-220", Role: claim.RoleImplementer, Claim: running},
 				{Issue: "LEGION-220", Role: claim.RoleTester, Claim: unfailed},
 			},
-			"LEGION-221": {{Issue: "LEGION-221", Role: claim.RoleImplementer, Claim: lingering}},
+			"LEGION-221": {{Issue: "LEGION-221", Role: claim.RoleImplementer, Claim: stopped}},
 		},
 		lifecycles: []string{"LEGION-220"},
 	}
@@ -1313,7 +1311,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		FailedAt: failedAt, Budgets: supervise.Budgets{LaunchFailures: 3, Deaths: 1},
 	}
 	retired := supervise.Claim{
-		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateQueued,
+		Token: stopped, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateQueued,
 		Session: "ses_implementer_221", Failure: "prompt retirements ran out",
 		FailureCause: supervise.CausePromptRetiresExhausted, FailedAt: failedAt,
 		Budgets: supervise.Budgets{PromptFailures: 3, PromptRetires: 2},
@@ -1339,12 +1337,12 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		t.Errorf("the tester carries the failure record %+v, want none: it never failed", view)
 	}
 
-	lingered := got.Issues["LEGION-221"]
-	if lingered.HeldFrom != string(phase.Testing) || lingered.HoldReason != "" {
-		t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s with no reason shown",
-			lingered.HeldFrom, lingered.HoldReason, phase.Testing)
+	left := got.Issues["LEGION-221"]
+	if left.HeldFrom != string(phase.Testing) || left.HoldReason != "" {
+		t.Errorf("the member of the tree that left the workflow is held from %q for %q, want held from %s with no reason shown",
+			left.HeldFrom, left.HoldReason, phase.Testing)
 	}
-	if view := lingered.Workers[claim.RoleImplementer].Claim.Failure; !reflect.DeepEqual(view, api.FailureViewOf(retired)) {
+	if view := left.Workers[claim.RoleImplementer].Claim.Failure; !reflect.DeepEqual(view, api.FailureViewOf(retired)) {
 		t.Errorf("the retired implementer carries %+v, want the record its failure wrote, %+v",
 			view, api.FailureViewOf(retired))
 	}

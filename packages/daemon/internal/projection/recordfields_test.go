@@ -151,7 +151,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	}
 
 	root, held := "LEGION-500", "LEGION-501"
-	lingerUntil := projectedAt.Add(90 * time.Minute)
 	correctedAt := projectedAt.Add(-3 * time.Hour)
 	answeredAt := projectedAt.Add(-time.Minute)
 	declaredAt := projectedAt.Add(-2 * time.Hour)
@@ -159,7 +158,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
 		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
-		Resolved:    record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true}, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
+		Resolved: record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true}, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
 		LastDispatchSeq: 91,
 		HandedOver:      true, TakenBack: true, DispatchStatus: "needs_review",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -391,8 +390,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,
 			"generation": issue.Generation, "status": issue.Status,
-			"lingerUntil": issue.LingerUntil,
-			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From,
+			"holdReason": issue.Hold.Reason, "heldFrom": issue.Hold.From,
 			"repo": issue.Repo, "defaultBranch": issue.DefaultBranch,
 			"repoBefore": issue.RepoCorrection.Before, "repoCorrectedAt": issue.RepoCorrection.At,
 			"repoChangePending": issue.RepoChange.Pending, "repoChangeReason": issue.RepoChange.Reason,

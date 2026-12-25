@@ -72,10 +72,10 @@ func TestChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 	apply("root-closed", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.closed",
 		Status: "done", Title: statusRoot, Rank: "A", HandedOver: true})
 	if root := recordedChild(t, h, statusRoot); root == nil || !root.TreeLeft() {
-		t.Fatalf("the hand-closed root = %#v, want its tree lingering", root)
+		t.Fatalf("the hand-closed root = %#v, want its tree left the workflow", root)
 	}
 	if got := handoverRows(t, h, statusChild); got != 0 {
-		t.Errorf("hand-over rows on %s while its tree lingers = %d, want none: the close writes no fence of its own, and a row left here outlives the tree that wrote it",
+		t.Errorf("hand-over rows on %s after its root left the workflow = %d, want none: the close writes no fence of its own, and a row left here outlives the tree that wrote it",
 			statusChild, got)
 	}
 
@@ -88,7 +88,7 @@ func TestChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		Status: "todo", Title: statusRoot, Rank: "A", HandedOver: true})
 	root := recordedChild(t, h, statusRoot)
 	if root == nil || root.TreeLeft() || root.Generation != 2 || root.Phase != phase.Admitted {
-		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, no longer lingering", root)
+		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2", root)
 	}
 
 	dispatchStatusMove(t, h, handlers, statuses, statusChild, "backlog")

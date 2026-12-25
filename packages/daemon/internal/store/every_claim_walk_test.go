@@ -201,7 +201,7 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, st)
+	openLeftTree(t, st)
 	own, second := rootToken(claim.RoleImplementer), secondAgentClaimToken(t, claim.RoleImplementer)
 	for _, c := range []struct {
 		token claim.Token
@@ -224,7 +224,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, st)
+	openLeftTree(t, st)
 	own := supervise.Claim{Token: rootToken(claim.RoleImplementer), Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}
 	second := own
