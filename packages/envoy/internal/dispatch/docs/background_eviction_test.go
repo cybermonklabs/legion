@@ -1,7 +1,9 @@
 package docs
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -135,5 +137,121 @@ func testBackgroundRoomEviction(t *testing.T, start func(*testing.T, *Service, s
 	}
 	if got := service.srv.GetDoc(room); got != nil {
 		t.Errorf("room after background eviction = %p; want the captured room %p to have closed", got, live)
+	}
+}
+
+func TestAColdSocketRetriesAfterItsRoomsBackgroundClose(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		name := "after-close"
+		if timeout {
+			name = "after-timeout"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, room := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, room, "The first room.")
+			waitForLandedAppends(t, service, room)
+			live := service.srv.GetDoc(room)
+			if live == nil {
+				t.Fatal("the room to be retired is not resident")
+			}
+			server := newTestServer(t, service)
+
+			closing, proceed := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(proceed) })
+			selected := sync.OnceFunc(func() { close(closing) })
+			defer release()
+			deadline := time.Now().Add(5 * time.Second)
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			defer cancel()
+			service.srv.beforeClose = func(current string) {
+				if current == room {
+					selected()
+					select {
+					case <-proceed:
+					case <-ctx.Done():
+					}
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- service.srv.closeOwned(ctx, room, func(doc *crdt.Doc) bool {
+					return doc == live
+				}, func(err error) error { return service.forgetEvicted(room, nil, err) })
+			}()
+			testwait.Receive(t, "the close to select the original room", closing)
+			// The provider's idle eviction can remove the room after the close selects it.
+			if err := service.srv.Server.CloseRoomContext(ctx, room, true); err != nil {
+				t.Fatalf("remove the selected provider room before the service closes it: %v", err)
+			}
+			conn, response, err := documentDialer(t).Dial(socketURL(server.URL, room), http.Header{"X-Dispatch-User": []string{"alice"}})
+			if conn != nil {
+				defer conn.Close()
+			}
+			if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("cold socket crossed its room's close: response=%v error=%v; want a retryable HTTP 503", response, err)
+			}
+			if service.srv.GetDoc(room) != nil {
+				t.Error("a replacement room arrived between selecting the old room and closing it")
+			}
+			other := createIssueDocument(t, service.store, 2, "A different document.")
+			nearby := admitSocket(t, server.URL, other, "another room while this close is held")
+			_ = nearby.Close()
+
+			if !timeout {
+				release()
+			}
+			result, returned := testwait.Within(done, time.Until(deadline.Add(500*time.Millisecond)))
+			if !returned {
+				t.Fatal("the close did not release its gate by the bound")
+			}
+			if timeout && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("the timeout fixture returned before its deadline: %v", result)
+			}
+			if !timeout && result != nil {
+				t.Fatalf("the close of a room already removed: %v", result)
+			}
+			reconnect := admitSocket(t, server.URL, room, "the retry of the first room's socket")
+			_ = reconnect.Close()
+		})
+	}
+}
+
+func TestABackgroundCloseDoesNotAcquireTheDocumentLock(t *testing.T) {
+	t.Parallel()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, room, "The room to close.")
+	waitForLandedAppends(t, service, room)
+	live := service.srv.GetDoc(room)
+	if live == nil {
+		t.Fatal("the room to close is not resident")
+	}
+	held, resume, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	go func() {
+		defer close(released)
+		live.Transact(func(*crdt.Transaction) {
+			close(held)
+			<-resume
+		}, nil)
+	}()
+	testwait.Receive(t, "the room's document lock to be held", held)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- service.srv.closeOwned(ctx, room, func(doc *crdt.Doc) bool { return doc == live }, func(err error) error { return err })
+	}()
+	err, returned := testwait.Within(done, time.Second+500*time.Millisecond)
+	if !returned || err != nil {
+		t.Errorf("the provider close must remove the selected room without its document lock: returned=%t, error=%v", returned, err)
+	}
+	release()
+	testwait.Receive(t, "the fixture's document lock to be released", released)
+	if !returned {
+		testwait.Receive(t, "the caught close to finish once its document lock is free", done)
 	}
 }
