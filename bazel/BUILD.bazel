@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 exports_files(
     [
@@ -68,7 +69,7 @@ harness_test(
     data = ["full-suite.sh"],
 )
 
-harness_test(
+tool_harness_test(
     name = "stage_change_base_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -82,6 +83,7 @@ harness_test(
         "stage-change-base.py",
         "stage_change_base_test.py",
     ],
+    tools = ["tar"],
 )
 
 all_files()

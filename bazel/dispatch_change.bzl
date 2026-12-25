@@ -2,15 +2,18 @@
 
 def _dispatch_change_impl(ctx):
     state = ctx.path(ctx.attr.base_state)
+    base_state = ctx.read(state).strip()
     cutoff = state.dirname.get_child("files").get_child("packages/envoy/internal/dispatch/tables/baseline/_cutoff.txt")
     ctx.watch(cutoff)
     bound = None
-    if cutoff.exists:
+    if base_state == "base" and cutoff.exists:
         for line in ctx.read(cutoff).splitlines():
             if line.startswith("pull-request="):
                 bound = int(line[len("pull-request="):])
     numbers = {}
-    for raw in ctx.getenv("LEGION_PULL_REQUESTS", "").replace(",", " ").split():
+    for raw in ctx.getenv("LEGION_PULL_REQUESTS", "").replace(",", " ").split(" "):
+        if not raw:
+            continue
         if raw.strip("0123456789") or int(raw) <= 0:
             fail("LEGION_PULL_REQUESTS holds %r, not a positive decimal pull request number" % raw)
         number = int(raw)
