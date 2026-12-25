@@ -8,9 +8,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/stores"
@@ -204,6 +206,8 @@ func proofFrontierFilter(name string) (string, bool) {
 type CensusInput struct {
 	// Settings are the deployment's settings, which the declared set's configuration takes.
 	Settings streamset.Settings
+	// Clock bounds the missing-stream retry and its waits; nil uses the real clock.
+	Clock clock.Clock
 	// Phase reads the hold row's phase: the census runs only while it is held.
 	Phase Phase
 	// Families are the cutover families the declared set names: session, dispatch, and
@@ -270,7 +274,9 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // that barrier and its listings were answered by one meta leader; a listing is complete only when
 // STREAM.LIST's own total equals the streams it returned, its missing list is empty and
 // STREAM.NAMES agrees (ListStreams), and each kept stream's CONSUMER.LIST is whole (ListConsumers);
-// otherwise the census is UNKNOWN and changes nothing. A
+// otherwise the census is UNKNOWN and changes nothing. A missing STREAM.LIST result is retried
+// every second for at most 30 seconds inside that barrier, or the caller's shorter deadline;
+// offline and every other listing error return immediately. A
 // consumer in a shape's fresh form, <base>~<nuid>, is kept only when in.RecordedFreshNames names
 // it: under a hold no creator runs, so an unrecorded one is a crashed create's orphan, removed and
 // named. A consumer of a family whose store is gone (the gone names in.RecordedFreshNames reads) is
@@ -317,13 +323,38 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 		}
 	}
 	held := streamset.HoldStreams()
+	waits := in.Clock
+	if waits == nil {
+		waits = clock.Real()
+	}
 
 	var streams []streamset.Info
 	var consumers map[string][]*nats.ConsumerInfo
 	err = in.MetaBarrier(ctx, func(ctx context.Context) error {
-		listed, _, err := ListStreams(ctx, conn, nil)
-		if err != nil {
-			return err
+		end := waits.Now().Add(30 * time.Second)
+		within, cancel := waits.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		var listed []streamset.Info
+		var lastMissing error
+		for {
+			listed, _, err = ListStreams(within, conn, nil)
+			if err == nil {
+				break
+			}
+			var missing *missingStreams
+			if !errors.As(err, &missing) || missing.Subject != streamListSubject {
+				if within.Err() != nil {
+					return errors.Join(lastMissing, err)
+				}
+				return err
+			}
+			lastMissing = err
+			if err := waits.Sleep(within, time.Second); err != nil {
+				return errors.Join(lastMissing, err)
+			}
+			if !waits.Now().Before(end) {
+				return lastMissing
+			}
 		}
 		listedConsumers := map[string][]*nats.ConsumerInfo{}
 		for _, info := range listed {

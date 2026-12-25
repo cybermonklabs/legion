@@ -94,8 +94,13 @@ They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usa
   It updates none the preflight reads: such a stream is a `FAIL` that changes nothing, and `hold
   set`'s preflight refuses it already, naming how to remove the setting before the hold. A sealed
   stream, one that allows message schedules, or one that allows per-message TTLs its row does not
-  declare (`ENVOY_NOTIFICATIONS` allows them under `--notifications-allow-msg-ttl`) stops it. A listing it cannot
-  complete is `UNKNOWN`. It reads the session consumers the hold records, and the recorded fresh
+  declare (`ENVOY_NOTIFICATIONS` allows them under `--notifications-allow-msg-ttl`) stops it.
+  When `STREAM.LIST` names a missing stream, the census lists again from offset zero every second
+  for at most 30 seconds, inside the same meta barrier. It changes nothing until that barrier
+  returns a complete listing. A stream still missing at the bound is `UNKNOWN`, naming the stream.
+  An offline stream or any other listing error is `UNKNOWN` at once.
+  The hold's preflight and postcheck keep their existing listing rules and do not use this retry.
+  It reads the session consumers the hold records, and the recorded fresh
   names with the gone stores, only after the hold's barrier on their bucket, so a record committed
   just before a restart is read. A consumer in a family's fresh form, `<base>~<nuid>`, is kept only
   when a selection record names it: under a hold no creator runs, so an unrecorded one is a crashed

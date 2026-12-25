@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The held streams census waits up to 30 seconds for STREAM.LIST's missing streams to elect
+  leaders, listing again from offset zero every second inside the meta barrier. It changes
+  nothing until that barrier returns a complete listing. A stream still missing at the bound,
+  an offline stream or any other listing error leaves the census UNKNOWN. The hold's preflight
+  and postcheck retain their immediate refusal of an incomplete listing.
+time: 2026-12-25T17:28:00Z
+custom:
+  Issue: INFRA-7052
