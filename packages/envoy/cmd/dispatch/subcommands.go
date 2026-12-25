@@ -116,6 +116,7 @@ var subcommands = []subcommand{
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"merge-window-tail", mergeWindowTail},
+	{"long-transactions", longTransactions},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)

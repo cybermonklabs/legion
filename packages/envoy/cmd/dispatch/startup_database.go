@@ -25,7 +25,7 @@ import (
 )
 
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	var opts []store.OpenOption
+	opts := []store.OpenOption{store.WithTransactionObservation()}
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}

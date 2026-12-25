@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The serving process logs each database transaction that Postgres's own view proves open longer
+  than 5 s, named by its backend session and virtual transaction id, with its opening code path and
+  proven age, again at each further 5 s, and its end with its length's bounds and its outcome, or
+  `unknown` where the server's answers do not say. A transaction that ends within 5 s writes
+  nothing, and evidence that settles neither side, such as a failed or late read, writes a coverage
+  line instead. A transaction observer on a connection of its own, taken from the shared pool's
+  count, makes those reads under a 1 s statement_timeout and logs its lifecycle every 4 s.
+  `envoy-dispatch long-transactions --from <RFC 3339> --to <RFC 3339> [--process <source>]...`
+  judges a span of a local stderr log or a Cloud Logging export and exits 0 only when the
+  processes' coverage holds the whole span with no gap, no long transaction and no coverage line.
+time: 2026-12-08T21:56:01Z
+custom:
+    Issue: LINUX-2878

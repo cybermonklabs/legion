@@ -90,6 +90,8 @@ type Pool struct {
 	compaction            *pgxpool.Pool
 	textTrees             *pgxpool.Pool
 	horizon               *pgxpool.Pool
+	observer              *pgxpool.Pool
+	watch                 *transactionWatch
 	githubGraphQLBulk     *pgxpool.Pool
 	githubGraphQLTargeted *pgxpool.Pool
 	githubGraphQLSlots    map[graphQLSlotKey]chan struct{}
@@ -158,7 +160,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. A new pool, or a new permanent Listener caller, goes into
 // ConnectionsPerProcess with it.
-const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*githubGraphQLLanePoolSize
+const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*githubGraphQLLanePoolSize - observerPoolSize
 
 // Dispatch's github_rate_reading logs show three active installations of its GitHub App.
 // Each lane reserves a connection for each of those installations, plus one spare, from the
@@ -890,7 +892,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // waits for, and closes it when the migration's statement returns. So the infra component's
 // connection budget counts the lock watch as a process kind of its own, of one connection, beside
 // the server's processes.
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + observerPoolSize + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
@@ -974,7 +976,7 @@ const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConne
 // whatever its budget: the health probe's pool and retirement allowance, the registry's pool, the
 // HNSW freeze's direct connection and one connection per listener it may hold at once, the test
 // hooks' included.
-const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + observerPoolSize + registryPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections
 
 // MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
 // its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
@@ -1392,6 +1394,17 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	})
 }
 
+func (p *Pool) startObserver() error {
+	p.mu.Lock()
+	observer, err := p.openSeparateLocked(&p.observer, observerPoolSize, "transaction observer", observerApplicationName, nil, configureObserver)
+	p.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	p.watch.observer.start(observer)
+	return nil
+}
+
 // openSeparateLocked is the pool held at field, opened when there is none (openPoolLocked),
 // sized at size and building each of its connections on demand. Its caller holds mu and has
 // checked the pool is not closed for it.
@@ -1486,7 +1499,7 @@ func (p *Pool) Close() {
 	p.pool.Close()
 	p.mu.Lock()
 	p.healthClosed = true
-	health := p.health
+	health, observer := p.health, p.observer
 	p.mu.Unlock()
 	if health != nil {
 		health.Close()
@@ -1495,6 +1508,12 @@ func (p *Pool) Close() {
 	// releaseOrRetireHealthConn adds each retirement to healthRetirementsDone under mu before
 	// calling Hijack, so this Wait joins every retirement still running and no new one can start.
 	p.healthRetirementsDone.Wait()
+	if p.watch != nil {
+		p.watch.observer.stop()
+	}
+	if observer != nil {
+		observer.Close()
+	}
 }
 
 // Config returns a copy of the pool's configuration.

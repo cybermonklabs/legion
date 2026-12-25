@@ -78,6 +78,8 @@ const (
 	textTreeDropStatementTimeout = 10 * time.Minute
 )
 
+const TextTreeRetentionApplicationName = "dispatch-text-tree-retention"
+
 var ErrTextTreePartitionRepairBusy = errors.New("another session holds the display tree partition key, repairing a pending partition or changing the partitions; try again")
 
 type TextTreePartition struct {

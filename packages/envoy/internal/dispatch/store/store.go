@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -68,6 +69,13 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	watch              *transactionWatch
+	evidenceAfter      time.Duration
+	hasEvidenceAfter   bool
+	spansAfter         time.Duration
+	hasSpansAfter      bool
+	spanRoundTrips     int
+	hasSpanRoundTrips  bool
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -84,8 +92,39 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	}
 }
 
+func WithTransactionObservation() OpenOption {
+	return func(options *openOptions) {
+		options.watch = newTransactionWatch(nil, longtx.CoverageInterval)
+	}
+}
+
+func WithTransactionEvidenceAfter(after time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.evidenceAfter = after
+		options.hasEvidenceAfter = true
+	}
+}
+
+func WithTransactionSpansAfter(after time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.spansAfter = after
+		options.hasSpansAfter = true
+	}
+}
+
+func WithTransactionSpansRoundTripsAfter(n int) OpenOption {
+	return func(options *openOptions) {
+		options.spanRoundTrips = n
+		options.hasSpanRoundTrips = true
+	}
+}
+
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	var options openOptions
+	return openWith(ctx, databaseURL, opts, nil)
+}
+
+func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch *transactionWatch) (*Store, error) {
+	options := openOptions{watch: watch}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
@@ -102,10 +141,27 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	if options.hasEvidenceAfter && (options.evidenceAfter <= 0 || options.evidenceAfter >= longtx.After) {
+		return nil, fmt.Errorf("transaction evidence threshold %v (expected a positive Go duration below %v)", options.evidenceAfter, longtx.After)
+	}
+	if options.hasSpansAfter && (options.spansAfter <= 0 || options.spansAfter >= longtx.After) {
+		return nil, fmt.Errorf("transaction span threshold %v (expected a positive Go duration below %v)", options.spansAfter, longtx.After)
+	}
+	if options.hasSpanRoundTrips && !options.hasSpansAfter {
+		return nil, fmt.Errorf("transaction span round-trip threshold %d without a span threshold", options.spanRoundTrips)
+	}
+	if ceiling := longtx.SpanRoundTripsCeiling(options.spansAfter); options.hasSpanRoundTrips && (options.spanRoundTrips <= 0 || options.spanRoundTrips > ceiling) {
+		return nil, fmt.Errorf("transaction span round-trip threshold %d (expected between 1 and %d)", options.spanRoundTrips, ceiling)
+	}
+	if watch := options.watch; watch != nil {
+		watch.evidenceAfter = options.evidenceAfter
+		watch.spansAfter = options.spansAfter
+		watch.spanRoundTrips = int64(options.spanRoundTrips)
+	}
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.watch)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, watch *transactionWatch) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -128,6 +184,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	if watch != nil {
+		watch.install(config.ConnConfig)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -136,7 +195,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	opened := &Pool{pool: pool, sizes: sizes, watch: watch}
+	if watch != nil {
+		if err := opened.startObserver(); err != nil {
+			opened.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: opened}, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off"}
@@ -445,6 +511,7 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 }
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
+	ctx = withoutTransactionWatch(ctx)
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
