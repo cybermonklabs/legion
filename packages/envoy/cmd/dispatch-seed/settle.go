@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -21,11 +24,6 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	}
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
-	}
-	if r.searchItems {
-		if err := r.settleSearchItems(ctx); err != nil {
-			return err
-		}
 	}
 	if r.taskProgressOwed {
 		if err := r.settleTaskProgressOwed(ctx); err != nil {
@@ -118,10 +116,13 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	return nil
 }
 
-func (r *seedRun) settleSearchItems(ctx context.Context) error {
-	var total int
-	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
-		return fmt.Errorf("count the items owed a search table row: %w", err)
+func (r *seedRun) settleSearchTable(ctx context.Context) error {
+	if !r.searchItems {
+		return nil
+	}
+	total, err := r.countSearchItemsOwed(ctx)
+	if err != nil {
+		return err
 	}
 	started := time.Now()
 	for done := 0; ; {
@@ -133,9 +134,25 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		r.progress("search items queue rows", done, total, started)
 		if taken < store.SearchItemsQueueBatch {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
-			return nil
+			break
 		}
 	}
+	owed, err := r.countSearchItemsOwed(ctx)
+	if err != nil {
+		return err
+	}
+	if owed != 0 {
+		return fmt.Errorf("the seed left %d items owed a search table row", owed)
+	}
+	return nil
+}
+
+func (r *seedRun) countSearchItemsOwed(ctx context.Context) (int, error) {
+	var owed int
+	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&owed); err != nil {
+		return 0, fmt.Errorf("count the items owed a search table row: %w", err)
+	}
+	return owed, nil
 }
 
 const taskProgressOwedSettled = `
@@ -186,7 +203,7 @@ const searchItemsOwed = `select count(*) from search_items_queue`
 const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, tasks int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -197,19 +214,14 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	if err := r.database.Pool.QueryRow(ctx, staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		return fmt.Errorf("count the stale excerpts: %w", err)
 	}
-	if r.searchItems {
-		if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
-			return fmt.Errorf("count the items owed a search table row: %w", err)
-		}
-	}
 	if r.taskProgressOwed {
 		if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
 			return fmt.Errorf("count the issues owed their task count: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|tasks != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks)
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d issues owed their task count",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, tasks)
 	}
 	return nil
 }
@@ -234,7 +246,97 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 	return nil
 }
 
+const vacuumJobs = 4
+
+const vacuumedRelations = `
+	with maintained as (
+		select c.oid, format('%I.%I', n.nspname, c.relname) as name,
+		       has_schema_privilege(n.oid, 'USAGE') as nameable
+		  from pg_class c
+		  join pg_namespace n on n.oid = c.relnamespace
+		 where c.relkind in ('r', 'm', 'p') and c.relpersistence <> 't'
+		   and ((not c.relisshared
+		         and pg_has_role((select datdba from pg_database where datname = current_database()), 'USAGE'))
+		        or has_table_privilege(c.oid, 'MAINTAIN')))
+	select m.name, m.nameable
+	  from maintained m
+	 where not exists (select 1 from pg_partition_ancestors(m.oid) a
+	                   where a.relid::oid <> m.oid and a.relid::oid in (select oid from maintained))
+	 order by coalesce((select sum(pg_total_relation_size(t.relid)) from pg_partition_tree(m.oid) t),
+	                   pg_total_relation_size(m.oid)) desc, 1`
+
+type vacuumedRelation struct {
+	Name     string
+	Nameable bool
+}
+
+func relationsToVacuum(ctx context.Context, q store.Queryer) ([]string, bool, error) {
+	var version int
+	if err := q.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
+		return nil, false, fmt.Errorf("read the server's version: %w", err)
+	}
+	if version < 170000 {
+		return nil, false, nil
+	}
+	rows, err := q.Query(ctx, vacuumedRelations)
+	if err != nil {
+		return nil, false, fmt.Errorf("list the relations to vacuum: %w", err)
+	}
+	listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[vacuumedRelation])
+	if err != nil {
+		return nil, false, fmt.Errorf("list the relations to vacuum: %w", err)
+	}
+	relations := make([]string, len(listed))
+	for index, relation := range listed {
+		if !relation.Nameable {
+			return nil, false, nil
+		}
+		relations[index] = relation.Name
+	}
+	return relations, true, nil
+}
+
 func (r *seedRun) vacuum(ctx context.Context) error {
+	relations, eachRelation, err := relationsToVacuum(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	if !eachRelation {
+		return r.vacuumOn(ctx, func(connection *pgx.Conn) error {
+			if _, err := connection.Exec(ctx, `vacuum (analyze)`); err != nil {
+				return fmt.Errorf("vacuum the database: %w", err)
+			}
+			return nil
+		})
+	}
+	queued := make(chan string, len(relations))
+	for _, relation := range relations {
+		queued <- relation
+	}
+	close(queued)
+	vacuuming, vacuumCtx := errgroup.WithContext(ctx)
+	for range min(vacuumJobs, len(relations)) {
+		vacuuming.Go(func() error {
+			return r.vacuumOn(vacuumCtx, func(connection *pgx.Conn) error {
+				for relation := range queued {
+					if _, err := connection.Exec(vacuumCtx, `vacuum (analyze, skip_database_stats) `+relation); err != nil {
+						return fmt.Errorf("vacuum %s: %w", relation, err)
+					}
+				}
+				return nil
+			})
+		})
+	}
+	if err := vacuuming.Wait(); err != nil {
+		return err
+	}
+	return r.vacuumOn(ctx, func(connection *pgx.Conn) error {
+		_, err := connection.Exec(ctx, `vacuum (only_database_stats)`)
+		return err
+	})
+}
+
+func (r *seedRun) vacuumOn(ctx context.Context, vacuum func(*pgx.Conn) error) error {
 	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
 	if err != nil {
 		return err
@@ -247,6 +349,5 @@ func (r *seedRun) vacuum(ctx context.Context) error {
 	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
 		return err
 	}
-	_, err = connection.Exec(ctx, `vacuum (analyze)`)
-	return err
+	return vacuum(connection)
 }

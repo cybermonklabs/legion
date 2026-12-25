@@ -52,12 +52,11 @@ type Ledger struct {
 	lockedRooms  map[string]*appendGateRead
 	numbers      map[string]int
 	latest       map[string]latestVersionRow
-	now          *time.Time
+	hold         refs.TransactionHold
 	anchors      map[string][]*PendingAnchor
 	approvals    map[string]*model.Ask
 	reviews      map[string]model.ArtifactReview
 	referenced   map[refs.Target][]refs.Target
-	blockIndexes map[string]refs.BlockIndex
 	askParts     map[string]refs.ItemIndex
 	askBlocks    map[string]map[string]model.Ask
 	owedAuthors  map[string]map[string]model.Actor
@@ -113,6 +112,13 @@ func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 		return nil
 	}
 	return ledger
+}
+
+func holdFor(ctx context.Context, tx pgx.Tx) *refs.TransactionHold {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return &ledger.hold
+	}
+	return nil
 }
 
 func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
@@ -189,35 +195,11 @@ func (l *Ledger) Now(ctx context.Context) (time.Time, error) {
 	if l.writer == nil {
 		return time.Time{}, errUnjoined
 	}
-	if l.now == nil {
-		now, err := readNow(ctx, l.writer)
-		if err != nil {
-			return time.Time{}, err
-		}
-		l.now = &now
-	}
-	return *l.now, nil
+	return l.hold.Now(ctx, l.writer)
 }
 
 func (l *Ledger) SeedNow(now time.Time) {
-	if l.now == nil {
-		l.now = &now
-	}
-}
-
-func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		return ledger.Now(ctx)
-	}
-	return readNow(ctx, tx)
-}
-
-func readNow(ctx context.Context, q store.Queryer) (time.Time, error) {
-	var now time.Time
-	if err := q.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		return time.Time{}, fmt.Errorf("read the transaction's time: %w", err)
-	}
-	return now, nil
+	l.hold.SeedNow(now)
 }
 
 func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.Time, error) {
@@ -231,16 +213,18 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 			return 0, time.Time{}, err
 		}
 		number = latest
-		if l.now == nil {
-			l.now = &now
-		}
+		l.hold.SeedNow(now)
+	}
+	now, err := l.hold.Now(ctx, l.writer)
+	if err != nil {
+		return 0, time.Time{}, err
 	}
 	number++
 	if l.numbers == nil {
 		l.numbers = make(map[string]int)
 	}
 	l.numbers[artifactID] = number
-	return number, *l.now, nil
+	return number, now, nil
 }
 
 func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, bool) {
@@ -918,7 +902,7 @@ func (l *Ledger) Discard() {
 	l.readBacks = nil
 	l.wholeTexts = nil
 	l.latest = nil
-	l.blockIndexes = nil
+	l.hold.DropBlockIndexes()
 	l.referenced = nil
 	l.askParts = nil
 	l.askBlocks = nil

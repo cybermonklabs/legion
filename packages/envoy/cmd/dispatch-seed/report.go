@@ -365,9 +365,10 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 		return fmt.Errorf("count the candidate words: %w", err)
 	}
 	sort.Slice(hits, func(a, b int) bool { return hits[a].docs < hits[b].docs })
+	limit := min(contracts.SearchKindDepth, len(r.plan.documents))
 	rarest := 0
 	for index, found := range hits {
-		if found.docs > 0 && found.docs < contracts.SearchKindDepth {
+		if found.docs > 0 && found.docs < limit {
 			rarest = index
 		}
 	}
@@ -375,7 +376,7 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	r.subject.RareWord, r.subject.RareHits = rare.word, rare.docs
 	fmt.Fprintln(r.out, "\nwords (documents whose latest version matches plainto_tsquery('english', word))")
 	fmt.Fprintf(r.out, "  vocabulary %d words, Zipf exponent %g\n", vocabularySize, zipfExponent)
-	fmt.Fprintf(r.out, "  rare    %-12s %d documents (search lists at most %d of a kind)\n", rare.word, rare.docs, contracts.SearchKindDepth)
+	fmt.Fprintf(r.out, "  rare    %-12s %d documents of %d (search lists at most %d of a kind)\n", rare.word, rare.docs, len(r.plan.documents), contracts.SearchKindDepth)
 	fmt.Fprintf(r.out, "  medium  %-12s %d documents\n", medium.word, medium.docs)
 	fmt.Fprintf(r.out, "  common  %-12s %d documents\n", common.word, common.docs)
 	return nil

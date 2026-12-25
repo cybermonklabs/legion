@@ -5,9 +5,11 @@
 // base time and one fixed random seed. The block ids come from a counter each version's render
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
-// It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
-// document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
-// transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
+// It writes the rows and then indexes them with the server's own indexers (refs.PlanBlockIndex
+// for a document's versions, refs.PlanNewItemIndex and refs.QueueNewItems for a batch of new
+// comments, refs.IndexItem for an edited comment and for a message, refs.PlanAskParts for an
+// ask's parts), runs in its own transaction the plans that PlanBlockIndex, PlanNewItemIndex and
+// PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
 // the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
@@ -52,6 +54,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -74,7 +77,7 @@ const (
 	maxScale float64 = 1000
 )
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, leftOut ...string) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
@@ -137,7 +140,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
-		InboxReader: login, Out: stdout}); err != nil {
+		InboxReader: login, Out: stdout, leftOut: leftOut}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -153,6 +156,7 @@ type Options struct {
 	Migrate     bool
 	Out         io.Writer
 	InboxReader string
+	leftOut     []string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -176,6 +180,8 @@ func Seed(ctx context.Context, options Options) error {
 	if s.expertPress {
 		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	}
+	s.olderBlockIndexesLeftOut = slices.Contains(options.leftOut, olderBlockIndexes)
+	s.leftOut = slices.DeleteFunc(slices.Clone(options.leftOut), func(name string) bool { return name == olderBlockIndexes })
 	out := options.Out
 	if out == nil {
 		out = io.Discard

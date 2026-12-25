@@ -263,11 +263,17 @@ const writeCopiedVersions = `
 	), written as (
 		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
 		select id, artifact_id, number, markdown, authors, named, created_at from copied
+		order by number desc
 		returning id
 	)
 	insert into public.artifact_version_forms (version_id, schema_version)
 	select copied.id, copied.schema_version from copied join written on written.id = copied.id`
 
+// CopyVersions writes rows, each made by CopyRow, as artifact_versions rows in tx. On HeadForm's
+// schema it writes each row's artifact_version_forms row too, and inserts each document's versions
+// newest first: the document_search trigger keeps the highest number whatever the order, so the
+// rows written are the same, and newest first the trigger's guard refuses each older version's
+// rewrite of the search row.
 func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 	if f.schema == noSchema {
 		return errUnsetForm

@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/pgdsn/pgdsnflag",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -88,6 +89,7 @@ go_test(
         "write_legion_test.go",
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
+        "write_vacuum_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

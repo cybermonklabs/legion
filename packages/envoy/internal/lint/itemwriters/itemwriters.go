@@ -168,6 +168,10 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/outbox/intents_adoption.go": {
 		"adoptAttempt": relayClaimException,
 	},
+	"internal/dispatch/refs/blocks.go": {
+		"itemsWindowsStatement": "the owner lock of every item it stamps, which its one caller takes " +
+			"before it reads the items' text and blocks (WriteItemsWindows, store.LockOwners)",
+	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -184,6 +188,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueBlocks": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
 			"and block-text tables, no item row",
+		"queueNewItemBlockRefs": newItemIndexException,
+		"queueNewItemBlocks":    newItemIndexException,
+		"queueNewItemsIndexed":  newItemIndexException,
 		"queueRecordIndexed": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own)",
 		"queueStateLock": "the item's owner lock, which the caller holds (LockItemOwner, " +
@@ -232,6 +239,10 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+const newItemIndexException = "none, and none to take: QueueNewItems, which alone queues these " +
+	"statements, indexes items its caller inserted in the same transaction, so no other writer " +
+	"can see them yet (cmd/dispatch-seed's writeComments)"
 
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +

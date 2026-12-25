@@ -17,10 +17,14 @@ import (
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
+	if r.sizes.olderBlockIndexesLeftOut {
+		fmt.Fprintf(r.out, "%s: left out\n", olderBlockIndexes)
+	}
 	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
+			var hold refs.TransactionHold
 			for index := from; index < to; index++ {
-				if err := r.writeDocument(ctx, tx, index); err != nil {
+				if err := r.writeDocument(ctx, tx, &hold, index); err != nil {
 					return fmt.Errorf("document %s: %w", r.plan.documents[index].RefKey, err)
 				}
 			}
@@ -85,7 +89,7 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 	return drawn, nil
 }
 
-func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
+func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, hold *refs.TransactionHold, index int) error {
 	document := r.plan.documents[index]
 	var issueKey *string
 	owner := ""
@@ -133,19 +137,32 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	located := refs.DocumentIndexed(latest.markdown, text.ExtractAt(latest.markdown, seedOrigins))
 	for _, rendered := range drawn.indexed {
 		var citations []text.Located
-		if rendered.number == document.Versions {
+		switch {
+		case rendered.number == document.Versions:
 			citations = located
+		case r.sizes.olderBlockIndexesLeftOut:
+			continue
 		}
-		_, won, blockWrite, err := refs.IndexBlocks(ctx, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
-			rendered.markdown, rendered.blocks, citations, nil, seedOrigins, refs.TypedFacts{})
+		record, err := refs.ReadIndexedVersion(ctx, tx, document.ID, rendered.number)
 		if err != nil {
 			return fmt.Errorf("index blocks: %w", err)
 		}
-		if !won {
+		indexing, _, err := refs.PlanBlockIndex(ctx, tx, r.form, hold, refs.BlockIndexMarkingRule, refs.VersionBlocks{
+			ArtifactID: document.ID, Record: record, Number: rendered.number, At: versionAt(rendered.number),
+			Markdown: rendered.markdown, Blocks: rendered.blocks, Located: citations, Origins: seedOrigins,
+		})
+		if err != nil {
+			return fmt.Errorf("index blocks: %w", err)
+		}
+		if !indexing.Won() {
 			return fmt.Errorf("block index refused version %d", rendered.number)
 		}
-		if err := graphstore.Caused(ctx, tx, blockWrite, graphstore.NoEvent); err != nil {
-			return fmt.Errorf("record what the block index stated: %w", err)
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			indexing.Queue(b)
+			graphstore.QueueCaused(b, indexing.Stated(), graphstore.NoEvent)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("index blocks and record what they state: %w", err)
 		}
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, document.ID, latest.markdown, latest.blocks); err != nil {

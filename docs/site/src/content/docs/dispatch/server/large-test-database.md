@@ -9,7 +9,7 @@ Use `--profile expert-press` for the six expert-route traces at recent productio
 It is deterministic: one fixed base time, one fixed random seed, and block ids from a counter each version's render holds, b1, b2, … in document order (`renderVersion`, `pmdoc.ParseWithBlockIDs`), so two runs at one scale write the same rows and a reading taken before a change and one taken after it read the same data.
 The text is drawn from a Zipf list of 20,000 words, so the `tsvector` columns carry real lexemes at known frequencies.
 An issue is embedded whole, through its own `embeddings` row, and a document, an ask, a comment and a message are [embedded in windows of their blocks](/legion/dispatch/server/search/) (`document_block`, `ask_part`, `comment_block` and `message_block` rows), with no row of their own kind since migrations `20261102233626` to `20261102233629`.
-So the seed gives a vector to every other issue in plan order and, for every other document, ask, comment and message in plan order, to its first window by id, which it reads back after writing the windows (`refs.WriteDocumentWindows`, `refs.WriteItemWindows`); an owner with no window gets none.
+So the seed gives a vector to every other issue in plan order and, for every other document, ask, comment and message in plan order, to its first window by id, which it reads back after writing the windows (`refs.WriteDocumentWindows`, `refs.WriteItemWindows`, `refs.WriteItemsWindows`); an owner with no window gets none.
 That is about 285,000 vectors at `--scale 1`, the count the rule before windows gave (a vector for half the rows of each kind), and every window arm of meaning search has rows to read.
 
 The largest project also holds Legion history: observations, plans, runs, titled session events, stored facts and filings.
@@ -26,6 +26,7 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 `--scale` defaults to 1, takes a value from 0.0001 to 1000, and multiplies the selected profile's row counts.
 A scale outside that range is refused with exit status 2 before any row is written.
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
+Both profiles keep at least three sessions, so the answers read can select distinct old, most-delivered and fewest-delivered sessions.
 In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `(*store.Store).Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
@@ -35,9 +36,11 @@ It refuses a database that already holds a `projects` or an `issues` row, naming
 it writes fixed keys, so a second run over the same rows would fail halfway through.
 
 It calls the server's own indexers over what it writes
-— `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
+— `refs.PlanBlocks` for each document's latest version, `refs.PlanNewItemIndex` and `refs.QueueNewItems` for batches of new comments, `refs.IndexItem` for edited comments and messages, and `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), with the plans run by the seed's own transaction (`store.RunWrite`), since it joins no write phase of the server's
 — and then settles the document and delivery state those writes leave owed:
 the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
+Comment rows, their new block indexes and their windows are written a batch at a time; asks' windows are stamped once per batch of owners.
+An edited comment keeps both indexed revisions, including the blocks its edit removed.
 A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the embeddings `project_key` fill, the text tree fill, the refs forms index and the coverage counts fill.
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 The ask read resolves it in the ask's own row statement (`events.AskOpenedEventIDSQL`), and the ask lists, the Inbox and `open_asks` resolve it for all their asks in one statement of their batch (`events.QueueOpenedEventIDs`, the statement of `events.OpenedEventIDs`).
@@ -48,6 +51,12 @@ So `events_issue_state` holds entries above the move that `events_backlog_moves`
 The other filler events take types the keyword fill passes over (`child.added`, `child.status`, `comment.resolved`, `message.accepted` and `artifact.version.created`), and the seed person's filler messages on a document or a project carry an id of their own, so the keyword fill (`textversions.Run`) reads a seeded log to its newest event rather than stopping at the first payload it cannot read.
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
+The vacuum takes every relation a database-wide `vacuum (analyze)` takes, four at a time on connections of their own, as `vacuumdb --jobs` does, and updates the database's frozen-xid horizon once after them.
+Each of those connections sets `statement_timeout` to 0, since the 30 s default that migration `20261224031500_role_statement_timeout` gives the role would end the vacuum of a large relation.
+A partition is left out when one of its ancestors is on the list, since the vacuum of a partitioned table takes each of its partitions.
+The largest relations start first, a partitioned table by the size of its partition tree, so no job is left with a large one at the end.
+That vacuum needs PostgreSQL 17 or later, for the `MAINTAIN` privilege it lists the relations by.
+On an older server, or where the role may maintain a relation in a schema it may not use and so cannot name it, the seed runs one database-wide `vacuum (analyze)` instead.
 
 That build is the one the database's own schema carries, read once from the catalogue rather than by running a build and catching its error, which could not tell a missing column from a real failure:
 a database holding `search_term_totals.snapshot` (migration `20261101182515_search_term_totals_snapshot`) is built by the server's own pass (`api.RefreshEverySearchTermStats`, which the command's `buildEverySearchTermStats` calls), so the row carries the snapshot that makes the first measured pass a step pass;
