@@ -190,7 +190,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	if s.claimTasks != nil {
 		var sent bool
 		scope := treelock.ForTrees(issue.Tree)
-		if architect {
+		if architect && claim.IsTreeRoot(issue.Key, issue.Tree) {
 			scope = treelock.Exclusive()
 		}
 		err = store.TransactScoped(r.Context(), s.pool, "queue the start of a claim's owed entry", scope, func(ctx context.Context, tx pgx.Tx) error {
