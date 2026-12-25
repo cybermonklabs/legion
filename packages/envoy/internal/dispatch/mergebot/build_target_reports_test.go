@@ -118,6 +118,15 @@ func TestBuildTargetReportsDistinguishPartialAndCompleteShards(t *testing.T) {
 		{"qualified_status_only", `<testsuite xmlns:x="urn:fixture"><testcase classname="pkg.Suite" name="second" x:status="notrun"/></testsuite>`, "PASSED", false, skipped},
 		{"qualified_result_only", `<testsuite xmlns:x="urn:fixture"><testcase classname="pkg.Suite" name="second" x:result="suppressed"/></testsuite>`, "PASSED", false, skipped},
 		{"skipped_result_only", `<testsuite><testcase classname="pkg.Suite" name="second" result="skipped"/></testsuite>`, "PASSED", false, skipped},
+		{"unknown_outcome", `<testsuite xmlns:next="urn:new-writer"><testcase classname="pkg.Suite" name="second" next:result="future-result"/></testsuite>`, "", true, []any{}},
+		{"attribute_defaults", `<!DOCTYPE testsuite [<!ATTLIST testcase status CDATA "notrun">]><testsuite><testcase classname="pkg.Suite" name="second"/></testsuite>`, "", true, []any{}},
+		{"namespace_declaration", `<testsuite><testcase classname="pkg.Suite" name="second" xmlns:status="notrun" status="run"/></testsuite>`, "PASSED", false, []any{firstCase, secondCase}},
+		{"qualified_failure", `<testsuite xmlns:x="urn:runner"><testcase classname="pkg.Suite" name="second"><x:Failure/></testcase></testsuite>`, "PASSED", false,
+			[]any{firstCase, map[string]any{"name": "pkg.Suite.second", "status": "FAILED"}}},
+		{"uppercase_disabled", `<testsuite><testcase classname="pkg.Suite" name="second"><DISABLED/></testcase></testsuite>`, "PASSED", false, skipped},
+		{"unbound_outcome", `<testsuite><testcase classname="pkg.Suite" name="second" x:result="suppressed"/></testsuite>`, "", true, []any{}},
+		{"unsupported_suite_outcome", `<testsuite status="notrun"><testcase classname="pkg.Suite" name="second"/></testsuite>`, "", true, []any{}},
+		{"suite_counts_remain_metadata", `<testsuite skipped="0" disabled="0"><testcase classname="pkg.Suite" name="second"/></testsuite>`, "PASSED", false, []any{firstCase, secondCase}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			xmls := map[string]string{"testlogs/a/a_test/shard_1_of_2/test.xml": first}

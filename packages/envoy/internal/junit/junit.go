@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 )
 
 // Case is one result from a JUnit testcase element.
@@ -18,7 +20,10 @@ type Case struct {
 
 // Parse reads the cases in a single JUnit suite or suite list.
 func Parse(raw []byte) ([]Case, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(raw))
+	decoder := xml.NewTokenDecoder(&namespaceTokens{
+		raw:   xml.NewDecoder(bytes.NewReader(raw)),
+		bound: make(map[string]int),
+	})
 	var cases []Case
 	var parents []string
 	root := false
@@ -32,14 +37,20 @@ func Parse(raw []byte) ([]Case, error) {
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
+			name := localName(element.Name)
 			if len(parents) == 0 {
-				if root || element.Name.Local != "testsuite" && element.Name.Local != "testsuites" {
+				if root || name != "testsuite" && name != "testsuites" {
 					return nil, errors.New("the report must contain one JUnit suite or suite list")
 				}
 				root = true
 			}
-			if element.Name.Local != "testcase" {
-				parents = append(parents, element.Name.Local)
+			if name == "testsuite" || name == "testsuites" {
+				if err := validateSuiteOutcomes(element); err != nil {
+					return nil, err
+				}
+			}
+			if name != "testcase" {
+				parents = append(parents, name)
 				continue
 			}
 			if parents[len(parents)-1] != "testsuite" {
@@ -65,6 +76,11 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 	if err != nil {
 		return nil, err
 	}
+	// encoding/xml does not apply DTD attribute defaults. Reject directives so no
+	// outcome can be supplied outside the attributes that this reader observes.
+	if _, ok := token.(xml.Directive); ok {
+		return nil, errors.New("JUnit XML directives, including DOCTYPE, are unsupported")
+	}
 	if start, ok := token.(xml.StartElement); ok {
 		seen := make(map[xml.Name]bool, len(start.Attr))
 		for _, attr := range start.Attr {
@@ -77,21 +93,71 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 	return token, nil
 }
 
+// localName is the same decision for outcome attributes and child elements.
+// Prefixes and default namespaces have already been resolved by encoding/xml.
+func localName(name xml.Name) string { return strings.ToLower(name.Local) }
+
+func validateSuiteOutcomes(element xml.StartElement) error {
+	for _, attr := range element.Attr {
+		if namespaceDeclaration(attr.Name) {
+			continue
+		}
+		switch field := localName(attr.Name); field {
+		case "status", "result", "outcome", "state", "executed", "enabled":
+			return fmt.Errorf("JUnit <%s> has a testcase outcome attribute %q", element.Name.Local, field)
+		case "disabled", "skipped":
+			// Suites use these names for counts. Their values do not apply to individual cases.
+			if _, err := strconv.ParseUint(attr.Value, 10, 64); err != nil {
+				return fmt.Errorf("JUnit <%s> has an invalid %s count %q", element.Name.Local, field, attr.Value)
+			}
+		}
+	}
+	return nil
+}
+
+// suppression reports whether a supported testcase attribute says the case did
+// not run. An unknown attribute or outcome value leaves the testcase unreadable.
+func suppression(attr xml.Attr) (bool, error) {
+	field := localName(attr.Name)
+	switch field {
+	case "status", "result", "disabled", "skipped":
+	case "name", "classname", "file", "line", "time", "timestamp",
+		"assertions", "type_param", "value_param", "note":
+		return false, nil
+	default:
+		return false, fmt.Errorf("unrecognised JUnit testcase attribute %q", attr.Name.Local)
+	}
+	value := attr.Value
+	switch {
+	case field == "status" && value == "run", field == "result" && value == "completed",
+		(field == "disabled" || field == "skipped") && (value == "false" || value == "0"):
+		return false, nil
+	case field == "status" && value == "notrun", field == "result" && (value == "suppressed" || value == "skipped"),
+		(field == "disabled" || field == "skipped") && (value == "true" || value == "1"):
+		return true, nil
+	default:
+		return false, fmt.Errorf("unrecognised JUnit outcome %s=%q", field, value)
+	}
+}
+
 func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	var c Case
 	var failed, skipped bool
 	for _, attr := range start.Attr {
-		// A suppression marker applies even when a writer qualifies the attribute.
-		// Other status or result values cannot cancel it.
-		switch {
-		case attr.Name == (xml.Name{Local: "name"}):
+		if namespaceDeclaration(attr.Name) {
+			continue
+		}
+		switch attr.Name {
+		case xml.Name{Local: "name"}:
 			c.Name = attr.Value
-		case attr.Name == (xml.Name{Local: "classname"}):
+		case xml.Name{Local: "classname"}:
 			c.Class = attr.Value
-		case attr.Name.Local == "status" && attr.Value == "notrun":
-			skipped = true
-		case attr.Name.Local == "result" && (attr.Value == "suppressed" || attr.Value == "skipped"):
-			skipped = true
+		default:
+			suppressed, err := suppression(attr)
+			if err != nil {
+				return Case{}, err
+			}
+			skipped = skipped || suppressed
 		}
 	}
 	if c.Name == "" {
@@ -104,12 +170,21 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
-			if element.Name.Local == "testcase" {
+			name := localName(element.Name)
+			if name == "testcase" {
 				return Case{}, errors.New("the report contains a nested JUnit testcase")
 			}
 			if depth == 1 {
-				failed = failed || element.Name.Local == "failure" || element.Name.Local == "error"
-				skipped = skipped || element.Name.Local == "skipped"
+				switch name {
+				case "failure", "error":
+					failed = true
+				case "skipped", "disabled":
+					skipped = true
+				case "properties", "system-out", "system-err":
+					// These carry metadata or output, not a testcase outcome.
+				default:
+					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s>", element.Name.Local)
+				}
 			}
 			depth++
 		case xml.EndElement:

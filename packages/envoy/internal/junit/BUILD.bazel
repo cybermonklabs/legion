@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "junit",
-    srcs = ["junit.go"],
+    srcs = [
+        "junit.go",
+        "namespaces.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/junit",
     visibility = ["//packages/envoy:__subpackages__"],
 )
