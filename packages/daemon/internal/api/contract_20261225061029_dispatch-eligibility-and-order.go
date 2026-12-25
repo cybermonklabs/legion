@@ -14,7 +14,8 @@ package api
 // served them before its first read (withRetiredRankRead), and is served the state without
 // `revision` (withoutRankRevision, this entry's band). `admission.blocked.*.blockedBy` names open
 // children only: a row of an issue that waits on blockers Dispatch reports unfinished carries no
-// `blockedBy`, which is optional at every contract. `admission.blocked.*.cycle` is served at no
+// `blockedBy`, which is optional at every contract, and its `admission.held.*` row of reason
+// `dispatch_blocker` carries no `heldBy`, optional at every contract too. `admission.blocked.*.cycle` is served at no
 // contract any more, since the daemon cannot see a child blocked by its own ancestor without the
 // blocker keys; it was optional, so a caller below this entry reads the row without it, as it read
 // every row that named no cycle (20261220050804's entry no longer records the key). The wave

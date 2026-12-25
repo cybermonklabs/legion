@@ -428,10 +428,10 @@ func TestStateEventsGolden(t *testing.T) {
 				t.Fatalf("write the claim of LEGION-7: %v", err)
 			}
 		}},
-		{"a blocker link moves what the waiting root is blocked by", func(t *testing.T) {
+		{"Dispatch reports the waiting root eligible", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				return r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-2", Project: "LEGION", Seq: 2,
-					Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(false)})
+					Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(true)})
 			})
 		}},
 		{"the root's architect registers its spec", func(t *testing.T) {
