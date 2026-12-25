@@ -34,38 +34,29 @@ list_tests() (
 )
 
 # Each case's events reach the log as test2json writes them, led by prefix, so a run the deadline
-# cuts shows what the running cases wrote up to the cut. A case still running quit_lead seconds past
-# the end of deadline.sh's budget, when testwait's watchdog prints a binary's stacks, 3 s before
-# deadline.sh's TERM, gets SIGQUIT, on which Go prints every goroutine's stack; that leaves the dump
-# time to reach the log before Bazel's own TERM, which comes as much earlier as deadline.sh took to
-# start. timeout's notice of the signal becomes the runner's line that names the case. The binary
-# keeps go test's alarm at GO_TEST_TIMEOUT and never sees LEGION_DEADLINE_END: testwait counts each
-# wait's bound back from that alarm, so an alarm at the budget would end these cases' waits early.
-quit_lead=2
+# cuts shows what the running cases wrote up to the cut. The binary gets LEGION_STACKS_AT, the end
+# of deadline.sh's budget, so testwait's watchdog prints every goroutine's stack 2 s past it while
+# the case runs on to its end or the TERM. It keeps go test's alarm at GO_TEST_TIMEOUT and never sees
+# LEGION_DEADLINE_END: testwait counts each wait's bound back from that alarm, so an alarm at the
+# budget would end these cases' waits early.
 run_case() {
-  local path=$1 binary=$2 name=$3 prefix=$4 events quit status=0
+  local path=$1 binary=$2 name=$3 prefix=$4 events status statuses=(0 0 0)
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
-  quit=$((deadline_end + quit_lead - $(date +%s)))
   (
     cd "$root/$module/$path" || exit
-    exec env -u LEGION_DEADLINE_END "$test2json" -t -p "$import_prefix/$path" \
-      timeout --foreground --verbose --signal=QUIT "$((quit > 0 ? quit : 1))s" "$binary" \
+    exec env -u LEGION_DEADLINE_END LEGION_STACKS_AT="$deadline_end" \
+      "$test2json" -t -p "$import_prefix/$path" "$binary" \
       -test.paniconexit0 -test.v=test2json -test.count=1 \
       -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
-  ) | tee "$events" | jq --unbuffered -j --arg prefix "$prefix" --arg name "$name" --arg lead "$quit_lead" '
-    def clock: (floor | strftime("%H:%M:%S.")) + ((. * 1000 | floor) % 1000 + 1000 | tostring | .[1:]) + "Z";
-    .Output // empty
-    | if startswith("timeout: sending signal QUIT") then
-        "forced-order-run.sh: \($name) still runs at \(now | clock), \($lead) s past the end of the deadline budget and before its TERM: it is sent SIGQUIT, so Go prints the stack of every goroutine\n"
-      else . end
-    | $prefix + .
-  ' || status=${PIPESTATUS[0]}
+  ) | tee "$events" | jq --unbuffered -j --arg prefix "$prefix" '.Output // empty | $prefix + .' ||
+    statuses=("${PIPESTATUS[@]}")
+  status=${statuses[0]}
+  if (( statuses[1] != 0 || statuses[2] != 0 )); then
+    echo "${prefix}FAIL $import_prefix/$path ($name's events did not all reach the log: tee exited ${statuses[1]}, jq ${statuses[2]})" >&2
+    return 1
+  fi
   if (( status != 0 )); then
-    if jq -es 'any(.[]; (.Output // "") | startswith("timeout: sending signal QUIT"))' "$events" >/dev/null; then
-      echo "${prefix}FAIL $import_prefix/$path ($name was sent SIGQUIT past the end of the deadline budget; its stacks above ended by $(date -u +%H:%M:%S.%3NZ))" >&2
-    else
-      echo "${prefix}FAIL $import_prefix/$path (test process exited $status)" >&2
-    fi
+    echo "${prefix}FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
   fi
   if ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '

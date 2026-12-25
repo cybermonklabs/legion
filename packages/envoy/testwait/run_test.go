@@ -89,3 +89,34 @@ func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 		t.Fatal("ByOuterDeadline with no flag deadline and no outer deadline is bounded; want none")
 	}
 }
+
+func TestWatchdogEndIsLegionStacksAtWhichMovesNoBound(t *testing.T) {
+	stacksAt, outer := time.Unix(1766246400, 0), time.Unix(1766246460, 0)
+	t.Setenv(deadlineEndVariable, strconv.FormatInt(outer.Unix(), 10))
+	t.Setenv(stacksAtVariable, strconv.FormatInt(stacksAt.Unix(), 10))
+	if end, set := watchdogEnd(); !set || !end.Equal(stacksAt) {
+		t.Fatalf("watchdogEnd() = %s, %t with both set; want %s, from %s", end, set, stacksAt, stacksAtVariable)
+	}
+	if err := os.Unsetenv(deadlineEndVariable); err != nil {
+		t.Fatal(err)
+	}
+	if end, set := watchdogEnd(); !set || !end.Equal(stacksAt) {
+		t.Fatalf("watchdogEnd() = %s, %t with %s alone; want %s", end, set, stacksAtVariable, stacksAt)
+	}
+	if end, set := OuterDeadline(); set {
+		t.Fatalf("OuterDeadline() = %s, true with %s alone; want none, so no bound moves", end, stacksAtVariable)
+	}
+	t.Setenv(deadlineEndVariable, strconv.FormatInt(outer.Unix(), 10))
+	if err := os.Unsetenv(stacksAtVariable); err != nil {
+		t.Fatal(err)
+	}
+	if end, set := watchdogEnd(); !set || !end.Equal(outer) {
+		t.Fatalf("watchdogEnd() = %s, %t without %s; want the outer deadline %s", end, set, stacksAtVariable, outer)
+	}
+	if err := os.Unsetenv(deadlineEndVariable); err != nil {
+		t.Fatal(err)
+	}
+	if end, set := watchdogEnd(); set {
+		t.Fatalf("watchdogEnd() = %s, true with neither variable set; want none", end)
+	}
+}

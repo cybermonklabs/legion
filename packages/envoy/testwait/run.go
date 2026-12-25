@@ -12,15 +12,27 @@ import (
 
 const deadlineEndVariable = "LEGION_DEADLINE_END"
 
+// stacksAtVariable, in epoch seconds, arms the watchdog that prints every goroutine's stack
+// watchdogDelay past it, and nothing else: a runner sets it where it must not set
+// LEGION_DEADLINE_END, which also moves testwait's bounds (Run's alarm, ByOuterDeadline).
+const stacksAtVariable = "LEGION_STACKS_AT"
+
 const watchdogDelay = 2 * time.Second
 
 func init() {
 	if !testing.Testing() {
 		return
 	}
-	if end, bounded := OuterDeadline(); bounded {
+	if end, bounded := watchdogEnd(); bounded {
 		time.AfterFunc(time.Until(end)+watchdogDelay, printStacksPastTheBudget)
 	}
+}
+
+func watchdogEnd() (time.Time, bool) {
+	if end, set := epochSeconds(stacksAtVariable); set {
+		return end, true
+	}
+	return OuterDeadline()
 }
 
 func printStacksPastTheBudget() {
@@ -38,13 +50,17 @@ func printStacksPastTheBudget() {
 }
 
 func OuterDeadline() (time.Time, bool) {
-	value, set := os.LookupEnv(deadlineEndVariable)
+	return epochSeconds(deadlineEndVariable)
+}
+
+func epochSeconds(variable string) (time.Time, bool) {
+	value, set := os.LookupEnv(variable)
 	if !set {
 		return time.Time{}, false
 	}
 	seconds, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
-		panic(fmt.Sprintf("testwait: %s=%q is not whole epoch seconds: %v", deadlineEndVariable, value, err))
+		panic(fmt.Sprintf("testwait: %s=%q is not whole epoch seconds: %v", variable, value, err))
 	}
 	return time.Unix(seconds, 0), true
 }
