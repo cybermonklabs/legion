@@ -754,7 +754,6 @@
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands"]	300
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit"]	300
 ["TestAPastTimeAnswerNamesItsCutAndItsAbsentFields"]	300
-["TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding"]	300
 ["TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate"]	300
 ["TestAPastTimeEventLogPageStopsAtTheCut"]	300
 ["TestAPastTimeEventLogPageUnderTheFallbackHorizonPool"]	300
@@ -870,7 +869,6 @@
 ["TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads"]	300
 ["TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft"]	300
 ["TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep"]	300
-["TestAProjectionRowCommitsOnlyWithItsNode"]	300
 ["TestAProjectsDefaultRepositoryIsSetAndCleared"]	300
 ["TestAProjectsIssuesAreTheIssuesItsProjectFilterLists"]	300
 ["TestAProjectsTelemetryPagesReadTheirWindows"]	300
@@ -1253,7 +1251,6 @@
 ["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]	300
 ["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]	300
 ["TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics"]	300
-["TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld"]	300
 ["TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot"]	300
 ["TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt"]	300
 ["TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing"]	300
@@ -3154,7 +3151,6 @@
 ["TestMeInboxRefusesUnknownKeys"]	300
 ["TestMeInboxThreadEntriesEqualTheThreadsRead"]	300
 ["TestMeInboxWritesWhatWriteJSONWrites"]	300
-["TestMeaningMessageArmUsesItsKindIndexForALargeProject"]	300
 ["TestMeaningScanAppliesTheServersBoundToItsTransaction"]	300
 ["TestMeaningScanKeepsCachedStatementsValueAware"]	300
 ["TestMeaningScanRollsBackWhenASettingFails"]	300
@@ -3218,7 +3214,6 @@
 ["TestMessageCorrectionAnswersListTheDeliveriesAReadLists"]	300
 ["TestMessageMutationAppendsAndPublishesEvent"]	300
 ["TestMessageReadsNameTheBroadcastThatSentThem"]	300
-["TestMessageReferencingAnotherMessageCreatesAToKindMessageRef"]	300
 ["TestMessageThreadPagePersonSplitsThreadsAndLeavesOutTheDaemons"]	300
 ["TestMetadataWritesStoreLineFeeds"]	300
 ["TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller"]	300
@@ -3352,7 +3347,6 @@
 ["TestPatchIssueReassignsClearsAndLeavesAssigneeAlone"]	300
 ["TestPatchMovingStatusAndAssigneeNamesBothMovesLogins"]	300
 ["TestPatchRenamesAddsRemoves"]	300
-["TestPendingMentionRetryKeepsItsOriginalDeliveryMode"]	300
 ["TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration"]	300
 ["TestPendingRoleMentionRetryKeepsTheCreateTimeHolder"]	300
 ["TestPendingUnresolvedMentionRetryKeepsTheOriginalError"]	300
@@ -4338,7 +4332,6 @@
 ["TestTheRuleHoldsOnlyInTheProjectsItLists"]	300
 ["TestTheRuleJudgesOnlyThePairsAWriteChanges"]	300
 ["TestTheSameGenerationAgainRecordsNothing"]	300
-["TestTheScopedMeaningStatementReadsTheProjectIndex"]	300
 ["TestTheSearchArmsLeaveOutADeletedDocument"]	300
 ["TestTheSearchRecordsRouteKeepsWhatEachFilterNames"]	300
 ["TestTheSearchRecordsRoutePagesAWindowOnce"]	300

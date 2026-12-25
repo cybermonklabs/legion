@@ -724,7 +724,7 @@ describe("spec-writing", () => {
       text: "The wait is the cost.",
       expected_edited_at: null,
     });
-  });
+  }, 5_000);
 
   test("writes the fixture and, beside it, seeded.json with each seeded ask's id", async () => {
     const dir = freshDir("seed");
