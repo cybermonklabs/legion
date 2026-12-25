@@ -30,19 +30,12 @@ func (r *checksRig) requireStoredCompletion(id int64, kind DeliveryRunKind, atte
 	}
 }
 
-func (r *checksRig) requireFirstAsked(asked []string, read, what string) {
-	r.t.Helper()
-	if len(asked) == 0 || asked[0] != read {
-		r.t.Fatalf("%s asked GitHub %v, want %s first: the intake must read the run before it decides", what, asked, read)
-	}
-}
-
 func (r *checksRig) acceptedRelaySteps(observe func(step string, accepted *acceptedRelay)) {
 	r.t.Helper()
 	const relayed, deployed, replayed = 9961, 9962, 9963
 	created := checksStart.Add(-2 * time.Hour)
 	first, second := relayRowsAttempt(created, 1), relayRowsAttempt(created, 2)
-	runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, relayed)
+	secondJobs := fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/2/jobs", r.settings.DeployRepo, relayed)
 
 	running, runningJobs := r.runningAnswer(relayed, created, second)
 	r.github.put(relayed, running, runningJobs)
@@ -53,46 +46,50 @@ func (r *checksRig) acceptedRelaySteps(observe func(step string, accepted *accep
 	answer, jobs := r.completedAnswer(relayed, created, second)
 	r.github.put(relayed, answer, jobs)
 	r.github.take()
-	requireAsked(r.t, "the intake's handling of attempt 2's completed envelope", r.relayEnvelopeAs("line-completed", relayed, 2, "completed"),
-		runRead, runRead+"/attempts/2/jobs")
+	requireAsked(r.t, "the intake's handling of attempt 2's completed envelope", r.relayEnvelopeAs("line-completed", relayed, 2, "completed"), secondJobs)
 	if why := r.completedMismatch(relayed, second); why != "" {
 		r.t.Fatalf("after attempt 2's completed envelope: %s", why)
 	}
 	observe("attempt 2's completed envelope on the live intake", &acceptedRelay{runID: relayed, attempt: 2, conclusion: string(second.conclusion)})
 
-	requireAsked(r.t, "a second handling of attempt 2's completed envelope", r.relayEnvelopeAs("line-completed", relayed, 2, "completed"),
-		runRead, runRead+"/attempts/2/jobs")
+	requireAsked(r.t, "a second handling of attempt 2's completed envelope", r.relayEnvelopeAs("line-completed", relayed, 2, "completed"), secondJobs)
 	if why := r.completedMismatch(relayed, second); why != "" {
 		r.t.Fatalf("after a second handling of attempt 2's completed envelope: %s", why)
 	}
 	observe("a second handling of attempt 2's completed envelope, whose run write committed on the first", nil)
 
+	requireAsked(r.t, "attempt 2's completed envelope in a new delivery", r.relayEnvelopeAs("line-completed-again", relayed, 2, "completed"), secondJobs)
+	if why := r.completedMismatch(relayed, second); why != "" {
+		r.t.Fatalf("after attempt 2's completed envelope in a new delivery: %s", why)
+	}
+	observe("attempt 2's completed envelope in a new delivery, equal to the ordered row, which the order refuses", nil)
+
 	answer, jobs = r.completedAnswer(relayed, created, first)
 	r.github.put(relayed, answer, jobs)
 	r.github.take()
-	requireAsked(r.t, "the intake's handling of attempt 1's stale completed envelope", r.relayEnvelopeAs("line-older-attempt", relayed, 1, "completed"), runRead)
+	requireAsked(r.t, "the intake's handling of attempt 1's stale completed envelope", r.relayEnvelopeAs("line-older-attempt", relayed, 1, "completed"))
 	if why := r.completedMismatch(relayed, second); why != "" {
 		r.t.Fatalf("after attempt 1's stale completed envelope: %s", why)
 	}
-	observe("a completed envelope of attempt 1, whose snapshot the guard refuses under attempt 2", nil)
+	observe("a completed envelope of attempt 1, whose snapshot the order refuses under attempt 2", nil)
 
 	earlier := second
 	earlier.done, earlier.conclusion = second.done.Add(-time.Minute), DeliveryRunConclusionSuccess
 	answer, jobs = r.completedAnswer(relayed, created, earlier)
 	r.github.put(relayed, answer, jobs)
 	r.github.take()
-	r.requireFirstAsked(r.relayEnvelopeAs("line-earlier-completion", relayed, 2, "completed"), runRead,
-		"the intake's handling of an earlier completion of attempt 2")
+	requireAsked(r.t, "the intake's handling of an earlier completion of attempt 2", r.relayEnvelopeAs("line-earlier-completion", relayed, 2, "completed"), secondJobs)
 	r.requireStoredCompletion(relayed, DeliveryRunKindPRChecks, 2, second.done, second.conclusion, "after an earlier completion of attempt 2")
-	observe("a completed envelope of attempt 2 whose earlier completion the guard refuses under the later one", nil)
+	observe("a completed envelope of attempt 2 whose earlier completion the order refuses under the later one", nil)
 
 	deployDone := created.Add(10 * time.Minute)
 	deploy, deployJobs := checksRunAnswer(r.settings.DeployRepo, r.settings.DeployWorkflowPath, deployed, 1, created, created, &deployDone)
 	deploy["event"], deploy["head_branch"], deploy["pull_requests"] = "push", "main", []map[string]any{}
 	r.github.put(deployed, deploy, deployJobs)
 	r.github.take()
-	r.requireFirstAsked(r.relayEnvelopeAs("line-deploy", deployed, 1, "completed"), fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, deployed),
-		"the intake's handling of the deploy workflow's completed envelope")
+	deployRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, deployed)
+	requireAsked(r.t, "the intake's handling of the deploy workflow's completed envelope", r.relayEnvelopeAs("line-deploy", deployed, 1, "completed"),
+		deployRead, deployRead+"/jobs")
 	r.requireStoredCompletion(deployed, DeliveryRunKindDeploy, 1, deployDone, DeliveryRunConclusionSuccess, "after the deploy workflow's completed envelope")
 	observe("a completed envelope of the deploy workflow", nil)
 
@@ -107,7 +104,7 @@ func (r *checksRig) acceptedRelaySteps(observe func(step string, accepted *accep
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	replayRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, replayed)
+	replayJobs := fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", r.settings.DeployRepo, replayed)
 	replay := func(what string) {
 		r.t.Helper()
 		oweEnvelope(r.t, r.ctx, r.pool, "line-owed", ciResultsSubject(r.settings.PRChecksWorkflowPath, "completed"), string(raw), "an earlier store failed")
@@ -119,7 +116,7 @@ func (r *checksRig) acceptedRelaySteps(observe func(step string, accepted *accep
 		if owed := owedCount(r.t, r.ctx, r.pool); owed != 0 {
 			r.t.Fatalf("%d envelopes are still owed after %s, want none", owed, what)
 		}
-		requireAsked(r.t, what, r.github.take(), replayRead, replayRead+"/attempts/1/jobs")
+		requireAsked(r.t, what, r.github.take(), replayJobs)
 		r.requireCompleted(replayed, 1, replayDone)
 	}
 	replay("the replay of run 9963's owed completion")
@@ -174,17 +171,21 @@ func (l *acceptedLines) require(step string, accepted *acceptedRelay) {
 }
 
 // TestDeliveryRelayedCompletionAcceptedWritesOneLine (R1): each completed PR-checks envelope whose
-// completion its own run write stores writes one INFO line, acceptedRelayLine, with repo, run_id,
-// run_attempt and conclusion in that order, as GitHub's read of the run names them (acceptedRelaySteps):
-// attempt 2's completed envelope of run 9961 on the live intake, and the owed completed envelope of
-// run 9963 on the reconcile's replay, whose run no earlier handling wrote. The controls write none:
-// attempt 2's in_progress envelope; a second handling of attempt 2's completed delivery, and a
-// second replay of run 9963's delivery, owed again, each after its run write committed; a completed
-// envelope of attempt 1 whose stale snapshot the not-older guard refuses under attempt 2; a
-// completed envelope of attempt 2 whose earlier completion the guard refuses under the later one;
-// and a completed run of the deploy workflow (run 9962). Each control after the in_progress one
-// reads the run from GitHub first, so no line comes from the decision, not from a missed read. The
-// intake's and the reconcile's loggers write to one recorder.
+// completion its own ordered run write stores (upsertCheckRun) writes one INFO line,
+// acceptedRelayLine, with repo, run_id, run_attempt and conclusion in that order, as the envelope
+// names them (acceptedRelaySteps): attempt 2's completed envelope of run 9961 on the live intake,
+// and the owed completed envelope of run 9963 on the reconcile's replay, whose run no earlier
+// handling wrote. Neither reads the run from GitHub: each reads only the jobs of the attempt it
+// names. The controls write none: attempt 2's in_progress envelope; a second handling of attempt
+// 2's completed delivery, and a second replay of run 9963's delivery, owed again, each after its run
+// write committed; attempt 2's completion again in a new delivery, equal to the ordered row, which
+// the order refuses, as over an ordered row it stores only a later completion; a
+// completed envelope of attempt 1, which the order refuses under attempt 2; a completed envelope of
+// attempt 2 whose earlier completion the order refuses under the later one; and a completed run of
+// the deploy workflow (run 9962). Each refused control of attempt 2 finds the row at that attempt,
+// completed, and reads its jobs, so the row reads completed and still no line comes: the line comes
+// from the write, not from a read of the row. The intake's and the reconcile's loggers write to one
+// recorder.
 func TestDeliveryRelayedCompletionAcceptedWritesOneLine(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -254,21 +255,28 @@ func (r *checksRig) endRestore() bool {
 }
 
 // TestDeliveryRelayedCompletionRefusedThenRestoredWritesNoLine (R4): acceptedRelayLine is written
-// only by the handling whose own guarded run write stores the completion. Attempt 2 of run 9971 is
-// stored by its completed envelope, which writes its line. Attempt 1's completed envelope, which
-// GitHub's read reports completed, then reaches the intake: the not-older guard refuses it, no row
-// of the run changes and no line is written. A second delivery of it reaches the intake while a
-// statement-level AFTER INSERT trigger on delivery_runs runs the previous release's run statement
-// (releaseBeforeUpsertRun) once, with GitHub's read of attempt 1, at the end of the intake's guarded
-// insert, after the guard refused and before the intake rereads the row. The row then holds attempt
-// 1's completion, the reread reports it, and the intake reads attempt 1's numbered jobs, but writes
-// no line: the guard refused its write. Each of the two refused deliveries is then handled again
-// while the row holds the completion it names: its run receipt skips the run write, the intake reads
-// attempt 1's numbered jobs, and it writes no line; the second handling of the restored delivery
-// changes no row. Attempt 2's completed envelope, in a new delivery, raises the row again and writes
-// its line. A second handling of attempt 2's first delivery, whose run write committed, then
-// changes no row and writes no line. The trigger is the only seam; storetest.Open gives each test
-// its own database, so no other test writes through it.
+// only by the handling whose own ordered run write stores the completion, never from a read of the
+// row. The previous build's five-minute listing stores attempt 2 of run 9971 completed, with its
+// jobs and proof and no order columns (previousBuildPoll). An envelope of attempt 2 whose completion
+// is a minute earlier then reaches the intake: on a row no ordered write stored, an envelope
+// completion earlier than the stored one is not newer (checkRunNewer), so its write changes nothing,
+// the intake reads attempt 2's numbered jobs, as the row holds that attempt completed, and writes no
+// line. A second delivery of it reaches the intake while a statement-level AFTER INSERT trigger on
+// delivery_runs runs the release before's run statement (releaseBeforeUpsertRun) once, with that
+// earlier completion, at the end of the intake's ordered insert, after the order refused and before
+// the intake rereads the row. delivery_runs_keep_newer_check_run keeps that write, as the row holds
+// no order (rule 3 acts only on an ordered row): the row then holds the very completion the envelope
+// names, and the intake reads attempt 2's jobs but writes no line, as its own write was refused. A
+// second handling of each refused delivery, while the row holds the completion it names, finds its
+// receipts, changes no row and writes no line. Attempt 2's later completion, in a new delivery, is
+// newer than the unordered row: its write stores it, orders the row and writes its line, and a
+// second handling of that delivery changes no row and writes no line. Last, the same restore is
+// armed on the ordered row and the earlier completion arrives in a new delivery: the order refuses
+// the intake's write, and the trigger skips the release before's (rule 3: a write of the stored
+// attempt that names no order and changes a run fact of an ordered row, not its first completion),
+// so the row keeps the later completion and its order, the intake reads attempt 2's jobs, and no
+// line is written. The trigger is the only seam; storetest.Open gives each test its own database,
+// so no other test writes through it.
 func TestDeliveryRelayedCompletionRefusedThenRestoredWritesNoLine(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -276,73 +284,92 @@ func TestDeliveryRelayedCompletionRefusedThenRestoredWritesNoLine(t *testing.T) 
 	tuningFor(t).log = slog.New(&records)
 	lines := acceptedLines{t: t, records: &records, repo: rig.settings.DeployRepo}
 	const relayed = 9971
+	repo := rig.settings.DeployRepo
 	created := checksStart.Add(-2 * time.Hour)
-	first, second := relayRowsAttempt(created, 1), relayRowsAttempt(created, 2)
-	runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", rig.settings.DeployRepo, relayed)
+	second := relayRowsAttempt(created, 2)
+	earlier := second
+	earlier.done, earlier.conclusion = second.done.Add(-time.Minute), DeliveryRunConclusionSuccess
+	jobsRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/2/jobs", repo, relayed)
+	requireOrder := func(when string, ordered bool) {
+		t.Helper()
+		status, updated := storedRunOrder(t, rig.ctx, rig.pool, repo, relayed)
+		switch {
+		case ordered && (status == nil || *status != "completed" || updated == nil || !updated.Equal(second.done)):
+			t.Fatalf("%s run %d holds run_status %s and run_updated_at %s, want completed at %s, as the ordered write of the later completion stored it",
+				when, relayed, orderStatusText(status), describeMoment(updated), describeMoment(&second.done))
+		case !ordered && (status != nil || updated != nil):
+			t.Fatalf("%s run %d holds run_status %s and run_updated_at %s, want neither: no ordered write has stored the row",
+				when, relayed, orderStatusText(status), describeMoment(updated))
+		}
+	}
 
 	answer, jobs := rig.completedAnswer(relayed, created, second)
 	rig.github.put(relayed, answer, jobs)
 	rig.github.take()
-	requireAsked(t, "the intake's handling of attempt 2's completed envelope", rig.relayEnvelopeAs("restore-accepted", relayed, 2, "completed"),
-		runRead, runRead+"/attempts/2/jobs")
+	if err := rig.previousBuildPoll(fetchedOf(t, answer), nil); err != nil {
+		t.Fatalf("store attempt 2 completed as the previous build's listing does: %v", err)
+	}
+	requireAsked(t, "the previous build's listing of attempt 2 completed", rig.github.take(), jobsRead)
 	if why := rig.completedMismatch(relayed, second); why != "" {
-		t.Fatalf("after attempt 2's completed envelope: %s", why)
+		t.Fatalf("after the previous build's listing of attempt 2 completed: %s", why)
 	}
-	lines.require("attempt 2's completed envelope", &acceptedRelay{runID: relayed, attempt: 2, conclusion: string(second.conclusion)})
 
-	rows := runRowsFingerprint(t, rig.ctx, rig.pool, rig.settings.DeployRepo, relayed)
-
-	stale, staleJobs := rig.completedAnswer(relayed, created, first)
-	rig.github.put(relayed, stale, staleJobs)
+	stale, _ := rig.completedAnswer(relayed, created, earlier)
+	rig.github.put(relayed, stale, jobs)
 	rig.github.take()
-	requireAsked(t, "the intake's handling of attempt 1's completed envelope", rig.relayEnvelopeAs("restore-refused", relayed, 1, "completed"), runRead)
-	if after := runRowsFingerprint(t, rig.ctx, rig.pool, rig.settings.DeployRepo, relayed); after != rows {
-		t.Fatalf("attempt 1's completed envelope changed the rows of run %d from\n%s\nto\n%s\nwant them unchanged: the guard refuses attempt 1 under attempt 2",
-			relayed, rows, after)
-	}
-	lines.require("attempt 1's completed envelope, whose run write the guard refuses under attempt 2", nil)
+	requireAsked(t, "the intake's handling of attempt 2's earlier completion", rig.relayEnvelopeAs("restore-refused", relayed, 2, "completed"), jobsRead)
+	rig.requireStoredCompletion(relayed, DeliveryRunKindPRChecks, 2, second.done, second.conclusion, "after attempt 2's earlier completion")
+	requireOrder("after attempt 2's earlier completion", false)
+	lines.require("attempt 2's earlier completion, whose run write the order refuses on the unordered row", nil)
 
-	rig.restoreAtTheNextRunInsert(StoredRun(rig.settings.DeployRepo, DeliveryRunKindPRChecks, fetchedOf(t, stale)))
-	asked := rig.relayEnvelopeAs("restore-restored", relayed, 1, "completed")
+	rig.restoreAtTheNextRunInsert(StoredRun(repo, DeliveryRunKindPRChecks, fetchedOf(t, stale)))
+	asked := rig.relayEnvelopeAs("restore-restored", relayed, 2, "completed")
 	if !rig.endRestore() {
-		t.Fatalf("the previous release's write never ran inside the intake's run write of attempt 1, so the reread could not see it")
+		t.Fatalf("the release before's write never ran inside the intake's run write of attempt 2's earlier completion, so the reread could not see it")
 	}
-	rig.requireStoredCompletion(relayed, DeliveryRunKindPRChecks, 1, first.done, first.conclusion,
-		"after the previous release restored attempt 1 inside the intake's refused run write")
-	requireAsked(t, "the intake's handling of attempt 1's completed envelope, restored before the reread", asked, runRead, runRead+"/attempts/1/jobs")
-	lines.require("attempt 1's completed envelope, whose run write the guard refused and the previous release's write then restored before the reread", nil)
+	requireAsked(t, "the intake's handling of attempt 2's earlier completion, restored before the reread", asked, jobsRead)
+	rig.requireStoredCompletion(relayed, DeliveryRunKindPRChecks, 2, earlier.done, earlier.conclusion,
+		"after the release before restored attempt 2's earlier completion inside the intake's refused run write")
+	requireOrder("after the release before's restore", false)
+	lines.require("attempt 2's earlier completion, whose run write the order refused and the release before's write then restored before the reread", nil)
 
-	restored := runRowsFingerprint(t, rig.ctx, rig.pool, rig.settings.DeployRepo, relayed)
-	requireAsked(t, "a second handling of attempt 1's restored delivery", rig.relayEnvelopeAs("restore-restored", relayed, 1, "completed"),
-		runRead, runRead+"/attempts/1/jobs")
-	if after := runRowsFingerprint(t, rig.ctx, rig.pool, rig.settings.DeployRepo, relayed); after != restored {
-		t.Fatalf("a second handling of attempt 1's restored delivery changed the rows of run %d from\n%s\nto\n%s\nwant them unchanged: its receipts skip its writes",
-			relayed, restored, after)
+	restored := runRowsFingerprint(t, rig.ctx, rig.pool, repo, relayed)
+	for _, delivery := range []string{"restore-restored", "restore-refused"} {
+		requireAsked(t, "a second handling of delivery "+delivery, rig.relayEnvelopeAs(delivery, relayed, 2, "completed"), jobsRead)
+		if after := runRowsFingerprint(t, rig.ctx, rig.pool, repo, relayed); after != restored {
+			t.Fatalf("a second handling of delivery %s changed the rows of run %d from\n%s\nto\n%s\nwant them unchanged: its receipts skip its writes",
+				delivery, relayed, restored, after)
+		}
+		lines.require("a second handling of delivery "+delivery+", whose run write the order refused, while the row holds the completion it names", nil)
 	}
-	lines.require("a second handling of attempt 1's restored delivery, whose run write the guard refused, while the row holds the completion it names", nil)
-
-	requireAsked(t, "a second handling of attempt 1's first refused delivery", rig.relayEnvelopeAs("restore-refused", relayed, 1, "completed"),
-		runRead, runRead+"/attempts/1/jobs")
-	if why := rig.completedMismatch(relayed, first); why != "" {
-		t.Fatalf("after a second handling of attempt 1's first refused delivery: %s", why)
-	}
-	lines.require("a second handling of attempt 1's first refused delivery, while the row holds the completion it names", nil)
 
 	rig.github.put(relayed, answer, jobs)
 	rig.github.take()
-	requireAsked(t, "the intake's handling of attempt 2's completed envelope in a new delivery", rig.relayEnvelopeAs("restore-raised", relayed, 2, "completed"),
-		runRead, runRead+"/attempts/2/jobs")
+	requireAsked(t, "the intake's handling of attempt 2's later completion in a new delivery", rig.relayEnvelopeAs("restore-raised", relayed, 2, "completed"), jobsRead)
 	if why := rig.completedMismatch(relayed, second); why != "" {
-		t.Fatalf("after attempt 2's completed envelope in a new delivery: %s", why)
+		t.Fatalf("after attempt 2's later completion in a new delivery: %s", why)
 	}
-	lines.require("attempt 2's completed envelope in a new delivery, which raises the restored row", &acceptedRelay{runID: relayed, attempt: 2, conclusion: string(second.conclusion)})
+	requireOrder("after attempt 2's later completion in a new delivery", true)
+	lines.require("attempt 2's later completion in a new delivery, which is newer than the restored row", &acceptedRelay{runID: relayed, attempt: 2, conclusion: string(second.conclusion)})
 
-	raised := runRowsFingerprint(t, rig.ctx, rig.pool, rig.settings.DeployRepo, relayed)
-	requireAsked(t, "a second handling of attempt 2's first delivery", rig.relayEnvelopeAs("restore-accepted", relayed, 2, "completed"),
-		runRead, runRead+"/attempts/2/jobs")
-	if after := runRowsFingerprint(t, rig.ctx, rig.pool, rig.settings.DeployRepo, relayed); after != raised {
-		t.Fatalf("a second handling of attempt 2's first delivery changed the rows of run %d from\n%s\nto\n%s\nwant them unchanged: its receipts skip its writes",
+	raised := runRowsFingerprint(t, rig.ctx, rig.pool, repo, relayed)
+	requireAsked(t, "a second handling of attempt 2's later completion", rig.relayEnvelopeAs("restore-raised", relayed, 2, "completed"), jobsRead)
+	if after := runRowsFingerprint(t, rig.ctx, rig.pool, repo, relayed); after != raised {
+		t.Fatalf("a second handling of attempt 2's later completion changed the rows of run %d from\n%s\nto\n%s\nwant them unchanged: its receipts skip its writes",
 			relayed, raised, after)
 	}
-	lines.require("a second handling of attempt 2's first delivery, whose run write committed on the first", nil)
+	lines.require("a second handling of attempt 2's later completion, whose run write committed on the first", nil)
+
+	rig.github.put(relayed, stale, jobs)
+	rig.restoreAtTheNextRunInsert(StoredRun(repo, DeliveryRunKindPRChecks, fetchedOf(t, stale)))
+	asked = rig.relayEnvelopeAs("restore-blocked", relayed, 2, "completed")
+	if !rig.endRestore() {
+		t.Fatalf("the release before's write never ran inside the intake's run write of attempt 2's earlier completion on the ordered row")
+	}
+	requireAsked(t, "the intake's handling of attempt 2's earlier completion on the ordered row", asked, jobsRead)
+	if why := rig.completedMismatch(relayed, second); why != "" {
+		t.Fatalf("after the release before's write of attempt 2's earlier completion on the ordered row: %s", why)
+	}
+	requireOrder("after the release before's write of attempt 2's earlier completion on the ordered row", true)
+	lines.require("attempt 2's earlier completion on the ordered row, whose run write the order refused and whose restore the trigger skipped", nil)
 }

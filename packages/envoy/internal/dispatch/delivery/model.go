@@ -168,6 +168,8 @@ type DeliveryRun struct {
 	Event            *string                `json:"event"`
 	AttemptStartedAt *time.Time             `json:"-"`
 	WorkflowPath     *string                `json:"-"`
+	keepCreatedAt    bool
+	keepHeadCommitAt bool
 }
 
 func (run DeliveryRun) Created() time.Time {

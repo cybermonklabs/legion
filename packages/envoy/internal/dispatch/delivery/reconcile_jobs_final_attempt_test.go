@@ -8,10 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// A replica that writes jobs as an earlier release did marks them complete but proves no attempt, so
+// it authorizes no skip: the import of the run's creation window, which lists the run completed,
+// reads its attempt's jobs once and stores them with the proof, and the next import of the window
+// reads none.
 func TestAReplicaUsingLegacyJobWritesCannotAuthorizeASkip(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	const runID = 1000
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
@@ -34,29 +38,33 @@ func TestAReplicaUsingLegacyJobWritesCannotAuthorizeASkip(t *testing.T) {
 	github.answerJobs(runID,
 		listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success"),
 		listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the pass after the legacy write made %d jobs requests, want 1", got)
 	}
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 1)
 
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the unchanged pass brought the jobs request count to %d, want it to remain 1", got)
 	}
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 }
 
+// A replica that writes the run as an earlier release did moves it to attempt 2 and keeps attempt
+// 1's final-listing proof, which proves nothing of attempt 2: the import of the run's creation
+// window that lists attempt 2 completed reads its jobs and stores them with attempt 2's proof, and
+// the next import of the window reads none.
 func TestALegacyNextAttemptWriteCannotReuseFinalJobProof(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	const runID = 1001
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	github.endAttempt1WithReleaseFailed(runID)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the pass that stored attempt 1 made %d jobs requests, want 1", got)
 	}
@@ -93,24 +101,28 @@ func TestALegacyNextAttemptWriteCannotReuseFinalJobProof(t *testing.T) {
 	}
 
 	github.endAttempt2WithReleaseSucceeded(runID)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(runID); got != 2 {
 		t.Fatalf("the pass that lists attempt 2 ended brought the jobs request count to %d, want 2", got)
 	}
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
 
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(runID); got != 2 {
 		t.Fatalf("the unchanged pass brought the jobs request count to %d, want it to remain 2", got)
 	}
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
 }
 
+// A run listing that names no attempt does not match a stored run with no attempt whose legacy
+// listing marked its jobs complete but left no final-listing proof: the import of the run's
+// creation window reads the run's latest jobs once and stores them with the proof at attempt 0, and
+// the next import of the window reads none.
 func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	const runID = 1002
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
@@ -137,14 +149,14 @@ func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
 	github.answerJobs(runID,
 		listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success"),
 		listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the pass without an attempt or final proof made %d jobs requests, want 1", got)
 	}
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 0)
 
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the unchanged pass brought the jobs request count to %d, want it to remain 1", got)
 	}

@@ -24,11 +24,11 @@ import (
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
 // jobs, one attempt's jobs or its artifacts: the run or its repository no longer exists, or no
 // longer reaches this token. A permanent condition, unlike every other failure of those reads (a
-// transient 5xx, a rate limit) -- reconcile.reconcileRun marks the run's jobs unfetchable rather
-// than retrying forever, the same treatment github_prs.go's ErrPullRequestNotFound gives a
-// permanently-gone pull request. The intake ends a PR-checks envelope only for the 404 of the run's
-// own read: a 404 on the numbered jobs listing of a run that read found keeps the envelope owed
-// (errAttemptJobsNotFound).
+// transient 5xx, a rate limit): the history import and the catch-up mark the run's jobs
+// unfetchable for the attempt rather than retrying forever, the same treatment github_prs.go's
+// ErrPullRequestNotFound gives a permanently-gone pull request. The intake ends a PR-checks
+// envelope only where the run's own read answers 404: a 404 on the numbered jobs listing of a run
+// that read finds keeps the envelope owed (errAttemptJobsNotFound).
 var ErrRunNotFound = errors.New("workflow run not found or gone")
 
 // ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
@@ -63,7 +63,8 @@ var (
 // Path, Status, Repository and ReferencedWorkflows are what a CI-results reader holds a run to:
 // GitHub's path (the workflow file the run is of, .github/workflows/<file>), its status (queued,
 // in_progress, completed, ...), repository.full_name, and every reusable workflow the run called,
-// in GitHub's order.
+// in GitHub's order. UpdatedAt is GitHub's updated_at of the run, which orders two snapshots of one
+// attempt at one status (upsertCheckRun).
 //
 // AttemptStartedAt is GitHub's run_started_at where the answer sent one and RunAttempt has started
 // (in_progress or completed), nil otherwise: a requested or queued re-run's answer can carry the
@@ -77,6 +78,7 @@ type FetchedRun struct {
 	CreatedAt           time.Time
 	AttemptStartedAt    *time.Time
 	CompletedAt         *time.Time
+	UpdatedAt           time.Time
 	Conclusion          *string
 	PRNumber            *int
 	URL                 string
@@ -185,6 +187,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		HeadSHA:             item.HeadSHA,
 		StartedAt:           item.CreatedAt,
 		CreatedAt:           item.CreatedAt,
+		UpdatedAt:           item.UpdatedAt,
 		Conclusion:          item.Conclusion,
 		URL:                 item.HTMLURL,
 		HeadBranch:          nonEmpty(item.HeadBranch),
@@ -317,16 +320,15 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 
 // FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id} --
 // the same object shape as one element of ListWorkflowRuns' workflow_runs array, decoded with the
-// same workflowRunItem/fetchedRunFromItem. Used by intake.go to re-verify a workflow-run envelope
-// against GitHub's own answer: only producers granted GitHub's lane can publish on the subjects the
-// delivery consumer reads (the Envoy /v1 publish API refuses the GitHub source and topics), and the
-// intake still checks their envelopes. The intake reads every deploy-workflow envelope's run and
-// every `completed` envelope's run: the stored run, its completion and its jobs come from GitHub's
-// answer, never from the envelope. A PR-checks envelope of any other action reads and writes
-// nothing, so every attempt the intake stores is one GitHub's answer named. A 404 is
-// ErrRunNotFound, the one answer that ends a PR-checks envelope, a 403 that is no rate limit
-// ErrRunRefused (checkActionsAnswer), and a 410 errRunGone, which the PR-checks catch-up alone
-// tells apart. The read waits between its tries on waits.
+// same workflowRunItem/fetchedRunFromItem. The intake reads every deploy-workflow envelope's run
+// with it, and stores the run and its jobs from GitHub's answer, never from the envelope. A
+// PR-checks envelope is stored from its own facts: only producers granted GitHub's lane can publish
+// on the subjects the delivery consumer reads (the Envoy /v1 publish API refuses the GitHub source
+// and topics), and the intake reads its run only after GitHub answers the numbered jobs listing of
+// its attempt with 404, to tell a run that is gone from an attempt listing GitHub does not answer.
+// A 404 is ErrRunNotFound, the one answer that ends a PR-checks envelope, a 403 that is no rate
+// limit ErrRunRefused (checkActionsAnswer), and a 410 errRunGone, which the PR-checks catch-up
+// alone tells apart. The read waits between its tries on waits.
 func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) (FetchedRun, error) {
 	return fetchRun(ctx, waits, client, owner, repo, fmt.Sprintf("run %d", runID),
 		fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), runID))

@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -63,18 +64,30 @@ func (r *checksRig) relayIntake(id int64, answer map[string]any, jobs []map[stri
 	return r.relayEnvelope(id, answer["run_attempt"].(int), "completed")
 }
 
-func (r *checksRig) newPoll(id int64, answer map[string]any, jobs []map[string]any) []string {
+func (r *checksRig) newImport(id int64, answer map[string]any, jobs []map[string]any) []string {
+	r.t.Helper()
+	owner, name := r.ownerAndName()
+	return r.listAndWrite(id, answer, jobs, "this release's history import", func(listed FetchedRun, skip map[int64]bool) error {
+		return r.reconcile.storeListedCheckRun(r.ctx, owner, name, r.settings.DeployRepo, r.settings.Production(), listed, skip)
+	})
+}
+
+func (r *checksRig) previousPoll(id int64, answer map[string]any, jobs []map[string]any) []string {
+	r.t.Helper()
+	return r.listAndWrite(id, answer, jobs, "the previous build's five-minute listing", r.previousBuildPoll)
+}
+
+func (r *checksRig) listAndWrite(id int64, answer map[string]any, jobs []map[string]any, writer string, write func(FetchedRun, map[int64]bool) error) []string {
 	r.t.Helper()
 	r.github.put(id, answer, jobs)
 	listed := fetchedOf(r.t, answer)
 	skip, err := ListRunIDsSkippingJobs(r.ctx, r.pool, r.settings.DeployRepo, []FetchedRun{listed})
 	if err != nil {
-		r.t.Fatalf("this release's skip set for run %d: %v", id, err)
+		r.t.Fatalf("the skip set of %s for run %d: %v", writer, id, err)
 	}
 	r.github.take()
-	owner, name := r.ownerAndName()
-	if err := r.reconcile.storeListedCheckRun(r.ctx, owner, name, r.settings.DeployRepo, r.settings.Production(), listed, skip, nil); err != nil {
-		r.t.Fatalf("this release's poll of run %d attempt %v: %v", id, answer["run_attempt"], err)
+	if err := write(listed, skip); err != nil {
+		r.t.Fatalf("%s of run %d attempt %v: %v", writer, id, answer["run_attempt"], err)
 	}
 	return r.github.take()
 }
@@ -85,8 +98,8 @@ func (r *checksRig) beforeIntake(id int64, answer map[string]any, jobs []map[str
 	r.github.take()
 	for i, payload := range listenerPayloads(r.t, checksDeliveryBody(r.t, answer, "completed")) {
 		delivery := fmt.Sprintf("release-before-%d-%v-%d-%d", id, answer["run_attempt"], i, releaseBeforeDeliveries.Add(1))
-		if _, err := r.releaseBefore().storeWorkflowDelivery(withDeliveryID(r.ctx, delivery), payload); err != nil {
-			r.t.Fatalf("the previous release's intake of run %d attempt %v: %v", id, answer["run_attempt"], err)
+		if _, err := r.releaseBefore().storeWorkflowDelivery(withDeliveryID(r.ctx, delivery), payload); err != nil && !errors.Is(err, ErrRunAttemptMoved) {
+			r.t.Fatalf("the release before's intake of run %d attempt %v: %v", id, answer["run_attempt"], err)
 		}
 	}
 	return r.github.take()
@@ -103,7 +116,7 @@ func (r *checksRig) beforeSkipSet(listed FetchedRun) map[int64]bool {
 	r.t.Helper()
 	skip, err := r.releaseBefore().runIDsSkippingJobs(r.ctx, r.settings.DeployRepo, []FetchedRun{listed})
 	if err != nil {
-		r.t.Fatalf("the previous release's skip set for run %d: %v", listed.RunID, err)
+		r.t.Fatalf("the release before's skip set for run %d: %v", listed.RunID, err)
 	}
 	return skip
 }
@@ -111,8 +124,8 @@ func (r *checksRig) beforeSkipSet(listed FetchedRun) map[int64]bool {
 func (r *checksRig) beforePollSkipping(listed FetchedRun, skip map[int64]bool) []string {
 	r.t.Helper()
 	r.github.take()
-	if err := r.releaseBefore().storeListedCheckRun(r.ctx, listed, skip); err != nil {
-		r.t.Fatalf("the previous release's poll of run %d attempt %s: %v", listed.RunID, describeCount(listed.RunAttempt), err)
+	if err := r.releaseBefore().storeListedCheckRun(r.ctx, listed, skip); err != nil && !errors.Is(err, ErrRunAttemptMoved) {
+		r.t.Fatalf("the release before's five-minute listing of run %d attempt %s: %v", listed.RunID, describeCount(listed.RunAttempt), err)
 	}
 	return r.github.take()
 }
@@ -126,11 +139,6 @@ func describeConclusion(conclusion *DeliveryRunConclusion) string {
 
 func (r *checksRig) completedMismatch(id int64, attempt checksAttempt) string {
 	r.t.Helper()
-	return r.completedWithJobsMismatch(id, attempt, attempt)
-}
-
-func (r *checksRig) completedWithJobsMismatch(id int64, attempt, jobsOf checksAttempt) string {
-	r.t.Helper()
 	stored, found := readStoredRun(r.t, r.ctx, r.pool, r.settings.DeployRepo, id)
 	switch {
 	case !found:
@@ -142,8 +150,8 @@ func (r *checksRig) completedWithJobsMismatch(id int64, attempt, jobsOf checksAt
 			attempt.number, describeMoment(&attempt.done), attempt.conclusion)
 	case stored.proof == nil || *stored.proof != attempt.number:
 		return fmt.Sprintf("run %d carries the final jobs proof of attempt %s, want attempt %d", id, describeCount(stored.proof), attempt.number)
-	case len(stored.jobs) != 1 || stored.jobs[0].CompletedAt == nil || !stored.jobs[0].CompletedAt.Equal(jobsOf.done):
-		return fmt.Sprintf("run %d's stored jobs = %+v, want attempt %d's one job, completed at %s", id, stored.jobs, jobsOf.number, describeMoment(&jobsOf.done))
+	case len(stored.jobs) != 1 || stored.jobs[0].CompletedAt == nil || !stored.jobs[0].CompletedAt.Equal(attempt.done):
+		return fmt.Sprintf("run %d's stored jobs = %+v, want attempt %d's one job, completed at %s", id, stored.jobs, attempt.number, describeMoment(&attempt.done))
 	}
 	return ""
 }
@@ -164,17 +172,18 @@ func (r *checksRig) requireStoredAttempt(id int64, attempt int, when string) {
 }
 
 type relayRowsWriter struct {
-	name  string
-	isNew bool
-	write func(r *checksRig, id int64, answer map[string]any, jobs []map[string]any) []string
+	name      string
+	unguarded bool
+	write     func(r *checksRig, id int64, answer map[string]any, jobs []map[string]any) []string
 }
 
 var (
-	newIntakeWriter    = relayRowsWriter{name: "this release's intake of the completed envelope", isNew: true, write: (*checksRig).relayIntake}
-	newPollWriter      = relayRowsWriter{name: "this release's poll", isNew: true, write: (*checksRig).newPoll}
-	beforeIntakeWriter = relayRowsWriter{name: "the previous release's intake", write: (*checksRig).beforeIntake}
-	beforePollWriter   = relayRowsWriter{name: "the previous release's poll", write: (*checksRig).beforePoll}
-	relayRowsWriters   = []relayRowsWriter{newIntakeWriter, newPollWriter, beforeIntakeWriter, beforePollWriter}
+	newIntakeWriter    = relayRowsWriter{name: "this release's intake of the completed envelope", write: (*checksRig).relayIntake}
+	newImportWriter    = relayRowsWriter{name: "this release's history import", write: (*checksRig).newImport}
+	previousPollWriter = relayRowsWriter{name: "the previous build's five-minute listing", write: (*checksRig).previousPoll}
+	beforeIntakeWriter = relayRowsWriter{name: "the release before's intake", unguarded: true, write: (*checksRig).beforeIntake}
+	beforePollWriter   = relayRowsWriter{name: "the release before's five-minute listing", unguarded: true, write: (*checksRig).beforePoll}
+	relayRowsWriters   = []relayRowsWriter{newIntakeWriter, newImportWriter, previousPollWriter, beforeIntakeWriter, beforePollWriter}
 )
 
 const staleLowerRun = 9711
@@ -189,7 +198,7 @@ func staleLowerRows() []staleLowerRow {
 	var rows []staleLowerRow
 	for _, held := range []int{3, 1} {
 		for _, before := range []relayRowsWriter{beforeIntakeWriter, beforePollWriter} {
-			for _, stale := range []relayRowsWriter{newIntakeWriter, newPollWriter} {
+			for _, stale := range []relayRowsWriter{newIntakeWriter, newImportWriter} {
 				name := fmt.Sprintf("%s stores attempt %d, then %s writes attempt 2", before.name, held, stale.name)
 				if held < 2 {
 					name = "control: " + name
@@ -209,11 +218,12 @@ func (r *checksRig) staleLowerCompletion(row staleLowerRow) string {
 		running, runningJobs := r.runningAnswer(staleLowerRun, created, held)
 		r.github.put(staleLowerRun, running, runningJobs)
 		r.github.take()
-		before := runRowsFingerprint(r.t, r.ctx, r.pool, r.settings.DeployRepo, staleLowerRun)
-		asked := r.relayEnvelope(staleLowerRun, held.number, "in_progress")
-		if after := runRowsFingerprint(r.t, r.ctx, r.pool, r.settings.DeployRepo, staleLowerRun); after != before || len(asked) != 0 {
-			r.t.Errorf("attempt %d's in_progress envelope asked GitHub %v and changed the rows of run %d from %q to %q, want no request and no write",
-				held.number, asked, staleLowerRun, before, after)
+		if asked := r.relayEnvelope(staleLowerRun, held.number, "in_progress"); len(asked) != 0 {
+			r.t.Errorf("attempt %d's in_progress envelope asked GitHub %v, want nothing: the intake stores the run from the envelope's payload", held.number, asked)
+		}
+		r.requireStoredAttempt(staleLowerRun, held.number, fmt.Sprintf("after attempt %d's in_progress envelope", held.number))
+		if status, _ := storedRunOrder(r.t, r.ctx, r.pool, r.settings.DeployRepo, staleLowerRun); status == nil || *status != "in_progress" {
+			r.t.Fatalf("run %d holds attempt %d without the order of its in_progress envelope, want run_status in_progress: the intake's write is ordered (upsertCheckRun)", staleLowerRun, held.number)
 		}
 	}
 	answer, jobs := r.completedAnswer(staleLowerRun, created, held)
@@ -230,13 +240,15 @@ func (r *checksRig) staleLowerCompletion(row staleLowerRow) string {
 }
 
 // TestDeliveryRelayRowsAStaleLowerCompletionLeavesAHigherCompletionOfTheReleaseBefore (T1): attempt
-// 3's in_progress envelope reaches this release's intake, which asks GitHub nothing and writes no
-// row. The previous release (9d242f6a's statements, copied verbatim: releaseBefore) then stores
-// attempt 3 completed with its latest-attempt jobs, through its intake or its poll. A completed
-// snapshot of attempt 2, read or listed before attempt 3 started, then reaches this release's intake
-// or poll: the row stays attempt 3 completed, with attempt 3's conclusion, proof and job. The
-// control rows store attempt 1 in place of attempt 3, and the same snapshot of attempt 2 is written
-// over it, so the writer of the snapshot can write.
+// 3's in_progress envelope reaches this release's intake, which stores attempt 3 running from the
+// envelope's payload, ordered (run_status in_progress), and asks GitHub nothing. The release before
+// (9d242f6a's statements, copied verbatim: releaseBefore) then stores attempt 3 completed with its
+// latest-attempt jobs, through its intake or its five-minute listing: its write completes the
+// attempt the row holds running, which delivery_runs_keep_newer_check_run keeps (rule 3). A
+// completed snapshot of attempt 2, read or listed before attempt 3 started, then reaches this
+// release's intake or its history import: the row stays attempt 3 completed, with attempt 3's
+// conclusion, proof and job. The control rows store attempt 1 in place of attempt 3, and the same
+// snapshot of attempt 2 is written over it, so the writer of the snapshot can write.
 func TestDeliveryRelayRowsAStaleLowerCompletionLeavesAHigherCompletionOfTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	for _, row := range staleLowerRows() {
@@ -275,106 +287,106 @@ func (r *checksRig) answerJobsOf(status int, attempts ...string) {
 func unfetchableRows() []unfetchableRow {
 	return []unfetchableRow{
 		{
-			name: "this release's poll finds attempt 1's jobs gone, then lists attempt 2",
+			name: "this release's history import finds attempt 1's jobs gone, then lists attempt 2",
 			lastPass: func(r *checksRig) []string {
 				first, firstJobs, second, secondJobs := r.unfetchableAnswers()
 				r.answerJobsOf(http.StatusNotFound, "1", "")
-				r.newPoll(unfetchableRun, first, firstJobs)
-				r.requireMarked(unfetchableRun, "after this release's poll found attempt 1's jobs gone")
+				r.newImport(unfetchableRun, first, firstJobs)
+				r.requireMarked(unfetchableRun, "after this release's history import found attempt 1's jobs gone")
 				r.answerJobsOf(0, "")
-				return r.newPoll(unfetchableRun, second, secondJobs)
+				return r.newImport(unfetchableRun, second, secondJobs)
 			},
 		},
 		{
-			name: "control: this release's poll finds attempt 1's jobs gone, then lists attempt 1 again", control: true,
+			name: "control: this release's history import finds attempt 1's jobs gone, then lists attempt 1 again", control: true,
 			lastPass: func(r *checksRig) []string {
 				first, firstJobs, _, _ := r.unfetchableAnswers()
 				r.answerJobsOf(http.StatusNotFound, "1", "")
-				r.newPoll(unfetchableRun, first, firstJobs)
-				r.requireMarked(unfetchableRun, "after this release's poll found attempt 1's jobs gone")
-				return r.newPoll(unfetchableRun, first, firstJobs)
+				r.newImport(unfetchableRun, first, firstJobs)
+				r.requireMarked(unfetchableRun, "after this release's history import found attempt 1's jobs gone")
+				return r.newImport(unfetchableRun, first, firstJobs)
 			},
 		},
 		{
-			name: "attempt 2 is stored while this release's poll reads attempt 1's jobs, which are gone", race: true,
+			name: "this release's intake stores attempt 2 while its history import reads attempt 1's jobs, which are gone", race: true,
 			lastPass: func(r *checksRig) []string {
 				first, firstJobs, second, secondJobs := r.unfetchableAnswers()
-				relayed := StoredRun(r.settings.DeployRepo, DeliveryRunKindPRChecks, fetchedOf(r.t, second))
+				relayed := fetchedOf(r.t, second)
 				r.answerJobsOf(http.StatusNotFound, "1", "")
 				r.github.onJobsRead(unfetchableRun, func() {
-					if _, err := storeRunNotOlder(r.ctx, r.pool, relayed); err != nil {
-						r.t.Errorf("store attempt 2 of run %d while the poll reads attempt 1's jobs: %v", unfetchableRun, err)
+					if _, err := storeCheckRun(r.ctx, r.pool, StoredRun(r.settings.DeployRepo, DeliveryRunKindPRChecks, relayed), relayed.Status, relayed.UpdatedAt); err != nil {
+						r.t.Errorf("store attempt 2 of run %d, as this release's intake does, while the history import reads attempt 1's jobs: %v", unfetchableRun, err)
 					}
 				})
-				r.newPoll(unfetchableRun, first, firstJobs)
-				r.requireStoredAttempt(unfetchableRun, 2, "after the poll's read of attempt 1's jobs")
+				r.newImport(unfetchableRun, first, firstJobs)
+				r.requireStoredAttempt(unfetchableRun, 2, "after the history import's read of attempt 1's jobs")
 				r.answerJobsOf(0, "")
-				return r.newPoll(unfetchableRun, second, secondJobs)
+				return r.newImport(unfetchableRun, second, secondJobs)
 			},
 		},
 		{
-			name: "the previous release marks attempt 1 and advances the row to attempt 2",
+			name: "the release before marks attempt 1 and advances the row to attempt 2",
 			lastPass: func(r *checksRig) []string {
 				first, firstJobs, second, secondJobs := r.unfetchableAnswers()
 				r.answerJobsOf(http.StatusNotFound, "1", "")
 				r.beforePoll(unfetchableRun, first, firstJobs)
-				r.requireMarked(unfetchableRun, "after the previous release's poll found attempt 1's jobs gone")
+				r.requireMarked(unfetchableRun, "after the release before's five-minute listing found attempt 1's jobs gone")
 				r.beforePoll(unfetchableRun, second, secondJobs)
-				r.requireStoredAttempt(unfetchableRun, 2, "after the previous release's poll listed attempt 2")
-				r.requireMarked(unfetchableRun, "after the previous release's poll listed attempt 2")
+				r.requireStoredAttempt(unfetchableRun, 2, "after the release before's five-minute listing listed attempt 2")
+				r.requireMarked(unfetchableRun, "after the release before's five-minute listing listed attempt 2")
 				r.answerJobsOf(0, "")
-				return r.newPoll(unfetchableRun, second, secondJobs)
+				return r.newImport(unfetchableRun, second, secondJobs)
 			},
 		},
 		{
-			name: "this release marks attempt 1, then the previous release advances the row to attempt 2 and marks it again",
+			name: "this release marks attempt 1, then the release before advances the row to attempt 2 and marks it again",
 			lastPass: func(r *checksRig) []string {
 				first, firstJobs, second, secondJobs := r.unfetchableAnswers()
 				r.answerJobsOf(http.StatusNotFound, "1", "")
 				listed := fetchedOf(r.t, second)
 				skip := r.beforeSkipSet(listed)
-				r.newPoll(unfetchableRun, first, firstJobs)
-				r.requireMarked(unfetchableRun, "after this release's poll found attempt 1's jobs gone")
+				r.newImport(unfetchableRun, first, firstJobs)
+				r.requireMarked(unfetchableRun, "after this release's history import found attempt 1's jobs gone")
 				r.github.put(unfetchableRun, second, secondJobs)
 				r.beforePollSkipping(listed, skip)
-				r.requireStoredAttempt(unfetchableRun, 2, "after the previous release's poll listed attempt 2")
-				r.requireMarked(unfetchableRun, "after the previous release's poll found the latest attempt's jobs gone")
+				r.requireStoredAttempt(unfetchableRun, 2, "after the release before's five-minute listing listed attempt 2")
+				r.requireMarked(unfetchableRun, "after the release before's five-minute listing found the latest attempt's jobs gone")
 				r.answerJobsOf(0, "")
-				return r.newPoll(unfetchableRun, second, secondJobs)
+				return r.newImport(unfetchableRun, second, secondJobs)
 			},
 		},
 		{
-			name: "this release marks attempt 2, then the previous release marks the run again",
+			name: "this release marks attempt 2, then the release before marks the run again",
 			lastPass: func(r *checksRig) []string {
 				_, _, second, secondJobs := r.unfetchableAnswers()
 				r.answerJobsOf(http.StatusNotFound, "2", "")
 				listed := fetchedOf(r.t, second)
 				skip := r.beforeSkipSet(listed)
-				r.newPoll(unfetchableRun, second, secondJobs)
-				r.requireMarked(unfetchableRun, "after this release's poll found attempt 2's jobs gone")
+				r.newImport(unfetchableRun, second, secondJobs)
+				r.requireMarked(unfetchableRun, "after this release's history import found attempt 2's jobs gone")
 				r.beforePollSkipping(listed, skip)
-				r.requireMarked(unfetchableRun, "after the previous release's poll found the latest attempt's jobs gone")
+				r.requireMarked(unfetchableRun, "after the release before's five-minute listing found the latest attempt's jobs gone")
 				r.answerJobsOf(0, "2", "")
-				return r.newPoll(unfetchableRun, second, secondJobs)
+				return r.newImport(unfetchableRun, second, secondJobs)
 			},
 		},
 		{
-			name: "this release marks attempt 1, the previous release clears the mark with an empty jobs answer and marks the run again", reads: 1,
+			name: "this release marks attempt 1, the release before clears the mark with an empty jobs answer and marks the run again", reads: 1,
 			lastPass: func(r *checksRig) []string {
 				first, firstJobs, _, _ := r.unfetchableAnswers()
 				r.answerJobsOf(http.StatusNotFound, "1", "")
-				r.newPoll(unfetchableRun, first, firstJobs)
-				r.requireMarked(unfetchableRun, "after this release's poll found attempt 1's jobs gone")
+				r.newImport(unfetchableRun, first, firstJobs)
+				r.requireMarked(unfetchableRun, "after this release's history import found attempt 1's jobs gone")
 				r.answerJobsOf(0, "")
 				r.beforeIntake(unfetchableRun, first, []map[string]any{})
 				if runJobsUnfetchable(r.t, r.ctx, r.pool, r.settings.DeployRepo, unfetchableRun) {
-					r.t.Fatalf("run %d still carries a jobs-unfetchable mark after the previous release's intake wrote an empty jobs answer, want it cleared", unfetchableRun)
+					r.t.Fatalf("run %d still carries a jobs-unfetchable mark after the release before's intake wrote an empty jobs answer, want it cleared", unfetchableRun)
 				}
 				r.answerJobsOf(http.StatusNotFound, "")
 				r.beforePoll(unfetchableRun, first, firstJobs)
-				r.requireMarked(unfetchableRun, "after the previous release's poll found the latest attempt's jobs gone")
+				r.requireMarked(unfetchableRun, "after the release before's five-minute listing found the latest attempt's jobs gone")
 				r.answerJobsOf(0, "1", "")
-				return r.newPoll(unfetchableRun, first, firstJobs)
+				return r.newImport(unfetchableRun, first, firstJobs)
 			},
 		},
 		{
@@ -382,10 +394,10 @@ func unfetchableRows() []unfetchableRow {
 			lastPass: func(r *checksRig) []string {
 				_, _, second, secondJobs := r.unfetchableAnswers()
 				r.answerJobsOf(http.StatusNotFound, "2", "")
-				r.newPoll(unfetchableRun, second, secondJobs)
-				r.requireMarked(unfetchableRun, "after this release's poll found attempt 2's jobs gone")
+				r.newImport(unfetchableRun, second, secondJobs)
+				r.requireMarked(unfetchableRun, "after this release's history import found attempt 2's jobs gone")
 				r.answerJobsOf(0, "2", "")
-				return r.newPoll(unfetchableRun, second, secondJobs)
+				return r.newImport(unfetchableRun, second, secondJobs)
 			},
 		},
 	}
@@ -402,7 +414,7 @@ func (r *checksRig) unfetchableMismatch(row unfetchableRow, asked []string) stri
 	reads := cmp.Or(row.reads, 2)
 	want := fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/%d/jobs", r.settings.DeployRepo, unfetchableRun, reads)
 	if !slices.Equal(asked, []string{want}) {
-		return fmt.Sprintf("the last pass, which lists attempt %d, asked GitHub %v, want exactly %s: no mark of another attempt, no mark that names no attempt and no mark the previous release wrote over skips its jobs", reads, asked, want)
+		return fmt.Sprintf("the last pass, which lists attempt %d, asked GitHub %v, want exactly %s: no mark of another attempt, no mark that names no attempt and no mark the release before wrote over skips its jobs", reads, asked, want)
 	}
 	created := checksStart.Add(-2 * time.Hour)
 	return r.completedMismatch(unfetchableRun, relayRowsAttempt(created, reads))
@@ -410,16 +422,19 @@ func (r *checksRig) unfetchableMismatch(row unfetchableRow, asked []string) stri
 
 // TestDeliveryRelayRowsAJobsMarkSkipsOnlyTheAttemptItNames (T3): a 404 on one attempt's jobs
 // listing marks the run's jobs unfetchable for that attempt only (MarkRunJobsUnfetchable,
-// ListRunIDsSkippingJobs). Each row ends with this release's poll listing a completed attempt
-// whose numbered jobs listing GitHub answers: the pass reads exactly that listing and stores the
-// attempt with its jobs and proof. The rows end on attempt 2: this release's poll found attempt 1's
-// jobs gone; attempt 2 was stored while that read was answered, before the mark; the previous
-// release (9d242f6a's statements, copied verbatim: releaseBefore) marked attempt 1 and moved the row
-// to attempt 2, its mark naming no attempt; this release marked attempt 1 and the previous release
-// then moved the row to attempt 2 and marked it again; this release marked attempt 2 and the
-// previous release then marked the run again. One row ends on attempt 1: this release marked it,
-// the previous release's intake cleared the mark with an empty jobs answer and its poll marked the
-// run again. Each control row lists the attempt this release marked again and reads nothing.
+// ListRunIDsSkippingJobs). Each row ends with this release's history import listing a completed
+// attempt (ListRunIDsSkippingJobs, then storeListedCheckRun) whose numbered jobs listing GitHub
+// answers: the import reads exactly that listing and stores the attempt with its jobs and proof.
+// The rows end on attempt 2: this release's import found attempt 1's jobs gone; this release's
+// intake stored attempt 2 while that read was answered, before the mark; the release before
+// (9d242f6a's statements, copied verbatim: releaseBefore) marked attempt 1 and moved the row to
+// attempt 2, its mark naming no attempt; this release marked attempt 1 and the release before then
+// moved the row to attempt 2, a later attempt that delivery_runs_keep_newer_check_run keeps over the
+// row this release ordered (rule 3), and marked it again; this release marked attempt 2 and the
+// release before then marked the run again. One row ends on attempt 1: this release marked it, the
+// release before's intake cleared the mark with an empty jobs answer and its five-minute listing
+// marked the run again. Each control row lists the attempt this release marked again and reads
+// nothing.
 func TestDeliveryRelayRowsAJobsMarkSkipsOnlyTheAttemptItNames(t *testing.T) {
 	t.Parallel()
 	for _, row := range unfetchableRows() {
@@ -447,11 +462,6 @@ type relayRowsPair struct {
 	relation      relayRowsRelation
 }
 
-type relayRowsWant struct {
-	attempt, jobsOf int
-	pathKept        bool
-}
-
 func relayRowsPairs() []relayRowsPair {
 	var pairs []relayRowsPair
 	for _, relation := range []relayRowsRelation{
@@ -462,7 +472,7 @@ func relayRowsPairs() []relayRowsPair {
 	} {
 		for _, first := range relayRowsWriters {
 			for _, second := range relayRowsWriters {
-				if first.name == second.name || (relation.latestJobs != 0 && second.isNew) {
+				if first.name == second.name || (relation.latestJobs != 0 && !second.unguarded) {
 					continue
 				}
 				pairs = append(pairs, relayRowsPair{
@@ -475,15 +485,11 @@ func relayRowsPairs() []relayRowsPair {
 	return pairs
 }
 
-func (pair relayRowsPair) want() relayRowsWant {
-	switch {
-	case pair.relation.second < pair.relation.first && pair.second.isNew:
-		return relayRowsWant{attempt: 2, jobsOf: 2, pathKept: pair.first.isNew}
-	case pair.relation.second < pair.relation.first:
-		return relayRowsWant{attempt: 1, jobsOf: cmp.Or(pair.relation.latestJobs, 1), pathKept: pair.first.isNew}
-	default:
-		return relayRowsWant{attempt: 2, jobsOf: 2, pathKept: pair.first.isNew || pair.second.isNew}
+func (pair relayRowsPair) pathKept() bool {
+	if pair.relation.second < pair.relation.first {
+		return !pair.first.unguarded
 	}
+	return !pair.first.unguarded || !pair.second.unguarded
 }
 
 func (r *checksRig) writePair(pair relayRowsPair) string {
@@ -500,8 +506,7 @@ func (r *checksRig) writePair(pair relayRowsPair) string {
 		_, jobs = r.completedAnswer(relayRowsRun, created, relayRowsAttempt(created, pair.relation.latestJobs))
 	}
 	pair.second.write(r, relayRowsRun, answer, jobs)
-	want := pair.want()
-	if why := r.completedWithJobsMismatch(relayRowsRun, relayRowsAttempt(created, want.attempt), relayRowsAttempt(created, want.jobsOf)); why != "" {
+	if why := r.completedMismatch(relayRowsRun, relayRowsAttempt(created, max(first.number, second.number))); why != "" {
 		return why
 	}
 	var pathKept bool
@@ -509,24 +514,31 @@ func (r *checksRig) writePair(pair relayRowsPair) string {
 		r.settings.DeployRepo, relayRowsRun).Scan(&pathKept); err != nil {
 		r.t.Fatalf("read the workflow path of run %d: %v", relayRowsRun, err)
 	}
-	if pathKept != want.pathKept {
-		return fmt.Sprintf("run %d holds a workflow path %t, want %t", relayRowsRun, pathKept, want.pathKept)
+	if want := pair.pathKept(); pathKept != want {
+		return fmt.Sprintf("run %d holds a workflow path %t, want %t", relayRowsRun, pathKept, want)
 	}
 	return ""
 }
 
 // TestDeliveryRelayRowsEachPairOfWritersEndsAsThePrecedenceTableSays (T4): every ordered pair of
-// two writers of a PR-checks run's row, this release's intake of a completed envelope
-// (routeWorkflowEnvelope), this release's poll (ListRunIDsSkippingJobs, then storeListedCheckRun),
-// and the previous release's intake and poll (9d242f6a's statements, copied verbatim:
-// releaseBefore), writes one run, the second writer with a later attempt, a stale earlier attempt
-// or the same attempt. The row ends as the precedence table says. A later attempt is written by any
-// writer, with that writer's jobs and proof. A stale earlier attempt is refused by this release,
-// which keeps the row, its jobs and its proof as the first writer left them. The previous release
-// writes it with no guard, with the jobs its latest attempt's listing answers, the stale attempt's
-// or, as GitHub lists the later attempt by then, the later attempt's, and proves them under the
-// stale attempt. The same attempt keeps its completion, jobs and proof. The workflow path is kept
-// from the first write of this release.
+// two writers of a PR-checks run's row writes one run, the second writer with a later attempt, a
+// stale earlier attempt or the same attempt. The writers are this release's intake of a completed
+// envelope (routeWorkflowEnvelope) and its history import (ListRunIDsSkippingJobs, then
+// storeListedCheckRun), which order their writes (upsertCheckRun); the previous build's five-minute
+// listing (previousBuildPoll), which writes through its not-older guard (runNotOlder); and the
+// release before's intake and five-minute listing (9d242f6a's statements, copied verbatim:
+// releaseBefore), which have no guard. delivery_runs_keep_newer_check_run orders every write of a
+// pr_checks row, so the row ends as the precedence table says: whoever writes second, it holds the
+// later attempt, completed, with that attempt's jobs and proof. A later attempt is written by any
+// writer, with that writer's jobs and proof; an unordered write of it over a row this release
+// ordered is kept and clears the order (rule 3). A stale earlier attempt is refused by every writer:
+// by this release's order, by the previous build's guard, and, for the release before, by the
+// trigger (rule 1), after which its jobs write finds the later attempt stored and writes no job
+// (ErrRunAttemptMoved), also where its latest attempt's jobs listing lists the later attempt's
+// jobs. The same attempt keeps its completion, jobs and proof: an unordered write of the same
+// snapshot over an ordered row changes no run fact (rule 3), and an ordered write of it over an
+// unordered row installs the order (equal completion). The workflow path is kept from the first
+// write that names it: every writer but the release before's names it.
 func TestDeliveryRelayRowsEachPairOfWritersEndsAsThePrecedenceTableSays(t *testing.T) {
 	t.Parallel()
 	for _, pair := range relayRowsPairs() {
@@ -540,18 +552,19 @@ func TestDeliveryRelayRowsEachPairOfWritersEndsAsThePrecedenceTableSays(t *testi
 }
 
 // TestDeliveryRelayRowsARollbackAndARollForwardEndAsThePrecedenceTableSays (T6): runs of the
-// PR-checks workflow are written by this release, then by the previous release after an image
-// rollback that leaves this release's columns in place (9d242f6a's statements, copied verbatim:
-// releaseBefore), then by this release again. This release relays three completions, one of them
-// a rerun's, and polls a fourth run. The previous release stores a rerun of the first relayed run,
-// keeps the second as its poll lists it, lowers the relayed rerun to its first attempt from a stale
-// listing whose latest-attempt jobs are the rerun's, moves the polled run to a rerun and back to
-// its first attempt from a stale read, stores a new run, and marks a sixth run's jobs unfetchable
-// from a 404 on its latest-attempt listing. This release's poll then skips the runs whose stored
-// attempt holds a proof, raises the lowered and the rewound runs to their rerun with that attempt's
-// jobs and proof, and reads the marked run's jobs, as a mark that names no attempt skips none; its
-// intake relays a third attempt of the first run and a new run. After each phase every run holds
-// the attempt, jobs and proof the precedence table says.
+// PR-checks workflow are written by this release, then by the release before after an image
+// rollback that leaves this release's columns and its trigger in place (9d242f6a's statements,
+// copied verbatim: releaseBefore), then by this release again. This release relays three
+// completions, one of them a rerun's, and imports a fourth run from its history. The release before
+// stores a rerun of the first relayed run, keeps the second as its five-minute listing lists it,
+// moves the imported run to a rerun, stores a new run, and marks a sixth run's jobs unfetchable from
+// a 404 on its latest-attempt listing. delivery_runs_keep_newer_check_run skips its write of a stale
+// listing of the relayed rerun's first attempt, whose latest-attempt jobs are the rerun's, and of a
+// stale read of the imported run's first attempt (rule 1), so neither run moves back to its first
+// attempt. This release's history import then skips every run whose stored attempt holds a proof
+// and reads the marked run's jobs, as a mark that names no attempt skips none; its intake relays a
+// third attempt of the first run and a new run. After each phase every run holds the attempt, jobs
+// and proof the precedence table says.
 func TestDeliveryRelayRowsARollbackAndARollForwardEndAsThePrecedenceTableSays(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -580,7 +593,7 @@ func TestDeliveryRelayRowsARollbackAndARollForwardEndAsThePrecedenceTableSays(t 
 	write(newIntakeWriter, rerun, 1)
 	write(newIntakeWriter, kept, 1)
 	write(newIntakeWriter, lowered, 2)
-	write(newPollWriter, rewound, 1)
+	write(newImportWriter, rewound, 1)
 	requireRows("after this release wrote", map[int64]int{rerun: 1, kept: 1, lowered: 2, rewound: 1})
 
 	write(beforeIntakeWriter, rerun, 2)
@@ -588,29 +601,28 @@ func TestDeliveryRelayRowsARollbackAndARollForwardEndAsThePrecedenceTableSays(t 
 	stale, _ := answerOf(lowered, 1)
 	_, latestJobs := answerOf(lowered, 2)
 	beforePollWriter.write(rig, lowered, stale, latestJobs)
-	rig.requireStoredAttempt(lowered, 1, "after the previous release's poll wrote a stale listing of attempt 1")
 	write(beforePollWriter, rewound, 2)
 	write(beforeIntakeWriter, rewound, 1)
 	write(beforeIntakeWriter, inserted, 1)
 	rig.github.answerJobsWith(marked, "", http.StatusNotFound)
 	write(beforePollWriter, marked, 1)
-	rig.requireMarked(marked, "after the previous release's poll found its latest attempt's jobs gone")
-	requireRows("after the previous release wrote", map[int64]int{rerun: 2, kept: 1, rewound: 1, inserted: 1})
+	rig.requireMarked(marked, "after the release before's five-minute listing found its latest attempt's jobs gone")
+	requireRows("after the release before wrote", map[int64]int{rerun: 2, kept: 1, lowered: 2, rewound: 2, inserted: 1})
 
 	rig.github.answerJobsWith(marked, "", 0)
-	for _, poll := range []struct {
+	for _, listed := range []struct {
 		id      int64
 		attempt int
 		asked   []string
 	}{
 		{id: rerun, attempt: 2},
 		{id: kept, attempt: 1},
-		{id: lowered, attempt: 2, asked: []string{jobsOf(lowered, 2)}},
-		{id: rewound, attempt: 2, asked: []string{jobsOf(rewound, 2)}},
+		{id: lowered, attempt: 2},
+		{id: rewound, attempt: 2},
 		{id: inserted, attempt: 1},
 		{id: marked, attempt: 1, asked: []string{jobsOf(marked, 1)}},
 	} {
-		requireAsked(t, fmt.Sprintf("this release's poll of run %d attempt %d after the roll forward", poll.id, poll.attempt), write(newPollWriter, poll.id, poll.attempt), poll.asked...)
+		requireAsked(t, fmt.Sprintf("this release's history import of run %d attempt %d after the roll forward", listed.id, listed.attempt), write(newImportWriter, listed.id, listed.attempt), listed.asked...)
 	}
 	write(newIntakeWriter, rerun, 3)
 	write(newIntakeWriter, relayedAfter, 1)

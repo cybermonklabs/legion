@@ -99,10 +99,10 @@ func requireCIResultsRead(t *testing.T, pool *store.Pool) {
 
 // TestDeliveryRoutingACIResultsPRChecksRunIsReadAndStoredAsAPRChecksRun: the settings name the
 // CI-results push workflow, in a repository with a results project, as the PR-checks workflow. A
-// completed run of it is stored as a PR-checks run, one run read and then the jobs of the attempt
-// that read names (/attempts/1/jobs), with attempt 1's proof, and the reader of CI-results runs
-// records its results, on the live intake and on the replay of an owed envelope alike: both
-// consumers run on both paths.
+// completed run of it is stored as a PR-checks run from its envelope, with no read of the run, and
+// then the jobs of the attempt the envelope names (/attempts/1/jobs), with attempt 1's proof, and
+// the reader of CI-results runs records its results, on the live intake and on the replay of an
+// owed envelope alike: both consumers run on both paths.
 func TestDeliveryRoutingACIResultsPRChecksRunIsReadAndStoredAsAPRChecksRun(t *testing.T) {
 	t.Parallel()
 	settings := DeliverySettings{
@@ -121,7 +121,6 @@ func TestDeliveryRoutingACIResultsPRChecksRunIsReadAndStoredAsAPRChecksRun(t *te
 			route.apply(t, ctx, pool, reader, timeline, settings, completedCIResultsPayload(t, contracts.CIResultsPushPath))
 
 			requireAsked(t, "the PR-checks store", timeline.take(),
-				fmt.Sprintf("GET /repos/%s/actions/runs/%d", deliveryRepo, ciResultsRunID),
 				fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", deliveryRepo, ciResultsRunID))
 			requireCIResultsRunStored(t, ctx, pool, DeliveryRunKindPRChecks)
 			requireCIResultsRead(t, pool)

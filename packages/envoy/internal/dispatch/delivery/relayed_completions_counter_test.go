@@ -35,12 +35,13 @@ func relayedCompletionsCounted(t *testing.T, registry *metrics.Registry) map[str
 // (NewRelayedCompletionsCounter) and given to the intake (WithRelayedCompletions) and to the
 // reconcile (Reconcile.WithRelayedCompletions), counts 1 in its one series, with no label (the
 // process serves its registry to callers with no Dispatch identity, so no repository is named there),
-// for each step of acceptedRelaySteps that accepts a completion: attempt 2's completed envelope on
-// the live intake and the owed completed envelope on the reconcile's replay. Each control step of R1
-// counts 0: attempt 2's in_progress envelope, a second handling of attempt 2's completed delivery
-// after its run write committed, a stale completion of attempt 1, an earlier completion of attempt
-// 2, a completed run of the deploy workflow and a second replay of run 9963's delivery, owed again
-// after its run write committed.
+// for each step of acceptedRelaySteps whose own ordered run write stores a completion: attempt 2's
+// completed envelope on the live intake and the owed completed envelope on the reconcile's replay.
+// Each control step of R1 counts 0: attempt 2's in_progress envelope, a second handling of attempt
+// 2's completed delivery after its run write committed, attempt 2's completion again in a new
+// delivery, which the order refuses as equal to the ordered row, a stale completion of attempt 1, an
+// earlier completion of attempt 2, a completed run of the deploy workflow and a second replay of run
+// 9963's delivery, owed again after its run write committed.
 func TestDeliveryRelayedCompletionAcceptedCountsOne(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)

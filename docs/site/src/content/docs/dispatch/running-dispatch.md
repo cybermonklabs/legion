@@ -427,10 +427,11 @@ Sign in, then open **Settings**:
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
   Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
-  The pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
-  Runs of that workflow also come from GitHub deliveries, the pull request runs of the deploy
-  repository's own head among them ([PR-checks catch-up](#pr-checks-catch-up)).
-  Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
+  The first save of a deploy repository queues the import of its separate pull-request checks
+  workflow's runs of the 28 days before the save, which the passes walk hour by hour, once; a later
+  save of that repository, whatever it changes, imports nothing
+  ([PR-checks runs from deliveries](#pr-checks-runs-from-deliveries)).
+  Every other run of that workflow, and every merge and deploy run, comes from GitHub deliveries.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
@@ -665,11 +666,12 @@ The second kind is a part of its read that a loop gives up:
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
 - The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails (partial pull requests, pull request heads, the PR-checks workflow runs, or
-  the attribution inputs of stored pull requests); or the pass
+  reads GitHub fails (partial pull requests, pull request heads, a window of the PR-checks history
+  import, or the attribution inputs of stored pull requests); or the pass
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read.
+  whose attribution inputs it cannot read. A failed window of the history import counts here and
+  stays due for the next pass, and does not set the delivery settings' `last_error`.
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read. The cause is the loop's own error, which
@@ -1278,141 +1280,255 @@ A rollback to the earlier release runs migration
 `20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
 project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
 
+### PR-checks runs from deliveries
+
+The listener relays every `workflow_run` of the PR-checks workflow that the delivery timeline
+reads: a `pull_request` or `pull_request_target` run of the deploy repository's own head, whatever
+pull requests it names, a run of any other event on the repository's own default branch, and every
+run that names no pull request, a fork's run among them ([Envoy topics](/legion/dispatch/envoy/)).
+It drops a push or other run of a pull request's own branch that names the pull request: no
+delivery view reads such a run (the checks views read `pull_request` runs only). Dispatch stores
+each relayed run from its envelope, and no longer lists the workflow's runs every five minutes.
+Each envelope costs the delivery timeline these GitHub reads:
+
+- **`requested`, `in_progress` or any other action but `completed`: no read.** Dispatch stores the
+  run as the envelope names it, so a PR-checks run shows as running when its first envelope
+  arrives.
+- **`completed`: no read of the run**, and, once Dispatch holds that attempt completed, one page for
+  each 40 jobs of the attempt's numbered listing
+  (`GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{n}/jobs`).
+
+So one attempt of a PR-checks run with 40 jobs or fewer costs the delivery timeline one jobs page,
+and each rerun the same again; the release before read the run once more for each completion. An
+envelope of the deploy workflow costs one read of the run for each action, as before, and Dispatch
+stores no deploy run whose event is `pull_request` or `pull_request_target`, so a relayed pull
+request's run of the deploy workflow counts as no deploy, also where its head branch is `main`.
+Where the PR-checks setting names a CI-results workflow and the repository has a results project,
+the CI-results reader also reads that completion's run and report, at its own cost.
+
+The envelope carries the run's facts: its attempt, status and conclusion, its head commit, the pull
+request it names where it names exactly one, and GitHub's creation, start and update times of the
+run and its head commit's time. Only producers granted GitHub's lane can publish on the subjects
+Dispatch reads. An envelope that names no attempt, status or head commit, no start or update time,
+or a time that is not RFC 3339, is stored nowhere and ends. An envelope of a listener older than the
+relay of PR-checks runs, still owed when this release deploys, names no creation or head commit
+time: its write keeps the times the row holds, and a run Dispatch does not hold yet takes the run's
+start time for both.
+
+**Order.** Dispatch writes a run from an envelope only where the envelope's snapshot is newer than
+the stored row: a later attempt; within one attempt a later status (`queued`, `requested`,
+`waiting` or `pending`, then `in_progress`, then `completed`); and at the same status a later
+GitHub `updated_at`. A stored completion counts as `completed`, whoever stored it. A completed row
+that a writer without this order stored (the release before, or any row stored before this
+release) takes an envelope's completion of the same attempt at the same `updated_at`, and is
+ordered from then on. A late envelope older than the stored row leaves the row as it is. The order
+is kept in `delivery_runs.run_status` and `run_updated_at`, which no view reads. The history import
+and the catch-up below write a run by the same order, from GitHub's status and `updated_at`.
+
+The database trigger `delivery_runs_keep_newer_check_run` (migration `20261225134027`) orders the
+writes of every release to a PR-checks row, those of the releases before included, which write a
+run with no such order while this release rolls and after an image rollback:
+
+1. it refuses an update that lowers the stored attempt, or names no attempt where the row names one;
+2. it refuses an update that clears the stored attempt's completion;
+3. on a row this release ordered, it refuses an update that changes a fact of the stored attempt
+   and leaves `run_status` and `run_updated_at` as stored, unless that update completes the attempt
+   the row holds running. It keeps an update to a later attempt, and that completion, and clears
+   `run_status` and `run_updated_at`, so the next envelope compares with the stored completion alone.
+
+So no write of the release before can lower an attempt or clear a completion while this release
+rolls, or put an older snapshot of an attempt over one an envelope stored, and a completion it
+stores of an attempt an envelope stored running is kept. One limit stays: a row that the release
+before advanced holds no order, and a queued snapshot of the same attempt from that release can
+still replace its start time, as it could before this release.
+
+**Jobs.** The numbered jobs listing must hold each job GitHub counts exactly once. Dispatch writes
+those jobs only where they prove the attempt (each job finished, and Dispatch holds that attempt
+completed), and records the delivery's `run_jobs` receipt in the same transaction. After a jobs
+read or write that proves nothing, and after any other failure that a later try can mend, Dispatch
+hands the envelope back and then keeps it for the five-minute pass to replay; each replay reads the
+jobs again. A 404 on the attempt's numbered jobs listing keeps the envelope too, unless GitHub then
+answers one read of the run (`GET /repos/{owner}/{repo}/actions/runs/{id}`) with 404 as well: the
+run is gone, Dispatch marks that attempt's jobs as ones it cannot fetch
+(`jobs_unfetchable_attempt`), and the envelope ends. The replay also hands a completed CI-results
+run to the CI-results reader, as the live intake does.
+
+**Accepted completions.** Each time this handling's write of the run stores the completion a
+`completed` PR-checks envelope names, live or when the five-minute pass replays a kept envelope,
+Dispatch logs one INFO line, `dispatch delivery: relayed PR-checks completion accepted`, with the
+keys `repo`, `run_id`, `run_attempt` and `conclusion`, and adds one to
+`envoy_dispatch_delivery_relayed_completions_total`, which has no label: Dispatch serves its metrics
+to callers with no Dispatch identity, so the repository is named only in the log line. It writes
+the line before the attempt's jobs read, whether or not that read then succeeds. A `requested` or
+`in_progress` envelope, a completion the order or the trigger refuses (an older attempt, or a
+completion of the same attempt the row already holds as ordered), whatever the row holds when
+Dispatch reads it again, an envelope of the deploy workflow, the history import and the catch-up
+log and count nothing. So does a later handling of a delivery whose write of the run committed,
+handed back or replayed: it finds the delivery's `run` receipt and writes nothing, and its line was
+written at the first handling. No writer can undo a log line, so these lines, not a column of
+`delivery_runs`, show the relay at work ([PR-checks relay check](#pr-checks-relay-check)).
+
+**History import.** The first save of a deploy repository's delivery settings queues one range of
+`delivery_check_history`: the 28 days before the save. A later save of that repository, whatever it
+changes, queues nothing. Each pass walks at most 24 hours of the oldest queued range that has
+ended, an hour at a time: it lists the PR-checks workflow's runs created in that hour, writes each
+by the order above, and reads the numbered jobs of each completed attempt whose jobs Dispatch does
+not already hold proved. A run GitHub lists with no attempt number has its jobs read from the
+latest attempt's listing. A 404 to an attempt's jobs listing, or an App that is not installed,
+marks that attempt's jobs as ones Dispatch cannot fetch. An hour that fails stays due for the next
+pass, and counts as a failed read of the pass ([GitHub reads](#github-reads)) but not in the
+settings' `last_error`. A pass with no range due reads nothing. The migration enrolls a repository
+configured before it: it resumes a 28-day backfill the release before began, over that backfill's
+own range, and records every other configured repository as saved, with nothing to import. A
+repository that a pod of the release before saves after the migration, during the roll or after an
+image rollback, has no range, so the next pass queues one for it as a first save does: the 28 days
+before that save, once, logged as `dispatch delivery: import PR-checks history: queued the range of
+a repository a release before this one saved`. The release before's progress rows
+(`delivery_reconcile_progress`) stay, and nothing advances them; the catch-up still reads them to
+bound its listing. An operator may queue another fixed range:
+
+```sql
+insert into delivery_check_history (repo, workflow_path, starts_at, ends_at, through, automatic)
+values ('<deploy repo>', '<PR-checks workflow path>', '<start>', '<end>', '<start>', false);
+```
+
+One residual is the same as before this release: a run that the release before's listing stored
+completed, with its final jobs proof, and that was created before that listing's window, has no
+record of a rerun whose envelopes all reached a listener pod of the release before the relay while
+that listener rolled. The listing missed such a rerun in the same way.
+
+### Merge gate of the release that stops the PR-checks listing
+
+This release deletes the five-minute PR-checks listing. Deploy it only when each check below holds,
+in every deployment with delivery settings; production has no delivery settings today, so checks 3
+and 4 have no repository to check there. Each check is a command or a query, and each names the
+negative control that must make it fail first.
+
+1. **Listener drained.** Every listener pod runs the release that relays same-repository PR-checks
+   runs, or a later one: its rollout is complete and the image of every listener pod is that
+   release's. Control: while one pod of the release before still runs, the image list shows it.
+2. **Dispatch drained.** Every Dispatch process runs the release that carries the catch-up, or a
+   later one, so no Dispatch writer of a release before it is left. Control: while one process of
+   an earlier release still runs, the image list shows it.
+3. **Relay stored.** `dispatch-relay-check` answers `VERDICT: PASS` over the 24 hours after check 1
+   held ([PR-checks relay check](#pr-checks-relay-check)), and its run in staging with
+   `-control-run` printed `CONTROL: CAUGHT` first.
+4. **Reread finished after both drains.** A catch-up with `reread_proved`, requested after checks
+   1 and 2 hold, under the delivery settings in force, that enumerated its whole window and owes
+   nothing: `GET /api/v1/settings/delivery` answers `check_catchup` with that `requested_at`,
+   `enumerated_at` set (the enumeration finished; a request still listing has it null), `open` 0
+   and `unavailable` 0, or each unavailable run listed with its reason and accepted by the
+   operator ([PR-checks catch-up](#pr-checks-catch-up)). A request that ended its listing with
+   gaps still open does not pass: all three must hold in the same answer. Control: before the
+   request, while `enumerated_at` is null, or while `open` or `unavailable` is above 0, the answer
+   fails the check.
+5. **The ordering trigger.** This release carries `delivery_runs_keep_newer_check_run`, so the
+   release before's writes during this release's roll cannot lower an attempt or clear a
+   completion; while it ran, the five-minute listing repaired such a row within a pass, and this
+   release removes that repair. After the migration,
+   `select tgname from pg_trigger where tgname = 'delivery_runs_keep_newer_check_run' and not tgisinternal`
+   answers one row. Control: before the migration it answers none.
+
+Where one workflow is both the deploy and the PR-checks workflow, the deploy workflow wins, Dispatch
+logs no accepted PR-checks completion and runs no catch-up, so checks 3 and 4 do not apply
+(`dispatch-relay-check` answers `VERDICT: SKIP`); checks 1, 2 and 5 still do.
+
+### PR-checks relay check
+
+`dispatch-relay-check` checks that the listener relays every completed run of the PR-checks
+workflow its own rule relays, and that Dispatch accepts each one, over a window. Run it from
+`packages/envoy`, after the window and 30 minutes more have passed:
+
+```sh
+export GITHUB_TOKEN=<token that reads the deploy repository's Actions>
+export CLICKHOUSE_PASSWORD=<password of the ClickHouse login>
+go run ./cmd/dispatch-relay-check \
+  -settings settings.json \
+  -since <check 1's time, RFC 3339> \
+  -logs dispatch.log \
+  -clickhouse-url <event store's ClickHouse HTTP URL> \
+  -clickhouse-user <login granted legion_dispatch_reader>
+```
+
+- `-settings` is the answer of `GET /api/v1/settings/delivery`, saved to a file.
+- `-logs` is Dispatch's log over the window and 30 minutes after it, of every Dispatch pod: `slog`
+  text or JSON lines (`kubectl logs`, one file per pod, each given with its own `-logs`), or a Cloud
+  Logging JSON export (`gcloud logging read '<filter>' --format=json`). A text line is a record
+  only from slog's own head, `time=… level=… msg=…`, after the stamp `kubectl logs --timestamps`
+  adds, and a key that repeats keeps its first value, so text that is no Dispatch record cannot
+  name an accepted completion.
+- `-clickhouse-user` is a login granted `legion_dispatch_reader`, the role that reads
+  `events.ci_runs`, `events.bus` and `events.ci_markers`. That role caps each statement at 200 MB
+  read and 5 seconds (`max_bytes_to_read`, `max_execution_time`), so the check reads the raw copies
+  one hour of `events.bus` writes a statement. A statement over a limit fails, and the check
+  answers `UNKNOWN` with ClickHouse's error.
+- The window is 24 hours from `-since` (`-window`).
+
+It reads:
+
+1. **The CI lane's runs.** Each completed run attempt of the PR-checks workflow in
+   `events.ci_runs` whose completion falls in the window, joined by its `delivery_id` to the CI
+   lane's own copy of that `workflow_run` delivery in `events.bus` (stream `ENVOY_CI_EVENTS`):
+   GitHub's body whole, which the listener publishes for every run apart from the relay. It also
+   reads the window's `workflow_run` deliveries of the repository that were too large to store
+   whole (`events.ci_markers`). One ClickHouse statement each for `events.ci_runs` and
+   `events.ci_markers`, and one for each hour of `events.bus` writes, from an hour before the
+   first stored run's receipt to an hour after the last: 27 of them over the 24-hour window.
+2. **GitHub's listing.** One read of the repository, for its default branch, and one listing of
+   the workflow's completed runs created from 24 hours before the window (`-listing-lead`) to its
+   end, 100 runs a page: `ceil(runs / 100)` pages, at most 10 (`-max-pages`), so at most 11
+   requests. GitHub answers at most 1,000 runs of such a listing. The listing names each run's
+   latest attempt.
+3. **Dispatch's logs**, for each `dispatch delivery: relayed PR-checks completion accepted` line.
+
+It decides whether the listener relays a run by the listener's own rule: it calls
+`contracts.GithubEnvelopes`, so it cannot drift from the listener. Where `events.ci_runs` holds a run
+attempt, in the window or listed in it, the rule runs on the raw copy of the delivery the listener
+received, and that copy decides. GitHub's listing decides only for a listed run that
+`events.ci_runs` lacks, as GitHub's body would carry it: GitHub fills a listed run's
+`pull_requests` with the pull requests open when the listing is read, so a push run of a pull
+request's branch, which the listener dropped because its delivery named that open pull request,
+reads as relayed in the listing once the pull request has merged. It prints `MISS` for each relayed
+(`repository`, `run_id`, `run_attempt`) that no accepted-completion line names, and for each listed
+run the rule relays that `events.ci_runs` lacks (a relay publish that failed returns before the CI
+lane's copy is published, so such a run is missing from both the CI lane and the lines). Repeated
+lines of one attempt match it once. It prints `UNKNOWN`, never a pass, when the CI lane holds no
+completed run of the workflow in the window or the rule keeps none of them, when the listing keeps
+none, when a run's raw copy is missing (a row of `events.ci_runs`, in the window or listed in it,
+whose delivery has no copy in `events.bus`, or a completed delivery of a stored or listed run too
+large to store whole), when the listing is incomplete (a failed request, more than `-max-pages`
+pages, more than 1,000 runs, or a count that changed while it paged), or when the logs do not
+cover the window: their first line is after the window's start, their last before its end plus 30
+minutes (`-log-slack`), or they are silent for over 15 minutes (`-max-log-gap`) while each
+reconcile pass logs every five minutes. A pod whose log is missing while others log can only add
+misses, never hide one. A Dispatch crash between the commit of the run write and the line leaves no
+line, and no later handling of that delivery writes one: the check shows a miss, which holds this
+release, the safe direction.
+
+It ends with `VERDICT: PASS` (exit 0), `FAIL` (exit 1), `UNKNOWN` (exit 2) or `SKIP` (exit 3,
+where one workflow is both the deploy and the PR-checks workflow; it reads nothing then).
+
+**Negative control, in staging, before the result counts.** Pick a run of the window that the
+listener relayed, such as a `pull_request` run of the repository's own head, and add
+`-control-run <run id>`. The check then also drops that run's records from what it read, and
+changes no store: first its accepted-completion lines, which must show as a miss; then its CI-lane
+row and raw copy too, as a failed relay publish leaves it, which must show as a miss or `UNKNOWN`,
+never a pass. It prints `CONTROL: CAUGHT` (exit 0) when both do, and `CONTROL: NOT CAUGHT` (exit 1)
+with the reason otherwise, also when the run is one the rule does not relay.
+
 ### PR-checks catch-up
 
-From this release, the listener relays a `pull_request` or `pull_request_target` `workflow_run` of
-the deploy repository's own head that names a pull request ([Envoy topics](/legion/dispatch/envoy/)).
-It still drops a push or other run of a pull request's branch that names the pull request: no
-delivery view reads such a run (the checks views read `pull_request` runs only), and the listener
-of the release before dropped it too. Dispatch stores a run of the PR-checks workflow from these
-envelopes. Each envelope costs the delivery timeline these GitHub reads:
+The release before this one, which first relayed same-repository PR-checks runs, still listed the
+PR-checks workflow every five minutes, so a run that a listener of the release before dropped while
+the relay rolled out was listed as before. The catch-up reads, once, every run that listing would
+have stored and did not, so that this release, which stops the listing, finds none owed
+([Merge gate](#merge-gate-of-the-release-that-stops-the-pr-checks-listing), check 4).
 
-- **`requested`, `in_progress` or any other action but `completed`: no read and no write.**
-  Dispatch acknowledges the envelope and stores nothing from it, so a PR-checks run shows as
-  running only once the five-minute pass lists it: up to five minutes after it starts, for a run
-  created inside the pass's window. The pass lists runs by their creation time, so a rerun of an
-  older run shows its earlier attempt until the new attempt's `completed` envelope arrives. Every
-  attempt Dispatch stores is one GitHub's answer named.
-- **`completed`: one read of the run** (`GET /repos/{owner}/{repo}/actions/runs/{id}`) and, once
-  that read reports the attempt completed, one page for each 40 jobs of the attempt's numbered
-  listing (`GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{n}/jobs`).
-
-So one attempt of a PR-checks run with 40 jobs or fewer costs the delivery timeline one run read and
-one jobs page, and each rerun costs the same again. An envelope of the deploy workflow costs one read
-of the run for each action, as before. Where the PR-checks setting names a CI-results workflow and
-the repository has a results project, the CI-results reader also reads that completion's run and
-report, at its own cost.
-
-The numbered jobs listing must hold each job GitHub counts exactly once. Dispatch writes those jobs
-only where they prove the attempt (each job finished, and Dispatch holds that attempt completed),
-and records the delivery's `run_jobs` receipt in the same transaction. A `completed` envelope is
-stored only once GitHub's read of the run reports that attempt completed. Until then, after a jobs
-read or write that proves nothing, after a 404 on the attempt's numbered jobs listing of a run that
-GitHub's read found, and after any other failure that a later try can mend, Dispatch hands the
-envelope back and then keeps it for the five-minute pass to replay, as it always did for a deploy
-run; each replay reads the run and its jobs again. Only a 404 on the read of the run itself ends a
-PR-checks envelope. The replay also hands a completed CI-results run to the CI-results reader, as
-the live intake does. Dispatch writes a run of either workflow from an envelope only where it holds
-no later attempt of the run and no later completion of the same attempt, so a late envelope older
-than the stored row leaves the row as it is. The five-minute pass writes each run it lists by the
-same rule, so its listing of a run while the run was running cannot clear a completion the relay
-stored. The envelope's payload also names the run's head repository (`head_repo`). A listener of
-the release before answers GitHub with success for such a run and publishes nothing.
-The five-minute pass still lists the PR-checks workflow, so a run that such a listener drops while
-the release rolls is listed as before. Where delivery settings exist, roll Dispatch out before the
-listener. Dispatch stores no deploy run whose event is `pull_request` or `pull_request_target`, on
-the live intake and on the replay of a saved envelope alike, so a relayed pull request's run of the
-deploy workflow counts as no deploy, also where its head branch is `main`.
-
-The five-minute pass reads the jobs of each completed run it lists, unless Dispatch already holds
-the proof of that attempt's jobs, from the same numbered listing of the attempt it lists
-(`GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{n}/jobs`), one page for each 40 jobs.
-Before this release it read the latest attempt's listing
-(`GET /repos/{owner}/{repo}/actions/runs/{id}/jobs?filter=latest`) at the same page size, so a
-pass sends as many requests as before. It writes nothing from an answer that lists a job twice,
-ends short of the count GitHub gives, holds a job that has not finished, or is of an attempt that
-is no longer the stored one: it fails that run, and the next pass lists that window of runs and
-reads the run's jobs again, the only requests this adds. A 404 for that attempt's listing, or an
-App that is not installed, marks that attempt's jobs unfetchable (`jobs_unfetchable_attempt`), only
-while Dispatch holds that attempt and no job of the run. The pass then skips the jobs of that
-attempt alone: a later attempt's jobs are read. A run that GitHub lists with no attempt number has
-no numbered listing, so the pass reads its jobs from the latest attempt's listing, as before.
-
-While the release rolls, and after a rollback that leaves this release's migration applied, the
-release before also writes these rows, by the rule it had: it can write a lower attempt over the
-row, or a running snapshot over a completion, and `GET /api/v2/delivery/pipeline` reads the row's
-PR-checks timings and failures as it stands. This release never does. While it runs, such a row
-is transient: each five-minute pass lists the runs created inside its window and writes each by
-the rule above, so the next pass raises the row again. A rerun of a run created before that
-window, which the pass does not list, stays lowered until this release writes the run again. The
-change that stops the listing removes that repair, so it must carry the database ordering
-trigger, which orders the release before's writes too. A mark of the release before names no
-attempt, and the pass does not skip a run for it: it reads the jobs again and, on another 404,
-writes its own mark of the attempt. After any mark or jobs write of the release before, this
-release's mark no longer counts (`jobs_unfetchable_attempt_at` differs from
-`jobs_unfetchable_at`), so the pass reads the jobs again.
-
-Each time Dispatch accepts the completion a relayed `completed` PR-checks envelope names, live or
-when the five-minute pass replays a kept envelope, it logs one INFO line,
-`dispatch delivery: relayed PR-checks completion accepted`, with the keys `repo`, `run_id`,
-`run_attempt` and `conclusion`, and adds one to `envoy_dispatch_delivery_relayed_completions_total`,
-which has no label: Dispatch serves its metrics to callers with no Dispatch identity, so the
-repository is named only in the log line. Dispatch accepts the completion only where this
-handling's write of the run, by the rule above, stored that attempt's completion. It writes the
-line before the attempt's jobs read, whether or not that read then succeeds. A `requested` or
-`in_progress` envelope, a completion the rule above refuses (an older attempt, or an earlier
-completion of the same attempt), whatever the row holds when Dispatch reads it again, an envelope
-whose attempt GitHub's read does not name, an envelope of the deploy workflow and the five-minute
-pass's own writes log and count nothing. So does a later handling of a delivery whose write of the
-run committed, handed back or replayed: it finds the delivery's `run` receipt and writes nothing,
-and its line was written at the first handling. The counter counts stored completions, not runs.
-No writer can undo a log line, so these lines, not a column of `delivery_runs`, show the relay at
-work.
-
-The change that stops the listing checks the relay from these lines. The CI lane's copy of runs
-(`events.ci_runs`) holds neither the head repository nor the default branch, so it cannot say
-alone which runs the listener relays. The check joins each completed run attempt of
-`events.ci_runs` in the deploy repository whose `path` is the PR-checks workflow the delivery
-settings name (its `repository`, `run_id` and `run_attempt`, action `completed`) by its
-`delivery_id` to the CI lane's own copy of that `workflow_run` delivery: the listener publishes
-GitHub's body whole on the CI stream for every run, apart from this relay, and `events.bus` holds
-those copies on stream `ENVOY_CI_EVENTS`. It keeps each run the listener's own rule relays
-(`contracts.GithubEnvelopes`): every run that names no pull request, and a run that names one only
-where it is a CI-results run (`.github/workflows/ci-results.yaml` or `ci-results-push.yaml`), a
-`pull_request` or `pull_request_target` run whose `workflow_run.head_repository.full_name` is
-`repository.full_name` (in any case), or a run of any other event whose head is in that repository
-and whose `head_branch` is the repository's `default_branch`. The runnable check calls
-`contracts.GithubEnvelopes` on each copy's body, so it cannot drift from the listener, and its
-controls are a CI-results push that names a pull request, which it keeps, and an ordinary push of
-a pull request's own branch that names it, which it leaves out. It reports each kept
-(`repository`, `run_id`, `run_attempt`) key that no accepted-completion line names; repeated lines
-of one attempt match it once. The check is UNKNOWN, never a pass, when it keeps no run, when
-Dispatch's logs, of every process, do not cover its whole window, or when a run's raw copy is
-missing: an `events.ci_runs` row whose delivery has no row in `events.bus`, or a `workflow_run`
-delivery too large to store whole, which has no body and no row of `events.ci_runs`, and which
-`events.ci_markers` records. Its result counts only after the staging negative control: in
-staging, one relayed run whose line is suppressed shows as a miss. A Dispatch crash between the
-commit of the run write and the line leaves no line, and no later handling of that delivery writes
-one: the check shows a miss and holds the change that stops the listing, which is the safe
-direction. The runnable check lands with that change (pull request cybermonklabs/legion#13542).
-
-A release that stops that listing needs every run the listing would have stored. Before it rolls
-out, check these things in each deployment with delivery settings:
-
-1. **Listener drained.** Every listener pod runs this release or a later one.
-2. **Dispatch drained.** Every Dispatch process runs this release or a later one, so no writer of
-   the release before is left.
-3. **Reread finished after both drains.** A catch-up with `reread_proved`, requested after checks 1
-   and 2 hold, under the delivery settings in force, is enumerated with `open` 0 and `unavailable`
-   0. Where `unavailable` is above 0, list those runs with their reasons (the query below); the
-   check holds only once the operator accepts each of them.
-
-Where one workflow is both the deploy and the PR-checks workflow, the deploy workflow wins, the
-pass lists no PR-checks runs, Dispatch logs no accepted completion, and there is no catch-up: check
-3 does not apply.
+Where one workflow is both the deploy and the PR-checks workflow, the deploy workflow wins and there
+is no catch-up.
 
 To request a catch-up, insert a row for the deploy repository, as it is saved in the delivery
-settings. The reread of check 3 also sets `reread_proved`:
+settings. The reread of check 4 also sets `reread_proved`:
 
 ```sql
 insert into delivery_check_catchups (repo) values ('<deploy repo>');
@@ -1427,18 +1543,19 @@ locked against a save until the write commits, and writes nothing where the sett
 since the request; the pass then stops the request. So a save that lands while a pass reads GitHub
 leaves no write of the earlier scope. Nothing runs without a request in scope.
 
-The passes enumerate the newest request of the deploy repository over the five-minute listing's
-own window: from the start that listing lists from when the first pass reads the request (its
-recorded progress under the settings in force, else the progress the release before recorded,
-less an hour, at most 28 days back) to the request. The first pass records that start as
-`listing_since`, so later passes keep it while the five-minute listing moves on. The gaps are:
+The passes enumerate the newest request of the deploy repository over the window the five-minute
+listing of the releases before covered: from the start that listing's recorded progress gives when
+the first pass reads the request (its progress under the settings in force, else the progress the
+release before it recorded, less an hour, at most 28 days back) to the request. This release
+records no such progress, so the start no longer moves; a save of the settings clears it, and the
+start is then 28 days back. The first pass records that start as `listing_since`. The gaps are:
 
 - each stored PR-checks run created in that window whose stored workflow path is the PR-checks
   workflow's; a run stored before Dispatch recorded workflow paths is a gap only where the listing
   names it;
 - each run of the listing of the PR-checks workflow over that window;
 
-except, for a request without `reread_proved`, a run that the five-minute listing would skip: its
+except, for a request without `reread_proved`, a run whose jobs need no read: its
 attempt completed, and Dispatch holds that attempt, completed and stored as a PR-checks run, with a
 final jobs proof that its stored job rows still match, from either listing, or with this release's
 mark of that attempt's jobs as ones it cannot fetch, described above. A run still stored as a
@@ -1446,15 +1563,15 @@ deploy run, or one a write of the release before set back to running, is a gap e
 need no read, so the catch-up classifies or completes it. A stored run is judged at its stored
 attempt, and a listed run at the listed attempt, so a proof or a mark of attempt 1 does not hide a
 listed attempt 2, and a mark that the release before set hides no run. A run created before the
-window is no gap, since the five-minute listing does not list it either, and where the window
+window is no gap, since the five-minute listing did not list it either, and where the window
 starts after the request there is no gap at all.
 
 A request with `reread_proved` skips no run: every run of the listing and every stored run of the
 PR-checks workflow in the window is a gap, a run GitHub has deleted since among them, which only the
-stored runs name. The reread is there for one limit of the release before. Its five-minute listing
-reads the latest attempt's jobs, so while the release rolls it can store a later attempt's jobs
-under an earlier stored attempt with a final jobs proof that holds, and the five-minute listing of
-this release skips the run's jobs on those rows. No proof that Dispatch already stores closes a
+stored runs name. The reread is there for one limit of the releases before. Their five-minute
+listing read the latest attempt's jobs, so while a release rolled it could store a later attempt's
+jobs under an earlier stored attempt with a final jobs proof that holds, and a read that skips
+proved jobs skips the run's jobs on those rows. No proof that Dispatch already stores closes a
 catch-up's gap, but a request without `reread_proved` does not enumerate such a run. Once no writer
 of the release before is left, the reread reads each run of the window once, at most 100 requests a
 pass, and leaves no gap standing.
@@ -1486,8 +1603,9 @@ then decides the row's classification and its facts apart:
 1. A row that an earlier setting stored as a deploy run of the path now set for PR checks becomes a
    PR-checks run. Only its kind changes, and its workflow path where it recorded none; its run
    facts and times stay as they are.
-2. The run is written only where Dispatch holds no later attempt and, for the same attempt, no
-   completion later than the one read, so a later completion already stored is kept.
+2. The run is written by the order of the intake's write
+   ([PR-checks runs from deliveries](#pr-checks-runs-from-deliveries)), from GitHub's status and
+   `updated_at`, so a later attempt or a later completion already stored is kept.
 3. The jobs are written, and their proof taken, only where the row is then a PR-checks run of the
    attempt read, with a completion.
 
@@ -1542,7 +1660,7 @@ requests. A pass runs every five minutes, and a restart runs one at once, so an 
 1,200, or 1,300 with a restart's extra pass, about a quarter of the 5,000 an hour that GitHub gives
 an App installation at the least
 ([rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api));
-the five-minute listing, the intakes and the pass's other steps spend from the same installation
+the history import, the intakes and the pass's other steps spend from the same installation
 budget. A part of at most 500 runs takes at most 50 pages, and the halvings that reach it from 28
 days at most 21 first pages more, so a pass that lists with a cold token and no retry or redirect
 records at least one part, unless GitHub counts more than 500 runs created within two seconds. A
@@ -1552,12 +1670,12 @@ A pass that the budget ends says so on its INFO line (`capped`). The gaps it lea
 open, and the next pass reads them before the gaps this pass tried. A pass with no request in scope
 and unfinished sends none.
 
-The evidence for check 3:
+The evidence for check 4 of the [merge gate](#merge-gate-of-the-release-that-stops-the-pr-checks-listing):
 
 - `GET /api/v1/settings/delivery` and `GET /api/v2/settings/delivery` answer `check_catchup`:
   null where no request of the deploy repository is in scope, else the newest request as
   `requested_at`, `workflow_path`, `reread_proved`, `enumerated_at`, `gaps`, `open`, `closed` and
-  `unavailable`. The last five are null until the last part of the listing is recorded. Check 3
+  `unavailable`. The last five are null until the last part of the listing is recorded. Check 4
   holds when `reread_proved` is true, `requested_at` is after both drains finished, `enumerated_at`
   is set, `open` is 0, and `unavailable` is 0 or the operator accepted each unavailable run.
 - Each pass that finds the newest request in scope and unfinished logs one INFO line,

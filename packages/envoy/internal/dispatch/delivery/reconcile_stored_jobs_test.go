@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -15,25 +14,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type storedJobsGitHub struct {
 	fake *fakeGitHub
 
-	mu       sync.Mutex
-	asked    map[string]int
-	listed   []map[string]any
-	jobs     map[string][]map[string]any
-	onJobs   func()
-	onList   func()
-	windowed bool
-	paging   map[string]string
+	mu     sync.Mutex
+	asked  map[string]int
+	listed []map[string]any
+	jobs   map[string][]map[string]any
+	onJobs func()
+	onList func()
+	paging map[string]string
 }
 
 func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
@@ -44,23 +40,12 @@ func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 	}
 	g.fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
-		listed, windowed, onList := g.listed, g.windowed, g.onList
+		listed, onList := g.listed, g.onList
 		g.mu.Unlock()
 		if onList != nil {
 			onList()
 		}
-		if windowed {
-			since, until, err := parseCreatedWindow(r.URL.Query().Get("created"))
-			if err != nil {
-				refuseRequest(t, w, "%v", err)
-				return
-			}
-			listed = slices.DeleteFunc(slices.Clone(listed), func(run map[string]any) bool {
-				created, err := time.Parse(time.RFC3339, run["created_at"].(string))
-				return err != nil || created.Before(since) || created.After(until)
-			})
-		}
-		mustEncode(t, w, map[string]any{"total_count": len(listed), "workflow_runs": listed})
+		runsPage(t, w, r, listed)
 	})
 	jobs := func(w http.ResponseWriter, r *http.Request) {
 		run := r.PathValue("id")
@@ -92,12 +77,6 @@ func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 	g.fake.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", jobs)
 	g.fake.handle("GET /repos/acme/widgets/actions/runs/{id}/attempts/{attempt}/jobs", jobs)
 	return g
-}
-
-func (g *storedJobsGitHub) listByCreation() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.windowed = true
 }
 
 func (g *storedJobsGitHub) beforeRunsListing(f func()) {
@@ -146,11 +125,25 @@ func (g *storedJobsGitHub) requestsOf(run int) int {
 	return g.asked[strconv.Itoa(run)]
 }
 
+const storedJobsCreated = "2024-01-01T02:00:00Z"
+
+func backfillStoredJobsWindow(ctx context.Context, reconcile *Reconcile, production Production) error {
+	since := *ptrTime(storedJobsCreated)
+	return reconcile.backfillCheckWindow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/pr-checks.yml", production, since, since.Add(time.Hour))
+}
+
+func requireStoredJobsBackfill(t *testing.T, ctx context.Context, reconcile *Reconcile, production Production) {
+	t.Helper()
+	if err := backfillStoredJobsWindow(ctx, reconcile, production); err != nil {
+		t.Fatalf("backfill the stored jobs fixture window: %v", err)
+	}
+}
+
 func listedRun(id, attempt int, started, ended string) map[string]any {
 	run := map[string]any{
 		"id": id, "head_sha": fmt.Sprintf("%040x", id), "html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
 		"status": "in_progress", "conclusion": nil,
-		"run_started_at": started, "created_at": "2024-01-01T02:00:00Z", "updated_at": started,
+		"run_started_at": started, "created_at": storedJobsCreated, "updated_at": started,
 		"head_commit": map[string]any{"timestamp": "2024-01-01T01:55:00Z"}, "pull_requests": []any{},
 	}
 	if attempt != 0 {
@@ -166,7 +159,7 @@ func runningCheckRun(id, attempt int, started string) DeliveryRun {
 	return DeliveryRun{
 		Repo: "acme/widgets", RunID: int64(id), Kind: DeliveryRunKindPRChecks, HeadSHA: fmt.Sprintf("%040x", id),
 		HeadCommitAt: *ptrTime("2024-01-01T01:55:00Z"), StartedAt: *ptrTime(started),
-		CreatedAt: ptrTime("2024-01-01T02:00:00Z"), URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), RunAttempt: new(attempt),
+		CreatedAt: ptrTime(storedJobsCreated), URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), RunAttempt: new(attempt),
 	}
 }
 
@@ -207,32 +200,26 @@ func requireStoredJob(t *testing.T, ctx context.Context, pool *store.Pool, run i
 }
 
 // A pass reads no jobs of a completed run whose jobs it stored after the run ended: the first pass
-// reads the jobs of each of three completed runs, finished every one, and the next pass, whose
-// listing holds the same three runs, reads none of them again. Each pass's jobs line counts the
-// runs it read and the runs it skipped.
-//
-//nolint:paralleltest // it reads the pass's jobs line through the default logger (logtest.SetDefault), which the reconcile logs to.
+// reads the jobs of each of three completed runs, and the next pass over the same window reads
+// none of them again.
 func TestAPassReadsNoJobsOfACompletedRunWhoseJobsAreStored(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t, 940, 941, 942)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	var records logtest.Recorder
-	logtest.SetDefault(t, &records)
 
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requests(); got != 3 {
 		t.Fatalf("the first pass read jobs %d times, want once for each of the 3 completed runs", got)
 	}
-	requireJobsLines(t, &records, jobsLine{read: 3, skipped: 0})
 	before := github.requests()
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	read := github.requests() - before
 	t.Logf("jobs requests of one pass over 3 completed runs whose jobs are stored: %d", read)
 	if read != 0 {
 		t.Fatalf("the pass after the jobs were stored read jobs %d times, want none", read)
 	}
-	requireJobsLines(t, &records, jobsLine{read: 3, skipped: 0}, jobsLine{read: 0, skipped: 3})
 }
 
 // A production-settings change undoes the final-listing proof: a run's stored jobs hold the apply
@@ -305,7 +292,7 @@ func TestAProductionSettingsChangeReadsAProvedRunsJobsAgain(t *testing.T) {
 			github.answerJobs(970, releaseAndBuildJobs()...)
 			reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 
-			requireJobsReadsOfPasses(t, ctx, reconcile, github, 970, "under the first settings", 1, 0)
+			requireJobsReadsOfPasses(t, ctx, reconcile, settings.Production(), github, 970, "under the first settings", 1, 0)
 			settings.ProductionJobNames, settings.ProductionApplyStepName = row.afterJobs, row.afterStep
 			if row.asMain {
 				if err := putSettingsAsMain(ctx, pool, settings); err != nil {
@@ -314,31 +301,31 @@ func TestAProductionSettingsChangeReadsAProvedRunsJobsAgain(t *testing.T) {
 			} else {
 				putDeliverySettings(t, ctx, pool, settings)
 			}
-			requireJobsReadsOfPasses(t, ctx, reconcile, github, 970, "after the production settings were saved", row.afterReads, 0)
+			requireJobsReadsOfPasses(t, ctx, reconcile, settings.Production(), github, 970, "after the production settings were saved", row.afterReads, 0)
 			requireStoredApply(t, ctx, pool, 970, row.want)
 		})
 	}
 }
 
-// A pass that read the production settings before a change commits stores under the old rule
-// whatever it reads after the change, and records its progress after the change deleted every
-// progress row. The run that pass read the jobs of, or the run an earlier pass proved and that pass
-// never listed, was created more than reconcileOverlap before the end of the pass's last window:
-// the next pass, under the new settings, still lists it and leaves each stored job holding the
-// apply step the new settings give, and the pass after reads none of its jobs. The change may
-// commit through this release's PutSettings or main's settings statement.
+// A history window that read the production settings before a change commits stores the run's
+// jobs under the old rule whatever it reads after the change, and still records the window
+// imported. The run that window read the jobs of, or the run an earlier import proved and that
+// window never listed, then holds job rows the new rule does not give, so the next listing of the
+// run, here an import of its creation window under the new settings, reads its jobs once and leaves
+// each stored job holding the apply step the new settings give, and the listing after it reads none
+// of its jobs. The change may commit through this release's PutSettings or main's settings
+// statement.
 func TestJobsAPassStoredUnderReplacedSettingsAreReadAgain(t *testing.T) {
 	t.Parallel()
 	release, build := "widgets-release / widgets-release", "widgets-build"
 	for _, row := range []struct {
-		name       string
-		lists      bool
-		atMostOnce bool
-		asMain     bool
+		name   string
+		lists  bool
+		asMain bool
 	}{
-		{name: "the racing pass stores the run's jobs", atMostOnce: true},
+		{name: "the racing pass stores the run's jobs"},
 		{name: "the racing pass never lists the run an earlier pass proved", lists: true},
-		{name: "the racing pass stores the run's jobs while main's settings statement commits the change", atMostOnce: true, asMain: true},
+		{name: "the racing pass stores the run's jobs while main's settings statement commits the change", asMain: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -347,13 +334,20 @@ func TestJobsAPassStoredUnderReplacedSettingsAreReadAgain(t *testing.T) {
 			settings.ProductionJobNames, settings.ProductionApplyStepName = []string{release}, nil
 			putDeliverySettings(t, ctx, pool, settings)
 			github := newStoredJobsGitHub(t, 971)
-			github.listByCreation()
 			github.answerJobs(971, releaseAndBuildJobs()...)
 			reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-			reconcile.clock = clocktest.New(time.Date(2024, 1, 2, 12, 0, 0, 0, time.UTC))
+			previous := settings
+			since := *ptrTime(storedJobsCreated)
 			if row.lists {
-				requireJobsReadsOfPasses(t, ctx, reconcile, github, 971, "under the first settings", 1)
+				requireJobsReadsOfPasses(t, ctx, reconcile, previous.Production(), github, 971, "under the first settings", 1)
+				since = since.Add(time.Hour)
 			}
+			until := since.Add(time.Hour)
+			if _, err := pool.Exec(ctx, `update delivery_check_history set starts_at = $2, through = $2, ends_at = $3 where repo = $1 and automatic`,
+				deliveryRepo, since, until); err != nil {
+				t.Fatalf("queue the racing window: %v", err)
+			}
+
 			settings.ProductionApplyStepName = new("apply")
 			var change sync.Once
 			changeOnce := func() {
@@ -376,33 +370,38 @@ func TestJobsAPassStoredUnderReplacedSettingsAreReadAgain(t *testing.T) {
 			}
 
 			before := github.requestsOf(971)
-			reconcile.runOnce(ctx)
+			if err := reconcile.backfillChecksRuns(ctx, "acme", "widgets", previous, until); err != nil {
+				t.Fatalf("backfill the racing window: %v", err)
+			}
 			racingReads := github.requestsOf(971) - before
 			if row.lists && racingReads != 0 || !row.lists && racingReads == 0 {
 				t.Fatalf("the racing pass read run 971's jobs %d times; the change did not land where the case puts it", racingReads)
 			}
-			var progressRows int
-			if err := pool.QueryRow(ctx, `select count(*) from delivery_reconcile_progress where step = $1`, checksRunsStep).Scan(&progressRows); err != nil {
-				t.Fatalf("read the PR-checks runs' progress: %v", err)
+			current, err := GetSettings(ctx, pool)
+			if err != nil {
+				t.Fatalf("read settings after the racing pass: %v", err)
 			}
-			if progressRows != 1 {
-				t.Fatalf("the racing pass left %d PR-checks progress rows after the change deleted them, want the one it recorded", progressRows)
+			if !equalPtr(current.ProductionApplyStepName, settings.ProductionApplyStepName) {
+				t.Fatalf("the racing pass left the apply step %v, want %q", current.ProductionApplyStepName, *settings.ProductionApplyStepName)
 			}
-			before = github.requestsOf(971)
-			reconcile.runOnce(ctx)
-			if got := github.requestsOf(971) - before; got > 1 || !row.atMostOnce && got != 1 {
-				t.Fatalf("the pass after the racing one read run 971's jobs %d times, want once (at most once: %t)", got, row.atMostOnce)
+			start, end, through, automatic := checkHistoryBounds(t, pool)
+			if !start.Equal(since) || !end.Equal(until) || !through.Equal(until) || !automatic {
+				t.Fatalf("the racing window left the range %v to %v through %v, automatic %t; want the range %v to %v, automatic, imported", start, end, through, automatic, since, until)
 			}
+			requireStoredApply(t, ctx, pool, 971, map[string]storedApply{release: {}, build: {}})
+
+			requireJobsReadsOfPasses(t, ctx, reconcile, current.Production(), github, 971, "after the racing pass", 1)
 			requireStoredApply(t, ctx, pool, 971, map[string]storedApply{release: {new("apply"), new(DeliveryJobConclusionFailure)}, build: {}})
-			requireJobsReadsOfPasses(t, ctx, reconcile, github, 971, "after the stored jobs follow the new settings", 0)
+			requireJobsReadsOfPasses(t, ctx, reconcile, current.Production(), github, 971, "after the stored jobs follow the new settings", 0)
 		})
 	}
 }
 
 // A pass whose production settings a change replaces after it read them records no deploy: it
 // stored its runs' jobs under the old rule, which names no apply step, so both main deploy runs
-// would pass it, though run 973's apply step failed. The next pass, under the new settings, reads
-// both runs' jobs again and records run 974 alone.
+// would pass it, though run 973's apply step failed. The change commits at the pass's first runs
+// listing, the history import of the range the first save queued. The next pass, under the new
+// settings, reads both runs' jobs again and records run 974 alone.
 func TestAPassWhoseProductionSettingsWereReplacedRecordsNoDeploys(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -469,10 +468,12 @@ func TestAPassWhoseProductionSettingsWereReplacedRecordsNoDeploys(t *testing.T) 
 }
 
 // A completed run of 41 jobs whose jobs listing is not whole, its second page coming back empty or
-// repeating the first page's jobs though GitHub counts the 41st, records no final-listing proof,
-// so the next pass, which lists the run again, reads its jobs again. Once a pass lists every job,
-// the proof stands, at the attempt the run listing names or at 0 where GitHub names none, and the
-// pass after it reads none.
+// repeating the first page's jobs though GitHub counts the 41st, records no final-listing proof, so
+// the next import of the run's window, which lists the run again, reads its jobs again. A listing
+// of the run's attempt that is not whole fails the window and stores no job; the listing of the
+// latest attempt, which the import reads for a run GitHub names no attempt of, is stored as it
+// stands and fails nothing. Once a pass lists every job, the 41 jobs and the proof stand, at the
+// attempt the run listing names or at 0 where GitHub names none, and the pass after it reads none.
 func TestARunWhoseJobsListingCameBackShortIsReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -487,7 +488,7 @@ func TestARunWhoseJobsListingCameBackShortIsReadAgain(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
+			settings := seedDeliverySettings(t, ctx, pool)
 			github := newStoredJobsGitHub(t)
 			github.list(listedRun(980, row.attempt, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"))
 			jobs := make([]map[string]any, 41)
@@ -497,37 +498,52 @@ func TestARunWhoseJobsListingCameBackShortIsReadAgain(t *testing.T) {
 			github.answerJobs(980, jobs...)
 			github.pageJobs(980, row.paging)
 			reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-			proof := func() *int {
+			stored := func() (int, *int) {
 				t.Helper()
 				var attempt *int
 				if err := pool.QueryRow(ctx, `select jobs_final_attempt from delivery_runs where repo = 'acme/widgets' and run_id = 980`).Scan(&attempt); err != nil {
 					t.Fatalf("read run 980's proof: %v", err)
 				}
-				return attempt
+				jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 980)
+				if err != nil {
+					t.Fatalf("read run 980's stored jobs: %v", err)
+				}
+				return len(jobs), attempt
 			}
-			passReads := func() int {
+			pass := func() (int, error) {
 				t.Helper()
 				before := github.requestsOf(980)
-				reconcile.runOnce(ctx)
-				return github.requestsOf(980) - before
+				err := backfillStoredJobsWindow(ctx, reconcile, settings.Production())
+				return github.requestsOf(980) - before, err
 			}
 
-			if reads := passReads(); reads == 0 {
-				t.Fatal("the first pass read none of run 980's jobs")
-			}
-			if got := proof(); got != nil {
-				t.Fatalf("the listing that is not whole recorded a final-listing proof of attempt %d, want none", *got)
-			}
-			if reads := passReads(); reads == 0 {
-				t.Fatal("the pass after the listing that is not whole read run 980's jobs 0 times, want them read again")
+			for i := range 2 {
+				reads, err := pass()
+				if row.attempt == 0 {
+					if reads == 0 || err != nil {
+						t.Fatalf("pass %d over the latest attempt's listing that is not whole read run 980's jobs %d times and returned %v, want them read and no error", i+1, reads, err)
+					}
+					if _, proof := stored(); proof != nil {
+						t.Fatalf("pass %d over the latest attempt's listing that is not whole recorded the proof %s, want none", i+1, describeAttempt(proof))
+					}
+					continue
+				}
+				if reads == 0 || err == nil {
+					t.Fatalf("pass %d over the attempt's listing that is not whole read run 980's jobs %d times and returned %v, want them read and the window failed", i+1, reads, err)
+				}
+				if jobs, proof := stored(); jobs != 0 || proof != nil {
+					t.Fatalf("pass %d over the attempt's listing that is not whole stored %d jobs and the proof %s, want nothing stored", i+1, jobs, describeAttempt(proof))
+				}
 			}
 			github.pageJobs(980, "")
-			passReads()
-			if got := proof(); got == nil || *got != row.attempt {
-				t.Fatalf("a whole listing recorded the proof %v, want attempt %d", got, row.attempt)
+			if _, err := pass(); err != nil {
+				t.Fatalf("the pass over a whole listing: %v", err)
 			}
-			if reads := passReads(); reads != 0 {
-				t.Fatalf("the pass after a whole listing read run 980's jobs with %d requests, want none", reads)
+			if jobs, proof := stored(); jobs != 41 || proof == nil || *proof != row.attempt {
+				t.Fatalf("a whole listing stored %d jobs and the proof %v, want 41 and attempt %d", jobs, describeAttempt(proof), row.attempt)
+			}
+			if reads, err := pass(); reads != 0 || err != nil {
+				t.Fatalf("the pass after a whole listing read run 980's jobs with %d requests and returned %v, want none and no error", reads, err)
 			}
 		})
 	}
@@ -587,11 +603,11 @@ func putSettingsAsMain(ctx context.Context, pool *store.Pool, settings DeliveryS
 	return err
 }
 
-func requireJobsReadsOfPasses(t *testing.T, ctx context.Context, reconcile *Reconcile, github *storedJobsGitHub, run int, when string, want ...int) {
+func requireJobsReadsOfPasses(t *testing.T, ctx context.Context, reconcile *Reconcile, production Production, github *storedJobsGitHub, run int, when string, want ...int) {
 	t.Helper()
 	for i, w := range want {
 		before := github.requestsOf(run)
-		reconcile.runOnce(ctx)
+		requireStoredJobsBackfill(t, ctx, reconcile, production)
 		if got := github.requestsOf(run) - before; got != w {
 			t.Fatalf("pass %d %s read run %d's jobs %d times, want %d", i+1, when, run, got, w)
 		}
@@ -640,41 +656,13 @@ func describeStoredApply(want map[string]storedApply) string {
 	return strings.Join(parts, "; ")
 }
 
-type jobsLine struct {
-	read, skipped int64
-}
-
-func requireJobsLines(t *testing.T, records *logtest.Recorder, want ...jobsLine) {
-	t.Helper()
-	var got []jobsLine
-	for _, record := range records.Records() {
-		if record.Message != "dispatch delivery: reconcile workflow run jobs" {
-			continue
-		}
-		var line jobsLine
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "jobs_read":
-				line.read = attr.Value.Int64()
-			case "jobs_skipped":
-				line.skipped = attr.Value.Int64()
-			}
-			return true
-		})
-		got = append(got, line)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the passes' jobs lines (jobs_read, jobs_skipped) = %v, want %v", got, want)
-	}
-}
-
 // A run whose stored jobs were read while it ran is read again once it has completed: the stored
 // listing holds an unfinished job, so it may be missing some, and the pass reads the run's jobs and
 // stores them finished.
 func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t, 950)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	if err := UpsertRun(ctx, pool, DeliveryRun{
@@ -690,7 +678,7 @@ func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 		t.Fatalf("store the jobs read while the run ran: %v", err)
 	}
 
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(950); got != 1 {
 		t.Fatalf("the pass read the jobs of the completed run %d times, want once: its stored jobs were read while it ran", got)
 	}
@@ -710,7 +698,7 @@ func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	if err := UpsertRun(ctx, pool, runningCheckRun(960, 1, "2024-01-01T02:00:00Z")); err != nil {
@@ -725,37 +713,37 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	github.answerJobs(960, build, listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))
 	github.list(listedRun(960, 1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"))
 	before := github.requestsOf(960)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(960) - before; got != 1 {
 		t.Fatalf("the pass read the jobs of the ended run %d times, want once: its stored jobs were listed while it ran", got)
 	}
 	requireStoredJob(t, ctx, pool, 960, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 }
 
-// A run re-run inside the hour the pass looks back over is read again once its new attempt ends:
-// GitHub keeps a run's id and creation on a re-run, so the pass lists the run again, now of attempt
-// 2, while the jobs it stored are attempt 1's. The pass stores attempt 2's jobs, and the pass after
-// it reads none.
+// A re-run is read again once its new attempt ends: GitHub keeps a run's ID and creation time on a
+// re-run, so an import of the run's creation window lists the run again, now of attempt 2, while
+// the jobs stored are attempt 1's. That import stores attempt 2's jobs, and the import after it
+// reads none.
 func TestARerunRunIsReadAgainOnceItsNewAttemptEnds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	github.endAttempt1WithReleaseFailed(970)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	requireStoredJob(t, ctx, pool, 970, "release", DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
 
 	github.endAttempt2WithReleaseSucceeded(970)
 	before := github.requestsOf(970)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(970) - before; got != 1 {
 		t.Fatalf("the pass that lists attempt 2 ended read the run's jobs %d times, want once: its stored jobs are attempt 1's", got)
 	}
 	requireStoredJob(t, ctx, pool, 970, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
 
 	before = github.requestsOf(970)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(970) - before; got != 0 {
 		t.Fatalf("the pass after attempt 2's jobs were stored read them %d times, want none", got)
 	}
@@ -767,19 +755,19 @@ func TestARerunRunIsReadAgainOnceItsNewAttemptEnds(t *testing.T) {
 func TestARerunRunStoredWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	github.endAttempt1WithReleaseFailed(980)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	requireStoredJob(t, ctx, pool, 980, "release", DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
 
 	github.list(listedRun(980, 2, "2024-01-01T02:20:00Z", ""))
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 
 	github.endAttempt2WithReleaseSucceeded(980)
 	before := github.requestsOf(980)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(980) - before; got != 1 {
 		t.Fatalf("the pass that lists attempt 2 ended read the run's jobs %d times, want once: its stored jobs are attempt 1's", got)
 	}
@@ -787,13 +775,13 @@ func TestARerunRunStoredWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 }
 
 // A listing of attempt 1's jobs that lands after a re-run's start was stored marks nothing
-// complete: the re-run starts while the pass reads attempt 1's jobs, and the intake stores its
-// attempt 2 before the pass stores that listing, every job of it finished. The pass that lists
-// attempt 2 ended reads the run's jobs and stores attempt 2's.
+// complete and fails nothing: the re-run starts while the pass reads attempt 1's jobs, and the
+// intake stores its attempt 2 before the pass stores that listing, every job of it finished. The
+// pass that lists attempt 2 ended reads the run's jobs and stores attempt 2's.
 func TestAJobsListingOfAReplacedAttemptLeavesTheRerunToBeRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	github.endAttempt1WithReleaseFailed(990)
@@ -806,11 +794,13 @@ func TestAJobsListingOfAReplacedAttemptLeavesTheRerunToBeRead(t *testing.T) {
 			}
 		})
 	})
-	reconcile.runOnce(ctx)
+	if err := backfillStoredJobsWindow(ctx, reconcile, settings.Production()); err != nil {
+		t.Fatalf("attempt 1's late jobs read returned %v, want no error: a newer attempt overtook it", err)
+	}
 
 	github.endAttempt2WithReleaseSucceeded(990)
 	before := github.requestsOf(990)
-	reconcile.runOnce(ctx)
+	requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 	if got := github.requestsOf(990) - before; got != 1 {
 		t.Fatalf("the pass that lists attempt 2 ended read the run's jobs %d times, want once: its stored jobs are attempt 1's", got)
 	}
