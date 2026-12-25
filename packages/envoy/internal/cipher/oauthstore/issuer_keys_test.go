@@ -829,3 +829,45 @@ func TestSweepDoesNotRetireIssuerKeys(t *testing.T) {
 		t.Fatalf("after RetireIssuerKeys, unused old key state = %q, want retired", state)
 	}
 }
+
+// Brokers that start for the first time at once on one database each get the one provider secret,
+// whatever isolation the database gives a statement by default: the one that loses the race to
+// store a secret reads the winner's instead of failing.
+func TestFirstStartsAtOnceShareTheProviderSecret(t *testing.T) {
+	for _, isolation := range []string{"read committed", "repeatable read"} {
+		t.Run(isolation, func(t *testing.T) {
+			const rounds, brokers = 6, 6
+			for round := range rounds {
+				_, pool := newStoreDefaulting(t, isolation)
+				stores := make([]*oauthstore.Store, brokers)
+				for i := range stores {
+					own, err := pgxpool.New(t.Context(), pool.Config().ConnString())
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(own.Close)
+					stores[i] = oauthstore.New(own)
+				}
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				secrets := make([][]byte, brokers)
+				errs := make([]error, brokers)
+				for i, s := range stores {
+					wg.Go(func() {
+						<-start
+						secrets[i], errs[i] = s.Secret(t.Context())
+					})
+				}
+				close(start)
+				wg.Wait()
+				for i := range stores {
+					if errs[i] != nil {
+						t.Errorf("round %d, broker %d: Secret: %v", round, i, errs[i])
+					} else if !bytes.Equal(secrets[i], secrets[0]) {
+						t.Errorf("round %d, broker %d: Secret answered other bytes than broker 0", round, i)
+					}
+				}
+			}
+		})
+	}
+}
