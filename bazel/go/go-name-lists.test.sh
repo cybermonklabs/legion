@@ -805,22 +805,24 @@ check "names the bytes it cannot read" \
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
 rm "$root/$dir/test_groups.bzl"
 
-echo "case: rule 1 refuses a path that is no readable file, and reads every other group file of the run"
+echo "case: rule 1 refuses a path it cannot read as a regular file, and reads every other group file of the run"
 other=packages/daemon/internal/other
 mkdir -p "$root/$other"
 printf 'GROUPS = [\n    "TestGoneOther",\n]\n' > "$root/$other/test_groups.bzl"
-for shape in directory dangling loop pipe; do
+for shape in directory dangling loop pipe gone; do
   rm -rf "$root/$dir/test_groups.bzl"
   case $shape in
-    directory) mkdir "$root/$dir/test_groups.bzl" ;;
-    dangling) ln -s nowhere "$root/$dir/test_groups.bzl" ;;
-    loop) ln -s test_groups.bzl "$root/$dir/test_groups.bzl" ;;
-    pipe) python3 -c 'import os, sys; os.mkfifo(sys.argv[1])' "$root/$dir/test_groups.bzl" ;;
+    directory) mkdir "$root/$dir/test_groups.bzl"; refusal="a path that is no regular file" ;;
+    dangling) ln -s nowhere "$root/$dir/test_groups.bzl"; refusal="a path this check cannot open" ;;
+    loop) ln -s test_groups.bzl "$root/$dir/test_groups.bzl"; refusal="a path this check cannot open" ;;
+    pipe) python3 -c 'import os, sys; os.mkfifo(sys.argv[1])' "$root/$dir/test_groups.bzl"
+      refusal="a path that is no regular file" ;;
+    gone) ln -s gone/test_groups.bzl "$root/$dir/test_groups.bzl"; refusal="a path this check cannot open" ;;
   esac
   run_check "groups_$shape"
   check "$shape: exits 1" "$(is "$status" 1)"
-  check "$shape: refuses the path it cannot read as a file" \
-    "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read a path that is no file this check can read")"
+  check "$shape: refuses the path, naming what it is" \
+    "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read $refusal")"
   check "$shape: names the missing test of the other group file of the run" \
     "$(contains "$out" "^$other/test_groups.bzl:2: its group names TestGoneOther, which no _test.go file of $other")"
   check "$shape: names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"

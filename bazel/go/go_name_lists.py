@@ -80,7 +80,9 @@ from functools import cache
 import io
 import itertools
 import json
+import os
 import re
+import stat
 import sys
 import tokenize
 from pathlib import Path
@@ -424,25 +426,49 @@ def group_names(path: Path) -> tuple:
     and a failure of this reader, of Python's parser or of the file's own bytes becomes a refusal
     of its own (read_group_file, read_statement), so no input ends this check by raising and no
     refusal stands in for a name: the names a file's lines hold are reported whatever else it
-    holds. A path the file system presents as something other than a readable file, a directory, a
-    dangling or looping symlink, a named pipe or a file this process cannot open, is one refusal of
-    that path, and the other files' findings stand."""
-    if not path.is_file():
-        return [], [(1, "a path that is no file this check can read (a directory, a dangling or looping symlink, "
-                        "a pipe or a device)")]
+    holds. A path this check cannot read as a regular file, a directory, a dangling or looping
+    symlink, a named pipe or a file it cannot open or read, is one refusal of that path
+    (file_bytes), and the other files' findings stand."""
     try:
-        text = path.read_bytes().decode()
+        raw = file_bytes(path)
+    except Unsupported as error:
+        return [], [(1, str(error))]
+    try:
+        text = raw.decode()
     except UnicodeDecodeError as error:
-        text = path.read_bytes().decode(errors="replace")
-        return sorted(line_names(text)), [(1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
-    except OSError as error:
-        return [], [(1, f"a path this check cannot read as a file ({error.strerror or type(error).__name__})")]
+        return sorted(line_names(raw.decode(errors="replace"))), [
+            (1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
     names = line_names(text)
     try:
         built, unread = read_group_file(text, path, {name for _, name in names})
     except Exception as error:
         return sorted(names), [(1, f"a file this check cannot read ({type(error).__name__}: {error})")]
     return sorted(names | built), unread
+
+
+def file_bytes(path: Path) -> bytes:
+    """The bytes of the regular file at `path`. It opens the path before it asks anything of it,
+    and asks the descriptor it holds (os.fstat), so no answer about the path can go stale between
+    the question and the read: a path replaced by a pipe after the look is still read as the file
+    this descriptor holds, or refused. The open takes O_NONBLOCK, so a pipe that wins that race
+    opens and is refused rather than holding the run. Unsupported, naming the path's shape or the
+    system's own words, where the open, the stat or the read fails."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as error:
+        raise Unsupported(f"a path this check cannot open ({error.strerror or type(error).__name__})") from None
+    try:
+        held = os.fstat(descriptor)
+        if not stat.S_ISREG(held.st_mode):
+            raise Unsupported("a path that is no regular file (a directory, a pipe, a socket or a device)")
+        read = []
+        while piece := os.read(descriptor, 1 << 20):
+            read.append(piece)
+    except OSError as error:
+        raise Unsupported(f"a path this check cannot read ({error.strerror or type(error).__name__})") from None
+    finally:
+        os.close(descriptor)
+    return b"".join(read)
 
 
 def line_names(text: str) -> set:
