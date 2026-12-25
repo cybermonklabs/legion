@@ -214,6 +214,7 @@ _LISTENER_DEFS = {
     "plain": [],
     "prompt": _PROMPT_DEFS,
     "silent_cut": _PROMPT_DEFS + [("main.silentCutPingIntervalBuild", "250ms")],
+    "held_interest_scan": _PROMPT_DEFS + [("main.interestScanIdleBuild", "1000h")],
     "short_grant": _PROMPT_DEFS + [("main.copiedBucketNoGrantBackoffBuild", "100ms")],
     "short_budget": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "350ms")],
     "held_windows": _PROMPT_DEFS + [
@@ -311,6 +312,14 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_interest_scan",
+    embed = [":listener_lib"],
+    race = "off",
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_interest_scan"]},
 )
 
 # keep
@@ -467,6 +476,7 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_alone",
     ":listener_test_fast_health_held_windows",
     ":listener_test_held_bounds",
+    ":listener_test_held_interest_scan",
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_observation",
