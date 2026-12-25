@@ -71,21 +71,20 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 	return stalls, nil
 }
 
-func (a *Admission) failedArchitects(read slotReading, floor stallFloor) []record.Issue {
-	now := a.now()
+func failedArchitects(read slotReading) []record.Issue {
 	var failed []record.Issue
 	for _, held := range read.holders {
 		root, run := held.issue, read.runs[held.token]
 		if held.role == claim.RoleArchitect && run.Claim != nil && run.Claim.State == supervise.StateFailed && record.InWorkflow(root) &&
-			workflow.ArchitectRelaunchOf(run, root, floor.at, now) == workflow.RelaunchNone {
+			!slices.ContainsFunc(run.Queued, func(row record.QueuedSupervise) bool { return workflow.StartsWork(row.Request) }) {
 			failed = append(failed, root)
 		}
 	}
 	return failed
 }
 
-func (a *Admission) retryFailedArchitects(ctx context.Context, tx pgx.Tx, read slotReading, floor stallFloor) error {
-	for _, root := range a.failedArchitects(read, floor) {
+func (a *Admission) retryFailedArchitects(ctx context.Context, tx pgx.Tx, read slotReading) error {
+	for _, root := range failedArchitects(read) {
 		if err := a.enqueue(ctx, tx, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
 			Generation: root.GenerationOf("start", claim.RoleArchitect)}, a.now()); err != nil {
 			return err
