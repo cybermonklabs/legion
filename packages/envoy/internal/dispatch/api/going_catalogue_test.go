@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -665,4 +666,49 @@ func jsonMembersOf(body requestBody) map[string]bool {
 		}
 	}
 	return members
+}
+
+func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
+	t.Parallel()
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		catalogue, err := buildGoingCatalogue((&server{}).routes(), version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, refusal := range []struct {
+			code apicode.Code
+			text string
+		}{
+			{apicode.IssueChecksNotPassing, "The release check failed."},
+			{apicode.IssueCloseBasisChanged, "Save the links first."},
+			{apicode.IssueChecksUnreadable, "Dispatch could not read the release check."},
+			{apicode.IssueChecksChanged, "The release check changed; retry the close."},
+		} {
+			name, status := renderCode(version, refusal.code, 0)
+			t.Run(name, func(t *testing.T) {
+				doer := &handlerDoer{handler: http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					if request.Method != http.MethodPatch || !strings.HasSuffix(request.URL.Path, "/issues/TEST-1") {
+						t.Fatalf("close sent %s %s", request.Method, request.URL.Path)
+					}
+					writeVersionedError(w, version, refusal.code, 0, refusal.text)
+				})}
+				caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+				response, err := caller.Do(t.Context(), "dispatch_issue_update", map[string]any{"issue": "TEST-1", "status": "done"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer response.Body.Close()
+				if len(doer.sent) != 1 || doer.sent[0]["status"] != "done" {
+					t.Fatalf("close sent %v, want one request to close the issue", doer.sent)
+				}
+				var got errorBody
+				if err := json.NewDecoder(response.Body).Decode(&got); err != nil {
+					t.Fatal(err)
+				}
+				if response.StatusCode != status || got != (errorBody{Code: name, Error: refusal.text}) {
+					t.Fatalf("response=%d %+v; want %d %s: %s", response.StatusCode, got, status, name, refusal.text)
+				}
+			})
+		}
+	}
 }
