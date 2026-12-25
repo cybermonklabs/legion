@@ -3,5 +3,5 @@ body: |-
   The project-release contract adds `POST` and `GET /legion/v1/operator/project/release`, the state's
   `projectRelease`, and the suspension source `project_release`. The project release sends a role
   no ask, so a role's `ready_for_update` answers only a pod update round.
-  The controller's `pause` operation lists the daemon's new refusal of a pause while a project
-  release runs (`PROJECT_RELEASING`, naming the release).
+  The controller's pause instructions explain that a pause can begin during a project release
+  without stopping roles itself. The plugin still displays any refusal from an older daemon.

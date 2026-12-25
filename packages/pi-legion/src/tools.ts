@@ -1075,8 +1075,8 @@ export function createLegionTool(deps: {
         "is paused the daemon admits no issue, and it starts no role and gives no role a task except the controller. Every " +
         "other role stops with its conversation kept, an idle one at once and one in a turn when that turn ends, and the " +
         "pause deletes no pod. Each task, notice and wake for a stopped role waits for the resume. The answer is the " +
-        "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
-        "pause that stands) and a pause while a project release runs (PROJECT_RELEASING, naming the release). " +
+        "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED). " +
+        "During a project release, pause records the hold and stops no roles itself. The release continues. " +
         "resume ends the pause whoever made it, the operator's included. It starts each role the pause stopped whose " +
         "issue is still in the workflow and not in backlog, through the daemon's wake pacing where a rate is set, and at " +
         "once where none is; a role of an issue in backlog stays stopped. " +
