@@ -318,8 +318,6 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
 			route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
 			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
-		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
-			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
 			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
 		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#(package level) insert messages", route: "no HTTP route (storetest)",

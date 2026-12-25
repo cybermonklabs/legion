@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,15 +21,6 @@ import (
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// kept for one release: decisions-step
-	owed, err := graphcensus.AsksOwed(ctx, database)
-	if err != nil {
-		t.Fatalf("ask graphcensus.AsksOwed over the seeded database: %v", err)
-	}
-	if owed {
-		t.Error("graphcensus.AsksOwed answers true over the seeded database, so a server's boot runs the asks backfill before it serves")
-	}
-
 	var followerRows, followersUnnamed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (
@@ -224,35 +214,6 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	if len(wrong) > 0 {
 		t.Errorf("%d seeded asks are withdrawn as no close withdraws one, the first few: %v",
 			len(wrong), wrong[:min(5, len(wrong))])
-	}
-}
-
-// kept for one release: decisions-step
-func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
-	t.Helper()
-	ctx := context.Background()
-	if err := run.settleOwedWork(ctx); err != nil {
-		t.Fatalf("the settle step refuses the data set the seed left: %v", err)
-	}
-	var cleared string
-	if err := run.database.Pool.QueryRow(ctx, `
-		update asks set node_kind = null, node_address = null
-		where id = (select id from asks order by id limit 1)
-		returning id::text
-	`).Scan(&cleared); err != nil {
-		t.Fatalf("clear the node columns of one ask: %v", err)
-	}
-	err := run.settleOwedWork(ctx)
-	if _, restored := run.database.Pool.Exec(ctx, `update asks set node_kind = $2, node_address = id::text where id = $1::uuid`,
-		cleared, graphstore.KindAsk); restored != nil {
-		t.Fatalf("put back the node columns of ask %s: %v", cleared, restored)
-	}
-	if err == nil {
-		t.Fatalf("the settle step passed a data set whose ask %s names no node", cleared)
-	}
-	if !strings.Contains(err.Error(), "graphcensus.AsksOwed") {
-		t.Errorf("the settle step refused the data set whose ask %s names no node without naming graphcensus.AsksOwed: %v",
-			cleared, err)
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -116,13 +115,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "the barrier test stopped its own server")
 
-	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
-	if err := step.Boot(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := step.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
 	fixturePass := func(t *testing.T, p *freezetest.Process, identity *legionfacts.ProcessIdentity, started time.Time) {
 		t.Helper()
 		var log bytes.Buffer
@@ -156,7 +148,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			Scan(&identity.ID, &identity.Commit, &identity.StartedAt); err != nil {
 			t.Fatalf("read the registered health fixture's actual identity: %v", err)
 		}
-		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, step, issuers{}, nil)
+		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, issuers{}, nil)
 		p := freezetest.Process{URL: serviceDescServer(t, handler)}
 		fixturePass(t, &p, &identity, time.Now().UTC())
 		return p, identity, stop
@@ -323,10 +315,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 				}
 			}
-			decisions, ok := sample["decisions_step_owed"].(*int64)
-			if !ok || decisions == nil || *decisions != 0 {
-				t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
-			}
 			changed, err = database.Pool.Exec(ctx, row.clear, row.id)
 			if err != nil || changed.RowsAffected() != 1 {
 				t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
@@ -362,10 +350,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			if sample[key] != want {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
-		}
-		decisions, ok := sample["decisions_step_owed"].(*int64)
-		if !ok || decisions == nil || *decisions != 0 {
-			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
 		}
 		built, err := database.BuildSearchIndexes(ctx)
 		if err != nil {
@@ -461,10 +445,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			if sample[key] != true {
 				t.Errorf("unrelated completion probe %s = %#v, want true", key, sample[key])
 			}
-		}
-		decisions, ok := sample["decisions_step_owed"].(*int64)
-		if !ok || decisions == nil || *decisions != 0 {
-			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
 		}
 		var untouched bool
 		if err := database.Pool.QueryRow(ctx, `select exists(select from legion_settings where project = $1)
@@ -582,10 +562,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			if sample[key] != true {
 				t.Errorf("unrelated completion probe %s = %#v, want true", key, sample[key])
 			}
-		}
-		decisions, ok := sample["decisions_step_owed"].(*int64)
-		if !ok || decisions == nil || *decisions != 0 {
-			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
 		}
 		facts, ok := sample["legion_facts"].(legionfacts.Observation)
 		if !ok || facts.Process != identity || facts.Debt == nil || sample["legion_facts_quiet"] != quiet || (len(facts.Debt) == 0) != quiet {

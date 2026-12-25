@@ -364,14 +364,13 @@ start_server() {
       DISPATCH_NATS_DISABLED=1
       DISPATCH_LISTEN_HOST=127.0.0.1
       DISPATCH_TEST_HOOKS=1
-      DISPATCH_TEST_HOLD_DECISIONS_STEP=1
     )
     export "${settings[@]}"
     exec python3 "$root/scripts/e2e/lib/held-port.py" exec --port-file "$scratch/port-$side" \
       --fd-env DISPATCH_LISTEN_FD \
       --pass PATH --pass HOME --pass TMPDIR --pass DATABASE_URL --pass DISPATCH_AGENT_TOKEN \
       --pass DISPATCH_IDENTITY --pass DISPATCH_IDENTITY_HEADER_TRUSTED --pass DISPATCH_NATS_DISABLED \
-      --pass DISPATCH_LISTEN_HOST --pass DISPATCH_TEST_HOOKS --pass DISPATCH_TEST_HOLD_DECISIONS_STEP \
+      --pass DISPATCH_LISTEN_HOST --pass DISPATCH_TEST_HOOKS \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
       -- "$binary"
   ) >"$server_log" 2>&1 &

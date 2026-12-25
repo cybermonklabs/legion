@@ -1,0 +1,14 @@
+kind: Removed
+body: |-
+  The decisions step is gone. It ran at boot and on a 30 s tick, stated the asks and ask
+  followers a release before v35.76.0 wrote, caught up the ask events another build appended
+  during a roll, restored answered asks into their spec and converted each `decisions.md` into
+  decision nodes. Production owes the restore and the conversion nothing (`/healthz` answered `decisions_step_owed` 0) and holds no ask whose row and node disagree, so
+  `/healthz` no longer answers `decisions_step_owed`, the subcommands `restore-answered-asks` and
+  `convert-decisions` are gone, `DISPATCH_TEST_HOLD_DECISIONS_STEP` is read by nothing, and
+  `census --store` no longer prints the step's restore work, its dangling-citation counter or
+  `--verbose`. `backfill-graph-store` still states an asks or ask_followers row that names no node.
+  Roll back to a release before this one to run the step again.
+time: 2026-12-19T20:26:14Z
+custom:
+  Issue: INFRA-8072

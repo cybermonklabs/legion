@@ -38,7 +38,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		return routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin})
 	}
 	serve := func(inner http.Handler) http.Handler {
-		return dispatchHandler(inner, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		return dispatchHandler(inner, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	t.Cleanup(client.CloseIdleConnections)

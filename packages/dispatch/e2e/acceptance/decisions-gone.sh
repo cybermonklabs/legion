@@ -145,7 +145,7 @@ literal_sweep() {
       continue
     fi
     id="$(kept_comment_id "$path" "$number")"
-    if [[ -n "$id" && "$id" != decisions-step && -n "${kept_items[$id]:-}" ]]; then
+    if [[ -n "$id" && -n "${kept_items[$id]:-}" ]]; then
       printf 'admitted %s:%s serves %s: %s\n' "$path" "$number" "$id" "${kept_items[$id]}"
       admitted=$((admitted + 1))
       continue

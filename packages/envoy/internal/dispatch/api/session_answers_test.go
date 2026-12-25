@@ -377,10 +377,9 @@ func TestSessionAnswersListsAReplacedAnswerOnceAtItsLatestWords(t *testing.T) {
 }
 
 // The answer listed is the one the ask's node holds, as every read of an answer reads it (R3). The
-// row and the node differ only while a process of the release before has written the row and the
-// decisions step's catch-up has not yet stated that write on the node; here the row alone is
-// rewritten with other words and another selection, and the list reads alice's answer as the node
-// holds it.
+// row and the node differ only where a process of the release before wrote the row alone; here
+// the row alone is rewritten with other words and another selection, and the list reads alice's
+// answer as the node holds it.
 func TestSessionAnswersListsTheAnswerTheAsksNodeHolds(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

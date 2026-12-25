@@ -221,50 +221,6 @@ func Unfollow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model
 	return unfollowed, nil
 }
 
-// kept for one release: catch-up
-func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, added bool, who model.Actor, at time.Time, event int64) (bool, error) {
-	if !graphstore.AddressFits(sessionID) {
-		return false, nil
-	}
-	if added {
-		var since time.Time
-		err := tx.QueryRow(ctx, `
-			update ask_followers f set node_kind = $3, node_address = $1::uuid::text
-			where f.ask_id = $1 and f.session_id = $2 and f.node_kind is null
-			  and exists (select 1 from graph_nodes node where node.kind = $3 and node.id = $1::uuid::text)
-			returning f.since
-		`, askID, sessionID, graphstore.KindAsk).Scan(&since)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("mark the follow of ask %q: %w", askID, err)
-		}
-		nodes := []graphstore.Node{graphstore.SessionNode(sessionID, who, since, event)}
-		if err := graphstore.Write(ctx, tx, nodes, []graphstore.Tuple{FollowedBy(askID, sessionID, true, who, since, event)}); err != nil {
-			return false, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
-		}
-		return true, nil
-	}
-	var gone, asserted bool
-	if err := tx.QueryRow(ctx, `
-		select not exists (select 1 from ask_followers where ask_id = $1 and session_id = $2),
-		       coalesce((select t.asserted from graph_tuples t
-		                 where t.from_kind = $3 and t.from_id = $1::uuid::text and t.kind = $4
-		                   and t.to_kind = $5 and t.to_id = $2
-		                 order by t.seq desc limit 1), false)
-	`, askID, sessionID, graphstore.KindAsk, graphstore.TupleFollowedBy, graphstore.KindSession).Scan(&gone, &asserted); err != nil {
-		return false, fmt.Errorf("read the unfollow of ask %q: %w", askID, err)
-	}
-	if !gone || !asserted {
-		return false, nil
-	}
-	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{FollowedBy(askID, sessionID, false, who, at, event)}); err != nil {
-		return false, fmt.Errorf("state that a session no longer follows ask %q: %w", askID, err)
-	}
-	return true, nil
-}
-
 func Followers(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
 	rows, err := db.Query(ctx, followersStatement, askID)
 	if err != nil {

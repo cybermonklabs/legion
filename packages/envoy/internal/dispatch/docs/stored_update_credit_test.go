@@ -942,8 +942,7 @@ func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown, 
 // takes it (readCreditBound, takenCreditsLocked), so the removal is held as bob's, as it is once
 // the room has stored his deletion, and not as carol's, whose committed write the pending row
 // names. The write is the agent's upload of the document as it stands, a write that changes
-// nothing, as the decisions step's restore reads the decisions document
-// (holdDecisionsRoomRemovals). The room's own append of bob's deletion is held (gatedAppends).
+// nothing. The room's own append of bob's deletion is held (gatedAppends).
 func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(t *testing.T) {
 	t.Parallel()
 	service, gated, artifactID, ask := answeredAskDocument(t)

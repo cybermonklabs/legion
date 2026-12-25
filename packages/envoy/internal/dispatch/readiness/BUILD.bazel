@@ -19,7 +19,6 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         ":readiness",
-        "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
     ],

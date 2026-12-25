@@ -376,7 +376,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, database, resolved, retracted)
+	settleAskAsRecorded(t, database, resolved, retracted)
 	if tag, err := database.Pool.Exec(context.Background(),
 		`update ask_block_state set owed_at = null, windows_owed_at = null where ask_id = $1`,
 		resolved); err != nil || tag.RowsAffected() != 1 {

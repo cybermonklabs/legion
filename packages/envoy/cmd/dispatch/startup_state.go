@@ -87,7 +87,6 @@ type startupState struct {
 	broker                 *events.Broker
 	documentService        *docs.Service
 	specForm               api.SpecForm
-	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	embedder               embed.Embedder
 	gitHubCalls            *githubrate.Counter

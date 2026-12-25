@@ -111,52 +111,6 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 	}
 }
 
-// A booting process waits for the decision step's lock past the role's default statement_timeout:
-// the holder, another process running the step, may hold it longer, and a wait that default cut
-// would fail the boot during a roll. Here the role's default is storetest.LockWaitRoleDefault on
-// the test's database, phase 1 owes an ask, and a second connection holds the step's lock for
-// storetest.LockWaitPastTheDefault past the moment the boot queues behind it. The boot answers nil
-// once the lock is let go, and the ask names its node.
-//
-//nolint:paralleltest // every statement of the boot runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of its statements around the wait past.
-func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	ask, issue := seedUnmarkedAsk(t, database, "SLOW")
-	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
-
-	conn, err := slow.Pool.Dedicated(ctx, "test-decision-step-holder")
-	if err != nil {
-		t.Fatalf("open the connection that holds the step's lock: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	holder, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the step's lock: %v", err)
-	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, decisionStepLock); err != nil {
-		t.Fatalf("take the step's lock: %v", err)
-	}
-
-	booted := make(chan error, 1)
-	go func() { booted <- NewDecisionStep(slow, catchUpCommit, nil).Boot(ctx) }()
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
-	}
-	storetest.HoldPastTheDefault(t)
-	var released bool
-	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
-		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
-	}
-	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
-		t.Fatalf("the boot answered %v after waiting %s past the role's default of %s for the step's lock, want nil: the wait lifts the session's default statement_timeout",
-			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
-	}
-	if !askMarked(t, database, ask) {
-		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
-	}
-}
-
 // A room's append waits for the document's lock past the role's default statement_timeout: the
 // holder, a live write or a settlement of the document, may hold it longer, and a wait that
 // default cut would fail the room, which evicts it with its run unstored. Here the role's default
@@ -351,9 +305,8 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 	requireWholeVersionInserts(t, "the block-index pass", recorded, queued)
 }
 
-// The index of a whole version in a transaction that wholeVersionBeginQuery did not begin - the
-// decisions step's restore, whose writes run at once (joinAtOnce), and a request's write, whose
-// writes are queued for its write phase (Join) - runs its reads and its writes under
+// The index of a whole version in a transaction that wholeVersionBeginQuery did not begin - a
+// request's write, whose writes are queued for its write phase (Join) - runs its reads and its writes under
 // wholeVersionStatementTimeout and gives the transaction back the bound it had, so the
 // transaction's other statements and its lock waits keep theirs. The index runs in a caller's
 // transaction that set a bound of its own, storetest.LockWaitRoleDefault. A transaction of the
@@ -370,7 +323,6 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 		name string
 		join func(*Service, context.Context, pgx.Tx) (context.Context, *Ledger)
 	}{
-		{"its writes run at once, as the decisions step's restore runs them", (*Service).joinAtOnce},
 		{"its writes queued for the write phase, as a request's are", (*Service).Join},
 	} {
 		t.Run(row.name, func(t *testing.T) {

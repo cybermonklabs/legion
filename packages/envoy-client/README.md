@@ -2628,7 +2628,7 @@ Keep these replay reports and server logs in build storage rather than installin
 
 ### Retired documents
 
-Dispatch retires a document (the pre-mortem conversion, the decisions step): it keeps its row,
+Dispatch retires a document (the pre-mortem conversion): it keeps its row,
 its versions and its address, takes no new text in it, and names it in
 no list of its issue's or its project's documents. A read command, one that `reads` in the
 command table (`read`, `doc-read` and the other five that take `--as-of`), still finds a document

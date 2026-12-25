@@ -11,12 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -116,10 +112,6 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the edit notices' earlier version (serverStateOnly)", declaredEditNoticeOver(1)},
 		{"the stored-order check (judgeRespelledVersions)", declaredStoredOrder},
 		{"the block index's dating of a block's text (refs' textSince)", declaredBlockTextSince},
-		{"the decisions step's carry of a Keep across a renderer change (issueRestore.keptAcrossRenderers)", declaredKeptAcrossRenderers},
-		{"the decisions step's restore of an answered ask whose block left the spec (readSpecRemoval)", declaredSpecRemoval},
-		{"the decisions step's settlement of rollback edits under an approval request (SettleVersion, changesAskAttributesAlone)", declaredRollbackSettlement},
-		{"the decisions census (ReadDecisionsCensus)", declaredDecisionsCensus},
 		{"the block index's owed-document pass (indexOwedDocument)", declaredOwedDocumentIndex},
 		{"the excerpt reconciliation's record (recordReconciledExcerpts)", declaredExcerptRecord},
 		{"the settlement's repair of a check's ci_check (ciOKBaseline)", declaredCIOKBaseline},
@@ -376,162 +368,6 @@ func declaredBlockTextSince(t *testing.T, v backgroundVariant) {
 		select changed_version from document_blocks where artifact_id = $1 and block_id = 'ship_it'
 	`, spec).Scan(&changed); err != nil || changed != want {
 		t.Errorf("the tick over %s dates the callout's text to version %d (%v), want version %d", v.name, changed, err, want)
-	}
-}
-
-func declaredKeptAcrossRenderers(t *testing.T, v backgroundVariant) {
-	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
-		"# Decisions\n\n## The corpus lists three sources\n\nThe sources are these:\n\n"+looseList)
-	sections := decisionSectionsOf(liveTree(t, issue.service, decisions))
-	if len(sections) != 1 {
-		t.Fatalf("the decisions document's sections are %+v, want one", sections)
-	}
-	heading := sections[0].headingID()
-	list, respelledList := strings.TrimSuffix(looseList, "\n"), strings.TrimSuffix(respelledLooseList, "\n")
-	section, found, err := issue.service.DecisionHeading(ctx, issue.database.Pool, decisions, heading)
-	if err != nil || !found || !strings.Contains(section.Text, list) {
-		t.Fatalf("the heading %s reads the section %+v (%t, %v), want one holding its loose list", heading, section, found, err)
-	}
-	var number int
-	var stored string
-	if err := issue.database.Pool.QueryRow(ctx, `
-		select number, markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, decisions).Scan(&number, &stored); err != nil {
-		t.Fatalf("read the decisions document's latest version: %v", err)
-	}
-	respelled := strings.Replace(stored, looseList, respelledLooseList, 1)
-	if respelled == stored {
-		t.Fatalf("the decisions document's version %d holds no loose list to respell:\n%s", number, stored)
-	}
-	if _, err := issue.database.Pool.Exec(ctx, `
-		update artifact_versions set markdown = $3, renderer_version = $4 where artifact_id = $1 and number = $2
-	`, decisions, number, respelled, pmdoc.RendererVersion-1); err != nil {
-		t.Fatalf("store version %d in another spelling of its loose list: %v", number, err)
-	}
-	declareVersion(t, issue.database, decisions, number, v)
-	kept := strings.Replace(section.Text, list, respelledList, 1)
-	if _, err := issue.database.Pool.Exec(ctx, `
-		insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
-		values ($1::uuid, $2, $3, $4, 'alice')
-	`, decisions, heading, decisionread.TextSum(kept), number); err != nil {
-		t.Fatalf("write alice's Keep of %s: %v", heading, err)
-	}
-
-	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
-		t.Fatalf("the conversion over %s did %+v, want the section a decision and the document retired", v.name, result)
-	}
-	address := issue.movedTo(decisions)[issue.refKey(decisions)+"#"+heading]
-	if address == "" {
-		t.Fatalf("the conversion over %s stated no move from the heading %s", v.name, heading)
-	}
-	keptBy, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, address, refs.TupleKeptBy)
-	if err != nil || len(keptBy) != 1 || keptBy[0].ToID != "alice" {
-		t.Errorf("the decision %s over %s holds the kept_by tuples %+v (%v), want one to alice", address, v.name, keptBy, err)
-	}
-	want := 1
-	if v.newer {
-		want = 0
-	}
-	keptSum, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, address, refs.ValueKeptTextSum)
-	if err != nil || len(keptSum) != want {
-		t.Errorf("the decision %s over %s holds the kept_text_sum values %+v (%v), want %d", address, v.name, keptSum, err, want)
-	}
-}
-
-func declaredSpecRemoval(t *testing.T, v backgroundVariant) {
-	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
-	issue := newRestoreIssue(t, head+"\n:::ask{#q-b urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
-	issue.answer(issue.spec, "q-b", "The base release.")
-	issue.replace(issue.spec, head)
-	dropped := latestVersionNumber(t, issue.service, issue.spec)
-	declareVersion(t, issue.database, issue.spec, dropped, v)
-
-	step := NewDecisionStep(issue.database, "", nil)
-	step.UseDocuments(issue.service)
-	pass, err := step.RestoreAndConvert(context.Background(), "DOC", false, false)
-	if err != nil {
-		t.Fatalf("the third phase over %s answered %v", v.name, err)
-	}
-	newest := latestVersionNumber(t, issue.service, issue.spec)
-	if v.newer {
-		if len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" ||
-			!errors.Is(pass.Failed[0].Err, ErrDocNewerContent) || newest != dropped {
-			t.Errorf("the restore over %s did %+v and failed %+v, and the spec's newest version is %d; want DOC-1 failed on newer content (%v) and the spec left at version %d",
-				v.name, pass.Done, pass.Failed, newest, ErrDocNewerContent, dropped)
-		}
-		return
-	}
-	if len(pass.Failed) != 0 || len(pass.Done) != 1 || pass.Done[0].Issue != "DOC-1" || len(pass.Done[0].Restored) != 1 ||
-		newest <= dropped || !strings.Contains(issue.latest(issue.spec), "#q-b urgency=") {
-		t.Errorf("the restore over %s did %+v and failed %+v, and the spec's newest version is %d; want DOC-1's ask written back in a version of the spec after version %d",
-			v.name, pass.Done, pass.Failed, newest, dropped)
-	}
-}
-
-func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
-	ctx := context.Background()
-	const ask = ":::ask{#q-loose urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
-	const section = "\n## Files stay out of the corpus\n\nWe write no file beside the database"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions", "# Decisions\n\n"+ask+section+".\n")
-	named := latestVersionNumber(t, issue.service, decisions)
-	request := openStoredApprovalAsk(t, issue.database, decisions, named)
-	if err := pgx.BeginFunc(ctx, issue.database.Pool, func(tx pgx.Tx) error {
-		_, err := RetireDocument(ctx, tx, decisions, DecisionStepActor, "The test retires it.")
-		return err
-	}); err != nil {
-		t.Fatalf("retire the decisions document: %v", err)
-	}
-	issue.writeDuringRollback(decisions, "# Decisions\n\n"+ask+section+", nor any export of it.\n", false)
-	declareVersion(t, issue.database, decisions, named, v)
-	retirement := issue.retirement(decisions)
-
-	step := NewDecisionStep(issue.database, "", nil)
-	step.UseDocuments(issue.service)
-	pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
-	if err != nil {
-		t.Fatalf("the third phase over %s answered %v", v.name, err)
-	}
-	var requested int
-	if err := issue.database.Pool.QueryRow(ctx, `select (approval -> 'documents' -> 0 ->> 'version')::int from asks where id = $1`, request).Scan(&requested); err != nil {
-		t.Fatalf("read the approval request: %v", err)
-	}
-	if v.newer {
-		if len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" || !errors.Is(pass.Failed[0].Err, ErrDocNewerContent) {
-			t.Errorf("the settlement over %s did %+v and failed %+v, want DOC-1 failed on newer content (%v)",
-				v.name, pass.Done, pass.Failed, ErrDocNewerContent)
-		}
-		newest, after := latestVersionNumber(t, issue.service, decisions), issue.retirement(decisions)
-		if newest != named || requested != named || after != retirement {
-			t.Errorf("the failed pass over %s left the decisions document at version %d, the request at version %d and the retirement %+v; want version %d, the request there and the retirement %+v",
-				v.name, newest, requested, after, named, retirement)
-		}
-		return
-	}
-	if len(pass.Failed) != 0 || len(pass.Done) != 1 || pass.Done[0].Issue != "DOC-1" || !pass.Done[0].Retired || requested <= named {
-		t.Errorf("the settlement over %s did %+v and failed %+v, and the request names version %d; want DOC-1's decisions document retired again and the request moved past version %d",
-			v.name, pass.Done, pass.Failed, requested, named)
-	}
-}
-
-func declaredDecisionsCensus(t *testing.T, v backgroundVariant) {
-	issue := newRestoreIssue(t, "# Spec\n\nThe spec.\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
-		"# Decisions\n\n## The corpus lists three sources\n\nThree.\n\n## The store keeps every source\n\nEvery one.\n")
-	sections := len(decisionSectionsOf(liveTree(t, issue.service, decisions)))
-	if sections < 2 {
-		t.Fatalf("the decisions document holds %d sections, want two or more", sections)
-	}
-	declareVersion(t, issue.database, decisions, 1, v)
-	want := int64(sections)
-	if v.newer {
-		want = 1
-	}
-	census, err := ReadDecisionsCensus(context.Background(), issue.database.Pool)
-	if err != nil || census.Documents != 1 || census.UnconvertedSections != want {
-		t.Errorf("the census over %s reads %+v (%v), want one document holding %d unconverted sections", v.name, census, err, want)
 	}
 }
 

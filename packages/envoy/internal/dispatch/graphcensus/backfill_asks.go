@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The asks and their followers. An ask's node holds the documents it is
-// anchored to, owned by and part of, who asked it, its answer and the sessions that follow it, and
-// asks and ask_followers are the projection of those tuples from the moment a row names its node
-// (20261125163550's node_kind and node_address). A row a build before this release wrote names
-// none, and graph_edges' old arms answer it until these two passes state the row on the node and
-// mark it, on the store's backfill contract: each walks only the rows its marker does not mark,
-// states every fact of a row in the transaction that marks it, and reads no marked row, so a run
-// after another, or beside a live server, does only the rows still owed. They are the boot step's
-// first phase after the object nodes (docs' decision step), and `backfill-graph-store` runs them
-// too.
-//
 // Each batch takes the store's lock order (api/inbox_read.go's markInboxReadThreads): it reads
 // what it takes without a lock, then takes the owner row of every ask of the batch, each once and
 // in ascending owner key (lockAskOwners), and only then locks its rows, in key order, and reads
@@ -40,13 +27,6 @@ import (
 // settlement took in its own order. Holding the owner first, the batch waits for such a writer
 // holding nothing it wants, or the writer waits for it.
 
-// askRowsOwed is the asks rows the asks pass states (writeAskBatch): each row that names no node,
-// whose node the store holds, and none of whose three documents' addresses is past the store's
-// bound - such a row is left out whole, as a comment is (graphstore.AskPlaces.Fit). It is the from
-// and the where every read of those rows shares - the batch's read of what it takes
-// (askBatchRead), its read again under its locks (askRowsRead), the count of what is left and the
-// probe of whether any is owed (AsksOwed) - over asks k and its three documents, anchor, owner and
-// document.
 var askRowsOwed = `
 	from asks k
 	join graph_nodes node on node.kind = 'ask' and node.id = k.id::text
@@ -156,11 +136,7 @@ func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, err
 	done := KindBackfill{Kind: "asks"}
 	after := zeroUUID
 	for {
-		// kept for one release: decisions-step
-		readAt := time.Now()
 		batch, err := readAskBatch(ctx, database, askBatchRead, after, backfillBatch)
-		// kept for one release: decisions-step
-		logAskBatchRead(ctx, "asks", readAt, after, batch, func(row askBatchRow) string { return row.askID }, err)
 		if err != nil {
 			return done, fmt.Errorf("read the asks naming no node: %w", err)
 		}
@@ -293,16 +269,9 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 	`, ids, graphstore.KindAsk); err != nil {
 		return 0, 0, 0, fmt.Errorf("name the nodes of an ask batch on their rows: %w", err)
 	}
-	// kept for one release: decisions-step
-	pid, xid, err := askBatchTransaction(ctx, tx)
-	if err != nil {
-		return 0, 0, 0, err
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit an ask batch: %w", err)
 	}
-	// kept for one release: decisions-step
-	logAskBatchWrite(ctx, "writeAskBatch", ids, pid, xid)
 	return int64(len(ids)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
 }
 
@@ -443,182 +412,4 @@ func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []a
 	return int64(len(askIDs)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
 }
 
-// askPasses are the asks pass and the follower pass, in the order Backfill and BackfillAsks both
-// run them.
 var askPasses = []func(context.Context, *store.Store) (KindBackfill, error){backfillAsks, backfillAskFollowers}
-
-// askBackfillLoggerKey keys the askBackfillLog a context carries (WithAskBackfillLogger).
-//
-// kept for one release: decisions-step
-type askBackfillLoggerKey struct{}
-
-// askObjectPassKey keys the name of the object pass a context runs, backfillObjectNodes or
-// WriteOwedObjectNodes, which each ask line it logs carries as object_pass.
-//
-// kept for one release: decisions-step
-type askObjectPassKey struct{}
-
-// askBackfillLog is the logger the ask batch lines go to and the start of the decisions tick
-// they belong to, zero off a tick (WithAskBackfillLogger).
-//
-// kept for one release: decisions-step
-type askBackfillLog struct {
-	logger      *slog.Logger
-	tickStarted time.Time
-}
-
-// WithAskBackfillLogger sends the ask batch read and committed-write evidence to logger.
-// A nonzero tickStarted identifies the caller's decisions tick. Batches are logged as they
-// finish, not retained across the pass. Nil resolves the default logger at each line.
-//
-// kept for one release: decisions-step
-func WithAskBackfillLogger(ctx context.Context, logger *slog.Logger, tickStarted time.Time) context.Context {
-	return context.WithValue(ctx, askBackfillLoggerKey{}, askBackfillLog{logger: logger, tickStarted: tickStarted})
-}
-
-// askDecisionsTick reports whether ctx names a decisions tick: a nonzero tickStarted given to
-// WithAskBackfillLogger. The object pass logs its ask reads, and runs the statement that reads an
-// ask batch's transaction, only on such a tick, so the block-index tick's pass, which runs the
-// same loop for good and names no tick, pays for neither.
-//
-// kept for one release: decisions-step
-func askDecisionsTick(ctx context.Context) bool {
-	trace, _ := ctx.Value(askBackfillLoggerKey{}).(askBackfillLog)
-	return !trace.tickStarted.IsZero()
-}
-
-// askBackfillLogger is the logger of ctx's ask lines (WithAskBackfillLogger), with the tick they
-// belong to and the object pass that runs them where ctx names either.
-//
-// kept for one release: decisions-step
-func askBackfillLogger(ctx context.Context) *slog.Logger {
-	trace, _ := ctx.Value(askBackfillLoggerKey{}).(askBackfillLog)
-	logger := trace.logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-	if !trace.tickStarted.IsZero() {
-		logger = logger.With("tick_started", trace.tickStarted)
-	}
-	if pass, _ := ctx.Value(askObjectPassKey{}).(string); pass != "" {
-		logger = logger.With("object_pass", pass)
-	}
-	return logger
-}
-
-// logAskBatchRead records this read alone, including an empty or failed read, before any write.
-// IDs are bounded by backfillBatch; neither rows nor document content survive the batch.
-//
-// kept for one release: decisions-step
-func logAskBatchRead[T any](ctx context.Context, pass string, at time.Time, after string, rows []T, id func(T) string, err error) {
-	var ids strings.Builder
-	ids.Grow(len(rows) * (len(zeroUUID) + 1))
-	for index, row := range rows {
-		if index > 0 {
-			ids.WriteByte(',')
-		}
-		ids.WriteString(id(row))
-	}
-	askBackfillLogger(ctx).InfoContext(ctx, "dispatch: ask backfill read a batch",
-		"pass", pass, "read_at", at, "read_done", time.Now(), "after", after,
-		"ask_ids", ids.String(), "rows", len(rows), "succeeded", err == nil, "error", err)
-}
-
-// askBatchTransaction reads the identity SQL witnesses of this transaction can also record:
-// its backend, which costs no statement, and its transaction ID, which costs one. Its writes
-// have already assigned the transaction an ID.
-//
-// kept for one release: decisions-step
-func askBatchTransaction(ctx context.Context, tx pgx.Tx) (pid uint32, xid string, err error) {
-	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
-		return 0, "", fmt.Errorf("read the ask batch's transaction identity: %w", err)
-	}
-	return tx.Conn().PgConn().PID(), xid, nil
-}
-
-// logAskBatchWrite is called only after commit. Backend and transaction together join this
-// source path to a committed SQL witness, even when independent loops share a pool. An empty
-// xid - an object pass batch off a decisions tick, which reads no transaction ID - leaves
-// transaction_id out, and the line joins its witness by backend and commit time alone.
-//
-// kept for one release: decisions-step
-func logAskBatchWrite(ctx context.Context, writer string, ids []string, pid uint32, xid string) {
-	line := []any{"writer", writer, "ask_ids", strings.Join(ids, ","), "backend_pid", pid}
-	if xid != "" {
-		line = append(line, "transaction_id", xid)
-	}
-	askBackfillLogger(ctx).InfoContext(ctx, "dispatch: ask backfill committed a batch",
-		append(line, "committed_at", time.Now())...)
-}
-
-// AsksBackfill is what one run of BackfillAsks did: what each of its passes did (Kinds), and
-// every row its object pass left because the store holds the row's node in another project
-// (Moved, nil where there is none), as ObjectPass answers them.
-//
-// kept for one release: decisions-step
-type AsksBackfill struct {
-	Kinds []KindBackfill
-	Moved error
-}
-
-// BackfillAsks is the boot step's first phase (docs' decision step): the object nodes of every
-// issue, document, ask and message written before their writers wrote one (backfillObjectNodes),
-// so every ask a build before this release wrote has its node before a mark names it, then the
-// asks and the ask_followers rows that name no node, each in committed batches of backfillBatch.
-// It answers what each pass did. A row the object pass leaves because the store holds its node in
-// another project (graphstore.ErrProjectMoved) is one no run cures, so it holds back neither the
-// rest of that pass nor the asks passes after it, as backfillAt runs them past it: the run answers
-// every such row in Moved, after all of them, and no error. Any other error stops it where it
-// stands, and every batch committed before it stays. Where it stops the asks pass or the follower
-// pass, that pass is still answered, with the rows, nodes and tuples of its committed batches, but
-// it counted nothing left: it is not Complete, and its Remaining is a zero no count gave
-// (KindBackfill). Where it stops an object kind, neither that kind nor any pass after it is
-// answered (backfillObjectNodes). Every pass that ends counts, and is Complete exactly when its
-// Remaining is zero.
-//
-// kept for one release: decisions-step
-func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, error) {
-	objects, err := backfillObjectNodes(ctx, database)
-	done := AsksBackfill{Kinds: objects}
-	switch {
-	case onlyProjectMoved(err):
-		done.Moved = err
-	case err != nil:
-		return done, err
-	}
-	for _, write := range askPasses {
-		report, err := write(ctx, database)
-		done.Kinds = append(done.Kinds, report)
-		if err != nil {
-			return done, err
-		}
-	}
-	return done, nil
-}
-
-// AsksOwed reports whether BackfillAsks has anything to do: a row of an object kind that names no
-// node and that its pass can write (writableRowLeft), or an asks or ask_followers row the passes
-// would mark. A row the object pass leaves - one whose node the store holds in another project,
-// or one naming a party the store refuses (writableRows) - is owed nothing, since no run cures it:
-// owed, it would have the decisions step run the backfill again at every boot and on every tick,
-// and the project census names it until a person reads it. Each read stops at its first batch
-// that holds an owed row, so a store that owes one costs little, but a store that owes nothing is
-// read to the end: an anti-join of issues, artifacts, asks and messages to graph_nodes, then asks
-// and ask_followers, which no index keys on a null marker. The decisions step reads it only where
-// another build can have written such a row (docs' decision step, probe).
-//
-// kept for one release: decisions-step
-func AsksOwed(ctx context.Context, database *store.Store) (bool, error) {
-	for _, kind := range objectKinds {
-		if owed, err := writableRowLeft(ctx, database, kind, kind.start); err != nil || owed {
-			return owed, err
-		}
-	}
-	var owed bool
-	if err := database.Pool.QueryRow(ctx, `
-		select exists (select 1 `+askRowsOwed+`) or exists (select 1 `+askFollowerRowsOwed+`)
-	`).Scan(&owed); err != nil {
-		return false, fmt.Errorf("read whether an ask or a follower names no node: %w", err)
-	}
-	return owed, nil
-}

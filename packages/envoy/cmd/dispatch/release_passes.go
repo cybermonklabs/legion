@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
@@ -29,8 +28,6 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string
-	HoldDecisionsStep    bool
-	DecisionStep         *docs.DecisionStep
 	ParentStatusDeps     api.Deps
 	ProjectOwnerFallback string
 	WebDistDir           string
@@ -43,7 +40,6 @@ const (
 	sessionTitlesReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
-	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -91,18 +87,6 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled issue_sessions", "rows", filled)
 			}
 			return err
-		},
-	},
-	decisionsReleasePass: {
-		Name: readiness.PassDecisionsPhase1,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
-				return nil
-			}
-			if err := env.DecisionStep.Boot(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
 		},
 	},
 	parentStatusReleasePass: {

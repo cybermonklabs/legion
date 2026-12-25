@@ -40,34 +40,32 @@ type Ledger struct {
 	announced       []ledgerAnnouncement
 	flushes         []*RoomFlush
 	removals        map[string]map[string]heldRemoval
-	// kept for one release: decisions-step
-	stepRebuilt  []RebuiltDocument
-	queue        []WriteStep
-	sealed       bool
-	batch        *store.WriteBatch
-	afterWrites  []WriteStep
-	artifacts    map[string]refs.DocumentAddress
-	issues       map[string]struct{}
-	rooms        map[string]*pendingRoom
-	lockedRooms  map[string]*appendGateRead
-	numbers      map[string]int
-	latest       map[string]latestVersionRow
-	now          *time.Time
-	anchors      map[string][]*PendingAnchor
-	approvals    map[string]*model.Ask
-	reviews      map[string]model.ArtifactReview
-	referenced   map[refs.Target][]refs.Target
-	blockIndexes map[string]refs.BlockIndex
-	askParts     map[string]refs.ItemIndex
-	askBlocks    map[string]map[string]model.Ask
-	owedAuthors  map[string]map[string]model.Actor
-	askAuthors   map[string]map[string]model.Actor
-	restored     []string
-	settledAsks  map[string]asks.Settled
-	settleReads  map[string]*asks.HeldAnswerRead
-	partReads    map[string]*refs.ItemIndexRead
-	owners       map[string]artifactOwner
-	lockedOwners map[string]lockedOwner
+	queue           []WriteStep
+	sealed          bool
+	batch           *store.WriteBatch
+	afterWrites     []WriteStep
+	artifacts       map[string]refs.DocumentAddress
+	issues          map[string]struct{}
+	rooms           map[string]*pendingRoom
+	lockedRooms     map[string]*appendGateRead
+	numbers         map[string]int
+	latest          map[string]latestVersionRow
+	now             *time.Time
+	anchors         map[string][]*PendingAnchor
+	approvals       map[string]*model.Ask
+	reviews         map[string]model.ArtifactReview
+	referenced      map[refs.Target][]refs.Target
+	blockIndexes    map[string]refs.BlockIndex
+	askParts        map[string]refs.ItemIndex
+	askBlocks       map[string]map[string]model.Ask
+	owedAuthors     map[string]map[string]model.Actor
+	askAuthors      map[string]map[string]model.Actor
+	restored        []string
+	settledAsks     map[string]asks.Settled
+	settleReads     map[string]*asks.HeldAnswerRead
+	partReads       map[string]*refs.ItemIndexRead
+	owners          map[string]artifactOwner
+	lockedOwners    map[string]lockedOwner
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process
@@ -686,12 +684,6 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, writer: tx}
-	return withLedger(ctx, ledger), ledger
-}
-
-// kept for one release: decisions-step
-func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
 	return withLedger(ctx, ledger), ledger
 }
 

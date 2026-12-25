@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -342,7 +343,7 @@ func (r *docsWriterRig) openMarkedApprovalRequest(t *testing.T, ctx context.Cont
 	`, coreIssue, agent.ID, ApprovalQuestion(documents, "Ships it."), approval).Scan(&request); err != nil {
 		t.Fatalf("store the approval request of %s: %v", name, err)
 	}
-	if _, err := graphcensus.BackfillAsks(ctx, r.database); err != nil {
+	if _, err := graphcensus.Backfill(ctx, r.database, io.Discard); err != nil {
 		t.Fatalf("state the approval request of %s on its node: %v", name, err)
 	}
 	return request

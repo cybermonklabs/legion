@@ -242,8 +242,8 @@ func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *tes
 	}
 }
 
-// A stored list that holds the retired `decisions` step stays on the row until the decisions step
-// rewrites it, and this build answers the row without that step wherever it answers it: the
+// A stored list that holds the retired `decisions` step stays on the row, and this build answers
+// the row without that step wherever it answers it: the
 // project list does (above), and so do the writes that read the row to answer it or to carry it as
 // project.updated's payload - PUT and DELETE /api/v1/projects/{key}/proven-sessions, and PUT
 // /api/v1/projects/{key}/default-repository. A list of that step alone reads as [spec], never as
@@ -300,7 +300,7 @@ func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *tes
 			t.Fatalf("read the stored list of %s: %v", held.project, err)
 		}
 		if !slices.Equal(stored, held.stored) {
-			t.Fatalf("%s now stores %v, want %v: only the decisions step rewrites a stored list", held.project, stored, held.stored)
+			t.Fatalf("%s now stores %v, want %v: these writes leave the stored list as it was", held.project, stored, held.stored)
 		}
 	}
 }

@@ -1102,7 +1102,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
+	settleAskAsRecorded(t, fixture.database, fixture.asks["closed"], retracted)
 	var results []displaymodel.SearchResult
 	for _, name := range []string{"twice", "closed"} {
 		var issueKey string

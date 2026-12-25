@@ -94,7 +94,7 @@ func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, l
 	if live == nil {
 		return nil
 	}
-	person, author := versionPerson(authors, "")
+	person, author := versionPerson(authors)
 	if person == "" {
 		return nil
 	}
@@ -103,6 +103,18 @@ func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, l
 		_, kept := held[blockID]
 		return !kept
 	}, dropper{person: true, remover: person, actor: author}, true)
+}
+
+func versionPerson(authors []model.Actor) (string, model.Actor) {
+	for _, author := range authors {
+		if author.Kind != "user" && (author.Act == nil || !slices.Contains(author.Act.Scopes, model.ScopePerson)) {
+			continue
+		}
+		if login := personOf(author); login != "" && graphstore.AddressFits(login) {
+			return login, author
+		}
+	}
+	return "", model.Actor{}
 }
 
 func roomReadTree(ctx context.Context, artifactID string, versioned *pmdoc.Node) *pmdoc.Node {

@@ -76,16 +76,7 @@ type projection struct {
 	// excludes those addresses from both comparisons, so a row no store entry answers by design
 	// is no difference.
 	pastBound string
-	// unmarked counts the rows of the kind's table that name no node and are no difference: an
-	// asks or ask_followers row a process of the release before wrote, which graph_edges' old
-	// arms answer until the decisions step's backfill or catch-up marks it. It is a full
-	// `select count(*)` of the rows of the kind's own population - an ask's
-	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
-	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
-	// The row side reads marked rows alone, and the census reports the count as a class of its
-	// own, which the handoff's list for the root names as the test of the three old arms. Empty
-	// for a kind whose row names no node only by a defect.
-	unmarked string
+	unmarked  string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
@@ -168,19 +159,6 @@ type StoreReport struct {
 	// (storeOnlyRead). An unresolved far end refuses the census; a count does not, and neither does
 	// a far end left out.
 	StoreOnly []StoreOnlyReport
-	// Dangling is the dangling-citation counter over the restore's work (danglingCitations), and
-	// Collisions the collision census of the same work (CollisionsOf), the block ids the restore
-	// must change for each issue: both read the census's snapshot, so both answer before the
-	// restore moves anything. Neither refuses the census: the returning set counts before the
-	// restore by design, and the moved set is a finding the driver that watches it holds to zero.
-	Dangling   DanglingReport
-	Collisions []Collision
-	// Decisions is what the decisions step's third phase still owes (DecisionsCensus), set by the
-	// census command from docs' reader of the decisions documents' sections, nil where no caller
-	// read it. It refuses nothing.
-	//
-	// kept for one release: decisions-documents-fn
-	Decisions *DecisionsCensus
 	// Sizing is what the sizing pass found, or nil when it was not asked for.
 	Sizing *SizingReport
 	// ReadSeq is the read sequence the census saw: the highest graph_tuples.seq its snapshot
@@ -299,19 +277,15 @@ func (r *StoreReport) Refused() bool {
 // reads no table of the store but its type nodes, and those only where the store holds them, so
 // it runs on a database this build's migrations have not reached, where the census reads no kind
 // and says the store is absent (storeAbsence).
-//
-// declined is the restore's test of which returns it declines (ReturnDeclined), which the
-// dangling-citation counter reads its returning set through: nil where the caller has none, and
-// then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
-func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
-	return storeCensus(ctx, databaseURL, sizing, declined, nil)
+func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreReport, error) {
+	return storeCensus(ctx, databaseURL, sizing, nil)
 }
 
 // storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
 // anything after it is, on the census's own context, and whose error ends the census. Only a
 // test passes one: it is how a test commits a write between two of the census's reads and asks
 // whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
+func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
@@ -350,14 +324,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 			return nil, err
 		}
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
-			return nil, err
-		}
-		work, err := ReadRestoreWork(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		report.Collisions = CollisionsOf(work)
-		if report.Dangling, err = danglingCitations(ctx, tx, work, declined); err != nil {
 			return nil, err
 		}
 		if report.Projects, err = ProjectCensus(ctx, tx); err != nil {
@@ -431,38 +397,6 @@ func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	)`
 }
 
-// statedOutOfNodes is currentOutOfNodes' two items for a read of what the log ever stated: name is
-// every node of a kind of nearKinds that ever stated a relation of the tuple kinds kinds, asserted
-// now or retracted since, once each, as (from_kind, from_id), and name_near the nodes it reads them
-// out of (relationNodes). It probes each node once on graph_tuples_current's (from_kind, from_id,
-// kind), as currentOutOfNodes does, and keeps the node where any tuple of kinds out of it stands.
-// The probe is a lateral read that ends in `limit 1`, which the planner cannot pull up into the
-// join: as an `exists` it is planned as a semi-join that reads every tuple of kinds, keyed by the
-// kind alone, however few nodes the walk reaches.
-func statedOutOfNodes(name string, nearKinds, kinds []string) string {
-	return relationNodes(name, nearKinds) + `,
-	` + name + ` as (
-		select near.from_kind, near.from_id
-		from ` + name + `_near near
-		cross join lateral (
-			select 1 from graph_tuples t
-			where t.from_kind = near.from_kind and t.from_id = near.from_id
-			  and ` + kindIn("t.kind", kinds) + ` and t.to_kind <> '` + graphstore.KindValue + `'
-			limit 1
-		) stated
-	)`
-}
-
-// relationNodes is the item name_near of a `with recursive` list: every node of a kind of
-// nearKinds that states a relation, once each, as (from_kind, from_id), which currentOutOfNodes
-// and statedOutOfNodes read their tuples out of. No index of the store's set
-// (20261109013400_graph_store.up.sql) leads with a tuple's kind, so a read of every tuple of a
-// kind starts from the nodes the kind leaves: the walk takes one probe of graph_tuples_current per
-// node on its leading (from_kind, from_id) for the next from_id past the last one. It reads the
-// nodes off the log rather than off graph_nodes: a writer states these kinds without stating the
-// node they leave (docs' writeFacts states a moved_to out of a heading's address and a removed_by
-// out of an ask's node and writes neither node), so a tuple whose near end has no node is read
-// all the same. The probe states graph_tuples_current's predicate.
 func relationNodes(name string, nearKinds []string) string {
 	relations := `t.to_kind <> '` + graphstore.KindValue + `' and t.kind <> '` + graphstore.TupleDeliveredTo + `'`
 	return name + `_near (from_kind, from_id) as (
@@ -841,20 +775,7 @@ func readDifferences(ctx context.Context, tx pgx.Tx, kind, sql string, args []an
 	return found, rows.Err()
 }
 
-// Write prints the report, one `census: store ` line per fact, every difference under its kind,
-// the store-only kinds, the dangling-citation counter and the collision census, and the sizing
-// after them, ending with the verdict. A kind held triple by triple prints the store's tuple count
-// and its rows' triple count, and the differences as the rows no tuple states and the tuples no row
-// projects; a store-only kind prints the far ends it leaves out as left_out. It prints counts,
-// digests, kinds and the addresses of rows and nodes; no body, no actor and no value of an
-// attribute leaves the database.
-func (r *StoreReport) Write(w io.Writer) { r.write(w, false) }
-
-// WriteVerbose is Write with one line for each citation the dangling-citation counter counted,
-// naming its set, the node that cites and the address it cites, under the counter's line.
-func (r *StoreReport) WriteVerbose(w io.Writer) { r.write(w, true) }
-
-func (r *StoreReport) write(w io.Writer, verbose bool) {
+func (r *StoreReport) Write(w io.Writer) {
 	if r.Absent {
 		fmt.Fprintf(w, "census: store absent (%s): the database is not migrated to this build, so no kind was read\n", r.AbsentBecause)
 	}
@@ -887,13 +808,6 @@ func (r *StoreReport) write(w io.Writer, verbose bool) {
 	for _, kind := range r.StoreOnly {
 		fmt.Fprintf(w, "census: store-only kind=%s tuples=%s unresolved=%s left_out=%s\n",
 			kind.Kind, pgmigrate.Thousands(kind.Tuples), pgmigrate.Thousands(kind.Unresolved), pgmigrate.Thousands(kind.LeftOut))
-	}
-	if !r.Absent {
-		writeMoves(w, r.Dangling, r.Collisions, verbose)
-		// kept for one release: decisions-documents-fn
-		if r.Decisions != nil {
-			writeDecisions(w, *r.Decisions)
-		}
 	}
 	writeProjectCensus(w, r.Projects)
 	for _, row := range r.ProjectIncomplete {

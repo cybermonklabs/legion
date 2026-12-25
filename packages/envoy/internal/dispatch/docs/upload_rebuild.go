@@ -19,17 +19,17 @@ import (
 func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {
-		return nil, 0, op.rebuildRefused(roomOpenHere)
+		return nil, 0, capRebuildRefused(op.capRebuild, roomOpenHere)
 	}
 	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
 	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, op.rebuildRefused(roomRebuilding)
+		return nil, 0, capRebuildRefused(op.capRebuild, roomRebuilding)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	if cause != "" {
-		return nil, 0, op.rebuildRefused(cause)
+		return nil, 0, capRebuildRefused(op.capRebuild, cause)
 	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
@@ -60,15 +60,6 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	op.fork = fork
 	op.write.loss = nil
-	// kept for one release: decisions-step
-	if op.decisionsStep {
-		ledger := ledgerFrom(ctx)
-		ledger.stepRebuilt = append(ledger.stepRebuilt, RebuiltDocument{
-			Artifact: artifactID, RemovedUpdates: report.RemovedUpdates, RemovedSnapshots: report.RemovedSnapshots,
-			Head: report.Head, ReplacedHistoryClients: len(retired),
-		})
-		return seed, persistence.Version(report.Head), nil
-	}
 	s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))

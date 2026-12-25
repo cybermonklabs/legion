@@ -38,9 +38,7 @@ var Columns = map[string][]string{
 	"projects":  {"key"},
 }
 
-var Allowed = map[string]string{
-	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
-}
+var Allowed = map[string]string{}
 
 var (
 	update      = regexp.MustCompile(`\bupdate\s+(?:only\s+)?(?:public\.)?(` + strings.Join(slices.Sorted(maps.Keys(Columns)), "|") + `)\b(?:\s+(?:as\s+)?\w+)?\s+set\s+`)

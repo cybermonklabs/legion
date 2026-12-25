@@ -38,7 +38,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
-			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
 				issuer = oidctest.New(t)

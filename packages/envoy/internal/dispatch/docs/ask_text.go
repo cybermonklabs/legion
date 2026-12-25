@@ -327,8 +327,6 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 
 type askNodeAnswer struct {
 	asks.NodeAnswer
-	// kept for one release: catch-up
-	planned bool
 }
 
 var askNodeAnswersQuery = `
@@ -384,8 +382,6 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 
 func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
 	held := askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true, State: ask.State}}
-	// kept for one release: catch-up
-	held.planned = true
 	if answer := ask.Answer; answer != nil {
 		at := answer.At
 		held.AnsweredBy = asks.AnswererOf(*answer)

@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -147,80 +144,6 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 				requireRowsAsStored(t, database, artifactID, before)
 			})
 		}
-	}
-}
-
-func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
-	t.Parallel()
-	dryRuns := func(t *testing.T, _ *restoreIssue, step *DecisionStep, _ *Service) {
-		for _, convert := range []bool{false, true} {
-			pass, err := step.RunByHand(context.Background(), "DOC", convert, true)
-			if err != nil || len(pass.Left) > 0 || len(pass.Failed) > 0 || len(pass.Done) != 1 || len(pass.Done[0].Restored) != 2 || pass.Done[0].Retired != convert {
-				t.Fatalf("the dry run converting %t answered %v, touched %+v, left %+v and failed %+v; want DOC-1 touched, its two answered asks restored and its decisions document retired by the conversion alone",
-					convert, err, pass.Done, pass.Left, pass.Failed)
-			}
-		}
-	}
-	for _, test := range []struct {
-		name              string
-		noCompactionQueue bool
-		run               func(t *testing.T, issue *restoreIssue, step *DecisionStep, service *Service)
-	}{
-		{name: "a dry run through a service built as the dry run builds it", noCompactionQueue: true, run: dryRuns},
-		{name: "a dry run through a service whose compaction queue runs is refused", run: func(t *testing.T, _ *restoreIssue, step *DecisionStep, _ *Service) {
-			for _, convert := range []bool{false, true} {
-				pass, err := step.RunByHand(context.Background(), "DOC", convert, true)
-				if !errors.Is(err, ErrDryRunSchedulesCompaction) || len(pass.Done) > 0 || len(pass.Left) > 0 || len(pass.Failed) > 0 {
-					t.Fatalf("the dry run converting %t through a service whose compaction queue runs answered %v, touched %+v, left %+v and failed %+v; want ErrDryRunSchedulesCompaction and nothing touched",
-						convert, err, pass.Done, pass.Left, pass.Failed)
-				}
-			}
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			issue, _, _, _ := newConversionIssue(t)
-			if err := issue.service.Quiesce(ctx); err != nil {
-				t.Fatalf("quiesce the seeding service: %v", err)
-			}
-			step := NewDecisionStep(issue.database, "", nil)
-			if err := step.Boot(ctx); err != nil {
-				t.Fatalf("run the decisions step's first phase: %v", err)
-			}
-			if _, err := issue.database.Pool.Exec(ctx, `update doc_updates set created_at = now() - interval '1 hour'`); err != nil {
-				t.Fatalf("age the documents' rows: %v", err)
-			}
-			specRows := storedRows(t, issue.database, issue.spec)
-			if len(specRows) < 2 {
-				t.Fatalf("the spec holds %d rows, want more than one: a load notes only a document with rows to fold", len(specRows))
-			}
-			before := storetest.DocumentStorage(t, issue.database)
-
-			start := time.Now()
-			fake := clocktest.New(start)
-			service := New(Deps{Store: issue.database, Events: events.NewBroker(), Origins: testOrigins, Clock: fake, NoCompactionQueue: test.noCompactionQueue})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-			service.SetFormGate(formKept)
-			steps := recordCompactionSteps(service)
-			step.UseDocuments(service)
-			test.run(t, issue, step, service)
-
-			noted := queuedRooms(service)
-			if len(noted) > 0 {
-				fake.AwaitArmedAt(t, "the compaction queue's first check of the documents the row loaded", start.Add(defaultCompactionTiming.firstCheck))
-			}
-			fake.Advance(compactMaxTailAge)
-			for _, room := range noted {
-				steps.await(t, room, 0, "the compaction queue to end its steps of "+room, func(step compactionStepRecord) bool {
-					return step.next.kind == compactionDone
-				})
-			}
-			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-				t.Fatalf("shut the row's document service down: %v", err)
-			}
-			storetest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
-		})
 	}
 }
 

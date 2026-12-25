@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -449,10 +450,10 @@ func storeKinds() []StoreKind {
 			              and k.state = 'answered'))`,
 	}, {
 		Name: "block_move", MovedBy: movedWithAsks, Tuples: 1, Assumed: 1 * sizingWindowDays,
-		Driver: "assumed at one a day, since the one writer of a moved_to out of a block is the decisions step's" +
-			" conversion, which moves each section and ask block of a decisions document an earlier release wrote" +
-			" into its issue's spec once, a backlog no table dates: the moved address's moved_to, its node and" +
-			" placement being a block's, which the block terms count",
+		Driver: "assumed at one a day, though no writer of this build states a moved_to out of a block: the" +
+			" conversion of decisions documents, which an earlier release ran, moved each section and ask block of a" +
+			" decisions document into its issue's spec once, a backlog no table dates: the moved address's moved_to," +
+			" its node and placement being a block's, which the block terms count",
 	}, {
 		Name: "decision", MovedBy: movedWithAsks, Tuples: 5, Assumed: 10 * sizingWindowDays,
 		Driver: "assumed at 10 a day, since production writes no agent's decision before the asks child ships and a" +
@@ -716,4 +717,11 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]Store
 		kind.NodeRowsADay = kind.RowsADay * float64(kind.Nodes)
 	}
 	return kinds, nil
+}
+
+func censusWaitingTypes() []string {
+	if waiting := pmdoc.WaitingTypes(); len(waiting) > 0 {
+		return waiting
+	}
+	return pmdoc.EmbeddedWaitingTypes()
 }

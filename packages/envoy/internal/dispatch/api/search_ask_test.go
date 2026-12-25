@@ -170,7 +170,7 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, database, legacy, retracted)
+	settleAskAsRecorded(t, database, legacy, retracted)
 
 	open := createSearchAsk(t, handler, issue.Key, "Wind the orrery weekly?", "Yes", "No")
 
