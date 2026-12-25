@@ -783,6 +783,7 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 	}
 	var reads []wakePluginClaimRead
 	var idleAt time.Time
+	var idle wakePluginClaimRead
 	var report wakePluginHTTPCall
 	answered := testwait.Holds(time.Minute, 25*time.Millisecond, func() bool {
 		read := wakePluginClaimRead{Began: time.Now(), Claim: r.claim(token)}
@@ -790,29 +791,32 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 		reads = append(reads, read)
 		if idleAt.IsZero() {
 			if turnEnded(read.Claim) {
-				idleAt = read.Ended
+				idleAt, idle = read.Ended, read
 			}
 			return false
 		}
 		var sent bool
-		report, sent = activity(idleAt, true)
-		return sent && read.Began.After(report.At)
+		report, sent = wakePluginIdleJobReport(observer.callsSince(since, session), *idle.Claim.LastTurnStart, *idle.Claim.LastTurnEnd)
+		return sent && read.Began.After(report.At) && read.Began.After(idleAt)
 	})
 	var before, after wakePluginClaimRead
+	if answered && !report.Received.After(idleAt) {
+		before = idle
+	}
 	for _, read := range reads {
-		if answered && read.Ended.Before(report.Received) {
+		if answered && report.Received.After(idleAt) && read.Ended.Before(report.Received) {
 			before = read
 		}
-		if answered && after.Began.IsZero() && read.Began.After(report.At) {
+		if answered && after.Began.IsZero() && read.Began.After(report.At) && read.Began.After(idleAt) {
 			after = read
 		}
 	}
 	wakePluginEvidence(r, evidence+".json", map[string]any{"claim": token, "session": session, "job": job,
-		"trigger": "the old plugin's own activity report that its job runs, sent after the daemon recorded its message turn's end",
+		"trigger": "the old plugin's own activity report that its job runs, sent during or after its message turn, with no report of the job's end before the daemon recorded that turn's end",
 		"before":  before, "report": report, "after": after, "calls": observer.callsSince(since, session),
 		"turns": model.turnsCarrying(since, marker)})
 	if !answered {
-		r.fails("old-plugin-reports-its-running-job-while-idle", "%s's old plugin sent no activity report of its running job after the daemon read its message turn ended (idle from %v); its calls: %+v",
+		r.fails("old-plugin-reports-its-running-job-while-idle", "%s's old plugin sent no activity report of its running job, during or after its message turn, that no end report preceded before the daemon read the turn ended (idle from %v); its calls: %+v",
 			token, idleAt, observer.callsSince(since, session))
 	}
 	if !turnEnded(before.Claim) || !turnEnded(after.Claim) || after.Claim.Generation != before.Claim.Generation ||
@@ -820,7 +824,7 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 		r.fails("activity-sent-while-idle", "a turn or a relaunch came between the reads around %s's report: before %+v, after %+v", token, before, after)
 	}
 	if report.Status < 200 || report.Status >= 300 {
-		r.fails("idle-old-activity-served", "%s's activity report at contract %d, sent while the daemon read it idle, was answered %d %s", token, report.Contract, report.Status, report.Body)
+		r.fails("idle-old-activity-served", "%s's activity report of its running job at contract %d was answered %d %s", token, report.Contract, report.Status, report.Body)
 	}
 	if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool { _, ended := activity(report.At, false); return ended }) {
 		r.fails("owned-job-ended", "%s's old plugin reported no end of its job %q; its calls: %+v", token, job, observer.callsSince(since, session))
@@ -832,6 +836,62 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 		if c.Status < 200 || c.Status >= 300 {
 			r.fails("every-idle-old-call-served", "%s's %s at contract %d was answered %d %s; its calls: %+v", token, c.Route, c.Contract, c.Status, c.Body, calls)
 		}
+	}
+}
+
+func wakePluginIdleJobReport(calls []wakePluginHTTPCall, turnStart, turnEnd time.Time) (wakePluginHTTPCall, bool) {
+	report := func(c wakePluginHTTPCall, running bool) bool {
+		return c.Route == "/legion/v1/claims/activity" && c.Activity != nil && c.Activity.Running == running
+	}
+	for i, c := range calls {
+		if !report(c, true) || c.Received.Before(turnStart) {
+			continue
+		}
+		if !slices.ContainsFunc(calls[i+1:], func(e wakePluginHTTPCall) bool { return report(e, false) && !e.Received.After(turnEnd) }) {
+			return c, true
+		}
+	}
+	return wakePluginHTTPCall{}, false
+}
+
+func TestTheOldPluginsJobReportMayComeInItsTurnButNotEndBeforeTheTurnEnds(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 25, 14, 24, 22, 600_000_000, time.UTC)
+	at := func(d time.Duration) time.Time { return start.Add(d) }
+	activity := func(d time.Duration, running bool) wakePluginHTTPCall {
+		return wakePluginHTTPCall{Received: at(d), At: at(d), Route: "/legion/v1/claims/activity", Status: 204,
+			Activity: &wakePluginActivityReport{At: at(d), Running: running, Kinds: []string{"async-job"}}}
+	}
+	outcome := wakePluginHTTPCall{Received: at(236 * time.Millisecond), At: at(236 * time.Millisecond), Route: "/legion/v1/claims/turn-outcome", Status: 200}
+	turnEnd := at(236 * time.Millisecond)
+	for _, tc := range []struct {
+		name  string
+		calls []wakePluginHTTPCall
+		want  time.Duration
+	}{
+		{name: "x9r75: the report inside the turn, the end 12 s after it",
+			calls: []wakePluginHTTPCall{activity(213*time.Millisecond, true), outcome, activity(12294*time.Millisecond, false)}, want: 213 * time.Millisecond},
+		{name: "trdbp: the report 2.34 s after the turn's end",
+			calls: []wakePluginHTTPCall{outcome, activity(2576*time.Millisecond, true), activity(12294*time.Millisecond, false)}, want: 2576 * time.Millisecond},
+		{name: "a planted report of a job the turn never started, sent before the turn",
+			calls: []wakePluginHTTPCall{activity(-time.Second, true), outcome, activity(12294*time.Millisecond, false)}, want: -1},
+		{name: "a running report whose end came before the turn ended",
+			calls: []wakePluginHTTPCall{activity(100*time.Millisecond, true), activity(200*time.Millisecond, false), outcome}, want: -1},
+		{name: "no report of the job at all",
+			calls: []wakePluginHTTPCall{outcome}, want: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, found := wakePluginIdleJobReport(tc.calls, start, turnEnd)
+			if tc.want < 0 {
+				if found {
+					t.Fatalf("picked the report received at %s, want none", got.Received.Sub(start))
+				}
+				return
+			}
+			if !found || !got.Received.Equal(at(tc.want)) {
+				t.Fatalf("picked the report received at %s (found %t), want the one at %s", got.Received.Sub(start), found, tc.want)
+			}
+		})
 	}
 }
 
