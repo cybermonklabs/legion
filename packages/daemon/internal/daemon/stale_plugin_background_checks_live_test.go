@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *staleBackgroundLive) bootHold() {
@@ -249,6 +250,7 @@ func (r *staleBackgroundLive) initialRegistration() {
 	from := r.daemon.count()
 	sawStale := false
 	writeProofFile(r.t, r.iFlag, "go\n")
+	deadline := time.Now().Add(staleRelaunchWithin)
 	r.await("I's relaunch after its stale first registration", staleRelaunchWithin, func() bool {
 		now := r.row(i.token)
 		if now.Generation == was.Generation && now.PluginContract == r.oldContract {
@@ -256,9 +258,12 @@ func (r *staleBackgroundLive) initialRegistration() {
 		}
 		return now.Generation == was.Generation+1
 	})
-	for _, line := range r.daemon.matchingFrom(from, func(rec loggedRecord) bool { return rec.Attrs["claim"] == string(i.token) }) {
-		sawStale = sawStale || sameNumber(line.Attrs["pluginContract"], uint64(r.oldContract))
+	staleLine := func(rec loggedRecord) bool {
+		return rec.Attrs["claim"] == string(i.token) && sameNumber(rec.Attrs["pluginContract"], uint64(r.oldContract))
 	}
+	sawStale = sawStale || testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+		return r.daemon.firstAfter(from, staleLine) != nil
+	})
 	if !sawStale {
 		r.fail("no read of I's row and no line of the daemon shows its first registration at the old contract %d", r.oldContract)
 	}
