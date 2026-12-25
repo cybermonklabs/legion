@@ -18,36 +18,47 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// shardCluster is the cluster runShard started for the process's runs, nil where it started none.
-var shardCluster *cluster
+// shardClusters are the clusters runShard started for the process's runs, none where it started
+// none: the first holds an account for each run, and each later one for each run of a test that
+// runs that many at once (topLevel.clusters).
+var shardClusters []*cluster
 
 // binaryBegan is when the test binary's package began, before TestMain: runShard reports how long
-// after it the cluster's start began.
+// after it the clusters' start began.
 var binaryBegan = time.Now()
 
-// clusterOfShard is shardCluster, on which t's run takes an account of its own.
+// clusterOfShard is the first of shardClusters, on which t's run takes an account of its own.
 func clusterOfShard(t testing.TB) *cluster {
 	t.Helper()
-	if shardCluster == nil {
-		t.Fatal("TestMain started no cluster: its command line selected no top-level test that makes a run (runShard)")
-	}
-	return shardCluster
+	return clusterOfShardAt(t, 0)
 }
 
-// runShard starts the process's one cluster before run, the process's tests, and stops it after
-// them, so no test case waits for a cluster's start or its first meta leader: it holds a run account
-// for each run the top-level tests of topLevels that -test.run and -test.skip select make, each run
-// of the -test.count, and each test takes its own (cluster.account). Each target runs one test
-// (BUILD.bazel), so its process holds the accounts of that test's runs alone. It starts none under
-// -test.list, which runs no test, or where -test.run and -test.skip leave no such test to run, as
-// in the targets of the tests that make no run. harness is the Main the tests also need
-// (storetest.Run), which does its own setup before run, Dispatch's database template among it: the
-// cluster starts beside that setup, and run waits for it; where no test the process runs starts
-// Dispatch's program, runShard leaves the database out (databaseLeftOut), so harness makes no
-// template. A start that fails ends the process with no test run, its log on stderr; one
-// that succeeds writes to stderr when the cluster was ready, how long after the binary began its
-// start began, and how long its start and its election took, which the test's log keeps where the
-// test passes too.
+func clusterOfShardAt(t testing.TB, i int) *cluster {
+	t.Helper()
+	if i >= len(shardClusters) {
+		t.Fatalf("TestMain started %d clusters, and the run needs cluster %d: its command line selected no top-level test that makes such a run (runShard)", len(shardClusters), i+1)
+	}
+	return shardClusters[i]
+}
+
+// runShard starts the process's clusters before run, the process's tests, and stops them after
+// them, so no test case waits for a cluster's start or its first meta leader. A test makes its runs
+// one at a time on the first cluster, but the first hub's pair with and without the added settings,
+// which runs its two at once, each on a cluster of its own (topLevel.clusters): runs on one cluster
+// never overlap, since calloutd's queue group lets one run's calloutd place another run's process.
+// So the first cluster holds a run account for each run the top-level tests of topLevels that
+// -test.run and -test.skip select make, each run of the -test.count, and the second one for each
+// such pair; each run takes its own (cluster.account), and the clusters start together. Each target
+// runs one test (BUILD.bazel), so its process holds the accounts of that test's runs alone. It
+// starts none under -test.list, which runs no test, or where -test.run and -test.skip leave no such
+// test to run, as in the targets of the tests that make no run. harness is the Main the tests also
+// need (storetest.Run), which does its own setup before run, Dispatch's database template among it:
+// the clusters start beside that setup, and run waits for them; where no test the process runs
+// starts Dispatch's program, runShard leaves the database out (databaseLeftOut), so harness makes no
+// template. A start that fails ends the process with no test run, its log on stderr; one that
+// succeeds writes to stderr, for each cluster, when it was ready, how long after the binary began
+// its start began, and how long its start and its election took, which the test's log keeps where
+// the test passes too.
 func runShard(harness func(run func() int) int, run func() int) int {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -77,28 +88,42 @@ func runShard(harness func(run func() int) int, run func() int) int {
 		fmt.Fprintf(os.Stderr, "storeaudit: %v\n", err)
 		return 1
 	}
-	accounts := 0
+	var accounts []int
 	for _, test := range tests {
-		accounts += test.accounts
+		for i := range test.clusters {
+			if i == len(accounts) {
+				accounts = append(accounts, 0)
+			}
+			accounts[i] += count
+		}
 	}
 	began := time.Now()
+	shardClusters = make([]*cluster, len(accounts))
 	started := make(chan struct{})
 	go func() {
 		defer close(started)
-		main.do(func() { shardCluster = startCluster(main, accounts*count) })
+		var starting sync.WaitGroup
+		for i, n := range accounts {
+			starting.Go(func() {
+				main.do(func() { shardClusters[i] = startCluster(main, fmt.Sprintf("storeaudit-%d", i+1), n) })
+			})
+		}
+		starting.Wait()
 	}()
 	code := harness(func() int {
 		<-started
 		if main.Failed() {
-			fmt.Fprintln(os.Stderr, "storeaudit: the process's cluster did not start, so no test ran")
+			fmt.Fprintln(os.Stderr, "storeaudit: a cluster of the process did not start, so no test ran")
 			return 1
 		}
-		fresh := ""
-		if shardCluster.Fresh {
-			fresh = ", after a fresh start"
+		for i, c := range shardClusters {
+			fresh := ""
+			if c.Fresh {
+				fresh = ", after a fresh start"
+			}
+			fmt.Fprintf(os.Stderr, "storeaudit: the cluster %s with %d run accounts was ready by %s, %s after the clusters' start began, which began %s after the test binary did; its members elected their meta leader %s after they were ready%s\n",
+				c.name, accounts[i], time.Now().UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(binaryBegan).Round(time.Millisecond), c.Elected.Round(time.Millisecond), fresh)
 		}
-		fmt.Fprintf(os.Stderr, "storeaudit: the cluster with %d run accounts was ready at %s, %s after its start began, which began %s after the test binary did; its members elected their meta leader %s after they were ready%s\n",
-			accounts*count, time.Now().UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(binaryBegan).Round(time.Millisecond), shardCluster.Elected.Round(time.Millisecond), fresh)
 		return run()
 	})
 	<-started
