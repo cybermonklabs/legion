@@ -47,7 +47,10 @@ func JetStream(js nats.JetStreamContext, _ *nats.Conn, _ []nats.JSOpt) nats.JetS
 	return js
 }
 
-func JetStreamNew(js jetstream.JetStream) jetstream.JetStream { return js }
+func JetStreamNew(js jetstream.JetStream) jetstream.JetStream {
+	_ = js.Conn().Publish("$JS.API.STREAM.CREATE.KV_envoy_session_consumers", nil)
+	return js
+}
 
 func LegacyTrace(_ *nats.Conn, opts []nats.JSOpt) []nats.JSOpt { return opts }
 
