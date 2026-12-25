@@ -702,28 +702,31 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	}
 }
 
-const githubUseHistoryCadence = 4
-
-var githubUseHistory = struct{ days, streams, leave, restart, copied int }{45, 8, 20 * 1440, 22*1440 + 32, 40}
-
-func githubUseHistoryStatements(t *testing.T, file, t0 string, first, minutes int) []string {
+func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join(githubUseDir, file))
-	if err != nil {
-		t.Fatal(err)
+	const seeded = "SELECT count() FROM system.tables WHERE database = 'control' AND name = 'github_use_fixture_clock'"
+	if count(t, store, seeded) == 0 {
+		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") != "" {
+			t.Fatal("the ClickHouse service did not start with the GitHub-use fixture")
+		}
+		admin := store.Client(telemetrytest.Admin)
+		for _, file := range []string{"history.sql", "history-edges.sql"} {
+			text, err := os.ReadFile(filepath.Join(githubUseDir, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			statements, err := telemetry.Statements(string(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, statement := range statements {
+				if err := admin.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("load the GitHub-use fixture from %s: %v", file, err)
+				}
+			}
+		}
 	}
-	f := githubUseHistory
-	filled := strings.NewReplacer(
-		"@T0@", t0, "@DAYS@", strconv.Itoa(f.days), "@STREAMS@", strconv.Itoa(f.streams),
-		"@CADENCE@", strconv.Itoa(githubUseHistoryCadence), "@FIRST_TICK@", strconv.Itoa(first/githubUseHistoryCadence),
-		"@COUNT@", strconv.Itoa(minutes/githubUseHistoryCadence*f.streams), "@LEAVE_MINUTE@", strconv.Itoa(f.leave),
-		"@RESTART_MINUTE@", strconv.Itoa(f.restart), "@RESTART_TICK@", strconv.Itoa(f.restart/githubUseHistoryCadence),
-	).Replace(string(text))
-	statements, err := telemetry.Statements(filled)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return statements
+	return store.Query(t, telemetrytest.Admin, "SELECT toString(instant) FROM control.github_use_fixture_clock")
 }
 
 const githubUseWindow = "least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers " +
@@ -758,6 +761,7 @@ func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where stri
 func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	began := time.Now()
 	store := migratedStoreNoReader(t)
+	instant := githubUseFixtureInstant(t, store)
 	t.Logf("the migrated store is ready in %s", time.Since(began).Round(time.Millisecond))
 	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
@@ -774,8 +778,6 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instant := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(9, 'UTC'))")
-	store.CreateControlDatabase(t)
 	before := map[string]string{}
 	for _, statement := range statements {
 		for _, view := range githubUseViewNames {
@@ -791,29 +793,6 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if len(before) != len(githubUseViewNames) {
 		t.Fatalf("%s holds the statements of %d of the %d views", "views-before-the-aggregate.sql", len(before), len(githubUseViewNames))
 	}
-	t0 := store.Query(t, telemetrytest.Admin, githubUseAt(t, instant, "SELECT toString(toStartOfHour(now('UTC')) - INTERVAL "+strconv.Itoa(githubUseHistory.days)+" DAY)"))
-	began = time.Now()
-	const daysPerInsert = 5
-	for day := 0; day < githubUseHistory.days; day += daysPerInsert {
-		for _, statement := range githubUseHistoryStatements(t, "history.sql", t0, day*1440, daysPerInsert*1440) {
-			if err := admin.Exec(ctx, statement); err != nil {
-				t.Fatalf("write the fixture from day %d: %v", day, err)
-			}
-		}
-	}
-	again := githubUseHistoryStatements(t, "history.sql", t0, githubUseHistory.copied*1440, 1440)
-	if len(again) != 1 {
-		t.Fatalf("history.sql holds %d statements, want 1", len(again))
-	}
-	copied := strings.Replace(again[0], "INSERT INTO events.github_rate\n", "INSERT INTO events.github_rate SELECT * FROM (\n", 1) + ") WHERE cityHash64(message_id) % 2 = 0"
-	if err := admin.Exec(ctx, copied); err != nil {
-		t.Fatalf("write day %d again: %v", githubUseHistory.copied, err)
-	}
-	for _, statement := range githubUseHistoryStatements(t, "history-edges.sql", t0, 0, 0) {
-		if err := admin.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the edge streams: %v", err)
-		}
-	}
 	written := store.Query(t, telemetrytest.Admin, "SELECT count(), countIf(notEmpty(malformed)) FROM events.github_rate FINAL")
 	if _, malformed, _ := strings.Cut(written, "\t"); malformed == "" || malformed == "0" {
 		t.Fatalf("the fixture has (messages, malformed) %q, want malformed messages among them", written)
@@ -821,14 +800,13 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	copies := count(t, store, "SELECT sum(messages) FROM events.github_rate_hour_cells WHERE row_kind = 0") -
 		count(t, store, "SELECT count() FROM events.github_rate FINAL WHERE empty(malformed)")
 	if copies <= 0 {
-		t.Fatalf("the sums count %d messages more than events.github_rate holds, want the copies of day %d", copies, githubUseHistory.copied)
+		t.Fatalf("the sums count %d messages more than events.github_rate holds, want copies from the replayed day", copies)
 	}
 	const cases = "SELECT countIf(project = 'PRIV'), uniqExactIf(process_started_at, process = 'proc3/1') FROM events.github_rate"
 	if got := strings.Split(store.Query(t, telemetrytest.Admin, cases), "\t"); len(got) != 2 || got[0] == "0" || got[1] != "2" {
 		t.Fatalf("the fixture holds (messages of PRIV, starts of proc3/1) %v, want a private project's messages and the restart's two starts", got)
 	}
-	t.Logf("the fixture from %s: %s messages (in all, malformed) in %s, %d of them written twice", t0, strings.ReplaceAll(written, "\t", ", "),
-		time.Since(began).Round(time.Second), copies)
+	t.Logf("the fixture at %s: %s messages (in all, malformed), %d of them written twice", instant, strings.ReplaceAll(written, "\t", ", "), copies)
 
 	began = time.Now()
 	views := githubUseViews(t)
@@ -847,7 +825,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	}
 
 	window := "WHERE hour >= " + githubUseAt(t, instant, githubUseWindow)
-	hourly := views[githubUseEngine]
+	hourly := githubUseAt(t, instant, views[githubUseEngine])
 	const gapRule = "(program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap"
 	if !strings.Contains(hourly, gapRule) {
 		t.Fatal("control: the hourly view has no gap rule to remove")
@@ -895,14 +873,9 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	}
 	t.Logf("events.github_refused_hourly's rows by state: %v", refused)
 	t.Logf("the four views, their reference rows and gap control read in %s", time.Since(began).Round(time.Millisecond))
-	for _, view := range githubUseViewNames {
-		if err := admin.Exec(ctx, views[view]); err != nil {
-			t.Fatalf("put events.%s back as the migrations hold it: %v", view, err)
-		}
-	}
 
-	panel := " WHERE " + installation + " FORMAT Null"
-	raw := "SELECT * FROM (" + before["github_use_hourly"] + ")" + panel
+	panel := " WHERE " + githubUseAt(t, instant, installation) + " FORMAT Null"
+	raw := "SELECT * FROM (" + githubUseAt(t, instant, before["github_use_hourly"]) + ")" + panel
 	reads := []struct {
 		label, statement string
 		login            telemetry.Login

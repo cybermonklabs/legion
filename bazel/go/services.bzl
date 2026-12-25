@@ -146,6 +146,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_github_use_volume": struct(
+        label = "//bazel/clickhouse:server_volume_github_use",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated, GitHub-use volume filled",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.http}",
+        },
+        data = [],
+    ),
     "clickhouse_before_starting_state": struct(
         label = "//bazel/clickhouse:server_before_starting_state",
         env = {
