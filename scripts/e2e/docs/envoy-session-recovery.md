@@ -34,7 +34,7 @@ For both Claude and Pi, six more windows hold actual HTTP requests at a loopback
 - `after-bound`: wait for the persisted unconfirmed outcome and its visible warning, resume, and require one native row and a written receipt that removes the warning.
 
 - `receipt-never`: hold the host's handoff record of a Send for three heartbeats and require no native user row of it meanwhile, then let it go and require Dispatch's 200; hold the host's written receipt of the Send, which it posts only once its native user row exists, require that row, SIGKILL the host, and answer the held receipt 503 without forwarding it.
-  Once the listener reads the session gone and 15 s past the Send's gone deadline, Dispatch must still hold the attempt accepted with its receipt pending and its handoff recorded, and the live view, reloaded, must show "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice." and no "Not delivered" notice.
+  Once the listener reads the session gone and 15 s past the Send's gone deadline, Dispatch must still hold the attempt accepted with its receipt pending and its handoff recorded, and the live view, reloaded, must show `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.` and no "Not delivered" notice.
   Then resume the session, and require one native row and a written receipt.
 
 Pi's separate unknown-slash prompt must finish with one native user row, no card and a written receipt.
@@ -74,7 +74,7 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
   That reply's request must report `command_outcome: "refused"`, and Dispatch's command history (`/api/v1/agents/<session>/answers?command_outcomes=true`) must store the command as refused.
 
 - `recovery-written`: a plain Send that Dispatch accepts with a pending write receipt and its handoff pending; the proxy holds the session's handoff record for three heartbeats, during which the `take` process must make no native queue call, then the driver SIGKILLs the process in its native queue call, so Codex holds the Send and no receipt follows.
-  Once the listener reads the session gone and 15 s past the Send's gone deadline, Dispatch must hold the attempt accepted with its receipt pending and its handoff recorded, and the live view must show "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice." and no "Not delivered" notice.
+  Once the listener reads the session gone and 15 s past the Send's gone deadline, Dispatch must hold the attempt accepted with its receipt pending and its handoff recorded, and the live view must show `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.` and no "Not delivered" notice.
   The resumed process must queue the Send to Codex once.
 
 - `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.

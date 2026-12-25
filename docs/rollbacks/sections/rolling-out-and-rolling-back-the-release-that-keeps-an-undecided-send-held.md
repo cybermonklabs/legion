@@ -24,7 +24,7 @@ Deploy Dispatch first, then the Legion release whose worker image carries the br
   That wait lasts until Dispatch's router has answered handoff records `404 NO_ROUTE` for ten minutes, with no record taken and no Send answered with its handoff pending since, which is longer than a rolling deploy lasts.
   Then the plugin falls back for that Send too: it logs once that Dispatch has no route for a Send's handoff record, naming the Send, and the bridge writes it with no record.
   The plugin keeps the start of those ten minutes in memory, so a restarted plugin waits up to ten minutes again.
-  A rollback of Dispatch meets this wait in either order, since a pod keeps the worker image it was launched with for its whole life ([Pinning a release that drops what a running pod still uses](../../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
+  A rollback of Dispatch meets this wait in either order, since a pod keeps the worker image it was launched with for its whole life ([Pinning a release that drops what a running pod still uses](../../kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
   So where Dispatch rolls back while such a Send waits for its handoff, behind a running turn for example, that Send and every line behind it wait up to ten minutes; then the Send goes with no record, and the lines behind it follow in order.
   A Send written with no record while Dispatch already serves the route, in the ten minutes after Dispatch's deploy ends or after an older process of Dispatch's rolling deploy answered `404 NO_ROUTE`, has no handoff record there.
   Nor has a Send whose wait ended as above, once Dispatch serves the route again.

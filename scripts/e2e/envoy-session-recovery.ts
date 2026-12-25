@@ -481,10 +481,10 @@ try {
           ...route,
           ...(typeof commandOutcome === "string" ? { command_outcome: commandOutcome } : {}),
         });
-      const gate = route === null ? undefined : gates.get(route.kind);
+      const gate = route === null || route.kind === "recover" ? undefined : gates.get(route.kind);
       if (route && holdable && gate !== undefined && (gate.only ?? route.id) === route.id) {
         const held = gate;
-        gates.delete(route.kind);
+        gates.delete(gate.kind);
         held.id = route.id;
         emit({ kind: "http-held", boundary: kind, id: route.id });
         await held.release.promise;

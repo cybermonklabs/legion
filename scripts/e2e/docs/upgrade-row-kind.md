@@ -6,9 +6,8 @@ The head image's bridge keeps one.
 The pod runs its image's bridge and its image's claude-envoy, and the resumed session's transcript is the one the new pod's launcher restores from the session store.
 
 Run from the checkout on an amd64 Linux host with Docker and the tools listed below.
-The checkout commit needs a published worker image. If the image tag is missing,
-run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>`
-on a branch at that commit and wait for the build to finish.
+The checkout commit needs a published worker image.
+If the image tag is missing, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>` on a branch at that commit and wait for the build to finish.
 
 ```sh
 bash scripts/e2e/upgrade-row-kind.sh
@@ -103,7 +102,8 @@ Once the old pod is gone the driver lets every hold go, so a redelivered Send is
 
 ## Evidence
 
-`UPGRADE_ROW_KIND_EVIDENCE_DIR` names the evidence directory. If unset, the script prints the temporary directory it creates and leaves the evidence there on success or failure.
+`UPGRADE_ROW_KIND_EVIDENCE_DIR` names the evidence directory.
+If unset, the script prints the temporary directory it creates and leaves the evidence there on success or failure.
 
 |path|what it holds|
 |:---|:---|
@@ -126,6 +126,7 @@ Once the old pod is gone the driver lets every hold go, so a redelivered Send is
 The host needs amd64 Linux, `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `timeout`.
 `bun` bundles the fake broker, which the cluster serves over https under a CA `openssl` makes; the script's `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
-The driver's deadline is 100 minutes. The outer guard sends TERM at 135 minutes and allows five more.
+The driver's deadline is 100 minutes.
+The outer guard sends TERM at 135 minutes and allows five more.
 These are hang guards, not measured latency.
 The cluster, the containers and the work directory are deleted on exit.
