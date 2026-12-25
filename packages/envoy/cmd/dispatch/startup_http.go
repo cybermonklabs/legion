@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -295,6 +296,7 @@ func (state *startupState) serve() {
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
 	close(serving)
+	go tester9444ExitOnMarker(ctx)
 	deferredIndexesDone := make(chan struct{})
 	if boot.MigrateStep {
 		close(deferredIndexesDone)
@@ -365,4 +367,14 @@ const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ende
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	go state.announcer.Run(state.ctx)
+}
+
+func tester9444ExitOnMarker(ctx context.Context) {
+	for ctx.Err() == nil {
+		if err := os.Remove(fmt.Sprintf("tester9444-exit-%d", os.Getpid())); err == nil {
+			slog.Info("tester9444: took the exit marker and exits", "pid", os.Getpid())
+			os.Exit(0)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

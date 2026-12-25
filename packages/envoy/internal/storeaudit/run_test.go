@@ -357,7 +357,18 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	var startedAt []time.Time
 	var lasted time.Duration
 	var output strings.Builder
+	var exitMarker string
 	for i := range starts {
+		if r.process.Name == storesites.Dispatch && r.hub == firstHub && r.build == untagged && i > 0 {
+			if exitMarker == "" {
+				t.Fatalf("tester9444: start %d began with no exit marker written for start 1", i+1)
+			}
+			marker := exitMarker
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("tester9444: exit marker remains before start %d: %v", i+1, err)
+			}
+			t.Logf("tester9444: exit marker absent before start %d", i+1)
+		}
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		recordPath := filepath.Join(dir, fmt.Sprintf("sites-%d.jsonl", i+1))
 		if r.build == storeaudit {
@@ -399,6 +410,16 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			var driven, remade, sessions []string
 			driven, remade, sessions, recreating = c.drive(t, list, acc, r, l, s, retries, recordPath)
 			res.Events, res.remade, res.Sessions = append(res.Events, driven...), remade, sessions
+		}
+		if i == 0 && recreating != nil && r.process.Name == storesites.Dispatch && r.hub == firstHub && r.build == untagged {
+			res.Events = append(res.Events, "ci-state-recreated: "+recreating.join(t))
+			recreating = nil
+			marker := filepath.Join(l.env["HOME"], fmt.Sprintf("tester9444-exit-%d", s.Cmd.Process.Pid))
+			exitMarker = marker
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				t.Fatalf("tester9444: write the exit marker: %v", err)
+			}
+			t.Logf("tester9444: start %d (pid %d) served after %s and its events were driven by %s after it began; exit marker written", i+1, s.Cmd.Process.Pid, report.ServedAfter, time.Since(s.began).Round(time.Millisecond))
 		}
 		end := time.Now().Add(r.window(list))
 		if served.IsZero() {
