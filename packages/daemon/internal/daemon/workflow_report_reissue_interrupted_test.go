@@ -19,6 +19,16 @@ import (
 
 func TestASecondCancelledDowngradeSkipsTheRetiredUnstartedSuccessor(t *testing.T) {
 	t.Parallel()
+	checkSecondCancelledDowngrade(t, false)
+}
+
+func TestAQueuedReportReissueSurvivesAManualSuspension(t *testing.T) {
+	t.Parallel()
+	checkSecondCancelledDowngrade(t, true)
+}
+
+func checkSecondCancelledDowngrade(t *testing.T, hold bool) {
+	t.Helper()
 	ctx := t.Context()
 	rig, w, client, old, _ := newFreshSessionReportRig(t, false, func(rig *freshSessionRig, w *workflowRuntime) {
 		rig.sup.deps.ReportTaskText = w.reportTaskText
@@ -71,6 +81,22 @@ func TestASecondCancelledDowngradeSkipsTheRetiredUnstartedSuccessor(t *testing.T
 		where issue=$1 and kind=$2 and payload->>'run'=$3 and payload->>'reissue'='true'`,
 		replay.Issue, replay.Kind, old.Run).Scan(&replay.ID, &replay.Payload); err != nil {
 		t.Fatalf("find the persisted reissue to replay: %v", err)
+	}
+	if hold {
+		path := "/legion/v1/operator/claims/" + string(rig.implementer) + "/suspend"
+		if answer := rig.operator(http.MethodPost, path, struct{}{}); answer.Code != http.StatusOK {
+			t.Fatalf("manual suspension answered %d %s", answer.Code, answer.Body)
+		}
+		workReissueRows(t, rig)
+		held := rig.machine.Claim()
+		if !held.HoldsSuspendedSession() || held.Generation != old.Launch || len(resumesOf(rig.rt, rig.implementer)) != 0 {
+			t.Fatalf("reissue changed the original held session: %+v", held)
+		}
+		var pending bool
+		if err := rig.pool.QueryRow(ctx, `select exists(select 1 from outbox where id=$1)`, replay.ID).Scan(&pending); err != nil || !pending {
+			t.Fatalf("the reissue for the manually held worker no longer awaits its resume: pending=%t, err %v", pending, err)
+		}
+		return
 	}
 	workReissueRows(t, rig)
 	current := rig.machine.Claim()

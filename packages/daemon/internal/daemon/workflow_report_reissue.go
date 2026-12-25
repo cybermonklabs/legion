@@ -44,8 +44,9 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 		return nil
 	}
 	current := machine.Published()
+	held := current.HoldsSuspendedSession()
 	if current.Session != old.Session || current.Issue != old.Issue || current.Generation < old.Launch ||
-		current.Gone() || current.State == supervise.StateSuspended || current.State == supervise.StateFailed {
+		(current.Gone() && !held) {
 		return nil
 	}
 	run, err := w.reportReissueRun(ctx, old)
@@ -69,6 +70,9 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 	reason, protected, err := w.reportReissueReason(ctx, client, old)
 	if err != nil || protected {
 		return err
+	}
+	if held {
+		return wait.New("the report reissue waits for the held worker to resume")
 	}
 	if current.Generation < replacement {
 		pending, err := store.ReadOnly(ctx, w.pool, "check the original report return before reissue", func(ctx context.Context, tx pgx.Tx) (bool, error) {
