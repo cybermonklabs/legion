@@ -2,24 +2,30 @@ package keys
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 )
 
-var (
-	includeLine = regexp.MustCompile(`^(?:#|%:|\?\?=)\s*(?:include_next|include|import|embed)\b\s*(.*)`)
-	plainName   = regexp.MustCompile(`^(?:"([^"\\]+)"|<([^>\\]+)>)`)
-	asmInclude  = regexp.MustCompile(`\.inc(?:bin|lude)\s*\\?"`)
-)
+var asmReadsFile = regexp.MustCompile(`\.inc(?:bin|lude)\s*\\?"`)
+
+var generated = map[string]bool{"go_asm.h": true, "_cgo_export.h": true}
+
+var levelMacro = map[string]string{"386": "GO386", "amd64": "GOAMD64", "mips": "GOMIPS", "mipsle": "GOMIPS", "mips64": "GOMIPS64", "mips64le": "GOMIPS64", "riscv64": "GORISCV64"}
 
 func preamble(name string, src []byte) ([]byte, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly|parser.ParseComments)
@@ -58,77 +64,232 @@ func preamble(name string, src []byte) ([]byte, error) {
 			}
 		}
 	}
-	return out, nil
-}
-
-func code(src []byte) []byte {
-	src = bytes.ReplaceAll(bytes.ReplaceAll(src, []byte("\\\r\n"), nil), []byte("\\\n"), nil)
-	out := make([]byte, 0, len(src))
-	for i := 0; i < len(src); i++ {
-		switch c := src[i]; {
-		case c == '"' || c == '\'':
-			end := i + 1
-			for end < len(src) && src[end] != c && src[end] != '\n' {
-				if src[end] == '\\' {
-					end++
-				}
-				end++
-			}
-			end = min(end, len(src)-1)
-			out = append(out, src[i:end+1]...)
-			i = end
-		case bytes.HasPrefix(src[i:], []byte("//")):
-			if end := bytes.IndexByte(src[i:], '\n'); end >= 0 {
-				i += end - 1
-			} else {
-				i = len(src)
-			}
-		case bytes.HasPrefix(src[i:], []byte("/*")):
-			if end := bytes.Index(src[i+2:], []byte("*/")); end >= 0 {
-				i += end + 3
-			} else {
-				i = len(src)
-			}
-			out = append(out, ' ')
-		default:
-			out = append(out, c)
+	lines := bytes.Split(out, []byte("\n"))
+	for i, line := range lines {
+		if rest, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("#cgo")); ok && len(rest) > 0 && unicode.IsSpace(rune(rest[0])) {
+			lines[i] = nil
 		}
 	}
-	return out
+	return bytes.Join(lines, []byte("\n")), nil
 }
 
-func includes(pkg *golist.Package, file string, source []byte) (found []string, why string) {
-	if asmInclude.Match(source) {
-		return nil, "reads a file through .incbin or .include"
+type compiler struct {
+	bin    *golist.Binary
+	system []string
+}
+
+func newCompiler(bin *golist.Binary) (*compiler, error) {
+	command := strings.Fields(bin.Env["CC"])
+	if len(command) == 0 {
+		return nil, errors.New("the go command names no C compiler to ask what that code includes")
 	}
-	dirs := append([]string{filepath.Dir(file), pkg.Dir}, pkg.IncludeDirs...)
-	for _, line := range bytes.Split(source, []byte("\n")) {
-		directive := includeLine.FindSubmatch(bytes.TrimSpace(line))
-		if directive == nil {
+	cmd := exec.Command(command[0], append(command[1:], "-E", "-Wp,-v", "-xc", os.DevNull)...)
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); name != "CPATH" && !strings.HasSuffix(name, "INCLUDE_PATH") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s does not list its include directories: %w", command[0], err)
+	}
+	c := &compiler{bin: bin, system: []string{filepath.Join(bin.GOROOT, "pkg", "include")}}
+	for line := range strings.SplitSeq(stderr.String(), "\n") {
+		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) {
+			c.system = append(c.system, filepath.Clean(dir))
+		}
+	}
+	return c, nil
+}
+
+func (c *compiler) reads(pkg *golist.Package, file string) ([]string, error) {
+	command, language, flags := c.bin.Env["CC"], "c", slices.Concat(strings.Fields(c.bin.Env["CGO_CPPFLAGS"]), pkg.CPPFlags,
+		strings.Fields(c.bin.Env["CGO_CFLAGS"]), pkg.CFlags)
+	switch strings.ToLower(filepath.Ext(file)) {
+	case ".cc", ".cpp", ".cxx", ".mm":
+		command, language = c.bin.Env["CXX"], "c++"
+		flags = slices.Concat(strings.Fields(c.bin.Env["CGO_CPPFLAGS"]), pkg.CPPFlags, strings.Fields(c.bin.Env["CGO_CXXFLAGS"]), pkg.CXXFlags)
+		if strings.EqualFold(filepath.Ext(file), ".mm") {
+			language = "objective-c++"
+		}
+	case ".m":
+		language = "objective-c"
+	case ".s":
+		language = "assembler-with-cpp"
+		if len(pkg.CgoFiles) == 0 {
+			flags = []string{"-I", filepath.Join(c.bin.GOROOT, "pkg", "include"), "-D", "GOOS_" + c.bin.Env["GOOS"], "-D", "GOARCH_" + c.bin.Env["GOARCH"]}
+			if level := levelMacro[c.bin.Env["GOARCH"]]; level != "" {
+				flags = append(flags, "-D", level+"_"+c.bin.Env[level])
+			}
+		}
+	}
+	args := strings.Fields(command)
+	if len(args) == 0 {
+		return nil, errors.New("the go command names no compiler for it")
+	}
+	name := file
+	if filepath.Ext(file) == ".go" {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		if src, err = preamble(file, src); err != nil {
+			return nil, err
+		}
+		dir, err := os.MkdirTemp("", "testkeys-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		name = filepath.Join(dir, "preamble.c")
+		if err := os.WriteFile(name, src, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	args = append(args, "-M", "-MG", "-MT", "reads", "-I", pkg.Dir)
+	args = append(append(args, c.bin.GCCFlags...), flags...)
+	cmd := exec.Command(args[0], append(args[1:], "-x", language, name)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		first, _, _ := strings.Cut(strings.TrimSpace(strings.ReplaceAll(stderr.String(), name, filepath.Base(file))), "\n")
+		return nil, fmt.Errorf("%w: %s", err, first)
+	}
+	_, list, _ := strings.Cut(string(out), ":")
+	var found []string
+	for _, word := range dependencyWords(list) {
+		if word != name {
+			found = append(found, word)
+		}
+	}
+	return found, nil
+}
+
+func dependencyWords(list string) []string {
+	var words []string
+	var word strings.Builder
+	flush := func() {
+		if word.Len() > 0 {
+			words = append(words, word.String())
+			word.Reset()
+		}
+	}
+	for i := 0; i < len(list); i++ {
+		switch c := list[i]; {
+		case c == '\\' && i+1 < len(list) && (list[i+1] == ' ' || list[i+1] == '#'):
+			i++
+			word.WriteByte(list[i])
+		case c == '\\' && i+1 < len(list) && list[i+1] == '\n':
+			i++
+			flush()
+		case c == '$' && i+1 < len(list) && list[i+1] == '$':
+			i++
+			word.WriteByte('$')
+		case c == ' ' || c == '\n' || c == '\t':
+			flush()
+		default:
+			word.WriteByte(c)
+		}
+	}
+	flush()
+	return words
+}
+
+func isCompiled(file string) bool {
+	switch strings.ToLower(filepath.Ext(file)) {
+	case ".s", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm":
+		return true
+	}
+	return false
+}
+
+func within(path, dir string) bool { return strings.HasPrefix(path, dir+string(filepath.Separator)) }
+
+func (r *run) preprocess() error {
+	type unit struct {
+		st    *pkgState
+		file  string
+		reads []string
+		err   error
+	}
+	var units []*unit
+	for _, st := range r.states {
+		if st.pkg.Own || st.pkg.Std {
 			continue
 		}
-		m := plainName.FindSubmatch(directive[1])
-		if m == nil {
-			return nil, "includes " + string(directive[1]) + ", a name that only the preprocessor makes"
-		}
-		name := string(m[1]) + string(m[2])
-		if filepath.IsAbs(name) {
-			return nil, "includes " + name + ", an absolute path"
-		}
-		inModule := false
-		for _, dir := range dirs {
-			path := filepath.Join(dir, filepath.FromSlash(name))
-			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-				continue
+		for _, file := range slices.Concat(st.pkg.CgoFiles, st.pkg.Others) {
+			if slices.Contains(st.pkg.CgoFiles, file) || isCompiled(file) {
+				units = append(units, &unit{st: st, file: file})
 			}
-			if !strings.HasPrefix(path, pkg.Root+string(filepath.Separator)) {
-				return nil, "includes " + name + ", a file outside its module"
-			}
-			found, inModule = append(found, path), true
-		}
-		if !inModule && slices.Contains(strings.Split(name, "/"), "..") {
-			return nil, "includes " + name + ", which is not in its module"
 		}
 	}
-	return found, ""
+	if len(units) == 0 {
+		return nil
+	}
+	unfollowed := func(st *pkgState, reason string) {
+		if r.unfollowed == "" {
+			r.unfollowed = st.pkg.Path + " " + reason
+		}
+	}
+	c, err := newCompiler(r.bin)
+	if err != nil {
+		unfollowed(units[0].st, "compiles C or assembly, and "+err.Error())
+		return nil
+	}
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var wg sync.WaitGroup
+	for _, u := range units {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			u.reads, u.err = c.reads(u.st.pkg, u.file)
+		})
+	}
+	wg.Wait()
+	seen := map[*pkgState]map[string]bool{}
+	for _, u := range units {
+		if u.err != nil {
+			unfollowed(u.st, "compiles "+filepath.Base(u.file)+", and the compiler cannot say what it includes: "+u.err.Error())
+			continue
+		}
+		if seen[u.st] == nil {
+			seen[u.st] = map[string]bool{}
+		}
+		for _, read := range u.reads {
+			if !filepath.IsAbs(read) {
+				if !generated[filepath.Base(read)] {
+					unfollowed(u.st, "includes "+read+", which the compiler does not find")
+				}
+				continue
+			}
+			read = filepath.Clean(read)
+			switch {
+			case seen[u.st][read]:
+			case within(read, u.st.pkg.Root):
+				u.st.reads = append(u.st.reads, read)
+			case slices.ContainsFunc(c.system, func(dir string) bool { return within(read, dir) }):
+			default:
+				info, err := os.Stat(read)
+				var b []byte
+				if err == nil && info.Mode().IsRegular() {
+					b, err = os.ReadFile(read)
+				}
+				if err != nil || !info.Mode().IsRegular() {
+					unfollowed(u.st, "includes "+read+", which testkeys cannot read")
+					continue
+				}
+				r.headers[read] = hashBytes(b)
+				u.st.outside = append(u.st.outside, read)
+			}
+			seen[u.st][read] = true
+		}
+	}
+	for st := range seen {
+		slices.Sort(st.reads)
+		slices.Sort(st.outside)
+	}
+	return nil
 }

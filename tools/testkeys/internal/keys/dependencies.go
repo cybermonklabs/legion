@@ -19,9 +19,9 @@ type link struct {
 }
 
 type links struct {
-	Links       []link   `json:"links"`
-	TypeListers []string `json:"type_listers"`
-	Unfollowed  []string `json:"unfollowed"`
+	Links        []link   `json:"links"`
+	TypeListers  []string `json:"type_listers"`
+	ReadsOutside []string `json:"reads_outside"`
 }
 
 var (
@@ -57,8 +57,8 @@ func (r *run) dependencyReason(ctx context.Context) string {
 	if err != nil {
 		return err.Error()
 	}
-	if len(found.Unfollowed) > 0 {
-		return found.Unfollowed[0]
+	if len(found.ReadsOutside) > 0 {
+		return found.ReadsOutside[0] + " reads a file through .incbin or .include, which the compiler does not list"
 	}
 	for _, l := range found.Links {
 		slash := strings.LastIndexByte(l.Symbol, '/') + 1
@@ -99,7 +99,7 @@ func isUnread(name string) bool {
 }
 
 func (r *run) links(ctx context.Context) (links, error) {
-	parts := []string{"links/v2", r.e.Analyser}
+	parts := []string{"links/v3", r.e.Analyser}
 	var deps []*pkgState
 	for _, st := range r.states {
 		if !st.pkg.Own && !st.pkg.Std && st.pkg.Module != auditedTypeLister {
@@ -108,12 +108,15 @@ func (r *run) links(ctx context.Context) (links, error) {
 			for _, name := range slices.Concat(st.pkg.GoFiles, st.pkg.Others) {
 				parts = append(parts, filepath.Base(name))
 			}
-			for _, dir := range st.pkg.IncludeDirs {
-				rel, err := filepath.Rel(st.pkg.Root, dir)
+			for _, name := range st.reads {
+				rel, err := filepath.Rel(st.pkg.Root, name)
 				if err != nil {
 					return links{}, err
 				}
-				parts = append(parts, "-I", filepath.ToSlash(rel))
+				parts = append(parts, "reads", filepath.ToSlash(rel))
+			}
+			for _, name := range st.outside {
+				parts = append(parts, "reads", name, r.headers[name])
 			}
 		}
 	}
@@ -124,7 +127,7 @@ func (r *run) links(ctx context.Context) (links, error) {
 	}
 	l = links{}
 	for _, st := range deps {
-		if err := l.read(st.pkg); err != nil {
+		if err := l.read(st.pkg, slices.Concat(st.pkg.GoFiles, st.pkg.Others, st.reads, st.outside)); err != nil {
 			return links{}, err
 		}
 	}
@@ -134,11 +137,9 @@ func (r *run) links(ctx context.Context) (links, error) {
 	return l, nil
 }
 
-func (l *links) read(pkg *golist.Package) error {
-	queue := slices.Concat(pkg.GoFiles, pkg.Others)
+func (l *links) read(pkg *golist.Package, files []string) error {
 	seen := map[string]bool{}
-	for i := 0; i < len(queue); i++ {
-		name := queue[i]
+	for _, name := range files {
 		if seen[name] || isUnread(name) {
 			continue
 		}
@@ -160,21 +161,17 @@ func (l *links) read(pkg *golist.Package) error {
 			if src, err = preamble(name, src); err != nil {
 				return err
 			}
-		}
-		source := code(src)
-		if filepath.Ext(name) != ".go" {
-			for _, m := range asmSymbol.FindAll(source, -1) {
+		} else {
+			for _, m := range asmSymbol.FindAll(src, -1) {
 				l.Links = append(l.Links, link{pkg.Path, asmPath.Replace(string(m))})
 			}
 		}
-		for _, m := range dottedSymbol.FindAll(source, -1) {
+		if asmReadsFile.Match(src) {
+			l.ReadsOutside = append(l.ReadsOutside, pkg.Path)
+		}
+		for _, m := range dottedSymbol.FindAll(src, -1) {
 			l.Links = append(l.Links, link{pkg.Path, string(m)})
 		}
-		found, why := includes(pkg, name, source)
-		if why != "" {
-			l.Unfollowed = append(l.Unfollowed, pkg.Path+" "+why+", and testkeys does not run the C preprocessor")
-		}
-		queue = append(queue, found...)
 	}
 	return nil
 }

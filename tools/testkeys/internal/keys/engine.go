@@ -14,9 +14,10 @@
 // Where that does not hold, no test of the binary has a key. A module dependency breaks it when it
 // imports a package of the repository, names one of its symbols in a //go:linkname, in assembly or
 // in C, compiles a file whose contents nothing here reads (.syso, SWIG, Fortran), compiles C or
-// assembly that includes what cannot be placed in its module or the toolchain's and system's
-// include directories, or links into the runtime other than to the functions harmlessLinks holds,
-// through which it could find a type that nothing mentions. One version of one module is excepted from the last: its code was read, and it reads
+// assembly for which the compiler cannot say what it reads (preprocess, which also puts in every
+// key the bytes of each header it reads outside the module and the compiler's own directories),
+// or links into the runtime other than to the functions harmlessLinks holds, through which it
+// could find a type that nothing mentions. One version of one module is excepted from the last: its code was read, and it reads
 // the runtime's table of types only in two functions it exports, so it counts when their names
 // stand in any source of the binary. What the dependencies link to is stored under their modules
 // and the names of the files that the build tags and the cgo mode chose.
@@ -38,6 +39,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -116,22 +118,30 @@ func AnalyserVersion() (string, error) {
 }
 
 type run struct {
-	e      *Engine
-	bin    *golist.Binary
-	states []*pkgState
-	own    map[string]bool
-	stats  Stats
-	errs   atomic.Int64
+	e          *Engine
+	bin        *golist.Binary
+	states     []*pkgState
+	own        map[string]bool
+	headers    map[string]string
+	unfollowed string
+	stats      Stats
+	errs       atomic.Int64
 }
 
 // Run computes the keys of bin's tests.
 func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	start := time.Now()
-	r := &run{e: e, bin: bin, own: map[string]bool{}}
+	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}}
 	if err := r.read(); err != nil {
 		return nil, err
 	}
+	if err := r.preprocess(); err != nil {
+		return nil, err
+	}
 	settings := settingsOf(bin, e.Settings)
+	for _, path := range slices.Sorted(maps.Keys(r.headers)) {
+		settings = append(settings, "header "+path+" "+r.headers[path])
+	}
 	binary := r.binaryKey(settings)
 	if !e.Fresh && !e.NeedGraph {
 		if ks, ok := r.storedKeys(ctx, binary); ok {
@@ -147,6 +157,7 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	for _, p := range bin.Packages {
 		unknown = cmp.Or(unknown, p.Unknown)
 	}
+	unknown = cmp.Or(unknown, r.unfollowed)
 	g, err := NewGraph(sums, settings, r.schedule(), r.testPaths(), cmp.Or(unknown, r.dependencyReason(ctx)))
 	if err != nil {
 		return nil, err
@@ -199,7 +210,7 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 }
 
 func (r *run) binaryKey(settings []string) string {
-	parts := append([]string{"binary/v3", r.e.Analyser, r.bin.Unknown, "settings"}, settings...)
+	parts := append([]string{"binary/v4", r.e.Analyser, r.bin.Unknown, r.unfollowed, "settings"}, settings...)
 	parts = append(append(parts, "tests"), r.testPaths()...)
 	parts = append(parts, "packages")
 	for _, st := range r.states {

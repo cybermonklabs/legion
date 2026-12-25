@@ -719,25 +719,26 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 		"its assembly includes a header outside its module": {map[string]string{
 			"third.go": "package third\n\nfunc N() int64\n",
 			"third.s":  "#include \"/nowhere/value.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
-		}, "example.com/third includes /nowhere/value.h, an absolute path"},
+		}, "example.com/third includes /nowhere/value.h, which testkeys cannot read"},
 		"its cgo includes a header outside its module": {map[string]string{
 			"third.go": "package third\n\n/*\n#include \"/nowhere/value.h\"\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
-		}, "example.com/third includes /nowhere/value.h, an absolute path"},
+		}, "example.com/third includes /nowhere/value.h, which testkeys cannot read"},
 		"an include spelled with comments and a splice": {map[string]string{
 			"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
 			"third.c":  "/* a */ # \\\n/* b */ include \"/nowhere/value.h\"\n",
-		}, "example.com/third includes /nowhere/value.h, an absolute path"},
+		}, "example.com/third includes /nowhere/value.h, which testkeys cannot read"},
 		"its include climbs out of its module": {map[string]string{
 			"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
-			"third.c":  "#ifdef NEVER\n#include \"../../value.h\"\n#endif\n",
-		}, "example.com/third includes ../../value.h, which is not in its module"},
-		"its include reaches a file outside its module": {map[string]string{
-			"third.go": "package third\n\n// #include \"../../cache/download/example.com/third/@v/v1.0.0.mod\"\nimport \"C\"\n\nfunc N() int { return 1 }\n",
-		}, "example.com/third includes ../../cache/download/example.com/third/@v/v1.0.0.mod, a file outside its module"},
+			"third.c":  "#include \"../../value.h\"\n",
+		}, "example.com/third includes ../../value.h, which the compiler does not find"},
+		"the compiler fails on it": {map[string]string{
+			"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+			"third.c":  "#error no\n",
+		}, "example.com/third compiles third.c, and the compiler cannot say what it includes"},
 		"its include is a name the preprocessor makes": {map[string]string{
 			"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
 			"third.c":  "#define H \"value.h\"\n#include H\n",
-		}, "example.com/third includes H, a name that only the preprocessor makes"},
+		}, "example.com/third includes value.h, which the compiler does not find"},
 		"its inline assembly reads a file": {map[string]string{
 			"third.go": "package third\n\n// static void f(void) { __asm__(\".incbin \\\"/nowhere/value\\\"\"); }\nimport \"C\"\n\nfunc N() int { return 1 }\n",
 		}, "example.com/third reads a file through .incbin or .include"},
@@ -770,9 +771,15 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 				checkout.noKey(c.reason)
 				return
 			}
-			for name, key := range byName(checkout.run(engine())) {
+			res := checkout.run(engine())
+			for name, key := range byName(res) {
 				if len(key) != 64 {
 					t.Errorf("%s has no key: %s", name, key)
+				}
+			}
+			for _, setting := range res.Graph.Parts("TestN").Settings {
+				if strings.HasPrefix(setting, "header ") {
+					t.Errorf("a header of the module or of the system joined the key by its bytes: %s", setting)
 				}
 			}
 		})
@@ -796,6 +803,87 @@ func TestAnotherChoiceOfADependencysFilesIsReadAgain(t *testing.T) {
 	for name, key := range byName(c.run(e)) {
 		if !strings.Contains(key, "example.com/third links to runtime.findfunc") {
 			t.Errorf("with the tag that adds the linking file, %s has %q, want no key", name, key)
+		}
+	}
+}
+
+func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
+	shared := t.TempDir()
+	header := filepath.Join(shared, "value.h")
+	all := []string{"TestN", "TestNone"}
+	for name, c := range map[string]struct {
+		include, gone string
+		path          bool
+	}{
+		"named by an absolute path": {`#include "` + header + `"`, "includes " + header + ", which testkeys cannot read", false},
+		"after a vertical tab":      {"#\vinclude \"" + header + "\"", "includes " + header + ", which testkeys cannot read", false},
+		"found through CPATH":       {"#include <value.h>", "includes value.h, which the compiler does not find", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			define := func(value string) {
+				if err := os.WriteFile(header, []byte("#define VALUE "+value+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			define("1")
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", map[string]string{"third.go": "package third\n\n/*\n" + c.include +
+				"\nstatic int read_value(void) { return VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.read_value()) }\n"})
+			checkout := newUser(t, proxy, nil)
+			t.Setenv("CGO_ENABLED", "1")
+			if c.path {
+				t.Setenv("CPATH", shared)
+			}
+			e := engine()
+			e.NeedGraph = false
+			first := checkout.run(e)
+			for name, key := range byName(first) {
+				if len(key) != 64 {
+					t.Fatalf("%s has no key: %s", name, key)
+				}
+			}
+			define("2")
+			if got := changedTests(first, checkout.run(e)); !slices.Equal(got, all) {
+				t.Errorf("an edit to the header changed the keys of %v, want %v", got, all)
+			}
+			if err := os.Remove(header); err != nil {
+				t.Fatal(err)
+			}
+			for name, key := range byName(checkout.run(e)) {
+				if !strings.Contains(key, c.gone) {
+					t.Errorf("without the header %s has %q, want no key because %s", name, key, c.gone)
+				}
+			}
+		})
+	}
+}
+
+func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing.T) {
+	cc := filepath.Join(t.TempDir(), "cc")
+	answer := func(script string) {
+		if err := os.WriteFile(cc, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer(`exec gcc "$@"`)
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": "package third\n\nfunc N() int64\n",
+		"third.s": "#include \"textflag.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n"})
+	c := newUser(t, proxy, nil)
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("CC", cc)
+	e := engine()
+	e.NeedGraph = false
+	for name, key := range byName(c.run(e)) {
+		if len(key) != 64 {
+			t.Fatalf("%s has no key: %s", name, key)
+		}
+	}
+	answer("exit 1")
+	const want = "example.com/third compiles C or assembly, and "
+	for name, key := range byName(c.run(e)) {
+		if !strings.Contains(key, want) || !strings.Contains(key, "does not list its include directories") {
+			t.Errorf("%s has %q, want no key because the compiler does not answer", name, key)
 		}
 	}
 }
