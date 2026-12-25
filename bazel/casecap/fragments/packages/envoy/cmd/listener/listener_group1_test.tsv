@@ -183,7 +183,6 @@
 ["TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing"]	270
 ["TestARepositoryGapOutlivesARelayRestart"]	270
 ["TestARepositoryThatLeavesTheProjectStopsReachingTheEdge"]	270
-["TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored"]	270
 ["TestARestoredConsumerDoesNotOfferTheAckedFramesAgain"]	270
 ["TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery"]	270
 ["TestARoleClaimRecordThatNamesNoProcessIsWeighedByTheMomentItWasClaimed"]	270
@@ -205,7 +204,6 @@
 ["TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine"]	270
 ["TestARoleNamedInTheOldFormIsCountedWhereverItIsRead"]	270
 ["TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward"]	270
-["TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward"]	270
 ["TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget"]	270
 ["TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413"]	270
 ["TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes"]	270

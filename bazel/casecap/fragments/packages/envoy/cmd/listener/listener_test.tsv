@@ -178,7 +178,6 @@
 ["TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503"]	270
 ["TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy"]	270
 ["TestALiveSessionUnchangedForThirtyOneDaysKeepsItsRecordAndItsSubscriptions"]	270
-["TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer"]	270
 ["TestALostLateForwardCheckLetsTheKeptRoleGuardGo"]	270
 ["TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage"]	270
 ["TestAMarkAnotherRelayWritesDuringARunReachesTheRunsNextFrame"]	270
