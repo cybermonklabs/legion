@@ -577,28 +577,25 @@ func (s *Signals) Of(sid string) <-chan struct{} { return s.of(sid) }
 // of the keys it names as keys the stream lists and cannot read (store.ErrKeyUnavailable), each
 // until the test lets it read: keys of envoy_fanout (a markcopy.<sid>, marks-identity, wake-key)
 // and of envoy_session_marks (fanout-identity, ends-identity), each while it holds a value, and the
-// records of sessions.
+// records of sessions. Partition 0's own reads of the identity records and wake-key go to the
+// stream's leader around the marks store, so they read such a key as it stands.
 type UnreadableKeys struct {
 	mu      sync.Mutex
-	keys    map[string]uint64
+	keys    map[string]bool
 	records map[string]bool
 	reads   map[string][]time.Time
 }
 
 // NewUnreadableKeys names no key yet.
 func NewUnreadableKeys() *UnreadableKeys {
-	return &UnreadableKeys{keys: map[string]uint64{}, records: map[string]bool{}, reads: map[string][]time.Time{}}
+	return &UnreadableKeys{keys: map[string]bool{}, records: map[string]bool{}, reads: map[string][]time.Time{}}
 }
 
 // Key makes key, of envoy_fanout or envoy_session_marks, unreadable while it holds any value.
-func (u *UnreadableKeys) Key(key string) { u.KeyAt(key, 0) }
-
-// KeyAt makes key unreadable while it holds its value at revision, any value where revision is 0:
-// a later write of the key, or its purge, reads as the stream holds it.
-func (u *UnreadableKeys) KeyAt(key string, revision uint64) {
+func (u *UnreadableKeys) Key(key string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.keys[key] = revision
+	u.keys[key] = true
 }
 
 // Record makes sid's record unreadable.
@@ -627,8 +624,7 @@ func (u *UnreadableKeys) Reads(key string) []time.Time {
 func (u *UnreadableKeys) refused(key string, read store.FanoutKey) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	revision, ok := u.keys[key]
-	if !ok || !read.Found || revision != 0 && read.Revision != revision {
+	if !u.keys[key] || !read.Found {
 		return nil
 	}
 	u.reads[key] = append(u.reads[key], time.Now())

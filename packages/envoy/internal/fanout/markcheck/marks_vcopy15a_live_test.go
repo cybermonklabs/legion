@@ -667,7 +667,8 @@ func TestMarksVCopy15CR09(t *testing.T) {
 
 	replay := NewSessionGate(sid)
 	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{BeforeMarkDecision: replay.Wait}})
-	keep := r.AtScale(t, craTombstoneKeep)
+	// The keep must end after the restart's write-back, some ten seconds in, in both scales.
+	keep := craTombstoneKeep
 	opts.Marks.TombstoneKeep = keep
 	f = r.StartFanout(t, 0, opts)
 	t.Cleanup(replay.Release)
@@ -2092,17 +2093,18 @@ func TestMarksVCopy15CR29(t *testing.T) {
 
 // marks-v-copy (15), CR30, the remedy for an unreadable identity record in envoy_fanout:
 // marks-identity is kept unreadable at a start of fan-out until its purge hour, at
-// Settings.IdentityPurge, has passed. Pass: fan-out purges the key, with no repair of envoy_fanout;
-// before the reconcile, partition 0 puts a higher reconcile-gen with ended false and writes
-// marks-reconciled naming no marks identity; it counts only gate records of that generation; it
-// stores the restore wake before it writes marks-reconciled again for both identities.
+// Settings.IdentityPurge, has passed; it holds a value that does not decode, which every reader of
+// it takes as unreadable, as TestAnUnreadableIdentityHoldsTheReconcilePastThePurge plants it. Pass:
+// fan-out purges the key, with no repair of envoy_fanout; before the reconcile, partition 0 puts a
+// higher reconcile-gen with ended false and writes marks-reconciled naming no marks identity; it
+// counts only gate records of that generation; it stores the restore wake before it writes
+// marks-reconciled again for both identities.
 func TestMarksVCopy15CR30(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
 	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 	r.AwaitMarksOn(t, f)
-	identity, ok := r.FanoutAt(t, native.MarksIdentityKey)
-	if !ok {
+	if _, ok := r.FanoutAt(t, native.MarksIdentityKey); !ok {
 		t.Fatalf("marks-identity is missing after the first start")
 	}
 	fanout := r.StreamIdentity(t, "KV_"+native.FanoutBucket)
@@ -2110,12 +2112,11 @@ func TestMarksVCopy15CR30(t *testing.T) {
 	wakes := len(r.RestoreWakesOf(t, nativeaccounts.RigOwner))
 	f.Stop(t)
 
+	r.PutFanoutValue(t, native.MarksIdentityKey, []byte("not an identity record"))
 	kw := &KeyWatch{}
 	r.WatchKeys(t, kw, native.FanoutBucket, native.MarksIdentityKey, native.MarksReconciledKey, store.OwnerKey(0))
 	r.WatchKeys(t, kw, native.MarksBucket, native.ReconcileGenKey)
-	keys := NewUnreadableKeys()
-	keys.KeyAt(native.MarksIdentityKey, identity.Sequence)
-	f = r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: keys.Wrap}}))
+	f = r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 	r.AwaitMarksOn(t, f)
 	marks := r.StreamIdentity(t, "KV_"+native.MarksBucket)
 	if got := r.StreamIdentity(t, "KV_"+native.FanoutBucket); got != fanout {
