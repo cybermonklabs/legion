@@ -1,9 +1,6 @@
 package core
 
-import (
-	"slices"
-	"strings"
-)
+import "slices"
 
 type Time int64
 
@@ -85,10 +82,10 @@ func TaskDelivered(mergeSelected, settledAtMerge bool) bool {
 }
 
 type TaskInput struct {
-	PassedHead, JoinedHead                           string
-	Merges, Implements, SettledAtMerge               bool
+	PassedHead, JoinedHead                            string
+	Merges, Implements, SettledAtMerge                bool
 	Running, StepsPassed, AtMergeGate, AtRetroOrMerge bool
-	Returning                                        bool
+	Returning                                         bool
 }
 
 func (in TaskInput) ReadyToAttest() bool {
@@ -131,10 +128,6 @@ func ResolveJoinInputs(direct, inherited []string, attests bool,
 		}
 	}
 	return true
-}
-
-func CompletionRevisionKey(key string) bool {
-	return !strings.HasPrefix(key, "attestation:") && !strings.HasPrefix(key, "head:") && !strings.HasPrefix(key, "read:")
 }
 
 func WaitsForDelivery(task, need string, needs func(string) []string, requiresDelivery func(string) bool) bool {

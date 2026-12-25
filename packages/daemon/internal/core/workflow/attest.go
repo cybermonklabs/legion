@@ -396,11 +396,7 @@ func attestedRevision(t, input Task, fails bool) (string, bool) {
 func completionInputs(s State, t Task, place int64, fails bool) ([]Input, bool) {
 	var inputs []Input
 	if implements(t) {
-		for _, in := range t.JoinedInputs {
-			if core.CompletionRevisionKey(in.Key) {
-				inputs = append(inputs, in)
-			}
-		}
+		inputs = slices.Clone(t.JoinedInputs)
 	} else {
 		var ready bool
 		if inputs, ready = joinInputsForReport(s.Tasks, t, s.Attests, fails); !ready {
