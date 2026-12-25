@@ -130,6 +130,15 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_failed_targets_test",
+    size = "small",
+    src = ".github/scripts/ci-failed-targets.test.sh",
+    data = [".github/scripts/ci-failed-targets.py"],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
     name = "ci_selection_inputs_test",
     size = "small",
     src = ".github/scripts/ci-selection-inputs.test.sh",

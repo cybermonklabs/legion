@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Write the diagnostic failed-target record for one Bazel invocation."""
+
+import argparse
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+
+TEST_FAILURES = {'FAILED', 'TIMEOUT'}
+JUDGED_TESTS = TEST_FAILURES | {'PASSED', 'FLAKY'}
+BUILD_STATUS = 'FAILED_TO_BUILD'
+RETRY_TAGS = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
+CASE_TAGS = RETRY_TAGS | {'failure', 'error', 'skipped'}
+
+
+@dataclass
+class Evidence:
+    state: str = 'incomplete'
+    tests: dict = field(default_factory=dict)
+    failures: set = field(default_factory=set)
+    unjudged: set = field(default_factory=set)
+    attempts: dict = field(default_factory=dict)
+
+    def target(self, kind, identity, event):
+        label = identity.get('label')
+        if not isinstance(label, str) or not label or identity.get('aspect'):
+            return
+        label = label[2:] if label.startswith('@@//') else label
+        target = label, identity.get('configuration', {}).get('id') or ''
+        if 'aborted' in event and kind != 'testResult':
+            self.unjudged.add((*target, 'ABORTED:' + event['aborted'].get('reason', 'UNKNOWN')))
+        elif kind == 'targetCompleted' and 'completed' in event:
+            if event['completed'].get('success', False) is False:
+                self.failures.add((*target, 'build_failure', BUILD_STATUS))
+        elif kind == 'testSummary' and 'testSummary' in event:
+            status = event['testSummary'].get('overallStatus') or 'NO_STATUS'
+            if status in JUDGED_TESTS:
+                self.tests[target] = status
+                if status in TEST_FAILURES:
+                    self.failures.add((*target, 'test_failure', status))
+            elif status == BUILD_STATUS:
+                self.failures.add((*target, 'build_failure', status))
+            else:
+                self.unjudged.add((*target, status))
+        elif kind == 'testResult' and 'testResult' in event:
+            coordinate = tuple(identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+            if any(type(n) is not int or n < 1 for n in coordinate):
+                raise ValueError('invalid test attempt coordinate')
+            k = (*target, *coordinate)
+            if k in self.attempts:
+                raise ValueError('duplicate test attempt')
+            self.attempts[k] = event['testResult']
+
+
+def read_events(path, command, exit_code, head_sha):
+    evidence = Evidence()
+    started = finished = last = False
+    try:
+        with path.open('rb') as source:
+            for line in source:
+                event = json.loads(line)
+                if last or not isinstance(event, dict) or not isinstance(event.get('id'), dict):
+                    return evidence
+                ids = event['id']
+                if 'started' in ids:
+                    if started or event.get('started', {}).get('command') != command:
+                        return Evidence()
+                    started = True
+                if 'buildMetadata' in ids:
+                    commit = event.get('buildMetadata', {}).get('metadata', {}).get('COMMIT_SHA')
+                    if commit is not None and commit != head_sha:
+                        return Evidence()
+                if 'buildFinished' in ids:
+                    code = event.get('finished', {}).get('exitCode', {})
+                    if finished or not code.get('name') or code.get('code', 0) != exit_code:
+                        return Evidence()
+                    finished = True
+                last = event.get('lastMessage') is True
+                if not started:
+                    continue
+                for kind in ('targetConfigured', 'targetCompleted', 'targetSummary', 'testSummary', 'testResult'):
+                    if kind in ids and (command == 'test' or kind.startswith('target')):
+                        evidence.target(kind, ids[kind], event)
+                        break
+    except FileNotFoundError:
+        return Evidence(state='missing')
+    except (OSError, ValueError, AttributeError, TypeError):
+        return evidence
+    if started and finished and last:
+        evidence.state = 'complete'
+    return evidence
+
+
+def case_evidence(path):
+    if path is None:
+        return 'missing_xml', []
+    try:
+        root = ET.parse(path).getroot()
+    except FileNotFoundError:
+        return 'missing_xml', []
+    except (OSError, ET.ParseError, ValueError, LookupError):
+        return 'unreadable_xml', []
+    if root.tag not in ('testsuites', 'testsuite'):
+        return 'unreadable_xml', []
+    count = skipped = 0
+    signals = []
+    marks = set()
+    for case in root.iter('testcase'):
+        count += 1
+        for tag in sorted({child.tag for child in case} & CASE_TAGS):
+            marks.add(tag)
+            if tag == 'skipped':
+                skipped += 1
+            else:
+                signal = dict(kind=tag, **{key: case.get(key) for key in ('name', 'classname', 'file', 'line') if key in case.attrib})
+                signals.append(signal)
+    if not count:
+        return 'no_cases', signals
+    if marks & RETRY_TAGS:
+        return 'framework_retry', signals
+    if marks & {'failure', 'error'}:
+        return 'case_failure', signals
+    if skipped == count:
+        return 'all_cases_skipped', signals
+    # Some reporters never record their retries in XML. This is not proof of a first pass.
+    return 'reported_cases', signals
+
+
+def test_attempts(attempts, xml_index):
+    if not attempts:
+        return
+    files = {}
+    bad_index = False
+    if xml_index:
+        try:
+            files = json.loads(xml_index.read_text(encoding='utf-8'))
+            if not isinstance(files, dict):
+                raise ValueError('XML index is not an object')
+        except (OSError, ValueError):
+            files, bad_index = {}, True
+    root = xml_index.parent.resolve() if xml_index else None
+    for (label, configuration, run, shard, attempt), result in sorted(attempts.items()):
+        outputs = {item['name']: item['uri'] for item in result.get('testActionOutput', ())
+                   if item.get('name') in ('test.log', 'test.xml') and item.get('uri')}
+        uri = outputs.get('test.xml')
+        xml_path = files.get(uri)
+        if xml_path is None:
+            state, signals = ('unreadable_xml' if uri and bad_index else 'missing_xml'), []
+        else:
+            try:
+                relative = Path(xml_path)
+                path = (root / relative).resolve()
+                if relative.is_absolute() or not path.is_relative_to(root):
+                    raise ValueError('XML path leaves its report directory')
+            except (OSError, ValueError, RuntimeError, TypeError):
+                xml_path, state, signals = None, 'unreadable_xml', []
+            else:
+                state, signals = case_evidence(path)
+        yield dict(label=label, configuration=configuration or None, run=run, shard=shard, attempt=attempt,
+                   status=result.get('status') or 'NO_STATUS', case_evidence=state, case_signals=signals,
+                   cached=bool(result.get('cachedLocally') or result.get('executionInfo', {}).get('cachedRemotely')),
+                   outputs=outputs, xml_path=xml_path)
+
+
+def revision(text):
+    if not re.fullmatch('[a-f0-9]{40}', text):
+        raise argparse.ArgumentTypeError('expected a full 40-hex commit')
+    return text
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('bep', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--command', choices=('build', 'test'))
+    parser.add_argument('--termination', required=True, choices=('exited', 'timed_out', 'interrupted', 'not_started'))
+    parser.add_argument('--exit-code', type=int)
+    parser.add_argument('--head-sha', required=True, type=revision)
+    parser.add_argument('--base-sha', type=revision)
+    parser.add_argument('--producer', required=True)
+    parser.add_argument('--run-id', required=True)
+    parser.add_argument('--xml-index', type=Path, help='JSON object mapping BEP XML URIs to paths relative to this index')
+    args = parser.parse_args()
+    if args.termination == 'exited' and (args.command is None or args.exit_code is None or not 0 <= args.exit_code < 124 or args.exit_code == 8):
+        parser.error('exited requires the Bazel command and its non-interrupted exit code')
+    if args.termination == 'exited':
+        evidence = read_events(args.bep, args.command, args.exit_code, args.head_sha)
+    else:
+        # A server can outlive its client and append results during teardown, even a finish event.
+        evidence = Evidence(state='incomplete' if args.bep.exists() else 'missing')
+    tests = len(evidence.tests)
+    if args.command == 'test' and evidence.state != 'complete' and not tests:
+        tests = None
+    record = {
+        'version': 1,
+        'producer': args.producer,
+        'run_id': args.run_id,
+        'head_sha': args.head_sha,
+        'base_sha': args.base_sha,
+        'command': args.command,
+        'termination': args.termination,
+        'exit_code': args.exit_code,
+        'event_file': evidence.state,
+        'tests_judged': tests,
+        'test_summaries': [dict(label=label, configuration=config or None, status=status)
+                           for (label, config), status in sorted(evidence.tests.items())],
+        'failed_targets': [dict(label=label, configuration=config or None, kind=kind, status=status)
+                           for label, config, kind, status in sorted(evidence.failures)],
+        'unjudged_targets': [dict(label=label, configuration=config or None, status=status)
+                             for label, config, status in sorted(evidence.unjudged)],
+        'test_attempts': list(test_attempts(evidence.attempts, args.xml_index)),
+    }
+    args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()
