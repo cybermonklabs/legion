@@ -47,6 +47,7 @@ import {
   type KeyedMessage,
   messageKey,
 } from "./dispatch-marks";
+import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { type SendTake, sendTakes } from "./send-takes";
 import { storedMessages } from "./stored-messages";
@@ -614,10 +615,15 @@ export function AgentRuntimeThread({
     takes.remember(merged.observedTakes);
   }, [merged.observedTakes, rows, takes, transcript]);
   const { slots } = rows;
-  const { messages } = transcript;
 
   const views = useLiveViews();
   const submittedAt = useRef<Event | undefined>(undefined);
+  const initialPlace = useMemo(() => views.place(sessionId), [sessionId, views]);
+  const { messages, revealed, showRest } = useFirstScreen(
+    transcript.messages,
+    replayCount > 0 || streamStatus === "unavailable",
+    initialPlace
+  );
 
   const runtime = useExternalStoreRuntime({
     convertMessage: keepMessage,
@@ -654,7 +660,6 @@ export function AgentRuntimeThread({
     };
   }, [runtime, sessionId, views]);
 
-  const initialPlace = useMemo(() => views.place(sessionId), [sessionId, views]);
   const onPlace = useCallback(
     (place: LivePlace | null) => {
       const rowKey = rowKeyFromSendId(place?.id);
@@ -679,14 +684,16 @@ export function AgentRuntimeThread({
   const { holders } = merged;
   const historyMessages = conversation.historyMessages;
   const earlierIds = useMemo(() => {
-    if (historyMessages === undefined || historyMessages.size === 0) return undefined;
-    const ids = new Set<string>();
-    for (const rawId of historyMessages) {
+    if ((historyMessages === undefined || historyMessages.size === 0) && revealed === undefined) {
+      return undefined;
+    }
+    const ids = new Set<string>(revealed);
+    for (const rawId of historyMessages ?? []) {
       const key = holders.get(rawId);
       if (key !== undefined) ids.add(key);
     }
     return ids;
-  }, [historyMessages, holders]);
+  }, [historyMessages, holders, revealed]);
   const gapControls = useMemo(() => {
     if (history.gaps.length === 0) return undefined;
     const byTurn = new Map<string, GapControl>();
@@ -710,7 +717,7 @@ export function AgentRuntimeThread({
         front={front}
         gapControls={gapControls}
         held={sendDisabled}
-        historyPages={history.pages}
+        historyPages={history.pages + (revealed === undefined ? 0 : 1)}
         initialPlace={initialPlace}
         modes={modes}
         notice={notice}
@@ -723,6 +730,7 @@ export function AgentRuntimeThread({
         sendAgain={sendAgain}
         sends={sends}
         sessionId={sessionId}
+        showRest={showRest}
         stop={stop}
         storedPending={storedPending}
         submittedAt={submittedAt}
