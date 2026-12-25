@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Project settings writes by limited members return 403 RESTRICTED_MEMBER. For limited members, search records include only their own searches, and recipient checks, person mentions, and spec-form name findings no longer reveal people they cannot already see in the project.
-time: 2026-12-22T23:53:49Z
-custom:
-    Issue: INFRA-7414

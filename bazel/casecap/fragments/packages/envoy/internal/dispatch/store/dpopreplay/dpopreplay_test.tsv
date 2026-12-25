@@ -1,5 +1,0 @@
-["TestADPoPProofIsUsedOncePerTargetURI"]	300
-["TestAnExpiredRecordIsTakenOver"]	300
-["TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented"]	300
-["TestTheSpendGivesUpAtItsTimeout"]	300
-["TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused"]	300
