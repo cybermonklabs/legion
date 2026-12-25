@@ -56,7 +56,9 @@ bazel query --output=label_kind '//...' >"$out/label-kinds.every"
 bazel query --output=label_kind 'let t = //... in $t except attr(tags, "\bmanual\b", $t)' >"$out/label-kinds.all"
 # Every target the plan leaves out, with its reason, so a reader can tell a target dropped on
 # purpose from one the plan lost.
-awk 'NR == FNR { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.all" "$out/label-kinds.every" >"$out/dropped"
+# NR == FNR would read the second file as the first when the first is empty, so each pass over
+# two files names the first by its own file name.
+awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.all" "$out/label-kinds.every" >"$out/dropped"
 compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the platform can build
 	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
 	[[ -s $1 ]] || return 0
@@ -65,12 +67,12 @@ compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the 
 		sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u
 }
 compatible "$out/label-kinds.all" >"$out/native"
-awk 'NR == FNR { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
+awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
 compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
 cat "$out/native" "$out/arm" >"$out/compatible"
-awk 'NR == FNR { ok[$0] = 1; next } !ok[$NF] { print $NF, "incompatible" }' "$out/arm" "$out/label-kinds.other" >>"$out/dropped"
+awk 'FILENAME == ARGV[1] { ok[$0] = 1; next } !ok[$NF] { print $NF, "incompatible" }' "$out/arm" "$out/label-kinds.other" >>"$out/dropped"
 sort -u -o "$out/dropped" "$out/dropped"
-awk 'NR == FNR { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
+awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
 awk '{ print $NF }' "$out/label-kinds" | sort -u >"$out/targets.txt"
 sha256sum "$out/targets.txt" | cut -d' ' -f1 >"$out/targets.sha256"
 # The split: the sorted native labels, the ith to part i mod MB_PARTS, from 1; the Arm labels to
