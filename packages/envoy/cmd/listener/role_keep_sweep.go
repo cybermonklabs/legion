@@ -1164,7 +1164,7 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 				if err != nil {
 					return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
 				}
-				to = gap.end(floor.seq)
+				to = gap.end(floor.Seq)
 			}
 			if to < next {
 				return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, gap)

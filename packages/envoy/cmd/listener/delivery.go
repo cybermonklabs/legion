@@ -105,10 +105,8 @@ type listenerDeliveryHandlerConfig struct {
 	// (nil spaces nothing).
 	keptPassReadsMax int
 	keptReads        *keptReadPacer
-	// keptFloorAge and keptFloorBytes, where set, replace the window and the bytes of the read
-	// floor of every read by subject the listener makes (keptFloorBounds).
-	keptFloorAge   time.Duration
-	keptFloorBytes uint64
+	keptFloorAge     time.Duration
+	keptFloorBytes   uint64
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {

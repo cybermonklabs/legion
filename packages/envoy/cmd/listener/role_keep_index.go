@@ -328,7 +328,6 @@ func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	return stored, took, err
 }
 
-// readKeptFloor reads the read floor within cfg.keptFloorBounds() now.
 func readKeptFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (streamfloor.Floor, error) {
 	floor, err := cfg.keptIndex.freshFloor(ctx, cfg.client, cfg.keptFloorBounds())
 	if err != nil {
@@ -337,8 +336,6 @@ func readKeptFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (stre
 	return floor, nil
 }
 
-// keptReadFloor is the floor of every read by subject of a kept lane of stream: one a pass or a
-// drain of this listener read within streamfloor.Reuse, or one read now.
 func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (streamfloor.Floor, error) {
 	floor, err := cfg.keptIndex.readFloor(ctx, cfg.client, cfg.keptFloorBounds(), stream)
 	if err != nil {
@@ -347,8 +344,6 @@ func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, strea
 	return floor, nil
 }
 
-// keptPassFloor reads the floor of a pass's stretch reads, fresh, and reports whether it read
-// one; a pass with none reads no stretch.
 func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (streamfloor.Floor, bool) {
 	floor, err := readKeptFloor(ctx, cfg)
 	if err != nil {
