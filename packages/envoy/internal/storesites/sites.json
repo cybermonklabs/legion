@@ -6218,18 +6218,6 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
-      "function": "Check",
-      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
-      "store": "OBJ_envoy_intake_bodies",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "CreateOnly",
       "call": "github.com/sjawhar/envoy/internal/topology.heldAfterCreate",
       "store": "ENVOY_CI_EVENTS",
