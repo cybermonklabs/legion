@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -677,25 +678,38 @@ func seedOldBuildMessage(t *testing.T, db *store.Store, rig *relayRig) string {
 func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
 	t.Helper()
 	author := laterJSON(t, laterAuthor)
-	laterExec(t, db, fmt.Sprintf("comments up to %d rows", size), `
-		insert into comments (issue_key, author, body)
-		select $1, $2, 'A comment the plan is read beside, ' || n
-		from generate_series(1, $3::int - (select count(*) from comments)::int) n
-	`, relayIssue, author, size)
-	laterExec(t, db, fmt.Sprintf("messages up to %d rows", size), `
-		insert into messages (issue_key, author, body)
-		select $1, $2, 'A message the plan is read beside, ' || n
-		from generate_series(1, $3::int - (select count(*) from messages)::int) n
-	`, relayIssue, author, size)
-	laterExec(t, db, fmt.Sprintf("events up to %d rows", size), `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select $1, 1000000 + (select count(*) from events) + row_number() over (order by c.id), 'comment.created', $2,
-		       jsonb_build_object('id', c.id::text), false, now()
-		from comments c
-		where c.body like 'A comment the plan is read beside, %'
-		  and not exists (select 1 from events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text)
-		limit greatest($3::int - (select count(*) from events)::int, 0)
-	`, relayIssue, author, size)
+	ctx := context.Background()
+	err := storetest.WithoutStatementTimeout(ctx, db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('session_replication_role', 'replica', true)`); err != nil {
+			return fmt.Errorf("turn the triggers off: %w", err)
+		}
+		for _, insert := range []struct{ rows, statement string }{
+			{"comments", `
+				insert into comments (issue_key, author, body)
+				select $1, $2, 'A comment the plan is read beside, ' || n
+				from generate_series(1, $3::int - (select count(*) from comments)::int) n`},
+			{"messages", `
+				insert into messages (issue_key, author, body)
+				select $1, $2, 'A message the plan is read beside, ' || n
+				from generate_series(1, $3::int - (select count(*) from messages)::int) n`},
+			{"events", `
+				insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+				select $1, 1000000 + (select count(*) from events) + row_number() over (order by c.id), 'comment.created', $2,
+				       jsonb_build_object('id', c.id::text), false, now()
+				from comments c
+				where c.body like 'A comment the plan is read beside, %'
+				  and not exists (select 1 from events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text)
+				limit greatest($3::int - (select count(*) from events)::int, 0)`},
+		} {
+			if _, err := tx.Exec(ctx, insert.statement, relayIssue, author, size); err != nil {
+				return fmt.Errorf("%s: %w", insert.rows, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed the posts up to %d rows: %v", size, err)
+	}
 	laterExec(t, db, "the statistics of the posts and their delivery rows",
 		`analyze comments, messages, events, comment_deliveries, message_deliveries, delivery_intents`)
 }
