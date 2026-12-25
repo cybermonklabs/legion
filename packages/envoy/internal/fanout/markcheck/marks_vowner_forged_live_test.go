@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -260,7 +261,8 @@ func TestMarksVOwner9(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the mark subject of %s: %v", sid, err)
 	}
-	r, _ := startOwnerRig(t, RigOptions{ClientsDirectGet: true, ClientsLiteral: []string{subject}})
+	var logs logtest.Recorder
+	r, _ := startLoggedOwnerRig(t, RigOptions{ClientsDirectGet: true, ClientsLiteral: []string{subject}}, &logs)
 	c := r.Context(sid, 1, 1)
 	registerContexts(t, r, c, r.Context(other, 1, 1))
 	makeClientsHeld(t, r)
@@ -314,9 +316,29 @@ func TestMarksVOwner9(t *testing.T) {
 		seen[seq] = what
 	}
 
-	realID, _ := r.Mark(t, other, 1, 1)
-	if answer := answerOf(t, r, "the owner's mark of another session", other, realID); answer.Applied == nil {
-		t.Fatalf("the owner's mark of %s is answered %+v, want applied", other, answer.MarkAnswer)
+	realID, realP := r.Mark(t, other, 1, 1)
+	var real LaneAnswer
+	for until := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		if answers := r.AnswersTo(t, other, realID); len(answers) > 0 {
+			real = answers[0]
+			break
+		}
+		if time.Now().After(until) {
+			var lines []string
+			for _, record := range logs.Records() {
+				line := record.Level.String() + " " + record.Message
+				record.Attrs(func(attr slog.Attr) bool {
+					line += " " + attr.String()
+					return true
+				})
+				lines = append(lines, line)
+			}
+			t.Fatalf("the owner's mark of %s at %d got no answer within 2m; partition 0's checkpoint is %d, the forged sources are stored at %v; fan-out logged:\n%s",
+				other, realP, r.Checkpoint(t, 0), stored, strings.Join(lines, "\n"))
+		}
+	}
+	if real.Applied == nil {
+		t.Fatalf("the owner's mark of %s is answered %+v, want applied", other, real.MarkAnswer)
 	}
 	refused := testwait.Until(t, "the answer to the malformed-but-matching publication_id", func() (LaneAnswer, bool) {
 		answers := r.AnswersTo(t, sid, "")
