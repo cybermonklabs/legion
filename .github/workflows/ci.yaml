@@ -131,13 +131,17 @@ jobs:
             .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
+            head_mode=${head_entry%% *}
             if [[ -z "$head_entry" && -n "$base_entry" ]]; then
               printf '::error::The pull request removed the CI helper %s.\n' "$path"
               exit 1
             fi
             if [[ -z "$head_entry" ]]; then
               printf '::notice::Using the target branch copy of %s, which neither comparison tree tracks.\n' "$path"
-            elif [[ "$path" == .github/scripts/ci-oom-kills.sh && ! -x "$path" ]]; then
+            elif [[ "$head_mode" != 100644 && "$head_mode" != 100755 ]]; then
+              printf '::error::The CI helper %s must be a regular file.\n' "$path"
+              exit 1
+            elif [[ "$path" == .github/scripts/ci-oom-kills.sh && ( "$head_mode" != 100755 || ! -x "$path" ) ]]; then
               printf '::error::The CI helper %s must be executable.\n' "$path"
               exit 126
             fi
@@ -164,6 +168,8 @@ jobs:
           # the pinned bytes against the release publisher before inventory reads the new graph.
           source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
           reader="$GITHUB_WORKSPACE/.github/actions/setup-bazel"
+          target_bazel="$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel"
+          binary=$target_bazel
           export PYTHONSAFEPATH=1
           if ! cmp -s .bazelversion "$GITHUB_WORKSPACE/.bazelversion" ||
              ! cmp -s .github/ci-tools.yaml "$GITHUB_WORKSPACE/.github/ci-tools.yaml"; then
@@ -193,14 +199,14 @@ jobs:
               ci_tools_fetch "$row" "$binary"
               chmod +x "$binary"
             fi
-            printf '%s' "$digest" > "$BAZELISK_HOME/downloads/metadata/bazelbuild/bazel-$version-linux-$machine"
-            export USE_BAZEL_VERSION="$version" BAZELISK_VERIFY_SHA256="$digest"
-            printf 'USE_BAZEL_VERSION=%s\nBAZELISK_VERIFY_SHA256=%s\n' "$version" "$digest" >> "$GITHUB_ENV"
+            [[ "$(sha256sum "$binary" | cut -d' ' -f1)" == "$digest" ]]
           fi
+          [[ -x "$target_bazel" && -x "$binary" ]]
+          printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
           head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
           target_go=$(bash "$reader/go-version.sh")
           if [[ "$head_go" != "$target_go" ]]; then
-            GITHUB_WORKSPACE="$PWD" bash "$reader/host-go.sh"
+            printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
           fi
 
       - name: Stage the base files used by sandboxed tests
@@ -249,7 +255,25 @@ jobs:
           head_checker=$(git ls-tree "$TESTED_SHA" -- bazel/check-inventory.sh)
           args=()
           if [[ -z "$base_checker" && -z "$head_checker" ]]; then args=(--legacy); fi
-          (cd "$tree" && bash bazel/check-inventory.sh "${args[@]}")
+          # Both the current and historical Bun checker load this compiler as executable JavaScript.
+          cat > "$scratch/inventory-bazel" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          case "$*" in
+            'build //bazel/bun:typescript'|'info bazel-bin')
+              cd "$GITHUB_WORKSPACE"
+              exec "$LEGION_TARGET_BAZEL" "$@"
+              ;;
+          esac
+          exec "$LEGION_INVENTORY_BAZEL" "$@"
+          SH
+          chmod +x "$scratch/inventory-bazel"
+          (
+            cd "$tree"
+            export LEGION_INVENTORY_BAZEL="$BAZEL"
+            export BAZEL="$scratch/inventory-bazel"
+            exec bash bazel/check-inventory.sh "${args[@]}"
+          )
 
       - name: Select affected targets with bazel-diff
         run: |
@@ -278,7 +302,7 @@ jobs:
             printf '//...\n' > "$selected"
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
-            bazel_bin=$(command -v bazel)
+            bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
@@ -310,8 +334,23 @@ jobs:
           # The build step accepts "no eligible tests" only for a selection this step completed.
           printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
 
+      - name: Install the proposed Go release for the build
+        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
+          cache: false
+
+      - name: Export the Go release used by the build
+        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+        run: |
+          set -euo pipefail
+          unset GOROOT
+          [[ "$(go env GOVERSION)" == "go$LEGION_BUILD_GO_VERSION" ]]
+          printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
+
       - name: Locate Bazel test reports
-        run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
 
       - name: Start isolated test Docker
         id: test-docker
@@ -352,11 +391,11 @@ jobs:
           patterns="--target_pattern_file=$selected"
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
-          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+          "${BAZEL:-bazel}" build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
           status=0
-          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+          "${BAZEL:-bazel}" test "${bazel_flags[@]}" "$patterns" --build_tests_only \
             --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
             --build_event_json_file="$BEP_DIR/bep.json" \
             --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
