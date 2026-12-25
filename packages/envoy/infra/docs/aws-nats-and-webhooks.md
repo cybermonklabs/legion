@@ -346,7 +346,14 @@ the cutover marker that keeps failing after the rebuild, which `/healthz` names 
 marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
-`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
+`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
+`<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's
+interest row missing while the session is not gone, so the consumer keeps the filter it had and
+skips no followed-topic message; the hold ends within two heartbeats, or when the session is
+gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
+session has no known-session record while its subject holds unread messages: those messages wait
+until the handover record ends after the stream's retention or the replaced session registers
+again as the successor's principal, and the successor was told once) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
@@ -354,6 +361,24 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
+`<N>-interest-row-held` stays raised while the listener holds any session: it logs the line at the
+held rebuild and again each minute for each session it still holds. A re-check each minute drops a
+session once the buckets' leaders show its row stored or the session gone, and a relay restart of
+the session drops it once the interest bucket's leader shows its row stored. Read the session's
+registration errors and the interest bucket's health.
+Holds across many sessions at once mean `envoy_interests` lost rows (a restore, an expiry,
+damage). During a rolling release a listener of the earlier build still deletes a session's row at
+a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
+session such a listener deregistered holds its rebuilds on a listener of this build until its next
+registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
+`<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
+finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
+`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`; a pass whose
+check for mail did not finish in time logs the line too, with `mail_check` `did not finish`, since
+mail may wait; a subject too long to read in time logs that line at every pass until the handover
+record ends, whether or not it holds mail. Find why `envoy_known_sessions` lost the
+replaced session's record, and write no known-session record by hand: nothing verifies that a
+written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
