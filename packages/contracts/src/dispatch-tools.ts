@@ -2933,10 +2933,11 @@ export const dispatchToolSpecs = [
       "When the flag is off for the project, only a credential with the person scope can permanently remove an untouched document of an open issue. " +
       "Without that scope, Dispatch returns 403 OAUTH_SCOPE_REQUIRED. " +
       "When the flag is off for a live document on a closed issue, Dispatch returns 409 ISSUE_CLOSED before it checks the document. " +
-      "Outside the flag, a spec, role document, file or image gets 409 ARTIFACT_NOT_UNTOUCHED. " +
+      "Outside the flag, a spec, a document with an assigned role, a file or an image gets 409 ARTIFACT_NOT_UNTOUCHED. " +
       "A project document that passes those checks gets 400 ARTIFACT_PROJECT_DOCUMENT before Dispatch checks its history. " +
       "That refusal names the flag and project. " +
-      "For a document of an open issue, 409 ARTIFACT_NOT_UNTOUCHED names the flag and project when writing or history prevents removal. " +
+      "For a document of an open issue, writing or history can prevent permanent removal with 409 ARTIFACT_NOT_UNTOUCHED. " +
+      "That refusal names the flag and project only if no protection rule blocks marked deletion. Otherwise it gives the reason the document is protected. " +
       "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
       "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the delete took effect. " +
       OWNER_REFERENCE,
