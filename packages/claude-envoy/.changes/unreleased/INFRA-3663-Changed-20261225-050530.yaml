@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The bundled `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents read finished Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public` where `tq` is on `PATH`, and read a running run, or one the store does not cover, once from GitHub.
+time: 2026-12-25T05:05:30Z
+custom:
+    Issue: INFRA-3663

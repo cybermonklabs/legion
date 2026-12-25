@@ -58,7 +58,7 @@ These parts give you goals and context, not a list of rules. Use your judgement,
   > Do not wait for or poll CI.
   > Never run `gh run watch` or `gh pr checks --watch`.
   > Do not loop or `sleep` around a CI read.
-  > Read finished Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store writes each one when it completes, for the repositories the GitHub App sees, since 19 Dec 2026 17:24Z. A running run has no row, so a missing row means not finished. Read a running run once from GitHub, and a log or an artifact from GitHub.
+  > Where `tq` is on `PATH`, read finished Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store writes each one when it completes, for the repositories the GitHub App sees, since 19 Dec 2026 17:24Z. A running run has no row, so a missing row means not finished, and zero rows where runs should be means the store does not cover them. Read those runs, a running run, a log or an artifact once from GitHub.
   > Return the result to your caller.
   > Your caller waits for CI on Envoy events.
   > Copy this block into each brief you write.
