@@ -10,9 +10,9 @@ mode=${6:-workspace}
 skeleton=${7:-}
 worker_drops=${8:-}
 case $mode in
-workspace | released | graph | sums) ;;
+workspace | released | releases | graph | sums) ;;
 *)
-  echo "$who: mode is workspace, released, graph or sums, not $mode" >&2
+  echo "$who: mode is workspace, released, releases, graph or sums, not $mode" >&2
   exit 2
   ;;
 esac
@@ -57,17 +57,26 @@ if [ "$mode" = sums ]; then
   (cd "$work/sums-module" && GOWORK=off xargs -r "$go" mod download < "$work/zip-versions")
   (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json < "$work/mod-versions" > /dev/null)
 else
-  if [ -f go.work ]; then
-    "$go" mod download "${download_args[@]}"
+  trees=(.)
+  if [ "$mode" = releases ]; then
+    mapfile -t trees < <(find . -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
   fi
-  if [ "$mode" = released ]; then
-    "$go" list -m -f '{{.Dir}}' > "$work/modules"
-  else
-    find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
-  fi
-  while IFS= read -r mod; do
-    (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
-  done < "$work/modules"
+  for dir in "${trees[@]}"; do
+    (
+      cd "$dir"
+      if [ -f go.work ]; then
+        "$go" mod download "${download_args[@]}"
+      fi
+      if [ "$mode" = released ] || [ "$mode" = releases ]; then
+        "$go" list -m -f '{{.Dir}}' > "$work/modules"
+      else
+        find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+      fi
+      while IFS= read -r mod; do
+        (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
+      done < "$work/modules"
+    )
+  done
   if [ -n "$worker_drops" ]; then
     (
       cd "$work/worker"
@@ -111,7 +120,7 @@ else
     :
   elif bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
     :
-  elif [ "$mode" != released ] || [ ! -s "$work/unpinned" ]; then
+  elif { [ "$mode" != released ] && [ "$mode" != releases ]; } || [ ! -s "$work/unpinned" ]; then
     echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
     exit 1
   else
