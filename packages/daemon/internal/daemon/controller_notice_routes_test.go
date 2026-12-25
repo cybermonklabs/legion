@@ -46,6 +46,21 @@ func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*ou
 
 func TestAnExplicitControllerNoticeSurvivesVacancyPastTheOrdinaryKeep(t *testing.T) {
 	t.Parallel()
+	controllerNoticeSurvivesVacancy(t, record.ArchitectEscalationNotice, false)
+}
+
+func TestATriageNoticeWaitsThroughControllerVacancyBeforeItsFirstPublish(t *testing.T) {
+	t.Parallel()
+	controllerNoticeSurvivesVacancy(t, record.TriageNotice, false)
+}
+
+func TestASavedTriageNoticeStillWaitsForItsFirstPublish(t *testing.T) {
+	t.Parallel()
+	controllerNoticeSurvivesVacancy(t, record.TriageNotice, true)
+}
+
+func controllerNoticeSurvivesVacancy(t *testing.T, kind record.NoticeKind, saveFrame bool) {
+	t.Helper()
 	const issue = "LEGION-208"
 	const reason = "Only for the controller that takes the vacant role."
 	var logged bytes.Buffer
@@ -62,11 +77,21 @@ func TestAnExplicitControllerNoticeSurvivesVacancyPastTheOrdinaryKeep(t *testing
 		}
 	}
 
-	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, issue, record.ControllerNotice{
-		Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect, Reason: reason,
-	}, clock))
+	payload := record.ControllerNotice{Kind: kind, Role: claim.RoleArchitect, Reason: reason}
+	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, issue, payload, clock))
 	row := noticeRowID(t, runner.pool)
 	key := rowKey(t, runner.pool, row)
+	if saveFrame {
+		leased := claimedRow(t, runner, row)
+		class, _ := record.ControllerNoticeClass(kind)
+		saved := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
+		if _, _, _, err := runner.firstPublish(ctx, leased, noticeSummary(kind, issue), saved, key); err != nil {
+			t.Fatalf("save the frame before the listener was called: %v", err)
+		}
+		if err := runner.retryAt(ctx, leased, clock, fmt.Errorf("test stopped after saving the frame")); err != nil {
+			t.Fatalf("release the fixture's lease before replay: %v", err)
+		}
+	}
 	drain()
 	var due time.Time
 	var attempts int

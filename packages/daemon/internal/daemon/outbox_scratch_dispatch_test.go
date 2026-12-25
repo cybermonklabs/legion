@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -345,6 +347,93 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 		if event.Type == "comment.delivery" {
 			t.Errorf("%s's log holds a comment.delivery event, want no delivery of either comment", issue)
 		}
+	}
+}
+
+func TestAFallbackNoticeCopiesALiveControllerLinkWithoutAMentionIntent(t *testing.T) {
+	t.Parallel()
+	const session = "ses_controller"
+	const link = "[the controller](dispatch://agent/" + session + ")"
+	const entry = `{"session_id":"` + session + `","title":"controller","state":"live","capabilities":["aside","btw","steer"]}`
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+session:
+			_, _ = io.WriteString(w, entry)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = io.WriteString(w, "["+entry+"]")
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			_, _ = io.WriteString(w, `{"event_id":"controller-mention","recipient":"`+session+`"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer listener.Close()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"ENVOY_URL=" + listener.URL}})
+	issue := createScratchDispatchIssue(t, scratch.base)
+	var control struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "An ordinary controller mention"}, &control)
+	var direct struct {
+		ID       string `json:"id"`
+		Mentions []struct {
+			Target string `json:"target"`
+		} `json:"mentions"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments",
+		map[string]string{"body": link, "delivery": "btw"}, &direct)
+	if len(direct.Mentions) != 1 || direct.Mentions[0].Target != "session:"+session {
+		t.Fatalf("the ordinary comment did not resolve the live controller: %+v", direct.Mentions)
+	}
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, scratch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	intents := func(id string) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRow(ctx, "select count(*) from delivery_intents where post_kind = 'comment' and post_id = $1", id).Scan(&n); err != nil {
+			t.Fatalf("read the delivery intents for comment %s: %v", id, err)
+		}
+		return n
+	}
+	if got := intents(direct.ID); got != 1 {
+		t.Fatalf("the ordinary controller mention made %d delivery intents, want one", got)
+	}
+	const rowID = 42
+	copied := link + "\n```\n~~~~\n" + link
+	runner := &outbox{
+		dispatchProject: "LEGION",
+		dispatch:        dispatch.New(scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(scratch.token, nil)),
+		log:             quietLogger(),
+	}
+	if err := runner.noticeOnIssue(ctx, record.OutboxRow{ID: rowID, Issue: issue, CreatedAt: time.Now().UTC()}, noticeJob{
+		target:     notice.ControllerTarget,
+		escalation: record.Notice{Kind: record.TriageNotice, Reason: copied},
+	}); err != nil {
+		t.Fatalf("post the fallback through Dispatch: %v", err)
+	}
+	var threads []struct {
+		ID string `json:"id"`
+	}
+	dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &threads)
+	if len(threads) != 1 {
+		t.Fatalf("the fallback issue holds %d comments, want one", len(threads))
+	}
+	var stored struct {
+		Comment struct {
+			Body     string            `json:"body"`
+			Mentions []json.RawMessage `json:"mentions"`
+		} `json:"comment"`
+	}
+	dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/comments/"+threads[0].ID, nil, &stored)
+	if got := intents(threads[0].ID); got != 0 || len(stored.Comment.Mentions) != 0 {
+		t.Fatalf("the copied notice made %d delivery intents and mentions %s, want neither", got, stored.Comment.Mentions)
+	}
+	if !strings.Contains(stored.Comment.Body, copied) || !strings.HasSuffix(stored.Comment.Body, record.MessageMarker(rowID)) {
+		t.Fatalf("the fallback didn't store the copied notice literally under row %d's marker: %q", rowID, stored.Comment.Body)
 	}
 }
 

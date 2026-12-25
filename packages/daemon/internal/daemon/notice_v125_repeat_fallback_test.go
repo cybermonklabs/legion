@@ -28,6 +28,11 @@ func TestARefusedMergeNoticeIsNotRepeatedWhenItsIssueRefusesThePost(t *testing.T
 	refusedMergeNoticeOnce(t, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "the issue no longer exists"})
 }
 
+func TestARefusedMergeNoticeDoesNotRetryAfterDispatchReportsKeyReuse(t *testing.T) {
+	t.Parallel()
+	refusedMergeNoticeOnce(t, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used with a different comment"})
+}
+
 func refusedMergeNoticeOnce(t *testing.T, postErr error) {
 	t.Helper()
 	const issue, repo, head = "LEGION-208", "acme/widgets", "sha-1"
