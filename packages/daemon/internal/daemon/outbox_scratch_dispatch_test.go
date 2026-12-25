@@ -28,8 +28,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -798,6 +800,21 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if d.natsURL != "" {
 		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
+		}
+		conn, err := nats.Connect(d.natsURL)
+		if err != nil {
+			t.Fatalf("connect to scratch Dispatch's bus: %v", err)
+		}
+		js, err := conn.JetStream()
+		if err != nil {
+			conn.Close()
+			t.Fatalf("open scratch Dispatch's JetStream: %v", err)
+		}
+		_, err = js.AddConsumer(githubrateevents.Stream, &nats.ConsumerConfig{Durable: githubrateevents.ClickHouseDurable,
+			FilterSubjects: []string{rateLane}, AckPolicy: nats.AckExplicitPolicy})
+		conn.Close()
+		if err != nil {
+			t.Fatalf("declare ClickHouse's durable on scratch Dispatch's bus: %v", err)
 		}
 	}
 	t.Cleanup(func() { d.stop() })
