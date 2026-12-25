@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Each check result of `events.stage_visits` (and `events.stage_visits_public`, and the stored
+  visits of `events.issue_timeline_rows`) carries the `request_id`, `attempt_id` and `ran` that
+  Dispatch's `result.recorded` names, `''`, `''` and NULL where it names none, as every result
+  recorded before. `next_check` links a comparable attempt by its `attempt_id` where it carries
+  one, else by its result id as before. `events.issue_facts` computes `result_request`,
+  `result_attempt` and `result_ran` from the payload, and `events.check_results` stores them as
+  `request_id`, `attempt_id` and `ran` (migration `20261224181500_check_attempt_request_fields`;
+  REFERENCE.md gives the one-time fill of the results stored before it).
+time: 2026-12-24T18:35:00Z
+custom:
+  Issue: INFRA-979
