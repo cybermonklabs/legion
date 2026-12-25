@@ -1435,8 +1435,9 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     expect(remove).not.toHaveAttribute("aria-disabled");
     expect(listArtifacts.mock.calls.length).toBe(reads);
     const alert = within(row).getByRole("alert");
-    expect(alert).toHaveTextContent(/could not load artifacts/iu);
-    expect(alert).toHaveTextContent(/could not be reached/iu);
+    expect(alert).toHaveTextContent(/\b(?:not|fail\w*|unable)\b.*\b(?:load|refresh)\w*/iu);
+    expect(alert).toHaveTextContent(/\bartifacts?\b/iu);
+    expect(alert).toHaveTextContent(/\bDispatch\b.*\b(?:unreachable|reach\w*)\b/iu);
     expect(alert).not.toHaveTextContent(/could not (delete|remove)/iu);
 
     act(() => onlineManager.setOnline(true));

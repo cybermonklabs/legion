@@ -227,13 +227,16 @@ test.each(["deleted", "removed"] as const)(
   async (kind) => {
     const artifactId = documentId();
     const server = serverWith("shared text", 100);
-    await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " inserted")]);
-    await saveChanges(artifactId, alice, server, [
+    const [inserted] = await saveChanges(artifactId, alice, server, [
+      (browser) => typeInto(browser, " inserted"),
+    ]);
+    const [deleted] = await saveChanges(artifactId, alice, server, [
       (browser) => paragraphText(browser).delete("shared".length, " text".length),
     ]);
-    await saveChanges(artifactId, alice, server, [
+    const [formatted] = await saveChanges(artifactId, alice, server, [
       (browser) => paragraphText(browser).format(0, "shared".length, { bold: true }),
     ]);
+    if (!inserted || !deleted || !formatted) throw new Error("Each fixture needs a stored edit.");
 
     renderSignedIn("alice", <KeptEditsPanel answer={{ kind }} artifactId={artifactId} />);
 
@@ -249,31 +252,46 @@ test.each(["deleted", "removed"] as const)(
       expect(heading).toHaveTextContent(/\bcannot be restored\b/i);
       expect(heading).not.toHaveTextContent(/\btry to restore\b/i);
     }
-    const entries = within(group)
-      .getAllByTestId("kept-edit")
-      .map((entry) => ({
-        changes: within(entry).getByTestId("kept-edit-changes").textContent,
-        copies: within(entry).queryByRole("button", { name: "Copy text" }) !== null,
-        text: entry.textContent?.includes("inserted"),
-      }));
-    expect(entries).toHaveLength(3);
-    expect(entries).toEqual(
-      expect.arrayContaining([
-        {
-          changes: expect.stringContaining("changes formatting"),
-          copies: false,
-          text: false,
-        },
-        { changes: expect.stringContaining("deletes text"), copies: false, text: false },
-        {
-          changes: expect.stringContaining("inserts text"),
-          copies: true,
-          text: true,
-        },
-      ])
-    );
-    for (const { changes } of entries) {
-      expect(changes).toMatch(/\b(?:exact|actual)\b.*\bonly\b.*\blive document\b/iu);
+    const user = userEvent.setup();
+    const cases = [
+      { key: inserted.key, meaning: /\b(insert\w*|add\w*)\b/iu, copy: true },
+      { key: deleted.key, meaning: /\b(delet\w*|remov\w*)\b/iu, copy: false },
+      { key: formatted.key, meaning: /\b(format\w*|styl\w*)\b/iu, copy: false },
+    ];
+    const remaining = new Set(cases.map(({ key }) => JSON.stringify(key)));
+    expect(remaining.size).toBe(cases.length);
+    expect(within(group).getAllByTestId("kept-edit")).toHaveLength(remaining.size);
+    for (const { key, meaning, copy } of cases) {
+      const entries = within(group)
+        .getAllByTestId("kept-edit")
+        .filter((row) =>
+          meaning.test(within(row).getByTestId("kept-edit-changes").textContent ?? "")
+        );
+      expect(entries).toHaveLength(1);
+      const row = entries[0];
+      if (row === undefined) throw new Error("No row describes the fixture's edit.");
+      const changes = within(row).getByTestId("kept-edit-changes");
+      expect(changes).not.toHaveTextContent(/\bno (?:text|format\w*)\b/iu);
+      expect(changes).toHaveTextContent(/\b(?:exact|actual)\b.*\bonly\b.*\blive document\b/iu);
+      const copyText = within(row).queryByRole("button", { name: "Copy text" });
+      if (copy) {
+        expect(copyText).toBeVisible();
+        expect(row).toHaveTextContent("inserted");
+      } else {
+        expect(copyText).not.toBeInTheDocument();
+        expect(row).not.toHaveTextContent("inserted");
+      }
+
+      remaining.delete(JSON.stringify(key));
+      await user.click(within(row).getByRole("button", { name: "Discard" }));
+      await waitFor(async () => {
+        const kept = (await listKeptDocuments("alice")).find(
+          (doc) => doc.artifactId === artifactId
+        );
+        const keys = kept?.rows.map((item) => JSON.stringify(item.key)) ?? [];
+        expect(keys.sort()).toEqual([...remaining].sort());
+        expect(screen.queryAllByTestId("kept-edit")).toHaveLength(remaining.size);
+      });
     }
   }
 );
