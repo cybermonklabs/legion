@@ -40,5 +40,8 @@ go_test(
 
 exports_files(
     ["testdata/refusals.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
 )
