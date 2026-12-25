@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -218,8 +217,8 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 			callAs(t, counter, github, "/graphql", "ghs_octo", "merge_window")
 		}
 		if minute == 1 {
-			callIn(t, githubrate.WithApp(githubrate.WithCaller(t.Context(), string(githubreads.WebhookRedelivery)), "4242"),
-				counter, github, "/app/hook/deliveries", "an-app-jwt")
+			callIn(t, githubrate.WithApp(githubrate.WithCaller(t.Context(), rateReadingCaller), "4242"),
+				counter, github, "/app/installations", "an-app-jwt")
 			callAs(t, counter, github, "/user", "a-persons-token", api.GitHubCaller)
 			counter.Refused(githubrate.WithCaller(t.Context(), "ci_reconcile"), "Bearer ghs_acme", githubrate.Core)
 		}
@@ -315,7 +314,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 			case key == "installation/202" && seq <= 3:
 				want["merge_window/graphql/2xx"] = 1
 			case key == "app/4242" && seq == 1:
-				want["webhook_redelivery/core/2xx"] = 1
+				want[rateReadingCaller+"/core/2xx"] = 1
 			case key == "none/dispatch" && seq == 1:
 				want["api/core/2xx"] = 1
 			}

@@ -41,7 +41,7 @@ func (startup *startupState) reserveLeases() {
 	leases.blockIndex = reserve("block index")
 	leases.refsForms = reserve("refs forms")
 	leases.issueAskRepair = reserve("issue ask repair")
-	leases.redeliver = reserve("webhook redelivery")
+	leases.redeliveryGate = reserve("webhook redelivery gate")
 	leases.ciReconcile = reserve("CI reconcile")
 	leases.windowReconcile = reserve("merge window reconcile")
 	leases.windowReadinessRepair = reserve("merge window GitHub readiness repair")

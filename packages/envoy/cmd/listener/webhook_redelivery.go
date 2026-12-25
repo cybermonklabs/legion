@@ -1,0 +1,254 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/natsurl"
+)
+
+const (
+	webhookRedeliveryEnv         = "ENVOY_WEBHOOK_REDELIVERY"
+	webhookRedeliveryClientIDEnv = "ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID"
+	webhookRedeliveryKeyEnv      = "ENVOY_WEBHOOK_REDELIVERY_APP_KEY"
+	webhookRedeliveryKeyFileEnv  = "ENVOY_WEBHOOK_REDELIVERY_APP_KEY_FILE"
+	webhookRedeliveryHookEnv     = "ENVOY_WEBHOOK_REDELIVERY_HOOK"
+	webhookRedeliveryAPIBaseEnv  = "ENVOY_WEBHOOK_REDELIVERY_GITHUB_API_BASE"
+)
+
+var webhookRedeliveryOnlySettings = []string{
+	webhookRedeliveryClientIDEnv,
+	webhookRedeliveryKeyEnv,
+	webhookRedeliveryKeyFileEnv,
+	webhookRedeliveryHookEnv,
+	webhookRedeliveryAPIBaseEnv,
+}
+
+const defaultGitHubAPIBase = "https://api.github.com"
+
+const webhookRedeliveryPace = time.Second
+
+const webhookRedeliveryListingPace = 200 * time.Millisecond
+
+var webhookRedeliveryIntervalBuild string
+
+var listenerWebhookRedeliveryInterval = listenerBuildDuration("webhookRedeliveryIntervalBuild", webhookRedeliveryIntervalBuild, redeliver.Interval)
+
+var webhookRedeliveryHoldBackoffBuild string
+
+var listenerWebhookRedeliveryHoldBackoff = listenerBuildDuration("webhookRedeliveryHoldBackoffBuild", webhookRedeliveryHoldBackoffBuild, redeliver.HoldBackoff)
+
+type webhookRedelivery struct {
+	clientID  string
+	hook      string
+	apiBase   string
+	github    *githubapp.Client
+	publicKey string
+	keyFile   *appKeyFile
+	requests  *metrics.Counter
+	sweeps    *metrics.Counter
+	holds     *metrics.Counter
+}
+
+func (r *webhookRedelivery) gitHub() redeliver.GitHub {
+	if r.keyFile != nil {
+		return keyFileGitHub{file: r.keyFile}
+	}
+	return r.github
+}
+
+func (r *webhookRedelivery) refreshKey(logger *slog.Logger) {
+	if r.keyFile != nil {
+		r.keyFile.refresh(logger)
+	}
+}
+
+func (r *webhookRedelivery) keyAttrs() []slog.Attr {
+	if r.keyFile != nil {
+		return []slog.Attr{slog.String("key_from", "file"), slog.String("key_file", r.keyFile.path), slog.String("public_key_sha256", r.keyFile.fingerprint())}
+	}
+	return []slog.Attr{slog.String("key_from", "env"), slog.String("public_key_sha256", r.publicKey)}
+}
+
+func (r *webhookRedelivery) countOn(met *metrics.Registry) {
+	r.requests = redeliver.NewRequestsCounter(met)
+	r.sweeps = redeliver.NewSweepsCounter(met)
+	r.holds = met.NewCounter(webhookRedeliveryHoldsMetric, "Rate-limit holds written by the webhook redelivery sweep")
+	for _, cause := range []githubrate.Cause{githubrate.CauseBudgetFloor, githubrate.CauseOwnBackoff} {
+		r.holds.Declare([2]string{"caller", redeliver.Caller}, [2]string{"cause", string(cause)})
+	}
+}
+
+const webhookRedeliveryHoldsMetric = "envoy_webhook_redelivery_holds_total"
+
+func webhookRedeliverySetting(getenv func(string) string) (*webhookRedelivery, error) {
+	switch value := getenv(webhookRedeliveryEnv); value {
+	case "", "off":
+		var set []string
+		for _, name := range webhookRedeliveryOnlySettings {
+			if strings.TrimSpace(getenv(name)) != "" {
+				set = append(set, name)
+			}
+		}
+		if len(set) > 0 {
+			return nil, fmt.Errorf("%s set while %s is not on: the webhook redelivery sweep alone reads it, so set %s=on or unset it",
+				strings.Join(set, ", "), webhookRedeliveryEnv, webhookRedeliveryEnv)
+		}
+		return nil, nil
+	case "on":
+	default:
+		return nil, fmt.Errorf("%s=%q: the setting is on or off", webhookRedeliveryEnv, value)
+	}
+	settings := &webhookRedelivery{
+		clientID: strings.TrimSpace(getenv(webhookRedeliveryClientIDEnv)),
+		hook:     strings.TrimSpace(getenv(webhookRedeliveryHookEnv)),
+		apiBase:  strings.TrimSpace(getenv(webhookRedeliveryAPIBaseEnv)),
+	}
+	if settings.clientID == "" {
+		return nil, fmt.Errorf("%s=on needs %s: the GitHub App's client ID, which its token names as issuer", webhookRedeliveryEnv, webhookRedeliveryClientIDEnv)
+	}
+	key := strings.TrimSpace(getenv(webhookRedeliveryKeyEnv))
+	keyFile := strings.TrimSpace(getenv(webhookRedeliveryKeyFileEnv))
+	switch {
+	case key != "" && keyFile != "":
+		return nil, fmt.Errorf("%s and %s are both set: the GitHub App's private key comes from one of them, so unset the other",
+			webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv)
+	case key == "" && keyFile == "":
+		return nil, fmt.Errorf("%s=on needs %s, the GitHub App's private key as a PEM or the base64 of one, or %s, the path of a file that holds it",
+			webhookRedeliveryEnv, webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv)
+	}
+	var pem string
+	if key != "" {
+		var err error
+		if pem, err = auth.AppKey(webhookRedeliveryKeyEnv, key); err != nil {
+			return nil, err
+		}
+	}
+	if settings.hook != "" {
+		if err := redeliver.ValidHook(settings.hook); err != nil {
+			return nil, fmt.Errorf("%s: %w", webhookRedeliveryHookEnv, err)
+		}
+	}
+	if settings.apiBase == "" {
+		settings.apiBase = defaultGitHubAPIBase
+	} else if err := gitHubAPIBaseRefusal(settings.apiBase); err != nil {
+		return nil, err
+	}
+	newClient := func(pem string) (*githubapp.Client, error) {
+		return githubapp.New(&auth.AppConfig{ClientID: settings.clientID, PEM: pem}, settings.apiBase)
+	}
+	if keyFile != "" {
+		file, err := openAppKeyFile(keyFile, newClient)
+		if err != nil {
+			return nil, err
+		}
+		settings.keyFile = file
+		return settings, nil
+	}
+	github, err := newClient(pem)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", webhookRedeliveryEnv, err)
+	}
+	settings.github, settings.publicKey = github, appKeyFingerprint(pem)
+	return settings, nil
+}
+
+func gitHubAPIBaseRefusal(raw string) error {
+	const setting, what = webhookRedeliveryAPIBaseEnv, "the GitHub API's base URL"
+	parsed, err := url.Parse(raw)
+	if err == nil {
+		switch {
+		case parsed.User != nil:
+			return fmt.Errorf("%s cannot be read: it holds a user name or a password, which %s has none of", setting, what)
+		case natsurl.UserinfoPastHost(parsed):
+			return errors.New(setting + " cannot be read: " + natsurl.UserinfoPastHostReason)
+		case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(raw, "#"):
+			return fmt.Errorf("%s cannot be read: it holds a query or a fragment, which %s has none of", setting, what)
+		}
+	}
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("%s=%q (expected an absolute http(s) URL with a host)", setting, redact.URL(raw))
+	}
+	return nil
+}
+
+var webhookRedeliveryEventWait = 2 * listenerWebhookRedeliveryInterval
+
+func redeliveryState(client *bus.Client, replicas int) func(context.Context) (bus.KeyValue, error) {
+	return func(ctx context.Context) (bus.KeyValue, error) {
+		conn := client.ConnectedConn()
+		if conn == nil {
+			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
+		}
+		return redeliver.OpenState(ctx, conn, client.JS(), replicas)
+	}
+}
+
+func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client, replicas int, logger *slog.Logger) *redeliver.Sweeper {
+	state := redeliveryState(client, replicas)
+	open := func(ctx context.Context) (bus.KeyValue, error) {
+		settings.refreshKey(logger)
+		return state(ctx)
+	}
+	return &redeliver.Sweeper{
+		GitHub:    settings.gitHub(),
+		Hook:      settings.hook,
+		Gate:      true,
+		EventWait: webhookRedeliveryEventWait,
+		Open:      open,
+		Logger:    logger,
+		Requests:  settings.requests,
+		Sweeps:    settings.sweeps,
+		ReportHold: func(limit limitstate.Limit, _ int) {
+			settings.holds.Inc([2]string{"caller", redeliver.Caller}, [2]string{"cause", string(limit.Cause)})
+		},
+		Clock:       clock.Real(),
+		Pace:        webhookRedeliveryPace,
+		ListingPace: webhookRedeliveryListingPace,
+		HoldBackoff: listenerWebhookRedeliveryHoldBackoff,
+	}
+}
+
+func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, settler *redeliverySettler, client *bus.Client, replicas int, holder string, logger *logging.Logger) <-chan struct{} {
+	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger.Slog())
+	sweeper.Holder = holder
+	logger.Info(webhookRedeliveryEnv+"=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook",
+		append([]slog.Attr{
+			slog.String("app_client_id", settings.clientID),
+			slog.String("interval", listenerWebhookRedeliveryInterval.String()),
+			slog.String("hook", settings.hook),
+			slog.String("github_api_base", settings.apiBase),
+			slog.String("holder", holder),
+			slog.String("event_wait", webhookRedeliveryEventWait.String()),
+		}, settings.keyAttrs()...)...)
+	logger.Warn("webhook redelivery gate: this sweep sends only while a Dispatch of this release keeps this key open, so that Dispatch's DISPATCH_REDELIVERY_HOOK must equal ENVOY_WEBHOOK_REDELIVERY_HOOK",
+		slog.String("key", redeliver.GateKey(settings.hook)),
+		slog.String("hook", settings.hook))
+	done := make(chan struct{})
+	var loops sync.WaitGroup
+	loops.Go(func() { sweeper.Run(ctx, listenerWebhookRedeliveryInterval) })
+	if settler != nil {
+		loops.Go(func() { settler.run(ctx, redeliveryState(client, replicas)) })
+	}
+	go func() {
+		loops.Wait()
+		close(done)
+	}()
+	return done
+}

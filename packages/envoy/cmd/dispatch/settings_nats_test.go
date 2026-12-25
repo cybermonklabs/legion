@@ -1,10 +1,7 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -13,11 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -51,44 +44,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.NATSReplicas != 1 {
-			t.Errorf("unset: NATSReplicas = %d, want 1", boot.NATSReplicas)
-		}
-		if boot := resolveWith(t, map[string]string{"ENVOY_NATS_REPLICAS": " 3 "}); boot.NATSReplicas != 3 {
-			t.Errorf("NATSReplicas = %d, want 3", boot.NATSReplicas)
-		}
-		for _, value := range []string{"0", "-1", "6", "x"} {
-			refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("invalid ENVOY_NATS_REPLICAS %q", value))
-		}
-		_, url := testnats.Start(t)
-		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
-		client := connectSettingsBus(t, url)
-		key, pemText := githubtest.Key(t)
-		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
-		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil)
-		if err != nil {
-			t.Fatalf("build the webhook sweeper: %v", err)
-		}
-		if _, err := sweeper.Open(t.Context()); err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3: ") {
-			t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
-		}
-		github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
-			var stdout logtest.Buffer
-			var stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-				"NATS_URLS":                url,
-				"DATABASE_URL":             database.Pool.Config().ConnString(),
-				"XDG_CONFIG_HOME":          t.TempDir(),
-				"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
-				"DISPATCH_APP_PEM_B64":     pemText,
-				"DISPATCH_GITHUB_API_BASE": github.URL(),
-				"ENVOY_NATS_REPLICAS":      value,
-			}), &stdout, &stderr)
-			if code != 1 || !strings.Contains(stdout.String(), want) {
-				t.Errorf("redeliver-webhooks with ENVOY_NATS_REPLICAS=%s on one server: exit %d, stdout %q; want 1 and %q", value, code, stdout.String(), want)
+		log := &logtest.Recorder{}
+		logtest.SetDefault(t, log)
+		slog.Info("unrelated background record")
+		resolveWith(t, nil)
+		for _, record := range log.Records() {
+			if strings.Contains(record.Message, "ENVOY_NATS_REPLICAS") {
+				t.Fatalf("an unset retired setting logged %v", record)
 			}
+		}
+		before := len(log.Records())
+		slog.Info("unrelated background record")
+		resolveWith(t, map[string]string{"ENVOY_NATS_REPLICAS": "6"})
+		var got []slog.Record
+		for _, record := range log.Records()[before:] {
+			if strings.Contains(record.Message, "ENVOY_NATS_REPLICAS") {
+				got = append(got, record)
+			}
+		}
+		const want = "ENVOY_NATS_REPLICAS is no longer read by Dispatch: Dispatch creates and raises no bucket; the replica count is the listener's setting"
+		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
+			t.Errorf("boot logged %v, want one warning: %s", got, want)
 		}
 	},
 	"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {

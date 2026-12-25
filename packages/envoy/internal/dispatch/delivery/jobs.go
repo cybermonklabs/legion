@@ -51,9 +51,8 @@ type runKey struct {
 }
 
 type pendingRun struct {
-	first      time.Time
-	production Production
-	timer      clock.Timer
+	first time.Time
+	timer clock.Timer
 }
 
 const (
@@ -142,10 +141,10 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 	if !tracked {
 		return
 	}
-	j.schedule(runKey{repo: repo, runID: runID}, settings.Production())
+	j.schedule(runKey{repo: repo, runID: runID})
 }
 
-func (j *JobIntake) schedule(key runKey, production Production) {
+func (j *JobIntake) schedule(key runKey) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := j.clock.Now()
@@ -156,7 +155,6 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 	} else {
 		run.timer.Stop()
 	}
-	run.production = production
 	due := now.Add(jobQuiet)
 	if limit := run.first.Add(jobMaxWait); limit.Before(due) {
 		due = limit
@@ -180,10 +178,10 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	defer func() { <-j.reads }()
 	ctx, cancel := j.clock.WithTimeout(j.ctx, j.tuning.messageTimeout)
 	defer cancel()
-	j.read(ctx, key, run.production)
+	j.read(ctx, key)
 }
 
-func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
+func (j *JobIntake) read(ctx context.Context, key runKey) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: job run repository", "repo", key.repo, "error", err)
@@ -198,6 +196,10 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 	if err != nil {
 		j.tuning.log.Warn("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", key.repo, "run_id", key.runID, "error", err)
 		return
+	}
+	var production Production
+	if settings := j.settings.Load(); settings != nil {
+		production = settings.Production()
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
 	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, ListedWhileRunning()); err != nil {

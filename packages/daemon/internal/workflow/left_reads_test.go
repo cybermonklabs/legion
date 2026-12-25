@@ -97,6 +97,45 @@ func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 	}
 }
 
+// A leave drops the reads of its issue's checks, and of an ancestor's approval request, that wait
+// to run where nothing reads them (dropUnreadRows), and only those: a row a run has claimed does
+// not wait, past its lease too (record.Store.OutboxWaiting), since its call may be on the wire and
+// its run settles it, asking the same question: the close read after its failed read
+// (ChecksReadUsed), the seed before its read (PendingBasisSeedWaits). So the leave drops the
+// unclaimed row of each kind and leaves the claimed row of each to its run.
+func TestALeaveLeavesARowARunHoldsPastItsLeaseToThatRun(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	payloads := waitingPayloads(t, rig.now)
+	kinds := []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPendingBasisSeed}
+	chosen := make(map[record.OutboxKind]record.OutboxPayload, len(kinds))
+	for _, kind := range kinds {
+		chosen[kind] = payloads[kind]
+	}
+	claimed := seedWaitingRows(rig, chosen, rig.now.Add(24*time.Hour))
+	unclaimed := seedWaitingRows(rig, chosen, rig.now.Add(24*time.Hour))
+	for _, kind := range kinds {
+		if _, err := rig.pool.Exec(t.Context(), `update outbox set lease_token = 'a-run', lease_until = now() - interval '1 second' where id = $1`,
+			claimed[kind]); err != nil {
+			t.Fatalf("claim the %s row %d past its lease: %v", kind, claimed[kind], err)
+		}
+	}
+
+	rootToBacklog(rig)
+
+	rig.stands(waitRoot, phase.Done, "backlog")
+	standing := standingIDs(rig, append(slices.Collect(maps.Values(claimed)), slices.Collect(maps.Values(unclaimed))...))
+	for _, kind := range kinds {
+		if !standing[claimed[kind]] {
+			t.Errorf("the %s row %d a run holds past its lease is gone after the leave, want it standing: its run settles it", kind, claimed[kind])
+		}
+		if standing[unclaimed[kind]] {
+			t.Errorf("the waiting %s row %d stands after the leave, want it dropped: nothing reads it", kind, unclaimed[kind])
+		}
+	}
+}
+
 type leaveDecision string
 
 const (

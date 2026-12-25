@@ -209,7 +209,7 @@ func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue,
 
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		where issue = $1 and kind = $2 and lease_token = ''
 		order by next_at, id limit 1 for update`, issue, string(kind)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil

@@ -1310,7 +1310,6 @@
 ["TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails"]	120
 ["TestRateReadingReadsEveryListedInstallationWithoutProjectRepositories"]	120
 ["TestRateReadingRefusesAReadingThatSpansTwoRateWindows"]	120
-["TestRateReadingRejectsConflictingWindows"]	120
 ["TestRateReadingWritesALineForEachHeldInstallationOfARefusedList"]	120
 ["TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun"]	120
 ["TestReadmissionWaitsForTheOperatorToResumeTheClaimsItSuspended"]	120

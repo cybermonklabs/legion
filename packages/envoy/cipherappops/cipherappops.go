@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -64,31 +63,6 @@ func (c *Client) GetInstallation(ctx context.Context, id int64) (Answer, error) 
 
 func (c *Client) GetRepositoryInstallation(ctx context.Context, owner, repo string) (Answer, error) {
 	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationGetRepositoryInstallation, Owner: owner, Repo: repo})
-}
-
-func (c *Client) ListHookDeliveries(ctx context.Context, perPage int, cursor string) (Answer, error) {
-	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationListHookDeliveries, PerPage: perPage, Cursor: cursor})
-}
-
-func (c *Client) GetHookDelivery(ctx context.Context, id int64) (Answer, error) {
-	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationGetHookDelivery, DeliveryID: id})
-}
-
-func (c *Client) RedeliverHookDelivery(ctx context.Context, id int64) (Answer, error) {
-	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationRedeliverHookDelivery, DeliveryID: id})
-}
-
-func NextCursor(answer Answer) (string, bool) {
-	target, ok := nextLinkTarget(answer.Header)
-	if !ok {
-		return "", false
-	}
-	parsed, err := url.Parse(target)
-	if err != nil {
-		return "", false
-	}
-	cursor := parsed.Query().Get("cursor")
-	return cursor, cursor != ""
 }
 
 func HasNext(answer Answer) bool {

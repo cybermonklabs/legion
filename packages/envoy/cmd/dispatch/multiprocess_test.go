@@ -20,10 +20,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -52,13 +50,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -2240,27 +2236,23 @@ func storedCopiesOf(t *testing.T, js natsgo.JetStreamContext, head uint64, subje
 }
 
 type githubFake struct {
-	server  *httptest.Server
-	release chan struct{}
-	once    sync.Once
+	server *httptest.Server
 
-	mu     sync.Mutex
-	listed int
+	mu   sync.Mutex
+	read int
 }
 
 func startGitHubFake(t *testing.T) *githubFake {
 	t.Helper()
-	fake := &githubFake{release: make(chan struct{})}
+	fake := &githubFake{}
 	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/hook/deliveries") {
-			fake.countDeliveryListing()
-			fake.holdFirstDeliveryListing(r.Context())
+		if githubFakeReconcileRead(r) {
+			fake.countReconcileRead()
 		}
 		status, body := githubFakeAnswer(r)
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
 	}})
-	t.Cleanup(fake.Release)
 	return fake
 }
 
@@ -2270,8 +2262,6 @@ const githubFakeInstallation = `{"id":1,"app_slug":"multiprocess","account":{"lo
 func githubFakeAnswer(r *http.Request) (int, string) {
 	path := r.URL.Path
 	switch {
-	case strings.HasPrefix(path, "/app/hook/deliveries"):
-		return http.StatusOK, "[]"
 	case path == "/app/installations":
 		return http.StatusOK, "[" + githubFakeInstallation + "]"
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
@@ -2291,35 +2281,25 @@ func githubFakeAnswer(r *http.Request) (int, string) {
 	return http.StatusNotFound, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest"}`
 }
 
-func (f *githubFake) holdFirstDeliveryListing(ctx context.Context) {
-	select {
-	case <-f.release:
-		return
-	default:
-	}
-	select {
-	case <-f.release:
-	case <-ctx.Done():
-	case <-time.After(githubHoldCap):
-	}
+func githubFakeReconcileRead(r *http.Request) bool {
+	path := r.URL.Path
+	return r.Method == http.MethodPost && path == "/graphql" ||
+		strings.Contains(path, "/actions/workflows/") && strings.HasSuffix(path, "/runs")
 }
 
-func (f *githubFake) countDeliveryListing() {
+func (f *githubFake) countReconcileRead() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.listed++
+	f.read++
 }
 
-func (f *githubFake) deliveryListings() int {
+func (f *githubFake) reconcileReads() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.listed
+	return f.read
 }
 
-const githubHoldCap = 10 * time.Second
-
-func (f *githubFake) Release() { f.once.Do(func() { close(f.release) }) }
-
+// URL is the origin DISPATCH_GITHUB_API_BASE names.
 func (f *githubFake) URL() string { return f.server.URL }
 
 // If this test fails because it is brittle, delete it.
@@ -2329,7 +2309,6 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	pair := newPair(t)
 	seedDeliverySettings(t, pair.database)
 	fake := startGitHubFake(t)
-	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	takeTriesEndAtTheGiveUp(t, env)
@@ -2394,7 +2373,6 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	pair := newPair(t)
 	seedDeliverySettings(t, pair.database)
 	fake := startGitHubFake(t)
-	fake.Release()
 	app := githubAppEnv(t, fake.URL())
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary})
@@ -2822,7 +2800,6 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	seedDeliverySettings(t, pair.database)
 	addPopulationAuthor(t, pair.database, author)
 	fake := startGitHubFake(t)
-	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	takeTriesEndAtTheGiveUp(t, env)
@@ -3384,7 +3361,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
-		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
+		"this row holds three leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
@@ -3421,16 +3398,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	}
 	waitForLease(t, pair, leaseRan, "block-index", 60*time.Second)
 	requireLeasedOncePerPeriod(t, pair, "block-index")
-
-	for deadline := time.Now().Add(60 * time.Second); fake.deliveryListings() == 0; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no webhook delivery listing reached the fake within %v, so no redelivery pass is inside its GitHub call:\nA:\n%s\nB:\n%s",
-				60*time.Second, pair.a.Output.String(), pair.b.Output.String())
-		}
-	}
-	fake.Release()
-	waitForLease(t, pair, leaseRan, "webhook-redelivery", 60*time.Second)
-	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
 
 	if err := excerptGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
@@ -3499,19 +3466,20 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	waitOutABucketBoundary(t, duty.LeasePeriod(redeliver.Interval))
+	seedDeliverySettings(t, pair.database)
+	waitOutABucketBoundary(t, duty.LeasePeriod(delivery.ReconcileInterval))
 	fake := startGitHubFake(t)
-	fake.Release()
 	env := githubAppEnv(t, fake.URL())
+	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
 	})
 	pair.a.waitHealthy(t)
-	pair.a.waitForLog(t, 60*time.Second, leaseRan, "lease=webhook-redelivery")
-	listedByA := fake.deliveryListings()
-	if listedByA == 0 {
-		t.Fatalf("the first process's sweep listed no webhook deliveries, so this row would measure nothing:\n%s",
+	pair.a.waitForLog(t, 60*time.Second, leaseRan, "lease=delivery-reconcile")
+	readByA := fake.reconcileReads()
+	if readByA == 0 {
+		t.Fatalf("the first process's reconcile read nothing from GitHub, so this row would measure nothing:\n%s",
 			pair.a.Output.String())
 	}
 
@@ -3520,18 +3488,18 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	})
 	pair.b.waitHealthy(t)
 	deadline := time.Now().Add(60 * time.Second)
-	for countLease(pair.b, leaseRan, "webhook-redelivery")+countLease(pair.b, leaseSkipped, "webhook-redelivery") == 0 {
+	for countLease(pair.b, leaseRan, "delivery-reconcile")+countLease(pair.b, leaseSkipped, "delivery-reconcile") == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the second process reported no webhook-redelivery pass within a minute:\n%s",
+			t.Fatalf("the second process reported no delivery-reconcile pass within a minute:\n%s",
 				pair.b.Output.String())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	requireLeasedOnce(t, pair, "webhook-redelivery")
-	if listed := fake.deliveryListings(); listed != listedByA {
-		t.Errorf("the two processes listed the webhook's deliveries %d times for one sweep window; the first alone listed them %d times, and the lease is what keeps N processes from being N times those list calls",
-			listed, listedByA)
+	requireLeasedOnce(t, pair, "delivery-reconcile")
+	if read := fake.reconcileReads(); read != readByA {
+		t.Errorf("the two processes made %d reconcile reads of GitHub for one period; the first alone made %d, and the lease is what keeps N processes from being N times those calls",
+			read, readByA)
 	}
 }
 
@@ -6480,137 +6448,6 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		listener.endTakeOver()
 		requireDeliveredOnce(t, pair, listener, relayWait, direct, mention)
 	})
-}
-
-type heldRedeliveryProxy struct {
-	server *httptest.Server
-	held   chan struct{}
-	once   sync.Once
-}
-
-func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProxy {
-	t.Helper()
-	target, err := url.Parse(upstream)
-	if err != nil {
-		t.Fatalf("parse the GitHub fake's URL: %v", err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	proxy := &heldRedeliveryProxy{held: make(chan struct{})}
-	giveUp := testwait.Context(t)
-	proxy.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attempts") {
-			first := false
-			proxy.once.Do(func() {
-				first = true
-				close(proxy.held)
-			})
-			if first {
-				select {
-				case <-r.Context().Done():
-				case <-giveUp.Done():
-					http.Error(w, `{"message":"held by the test"}`, http.StatusBadGateway)
-				}
-				return
-			}
-		}
-		forward.ServeHTTP(w, r)
-	}))
-	t.Cleanup(proxy.server.Close)
-	return proxy
-}
-
-func startRedeliverWebhooks(t *testing.T, binary string, env map[string]string) *cmdtest.Process {
-	t.Helper()
-	home := t.TempDir()
-	cmd := exec.Command(binary, "redeliver-webhooks", "--since", "1h")
-	cmd.Dir = home
-	environment := map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
-	maps.Copy(environment, env)
-	for name, value := range environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	slices.Sort(cmd.Env)
-	return cmdtest.Start(t, "redeliver-webhooks", cmd)
-}
-
-func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duration) {
-	t.Helper()
-	nc, err := natsgo.Connect(natsURL)
-	if err != nil {
-		t.Fatalf("connect NATS: %v", err)
-	}
-	defer nc.Close()
-	js, err := nc.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
-	}
-	state, err := redeliver.OpenState(t.Context(), nc, js, 1)
-	if err != nil {
-		t.Fatalf("open the redelivery bucket: %v", err)
-	}
-	key := "guid." + guid
-	entry, err := state.Get(key)
-	if err != nil {
-		t.Fatalf("read the redelivery record of %s: %v", guid, err)
-	}
-	var stored map[string]any
-	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-		t.Fatalf("decode the redelivery record of %s: %v", guid, err)
-	}
-	stored["claimed_at"] = time.Now().Add(-by).UTC().Format(time.RFC3339Nano)
-	data, err := json.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.Update(key, data, entry.Revision()); err != nil {
-		t.Fatalf("back-date the redelivery claim of %s: %v", guid, err)
-	}
-}
-
-func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *testing.T) {
-	t.Parallel()
-	_, natsURL := multiprocessNATS(t)
-	key, pemText := githubtest.Key(t)
-	const clientID = "Iv1.multiprocess"
-	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	failed := webhook.Record(githubtest.Attempt{GUID: "guid-orphaned-claim", Event: "push", Payload: []byte(`{}`)},
-		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
-	proxy := startHeldRedeliveryProxy(t, webhook.URL())
-	env := githubAppEnv(t, proxy.server.URL)
-	env["DISPATCH_APP_CLIENT_ID"] = clientID
-	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
-	env["NATS_URLS"] = natsURL
-	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-
-	first := startRedeliverWebhooks(t, binary, env)
-	select {
-	case <-proxy.held:
-	case <-first.Exited:
-		t.Fatalf("the first run exited before it asked GitHub for the delivery:\n%s", first.Output.String())
-	case <-testwait.Context(t).Done():
-		t.Fatalf("the first run asked GitHub for no delivery before the test binary's deadline:\n%s", first.Output.String())
-	}
-	if err := first.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the first run: %v", err)
-	}
-	<-first.Exited
-	if got := webhook.Requests(); len(got) != 0 {
-		t.Fatalf("the killed run's held request reached GitHub: %v", got)
-	}
-
-	backDateRedeliveryClaim(t, natsURL, failed.GUID, 2*3*githubapp.RequestTimeout)
-	second := startRedeliverWebhooks(t, binary, env)
-	second.WaitExit(t, "it started")
-	if code := second.Cmd.ProcessState.ExitCode(); code != 0 {
-		t.Fatalf("the second run exited %d:\n%s", code, second.Output.String())
-	}
-	if got, want := webhook.Requests(), []int64{failed.ID}; !slices.Equal(got, want) {
-		t.Fatalf("GitHub got redelivery requests %v, want %v once:\n%s", got, want, second.Output.String())
-	}
-	if !strings.Contains(second.Output.String(), " redelivered=1") {
-		t.Fatalf("the second run does not report the delivery redelivered:\n%s", second.Output.String())
-	}
 }
 
 type rateLimitGitHub struct {

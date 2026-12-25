@@ -16,16 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pacedBound gives the pass a fake clock that its own pace moves: each pause the pass leaves
-// before a request to GitHub (Reconciler.pace) moves the fake on by that pause, firing the pass's
-// bound once the pauses reach it, so a pass's bound ends after as many requests as its pace fits
-// in it, as on the real clock, with no wall time spent. checkedPassClock still checks that the
-// pass bound itself at its PassTimeout.
 func (h *harness) pacedBound() {
 	h.t.Helper()
 	h.bound = clocktest.New(harnessStart)
@@ -35,8 +31,6 @@ func (h *harness) pacedBound() {
 	}
 }
 
-// pacedPassClock checks the pass's configured bound and moves its clock through its pacing gaps,
-// so the requests a pass fits in that bound cost no wall time.
 type pacedPassClock struct {
 	checkedPassClock
 	fake *clocktest.Fake
@@ -49,9 +43,6 @@ func (c pacedPassClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// readByAnEarlierProcess records a read of attempt 1 of each of runs of the harness's repository,
-// as the reads of a process before the one under test left them: refused, which a later listing
-// finds recorded, so it reads nothing of the run. No read looks at the project of a read it finds.
 func (h *harness) readByAnEarlierProcess(runs ...int64) {
 	h.t.Helper()
 	for _, id := range runs {
@@ -67,8 +58,6 @@ func (h *harness) readByAnEarlierProcess(runs ...int64) {
 	}
 }
 
-// wantRunCompleted fails the test unless state, the record of the head what names, holds ci-ok
-// completed with success.
 func wantRunCompleted(t *testing.T, state *cistore.State, what string) {
 	t.Helper()
 	if state == nil {
@@ -78,10 +67,6 @@ func wantRunCompleted(t *testing.T, state *cistore.State, what string) {
 	}
 }
 
-// staleHead seeds pull's open row of the harness's repository, its event at eventAt, gives it the
-// record st, which holds the run runningRunID in progress or none at all, and makes GitHub list
-// that run completed with success: a head whose record lacks the end of a run GitHub ran, which
-// only a read of the head writes.
 func (h *harness) staleHead(pull fakePull, eventAt time.Time, st cistore.State) {
 	h.t.Helper()
 	h.seedHead(gitHubRepository, pull.number, pull.sha, "open", eventAt)
@@ -90,8 +75,6 @@ func (h *harness) staleHead(pull fakePull, eventAt time.Time, st cistore.State) 
 		atHead(gitHubRepository, pull.sha, checkRun(runningRunID, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z")))
 }
 
-// approvedOnGitHub makes GitHub list suite 900 of pull, the suite approvalRecord holds waiting for
-// approval, completed with success, a person having approved its run, which ran (staleHead).
 func (h *harness) approvedOnGitHub(pull fakePull) {
 	h.t.Helper()
 	approved := checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:05:00Z")
@@ -101,8 +84,6 @@ func (h *harness) approvedOnGitHub(pull fakePull) {
 	h.github.setCheckSuites(gitHubRepository, pull.sha, approved)
 }
 
-// wantRepairs fails the test unless the process logged exactly one repair line for each of pulls of
-// the harness's repository, and no other.
 func wantRepairs(t *testing.T, h *harness, pulls ...fakePull) {
 	t.Helper()
 	want := make([]string, 0, len(pulls))
@@ -178,9 +159,6 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	h.reconciler.PassTimeout = Interval
 	h.pacedBound()
 	paced := h.bound.Now()
-	// The restarted process's loop first runs a pass one Interval after the restart, as
-	// cmd/dispatch's loop first ticks, on a clock its paced bound moves from paced on, so the pass
-	// begins its CI-results runs where the heads' share of its bound ends.
 	h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
 
 	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(-time.Hour))
@@ -189,25 +167,17 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	if state := h.stateAt(gitHubRepository, 7, headSHA); state != nil {
 		t.Fatalf("the completed witness already has a CI record before the new process's first pass: %+v", state)
 	}
-	// The three stale records, each event between the witness's and the held backlog's. The held
-	// heads' records carry nothing and their CI concluded too, so they are of the same rollup class,
-	// and they are newer: the stale records come first within that class because each waits on an
-	// end (a run in progress, a suite that holds the head), carried or not.
 	uncarried, runningCarried, approvalCarried := head(300), head(301), head(302)
 	h.staleHead(uncarried, longAgo.Add(-15*time.Minute), h.runningRecord())
 	h.staleHead(runningCarried, longAgo.Add(-30*time.Minute), h.marked(h.runningRecord()))
 	h.staleHead(approvalCarried, longAgo.Add(-45*time.Minute), h.marked(h.approvalRecord()))
 	h.approvedOnGitHub(approvalCarried)
-	// The no-CI backlog: as many heads as the preceding process held, with no record and no check
-	// run, check suite or status at all, each event newer than every other head's.
 	noCI := make([]int64, 0, held)
 	for i := range held {
 		pull := head(int64(200 + i))
 		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo.Add(time.Hour+time.Duration(i)*time.Minute))
 		noCI = append(noCI, pull.number)
 	}
-	// The sweep's older windows: run 6000 completed with no read, the oldest of them, then 150 runs
-	// an earlier process read, one each 11 hours from 71 days before the restart.
 	const oldest, swept = int64(6000), 150
 	runs.addAt(oldest, "completed", restarted.Add(-71*24*time.Hour-12*time.Hour))
 	for i := range swept {
@@ -215,9 +185,6 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 		runs.addAt(id, "completed", restarted.Add(-71*24*time.Hour+time.Duration(i)*11*time.Hour))
 		h.readByAnEarlierProcess(id)
 	}
-	// The hour before the restart: run 8001, 59 minutes before it, then hourRuns more with no read,
-	// one each 4 minutes from 50 minutes before it, more than the runs' share of the first pass
-	// reads, so that pass's listing of the hour ends at its bound before the sweep begins.
 	const hourRuns = 12
 	runs.addAt(8001, "completed", restarted.Add(-59*time.Minute))
 	for i := range hourRuns {
@@ -263,9 +230,6 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 			read, held+1)
 	}
 
-	// The start read inspects every head: it finds the no-CI backlog's records and the witness's
-	// missing, the held backlog's and the uncarried head's carrying nothing, and the two marked
-	// records carrying their heads.
 	wantStartMissing(t, h, append(noCI, 7)...)
 	for _, line := range h.lines(startMissingLine) {
 		if line["pr"] == float64(7) && (line["repository"] != gitHubRepository || line["sha"] != headSHA) {
@@ -273,9 +237,6 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 		}
 	}
 	wantStartCounts(t, startSummary(t, h), 2*held+4, held+1, held+1, true)
-	// The query asks for the rollup of every head, the two carried heads among them since their
-	// records wait on an end: the held backlog's and the four completed heads' concluded, and the
-	// no-CI backlog has none. One installation holds them all, so a query of each 100 heads.
 	asked := 2*held + 4
 	queries := (asked + 99) / 100
 	rollups := startRollups(t, h)
@@ -294,10 +255,6 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 		t.Errorf("the start summary at %d must precede the repair line at %d", summaryAt, repairAt)
 	}
 
-	// The passes after the first take up the heads it left, the no-CI backlog among them, each to
-	// the heads' share of its bound, and read in the rest of it the runs the first left: the rest of
-	// the hour, then the sweep from its oldest window, whose run one of them records. None of them
-	// reads the start again or asks for a rollup.
 	const laterPasses = 4
 	from = h.github.count()
 	passes := 0
@@ -354,7 +311,6 @@ func TestAProcessThatStartsBehindMoreRecordsThanItsBoundReadsRepairsTheOlderReco
 	h.besideAListenerThatMarksRecords()
 
 	const backlogPace = 5 * time.Second
-	// More records than the first pass's whole bound reads, at two requests a head.
 	recorded := int(Interval/backlogPace) + 10
 	for i := range recorded {
 		pull := head(int64(100 + i))
@@ -396,8 +352,6 @@ func TestAProcessThatStartsBehindMoreRecordsThanItsBoundReadsRepairsTheOlderReco
 	if read := number(t, line, "heads"); read >= recorded {
 		t.Errorf("the new process's first pass read %d heads, want fewer than the %d up-to-date records", read, recorded)
 	}
-	// The start read finds every head's record: the up-to-date ones and the unmarked stale one
-	// carrying nothing, and the marked stale one carrying its head.
 	wantStartMissing(t, h)
 	wantStartCounts(t, startSummary(t, h), recorded+2, 0, recorded+1, true)
 	asked := recorded + 2
@@ -431,14 +385,10 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 	noCI, completed, uncarried := head(401), head(402), head(403)
 	startOrder := []int64{noCI.number, completed.number, uncarried.number}
 	for _, row := range []struct {
-		name string
-		// answer makes GitHub answer the rollup query as the row says; nil leaves the stand-in's
-		// route to answer it.
-		answer  func(*fakeGitHub)
-		order   []int64
-		rollups rollupCounts
-		// failed says the rollups line names the query's failure, limit that the failure it names
-		// is GitHub's rate limit, and names a word the failure it names holds.
+		name          string
+		answer        func(*fakeGitHub)
+		order         []int64
+		rollups       rollupCounts
 		failed, limit bool
 		names         string
 	}{{
@@ -513,29 +463,41 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 	}
 }
 
-// A REST call's primary limit in force on the installation leaves the first pass's rollup query
-// going: GitHub counts an installation's REST requests apart from its GraphQL points. The pass
-// sends the query, which GitHub answers, and no REST read of a head, which the limit holds. A
-// limit of another kind holds the query too, and the rollups line names it.
-func TestARESTPrimaryLimitLeavesTheRollupQueryGoing(t *testing.T) {
+// Rollup queries ignore REST primary limits on the installation and limits on individual REST
+// windows, but stop for a limit shared across the installation's transports.
+func TestARollupReadObeysOnlySharedLimitsOnTheInstallation(t *testing.T) {
 	t.Parallel()
 	noCI, completed, uncarried := head(411), head(412), head(413)
 	for _, row := range []struct {
-		name    string
-		record  func(*ratelimit.Store, context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error)
-		cause   ratelimit.Cause
-		rollups rollupCounts
-	}{{
-		name:    "a REST primary limit",
-		record:  (*ratelimit.Store).RecordRESTPrimary,
-		cause:   githubrate.CausePrimaryLimit,
-		rollups: rollupCounts{heads: 3, queries: 1, concluded: 2, none: 1},
-	}, {
-		name:    "a limit of another kind",
-		record:  (*ratelimit.Store).Record,
-		cause:   githubrate.CauseSecondaryLimit,
-		rollups: rollupCounts{heads: 3, unread: 3},
-	}} {
+		name     string
+		window   bool
+		restHeld bool
+		record   func(*ratelimit.Store, context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error)
+		cause    githubrate.Cause
+		rollups  rollupCounts
+	}{
+		{
+			name:    "a REST window's row",
+			window:  true,
+			record:  (*ratelimit.Store).Record,
+			cause:   githubrate.CausePrimaryLimit,
+			rollups: rollupCounts{heads: 3, queries: 1, concluded: 2, none: 1},
+		},
+		{
+			name:     "a REST primary limit on the installation",
+			restHeld: true,
+			record:   (*ratelimit.Store).RecordRESTPrimary,
+			cause:    githubrate.CausePrimaryLimit,
+			rollups:  rollupCounts{heads: 3, queries: 1, concluded: 2, none: 1},
+		},
+		{
+			name:     "a limit shared across the installation's transports",
+			restHeld: true,
+			record:   (*ratelimit.Store).Record,
+			cause:    githubrate.CauseSecondaryLimit,
+			rollups:  rollupCounts{heads: 3, unread: 3},
+		},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
@@ -546,23 +508,34 @@ func TestARESTPrimaryLimitLeavesTheRollupQueryGoing(t *testing.T) {
 			h.github.setCheckRuns(gitHubRepository, completed.sha,
 				atHead(gitHubRepository, completed.sha, checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 			scope := githubapp.InstallationScope(h.github.installationID())
-			if _, err := row.record(h.reconciler.Limits, h.ctx, scope, time.Hour, row.cause); err != nil {
-				t.Fatalf("record a limit of %s: %v", scope, err)
+			if row.window {
+				scope = githubapp.WindowScope(scope, "core", time.Now().Add(time.Hour))
 			}
+			if _, err := row.record(h.reconciler.Limits, h.ctx, scope, time.Hour, row.cause); err != nil {
+				t.Fatalf("record a limit under %s: %v", scope, err)
+			}
+			from := h.github.count()
 
 			h.pass()
 
 			rollups := startRollups(t, h)
 			wantRollups(t, rollups, row.rollups)
-			if text, _ := rollups["error"].(string); (row.rollups.queries == 0) != strings.Contains(text, "rate limit") {
-				t.Errorf("the rollups line's error is %q; want it to name the installation's rate limit only where the query was held", text)
+			failure, _ := rollups["error"].(string)
+			if row.rollups.queries == 0 {
+				if !strings.Contains(failure, "rate limit on "+scope) || !strings.Contains(failure, rollupsRead) {
+					t.Errorf("the rollups line's error is %q, want the limit on %s ending the %s", failure, scope, rollupsRead)
+				}
+			} else if strings.Contains(failure, "rate limit") {
+				t.Errorf("the rollups line's error is %q, want no rate limit", failure)
 			}
-			if queried := len(h.github.sincePath(0, graphQLPath)); queried != row.rollups.queries {
+			if queried := len(h.github.sincePath(from, graphQLPath)); queried != row.rollups.queries {
 				t.Errorf("the first pass sent GitHub %d GraphQL queries, want %d", queried, row.rollups.queries)
 			}
-			for _, read := range []fakePull{noCI, completed, uncarried} {
-				if asked := h.github.sincePath(0, runsOf(read)); len(asked) != 0 {
-					t.Errorf("the first pass read the check runs of pull request %d %d times inside the installation's limit, want none", read.number, len(asked))
+			if row.restHeld {
+				for _, read := range []fakePull{noCI, completed, uncarried} {
+					if asked := h.github.sincePath(from, runsOf(read)); len(asked) != 0 {
+						t.Errorf("the first pass read the check runs of pull request %d %d times inside the installation's limit, want none", read.number, len(asked))
+					}
 				}
 			}
 		})
@@ -600,7 +573,6 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 	wantRunCompleted(t, h.stateAt(gitHubRepository, carried.number, carried.sha),
 		"after the new process's first pass the head whose marked record held its run in progress")
 	wantRepairs(t, h, carried)
-	// The start read finds the head's record, which carries it.
 	wantStartMissing(t, h)
 	wantStartCounts(t, startSummary(t, h), 1, 0, 0, true)
 	rollups := startRollups(t, h)
@@ -610,9 +582,6 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 	}
 }
 
-// settlerReader is a reader of the harness's CI bucket opened as the check states settler's is
-// (cmd/dispatch's ciRecordReaders): it folds every key of a head under any case of its
-// repository's name.
 func (h *harness) settlerReader() *cistore.Reader {
 	h.t.Helper()
 	reader, err := cistore.OpenReader(h.bus.Connection(), h.bus.JS(), cistore.WithSettlerLookup())
@@ -622,8 +591,6 @@ func (h *harness) settlerReader() *cistore.Reader {
 	return reader
 }
 
-// wantFoldedRun fails the test unless reader, asked under the harness's repository, folds ci-ok of
-// pull's head to run runningRunID in status with conclusion.
 func wantFoldedRun(t *testing.T, h *harness, reader *cistore.Reader, pull fakePull, status, conclusion, when string) {
 	t.Helper()
 	st, held, err := reader.Head(h.ctx, gitHubOwner, gitHubName, strconv.FormatInt(pull.number, 10), pull.sha)
@@ -701,15 +668,10 @@ func TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFi
 func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// took is how long GitHub takes over each query on the pass's clock, and status what it
-		// answers each with, zero for its route's answer; answer, where it is not nil, makes
-		// GitHub answer each query so.
-		took   time.Duration
-		status int
-		answer func(*fakeGitHub)
-		// classed is how many heads the one query sent classes, each with no CI; share says the
-		// read's share of the bound ended it, and names a word the failure the line names holds.
+		name    string
+		took    time.Duration
+		status  int
+		answer  func(*fakeGitHub)
 		classed int
 		share   bool
 		names   string
@@ -723,8 +685,6 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 		classed: rollupsPerQuery,
 		share:   true,
 	}, {
-		// The wait before the second query, 47.5 s, ends 57 s into the read, inside its share,
-		// and the pause before that query, five seconds, at 62 s, past it.
 		name:    "GitHub answers each query after nine and a half seconds",
 		took:    9500 * time.Millisecond,
 		classed: rollupsPerQuery,
@@ -758,8 +718,6 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			if row.answer != nil {
 				row.answer(h.github)
 			}
-			// The heads, each event newer than the one before it, so the batch holds them newest
-			// first, the last seeded first.
 			pulls := make([]fakePull, UnreadPerPass)
 			for i := range pulls {
 				pulls[i] = head(int64(1000 + i))
@@ -785,15 +743,9 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
 				t.Errorf("the new process's first pass left CI-results run 8001 with outcome %q, found %t; want %q", stored.Outcome, found, specresults.ReadRecorded)
 			}
-			// The heads' share of the bound is four fifths of Interval, 240 s (CIResultsShare). The
-			// read spends row.took of it, or 62 s at nine and a half seconds a query with its wait
-			// and pause, and a head with no CI two requests five seconds apart, 10 s, so some 18 to
-			// 24 heads fit in the 178 s to 240 s left, and more after the CI-results runs.
 			if read := number(t, h.passLine(), "heads"); read < 20 {
 				t.Errorf("the new process's first pass read %d heads, want at least 20 in what the read of the rollups left of the heads' share", read)
 			}
-			// The read leaves unread every head its one query did not class, the newest of them
-			// the batch's first after that query's heads, which the start order takes up first.
 			newest := pulls[len(pulls)-1-row.classed]
 			if order := h.firstRunReads(from, pulls...); len(order) == 0 || order[0] != newest.number {
 				t.Errorf("the new process's first pass read first pull requests %v, want #%d first, the newest head the read left unread", order[:min(len(order), 3)], newest.number)
@@ -821,7 +773,7 @@ func TestARollupQueryCanceledWaitingForItsSlotIsNotCounted(t *testing.T) {
 	go func() {
 		var read rollupRead
 		batch := []rollupHead{{owner: rowOwner, name: rowName, sha: "head"}}
-		_, more := r.queryRollups(ctx, token, r.GitHub.TokenScope(token), batch, &c, &read)
+		_, more, _ := r.queryRollups(ctx, token, r.GitHub.TokenScope(token), batch, &c, &read)
 		done <- more
 	}()
 	testwait.Receive(t, "the rollup read waiting to acquire a slot", limits.waiting)

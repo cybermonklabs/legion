@@ -102,7 +102,7 @@ var checkKinds = map[string]checkClass{
 	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
 	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),
-	"github_read_attempts.github_read_attempts_read_check":         words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
+	"github_read_attempts.github_read_attempts_read_check":         reserving(words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false), "A build that still ran the webhook redelivery sweep records its webhook_redelivery row while it serves beside this one, and again after a rollback to it; this build's /healthz reads only githubreads.Reads.", "webhook_redelivery"),
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
@@ -283,6 +283,7 @@ var checkKinds = map[string]checkClass{
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
 	"delivery_settings.delivery_settings_production_job_names_check":                  onlySQL("settings normalize names and supply a default; no Go validator checks cardinality and NULL elements of the stored array together"),
+	"delivery_deploy_cutover.delivery_deploy_cutover_singleton_check":                 singleton,
 	"delivery_settings.delivery_settings_singleton_check":                             singleton,
 	"deploys.deploys_source_check":                                                    onlySQL("the route and delivery run paths insert different SQL literals"),
 	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":              numericInvariant,

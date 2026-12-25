@@ -7,7 +7,8 @@ import (
 )
 
 const promptListenerBuildFlags = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms" +
-	" -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms"
+	" -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms" +
+	" -X main.webhookRedeliveryIntervalBuild=250ms"
 
 func listenerTestBinary(t testing.TB, extraFlags string) string {
 	t.Helper()

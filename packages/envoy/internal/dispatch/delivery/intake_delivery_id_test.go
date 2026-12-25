@@ -83,14 +83,16 @@ func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
 		mustEncode(t, w, map[string]any{
-			"id": id, "head_sha": fmt.Sprintf("%040x", id), "status": "completed", "conclusion": "success",
+			"id": id, "run_attempt": 1, "head_sha": fmt.Sprintf("%040x", id), "status": "completed", "conclusion": "success",
 			"html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), "head_branch": "main", "event": "push",
 			"created_at": stamp, "run_started_at": stamp, "updated_at": stamp,
 			"head_commit": map[string]any{"id": fmt.Sprintf("%040x", id), "message": "chore: a commit", "timestamp": stamp},
 		})
 	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, _ *http.Request) {
+	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
 		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+			"id": id*10 + 1, "run_attempt": 1, "head_sha": fmt.Sprintf("%040x", id),
 			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
 			"started_at": stamp, "completed_at": run.Add(time.Hour).UTC().Format(time.RFC3339),
 		}}})

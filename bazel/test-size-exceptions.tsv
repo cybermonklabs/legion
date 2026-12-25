@@ -909,7 +909,6 @@
 //packages/envoy/internal/dispatch/prompttags:prompttags_test	medium	moderate	-
 //packages/envoy/internal/dispatch/rank:rank_test	medium	moderate	-
 //packages/envoy/internal/dispatch/readiness:readiness_test	medium	moderate	-
-//packages/envoy/internal/dispatch/redeliver:redeliver_test	medium	moderate	-
 //packages/envoy/internal/dispatch/refs:refs_measurements_test	large	long	-
 //packages/envoy/internal/dispatch/refs:refs_test	large	long	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	medium	moderate	-
@@ -1039,6 +1038,7 @@
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint	medium	moderate	300
 //packages/envoy/internal/mergestate:mergestate_test	medium	moderate	-
 //packages/envoy/internal/oidc:oidc_test	small	short	60
+//packages/envoy/internal/redeliver:redeliver_test	medium	moderate	-	//packages/envoy/internal/dispatch/redeliver:redeliver_test
 //packages/envoy/internal/smoke:smoke_test	medium	moderate	300
 //packages/envoy/internal/testtmp:testtmp_test	medium	moderate	-
 //packages/envoy/internal/textcheck:textcheck_cipher_deps_test	medium	long	900

@@ -63,7 +63,6 @@ type bootConfig struct {
 	SignInGroup                   string
 	SignInDomain                  string
 	NATSDisabled                  bool
-	NATSReplicas                  int
 	TestHooksEnabled              bool
 	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
@@ -89,7 +88,6 @@ type bootConfig struct {
 	IntakeTakeDeadline            clock.Deadline
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool
-	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline

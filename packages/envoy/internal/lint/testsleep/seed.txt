@@ -325,7 +325,6 @@ packages/envoy/internal/dispatch/graphcensus/priority_members_test.go 1
 packages/envoy/internal/dispatch/horizontest/horizontest.go 1
 packages/envoy/internal/dispatch/mergewindow/conflicts/worker_test.go 1
 packages/envoy/internal/dispatch/processes/processes_test.go 7
-packages/envoy/internal/dispatch/redeliver/sweep_lease_test.go 1
 packages/envoy/internal/dispatch/store/github_connection_refresh_test.go 1
 packages/envoy/internal/dispatch/store/rank_revisions_test.go 1
 packages/envoy/internal/dispatch/store/request_time_test.go 1

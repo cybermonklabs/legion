@@ -462,6 +462,8 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		require.Contains(t, publish.Allow, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", "the webhook listener's user creates the CI events stream when it is absent")
 		require.Contains(t, publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the webhook listener's user creates ClickHouse's durable when it is absent")
 		require.NotContains(t, publish.Allow, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "the webhook listener's user changes nothing of the CI events stream")
+		require.Contains(t, publish.Allow, "$KV.envoy_webhook_redelivery.>", "the webhook listener's user writes its redelivery sweep's bucket")
+		require.Contains(t, publish.Allow, "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery", "the webhook listener's user raises its redelivery sweep's bucket")
 		require.Equal(t, []string{"notifications.dispatch.>"}, publish.Deny,
 			"the webhook listener's user may publish notifications.github.> and notifications.ci.>, and not Dispatch's lane")
 	})
@@ -470,6 +472,10 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		require.NoError(t, err)
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
 		require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, publish.Deny)
+		require.NotEmpty(t, publish.Allow, "the listener's user publishes nothing, so no entry could name the bucket")
+		for _, entry := range publish.Allow {
+			require.NotContains(t, entry, "envoy_webhook_redelivery", "the listener's user without githubWebhook reaches the webhook redelivery bucket")
+		}
 	})
 }
 

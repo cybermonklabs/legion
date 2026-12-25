@@ -170,30 +170,40 @@ func (r *closeReadLeftRig) logged(msg, key string) []map[string]any {
 
 func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testing.T) {
 	t.Parallel()
-	r := newCloseReadLeftRig(t, time.Now)
-	r.seed(r.waiting(closeReadLeftIssue))
-	id := r.queue(closeReadLeftIssue, time.Now())
-	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
-	r.duringRead = func() {
-		r.backlog(closeReadLeftIssue)
-		if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{id}) {
-			t.Errorf("the close_read rows once the issue left during the read = %v, want row %d still standing: the leave drops no row a runner holds", rows, id)
-		}
-	}
-	r.run()
+	for _, lease := range closeReadLeases {
+		t.Run(lease.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCloseReadLeftRig(t, time.Now)
+			r.seed(r.waiting(closeReadLeftIssue))
+			id := r.queue(closeReadLeftIssue, time.Now())
+			r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
+			r.duringRead = func() {
+				if lease.lapse {
+					if _, err := r.pool.Exec(r.ctx, "update outbox set lease_until = now() - interval '1 second' where id = $1", id); err != nil {
+						t.Errorf("lapse the lease of row %d: %v", id, err)
+						return
+					}
+				}
+				r.backlog(closeReadLeftIssue)
+				if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{id}) {
+					t.Errorf("the close_read rows once the issue left during the read = %v, want row %d still standing: the leave drops no row a runner has claimed", rows, id)
+				}
+			}
+			r.run()
 
-	if rows := r.readRows(closeReadLeftIssue); len(rows) != 0 {
-		t.Fatalf("the close_read rows after the failed read = %v, row %d at %d attempts; want none: nothing reads the checks of an issue out of the workflow",
-			rows, rows[0], rowStateOf(t, r.pool, rows[0]).attempts)
-	}
-	if reads := r.reads.Load(); reads != 1 {
-		t.Fatalf("Dispatch was asked the results %d times, want once: the read in flight when the issue left", reads)
-	}
-	if lines := r.logged("outbox close read finishes after its failed read: nothing reads its issue's checks now", closeReadLeftIssue); len(lines) != 1 {
-		t.Fatalf("logged %v, want one line saying the row finished after its failed read:\n%s", lines, r.logs.String())
-	}
-	if issue := recordOf(t, r.pool, r.records, closeReadLeftIssue); issue.Phase != phase.Done || record.InWorkflow(issue) {
-		t.Fatalf("the issue stands at %s, %s; want done, out of the workflow: the person's move took it out", issue.Phase, issue.Status)
+			if rows := r.readRows(closeReadLeftIssue); len(rows) != 0 {
+				t.Fatalf("the close_read rows after the failed read = %s; want none: nothing reads the checks of an issue out of the workflow", r.describe(rows))
+			}
+			if reads := r.reads.Load(); reads != 1 {
+				t.Fatalf("Dispatch was asked the results %d times, want once: the read in flight when the issue left", reads)
+			}
+			if lines := r.logged("outbox close read finishes after its failed read: nothing reads its issue's checks now", closeReadLeftIssue); len(lines) != 1 {
+				t.Fatalf("logged %v, want one line saying the row finished after its failed read:\n%s", lines, r.logs.String())
+			}
+			if issue := recordOf(t, r.pool, r.records, closeReadLeftIssue); issue.Phase != phase.Done || record.InWorkflow(issue) {
+				t.Fatalf("the issue stands at %s, %s; want done, out of the workflow: the person's move took it out", issue.Phase, issue.Status)
+			}
+		})
 	}
 }
 

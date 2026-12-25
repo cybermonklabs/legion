@@ -11,12 +11,14 @@ import (
 )
 
 type recordingObserver struct {
-	events []string
-	refs   []string
-	err    error
+	deliveries []string
+	events     []string
+	refs       []string
+	err        error
 }
 
-func (o *recordingObserver) Observe(_ context.Context, event string, body map[string]any) error {
+func (o *recordingObserver) Observe(_ context.Context, delivery, event string, body map[string]any) error {
+	o.deliveries = append(o.deliveries, delivery)
 	o.events = append(o.events, event)
 	ref, _ := body["ref"].(string)
 	o.refs = append(o.refs, ref)
@@ -43,8 +45,8 @@ func TestGitHubHandlerTellsTheMergeStateRequesterOfEachPublishedDelivery(t *test
 		if code := post(t, observer, pub, "push", "d-merge-1", push); code != 200 {
 			t.Fatalf("status = %d, want 200", code)
 		}
-		if len(pub.published) != 1 || len(observer.events) != 1 || observer.events[0] != "push" || observer.refs[0] != "refs/heads/main" {
-			t.Fatalf("published %d, told %v %v", len(pub.published), observer.events, observer.refs)
+		if len(pub.published) != 1 || len(observer.events) != 1 || observer.events[0] != "push" || observer.refs[0] != "refs/heads/main" || observer.deliveries[0] != "d-merge-1" {
+			t.Fatalf("published %d, told %v %v %v", len(pub.published), observer.deliveries, observer.events, observer.refs)
 		}
 	})
 

@@ -314,7 +314,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		default:
 			slog.Warn(kept, "path", target, "age_seconds", seconds, "status", answer.failedStatus)
 		}
-	} else if limited, ok := githubapp.AsRateLimit(err); ok {
+	} else if limited, ok := proxyRateLimit(err); ok {
 		rateLimited(w, target, limited)
 		return
 	}
@@ -345,6 +345,18 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	w.Header().Set(SourceHeader, SourceGitHub)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body)
+}
+
+func proxyRateLimit(err error) (*githubapp.RateLimitError, bool) {
+	limited, ok := githubapp.AsRateLimit(err)
+	if !ok {
+		return nil, false
+	}
+	var incomplete *githubapp.ResponseReadError
+	if errors.As(err, &incomplete) {
+		return nil, false
+	}
+	return limited, true
 }
 
 func refusePath(w http.ResponseWriter) {

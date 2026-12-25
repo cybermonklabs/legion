@@ -23,7 +23,7 @@ func TestReviewClosedRetirementKeepsHeadSessionIdentityAcrossRestart(t *testing.
 	restarted, _, publisher := newTestListener(staticSubscribers{testPR: {"s1"}})
 	restarted.Bucket = b
 	restarted.Now = listener.Now
-	if err := restarted.headPushed(testPR, "main"); err != nil {
+	if _, err := restarted.headPushed("", restarted.now(), testPR, "main"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := update(b, testPR, false, func(r *Record) error {

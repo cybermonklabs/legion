@@ -7,7 +7,7 @@ document_gone_test.go 1 pending
 graph_cost_test.go 1 pending
 main_test.go 3 pending
 memory_harness_test.go 1 pending
-multiprocess_test.go 34 pending
+multiprocess_test.go 33 pending
 nats_unreachable_test.go 3 pending
 one_answer_test.go 5 pending
 person_drop_test.go 1 pending

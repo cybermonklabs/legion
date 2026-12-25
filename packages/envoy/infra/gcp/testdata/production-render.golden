@@ -627,8 +627,8 @@
             ],
             "custom": true,
             "customTimeouts": {
-              "create": "45m35s",
-              "update": "45m35s"
+              "create": "46m0s",
+              "update": "46m0s"
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
@@ -1022,7 +1022,7 @@
                     ],
                     "priorityClassName": "example-shared-infra",
                     "serviceAccountName": "example-dispatch",
-                    "terminationGracePeriodSeconds": 35,
+                    "terminationGracePeriodSeconds": 60,
                     "topologySpreadConstraints": [
                       {
                         "labelSelector": {
@@ -1223,6 +1223,23 @@
                               "secretKeyRef": {
                                 "key": "ENVOY_API_TOKEN",
                                 "name": "example-dispatch-listener"
+                              }
+                            }
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY",
+                            "value": "on"
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID",
+                            "value": "Iv23example0000000000"
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY_APP_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "private-key.pem",
+                                "name": "example-dispatch-github-app-key"
                               }
                             }
                           },
@@ -4226,8 +4243,8 @@
             ],
             "custom": true,
             "customTimeouts": {
-              "create": "45m35s",
-              "update": "45m35s"
+              "create": "46m0s",
+              "update": "46m0s"
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
@@ -4629,7 +4646,7 @@
                     ],
                     "priorityClassName": "example-shared-infra",
                     "serviceAccountName": "example-dispatch",
-                    "terminationGracePeriodSeconds": 35,
+                    "terminationGracePeriodSeconds": 60,
                     "topologySpreadConstraints": [
                       {
                         "labelSelector": {
@@ -4831,6 +4848,23 @@
                               "secretKeyRef": {
                                 "key": "ENVOY_API_TOKEN",
                                 "name": "example-dispatch-listener"
+                              }
+                            }
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY",
+                            "value": "on"
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID",
+                            "value": "Iv23example0000000000"
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY_APP_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "private-key.pem",
+                                "name": "example-dispatch-github-app-key"
                               }
                             }
                           },
@@ -12413,8 +12447,8 @@
             ],
             "custom": true,
             "customTimeouts": {
-              "create": "45m35s",
-              "update": "45m35s"
+              "create": "46m0s",
+              "update": "46m0s"
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
@@ -12808,7 +12842,7 @@
                     ],
                     "priorityClassName": "example-shared-infra",
                     "serviceAccountName": "example-dispatch",
-                    "terminationGracePeriodSeconds": 35,
+                    "terminationGracePeriodSeconds": 60,
                     "topologySpreadConstraints": [
                       {
                         "labelSelector": {
@@ -13009,6 +13043,23 @@
                               "secretKeyRef": {
                                 "key": "ENVOY_API_TOKEN",
                                 "name": "example-dispatch-listener"
+                              }
+                            }
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY",
+                            "value": "on"
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID",
+                            "value": "Iv23example0000000000"
+                          },
+                          {
+                            "name": "ENVOY_WEBHOOK_REDELIVERY_APP_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "private-key.pem",
+                                "name": "example-dispatch-github-app-key"
                               }
                             }
                           },

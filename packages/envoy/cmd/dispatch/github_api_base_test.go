@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -35,16 +34,6 @@ func TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL(t *testing.T) {
 				t.Errorf("resolveBootConfig = %v, want the shape refusal of DISPATCH_GITHUB_API_BASE", err)
 			} else if strings.Contains(err.Error(), "madeUpGitHub") {
 				t.Errorf("the boot refusal %q holds part of the token", err)
-			}
-			var out bytes.Buffer
-			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
-				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
-				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
-			if code != 2 || !strings.HasPrefix(out.String(), `redeliver-webhooks: DISPATCH_GITHUB_API_BASE="`) || !strings.Contains(out.String(), shape) {
-				t.Errorf("redeliverWebhooks = %d, %q; want 2 and the shape refusal of DISPATCH_GITHUB_API_BASE", code, out.String())
-			} else if strings.Contains(out.String(), "madeUpGitHub") {
-				t.Errorf("the redeliver refusal %q holds part of the token", out.String())
 			}
 		})
 	}

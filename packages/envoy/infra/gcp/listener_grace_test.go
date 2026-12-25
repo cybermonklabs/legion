@@ -39,7 +39,7 @@ func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 			require.Less(t, grace, listenerDurableBindDeadlineSeconds,
 				"%s keeps its grace under the deadline a starting listener waits the durable out for", pod.name)
 		} else {
-			require.Equal(t, 35.0, grace, "%s keeps the app's own grace, the one stopGrace pins", pod.name)
+			require.Equal(t, 60.0, grace, "%s keeps the app's own grace, its 5 s preStop wait and the 55 s of envoy-dispatch's shutdown (dispatchStopGraceSeconds)", pod.name)
 		}
 		read++
 		t.Logf("%s: terminationGracePeriodSeconds %.0f, preStop %.0f s", pod.name, grace, wait)

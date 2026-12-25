@@ -3,9 +3,14 @@ title: Webhook redelivery
 ---
 ## Webhook redelivery
 
+The Envoy listener runs the sweep after the Dispatch handoff.
+The current Dispatch image does not offer a manual sweep.
+Use `envoy-dispatch redelivery-handoff --read` on that image to inspect the lease, gate, and rate-limit hold without changing state.
+The detailed sweep description below is for older images that still sweep in Dispatch.
+
 GitHub does not redeliver a webhook delivery that failed.
 When NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present, Dispatch redelivers them itself, following GitHub's documented approach.
-At startup and after each [jittered wait between sweeps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/redeliver/sweep.go), longer than nine tenths of two minutes and at most two minutes, the sweep lists the App webhook's attempts (`GET /app/hook/deliveries`) and judges each delivery by its GUID, as GitHub's own redelivery script does:
+At startup and after each jittered wait, longer than nine tenths of two minutes and at most two minutes, the old sweep lists the App webhook's attempts (`GET /app/hook/deliveries`) and judges each delivery by its GUID, as GitHub's own redelivery script does:
 a GUID with an `OK` attempt is delivered, whatever its failures, and it asks GitHub to redeliver each other GUID with an attempt whose status is not `OK` (`POST /app/hook/deliveries/{id}/attempts`).
 Both endpoints accept only an App JWT, which is why Dispatch runs this.
 The webhook the App delivers to is the Envoy listener's `/webhook/github`.
@@ -98,26 +103,5 @@ The bucket keeps each entry for 72 hours after its last write.
 During a rolling release, a sweep can find open records without index entries.
 It reads every record at once if the cursor has no index marker, or after the last successful back-fill is more than 66 minutes old.
 The server opens the bucket on the first sweep that finds NATS connected, not at boot, so a NATS that is down at boot skips the sweeps until it answers, each logged as failed.
-A compare-and-swap claim, written before the request and replaced by GitHub's answer after it, keeps two Dispatch processes from requesting the same attempt twice, and the operator command honours the same rate limits.
-
-The operator command runs the same sweep over a chosen window.
-It does not move the running sweep's cursor.
-`--dry-run` lists every failed delivery and what the sweep would do with it, and requests and writes nothing of its own but the open of the redelivery bucket below;
-a rate limit GitHub answers its listing with is recorded for every process, as any process's is:
-
-```bash
-envoy-dispatch redeliver-webhooks --since 72h --dry-run   # list what would be redelivered
-envoy-dispatch redeliver-webhooks --since 72h             # redeliver under the sweep's rules
-```
-
-Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` shows them, as the sweep's lines do.
-
-It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
-it migrates nothing, so it runs against a database the server of its release has already migrated.
-Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
-It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in `NATS_URLS`.
-The [`redeliverWebhooks` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/redeliver.go) says how it opens the redelivery bucket, `--dry-run` included: any replica setting that open reads, the value to give it and the values it accepts, and what the command prints when the open fails.
-Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
-It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
-a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
+A compare-and-swap claim, written before the request and replaced by GitHub's answer after it, keeps two old sweepers from requesting the same attempt twice.
 

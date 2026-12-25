@@ -64,7 +64,7 @@ type ciSuiteNotes interface {
 }
 
 type MergeStateObserver interface {
-	Observe(ctx context.Context, event string, body map[string]any) error
+	Observe(ctx context.Context, delivery, event string, body map[string]any) error
 }
 
 func WithMergeState(observer MergeStateObserver) GitHubOption {
@@ -376,7 +376,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
 		if options.mergeState != nil {
-			if err := options.mergeState.Observe(answer, event, payload); err != nil {
+			if err := options.mergeState.Observe(answer, delivery, event, payload); err != nil {
 				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
 				return
 			}

@@ -165,7 +165,17 @@ var listenerSubscribeDeny = []string{"notifications.ci.>"}
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish),
+			"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+			"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
+			"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+			"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+			"$KV.envoy_webhook_redelivery.>",
+			"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
+			"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
+			"$JS.FC.KV_envoy_webhook_redelivery.>",
+			"envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
 			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",

@@ -151,23 +151,33 @@ func TestAJobIntakeRecordsTheConfiguredProductionApplyStep(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	const step = "Run ./.github/actions/apply"
-	settings.ProductionApplyStepName = new(step)
-	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("set production apply step: %v", err)
-	}
 	seedRunningDeployRun(t, ctx, pool)
+	cache := loadedSettingsCache(t, ctx, pool)
 	fake := newJobsFake(t)
+	saved := make(chan error, 1)
 	fake.mu.Lock()
 	fake.production = map[string]any{
 		"name": "widgets-release / widgets-release", "started_at": "2026-09-03T12:05:00Z",
 		"completed_at": "2026-09-03T12:09:00Z", "conclusion": "success",
 		"steps": []map[string]any{{"name": step, "conclusion": "success"}},
 	}
+	fake.answer = func(http.ResponseWriter, *http.Request) bool {
+		settings.ProductionApplyStepName = new(step)
+		_, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "test"})
+		if err == nil && !cache.reload(ctx) {
+			err = errors.New("the settings cache did not reload the saved settings")
+		}
+		saved <- err
+		return false
+	}
 	fake.mu.Unlock()
 	clock := fakeIntakeClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, cache)
 	jobs.receive(ctx, jobPayload("acme/widgets", 500))
 	clock.Advance(jobQuiet)
+	if err := testwait.Receive(t, "the settings save the listing's answer makes", saved); err != nil {
+		t.Fatalf("set the production apply step while the listing is at GitHub: %v", err)
+	}
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
 	if err != nil || len(stored) != 2 {
 		t.Fatalf("ListRunJobs = %+v, %v; want the two fetched jobs", stored, err)
@@ -177,7 +187,7 @@ func TestAJobIntakeRecordsTheConfiguredProductionApplyStep(t *testing.T) {
 			continue
 		}
 		if job.ApplyStep == nil || *job.ApplyStep != step || job.ApplyStepConclusion == nil || *job.ApplyStepConclusion != DeliveryJobConclusionSuccess {
-			t.Fatalf("production job = %+v, want configured apply step success", job)
+			t.Fatalf("production job = %+v, want the apply step the settings named once the listing was in hand, passed", job)
 		}
 		return
 	}
@@ -297,8 +307,8 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	}
 	fake.mu.Unlock()
 
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), fakeIntakeClock(), nil)
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, Production{})
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), fakeIntakeClock(), newSettingsCache(pool, nil, tuningFor(t)))
+	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500})
 	if err := testwait.Receive(t, "the run completion the job read's answer stores", completed); err != nil {
 		t.Fatalf("store the run completion: %v", err)
 	}
@@ -497,11 +507,11 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	t.Cleanup(releaseOnce)
 
 	clock := newConcurrentJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github, clock, nil)
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github, clock, newSettingsCache(pool, nil, tuningFor(t)))
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(600); id < 600+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id})
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {
@@ -572,11 +582,11 @@ func TestAQueuedJobReadsDeadlineStartsOnceItHoldsItsSlot(t *testing.T) {
 	}
 
 	clock := newConcurrentJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newHoldingClient(), clock, nil)
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newHoldingClient(), clock, newSettingsCache(pool, nil, tuningFor(t)))
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(700); id < 700+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id})
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {

@@ -422,3 +422,286 @@ func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
 		})
 	}
 }
+
+const verifyDeferred = "checks verify request deferred; Dispatch waits for a GitHub rate limit to end"
+
+// A deferral keeps the claim even once the head's last observation crosses the bucket's TTL.
+// The same check stops a head kept waiting only by a running suite, and stops the deferred head
+// at the first look at or after its deadline.
+func TestAVerifyDeferralOutlastsTheHeadObservationTTL(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		deferRead bool
+	}{
+		{name: "rate deferral", deferRead: true},
+		{name: "running suite"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			readyHead(t, s)
+			fake.Advance(time.Hour - time.Minute)
+			run := newVerifyRun(t, s, fake)
+			run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+			revision, stream := asked(t, run.z), streamOf(t, writer)
+			until := fake.Now().Add(2 * time.Hour)
+			if tc.deferRead {
+				deferCached(t, writer, s, revision, stream, until)
+			} else if !holdCached(t, writer, s, fake, revision, stream) {
+				t.Fatal("running-suite hold changed no record")
+			}
+
+			for i := 1; i <= int((2*time.Hour)/verifyTimeout); i++ {
+				fake.Advance(verifyTimeout)
+				run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+				st, _ := recordRunsStored(t, s)
+				wait, waiting := waiting(run.z)
+				if !tc.deferRead || !fake.Now().Before(until) {
+					if waiting || st.Claim != nil || st.VerifyStopped != st.Hash() || st.VerifyStops != 1 || st.VerifyRetryAt != 0 {
+						t.Fatalf("at %v the TTL-old head was not stopped for good: wait %v, state %+v", fake.Now(), waiting, st)
+					}
+					line, ok := logtest.LineWhere(logtest.JSONLines(t, run.logs.String()), func(line map[string]any) bool {
+						return line["msg"] == verifyGaveUp && line["level"] == "ERROR"
+					})
+					if !ok || line["reason"] != "the head's last observation is the bucket's TTL old" {
+						t.Fatalf("TTL give-up was not logged: %s", run.logs.String())
+					}
+					break
+				}
+				if !waiting || wait.requested != revision || st.Claim == nil || st.Claim.ID != wait.claimID ||
+					st.Claim.ClaimedAt != fake.Now().UnixMilli() || st.VerifyStopped != "" || st.VerifyStops != 0 {
+					t.Fatalf("at %v the deferred claim was not kept and refreshed: wait %+v, state %+v", fake.Now(), wait, st)
+				}
+				if held, err := s.requestHeld(verifyRecordKey); !held || err != nil {
+					t.Fatalf("at %v the deferred request is not held: %v, %v", fake.Now(), held, err)
+				}
+				if _, ok := logtest.LineWhere(logtest.JSONLines(t, run.logs.String()), func(line map[string]any) bool {
+					return line["level"] == "ERROR"
+				}); ok {
+					t.Fatalf("active deferral logged an error: %s", run.logs.String())
+				}
+			}
+			if run.pub.count() != 0 {
+				t.Fatal("published a settlement without an answer")
+			}
+		})
+	}
+}
+
+// The first look at a deferral and the first look at an extension each log one INFO. A move of
+// the hold's timestamp alone is not an extension; no looked-at deferral counts as a timeout.
+// A different stream or older request leaves the ordinary unanswered alerts in place.
+func TestAVerifyDeferralLogsOnlyNewDeadlinesForItsWait(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		below     uint64
+		oldStream bool
+	}{
+		{name: "matching"},
+		{name: "another stream", oldStream: true},
+		{name: "earlier revision", below: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			readyHead(t, s)
+			run := newVerifyRun(t, s, fake)
+			run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+			revision, stream := asked(t, run.z), streamOf(t, writer)
+			if !tc.oldStream && tc.below == 0 {
+				fake.Advance(verifyTimeout)
+				run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+				if wait, ok := waiting(run.z); !ok || wait.timeouts != 1 {
+					t.Fatalf("before deferral: %+v (%v), want one unanswered timeout", wait, ok)
+				}
+			}
+			until := fake.Now().Add(2 * time.Hour)
+			if tc.oldStream {
+				_, _, changed, err := writer.casHead(t.Context(), s.kv(), verifyHead, func(st *State) (bool, error) {
+					st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = revision, stream-1, fake.Now().UnixMilli()
+					st.VerifyDeferredUntil = until.UnixMilli()
+					return true, nil
+				})
+				if err != nil || !changed {
+					t.Fatalf("writing the stale-stream deferral: changed %v, err %v", changed, err)
+				}
+				waitHeadCached(t, func(st State) bool { return st.VerifyDeferredUntil == until.UnixMilli() }, s)
+			} else {
+				deferCached(t, writer, s, revision-tc.below, stream, until)
+			}
+			beforeDeferral := len(logtest.JSONLines(t, run.logs.String()))
+			const looks = verifyTimeoutsPerError + 1
+			for range looks {
+				fake.Advance(verifyTimeout)
+				run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+			}
+			wait, ok := waiting(run.z)
+			if !ok || wait.requested != revision {
+				t.Fatalf("listener lost request %d: %+v (%v)", revision, wait, ok)
+			}
+			infos, warns, errs := 0, 0, 0
+			for _, line := range logtest.JSONLines(t, run.logs.String())[beforeDeferral:] {
+				switch {
+				case line["msg"] == verifyDeferred:
+					infos++
+					if line["level"] != "INFO" || line["until"] != until.UTC().Format(time.RFC3339Nano) ||
+						line["owner"] != verifyHead.Owner || line["repo"] != verifyHead.Repo ||
+						line["number"] != verifyHead.Number || line["sha"] != verifyHead.SHA {
+						t.Fatalf("incomplete deferral INFO: %+v", line)
+					}
+				case line["level"] == "WARN":
+					warns++
+				case line["level"] == "ERROR":
+					errs++
+				}
+			}
+			if tc.oldStream || tc.below != 0 {
+				if infos != 0 || warns != looks || errs != 1 || wait.timeouts != looks {
+					t.Fatalf("an unrelated deferral changed the unanswered timeout count or logs: wait %+v\n%s", wait, run.logs.String())
+				}
+				return
+			}
+			if infos != 1 || warns != 0 || errs != 0 || wait.timeouts != 0 {
+				t.Fatalf("an active deferral counted a timeout or logged more than one INFO: wait %+v\n%s", wait, run.logs.String())
+			}
+			linesBefore := len(logtest.JSONLines(t, run.logs.String()))
+			extended := until.Add(45 * time.Minute)
+			deferCached(t, writer, s, revision, stream, extended)
+			fake.Advance(verifyTimeout)
+			run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+			fake.Advance(verifyTimeout)
+			run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+			lines := logtest.JSONLines(t, run.logs.String())[linesBefore:]
+			if len(lines) != 1 || lines[0]["msg"] != verifyDeferred || lines[0]["until"] != extended.UTC().Format(time.RFC3339Nano) {
+				t.Fatalf("extension logged %+v, want one INFO naming %v", lines, extended)
+			}
+		})
+	}
+}
+
+func TestAVerifyDeferralDoesNotKeepADeletedRequest(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		name := "unanswered"
+		if answered {
+			name = "answered"
+		}
+		t.Run(name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			readyHead(t, s)
+			run := newVerifyRun(t, s, fake)
+			run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+			revision, stream := asked(t, run.z), streamOf(t, writer)
+			deferCached(t, writer, s, revision, stream, fake.Now().Add(2*time.Hour))
+			if answered {
+				s.StopWatch()
+				if changed, err := writer.MarkVerified(t.Context(), verifyHead, revision, stream); !changed || err != nil {
+					t.Fatalf("answer with the cache stopped: changed %v, err %v", changed, err)
+				}
+			}
+			if err := writer.DoneVerifying(t.Context(), verifyHead, revision); err != nil {
+				t.Fatal(err)
+			}
+			fake.Advance(verifyTimeout)
+			run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
+			st, _ := recordRunsStored(t, s)
+			if answered {
+				if run.pub.count() != 1 || st.VerifyStopped != "" {
+					t.Fatalf("deleted answered request did not publish: %d publications, state %+v", run.pub.count(), st)
+				}
+			} else if _, ok := waiting(run.z); ok || run.pub.count() != 0 || st.Claim != nil ||
+				st.VerifyStopped != st.Hash() || st.VerifyStops != 1 {
+				t.Fatalf("deleted unanswered request did not give up: wait %v, state %+v", ok, st)
+			}
+		})
+	}
+}
+
+func TestAVerifyDeferralWritesOnlyALaterDeadlineForTheSameRequest(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	ctx := t.Context()
+	stream := streamOf(t, writer)
+	until := fake.Now().Add(2 * time.Hour)
+
+	if changed, err := writer.MarkDeferred(ctx, verifyHead, 5, stream, until); changed || err != nil {
+		t.Fatalf("deferring a missing record: changed %v, err %v", changed, err)
+	}
+	if _, err := s.kv().Get(verifyRecordKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("deferral of a missing record made one: %v", err)
+	}
+	readyHead(t, s)
+	before, _ := recordRunsStored(t, s)
+	for _, tc := range []struct {
+		name      string
+		revision  uint64
+		stream    int64
+		end       time.Time
+		change    bool
+		streamErr bool
+	}{
+		{"initial", 5, stream, until, true, false},
+		{"different stream", 8, stream + 1, until, false, true},
+		{"older revision", 4, stream, until.Add(time.Hour), false, false},
+		{"same end", 5, stream, until, false, false},
+		{"earlier end", 5, stream, until.Add(-time.Minute), false, false},
+		{"later end", 5, stream, until.Add(time.Minute), true, false},
+		{"newer revision with earlier end", 6, stream, until, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, priorRevision := recordRunsStored(t, s)
+			fake.Advance(time.Minute)
+			changed, err := writer.MarkDeferred(ctx, verifyHead, tc.revision, tc.stream, tc.end)
+			if changed != tc.change || (tc.streamErr && !IsStreamChanged(err)) || (!tc.streamErr && err != nil) {
+				t.Fatalf("changed %v, err %v; want changed %v, stream refusal %v", changed, err, tc.change, tc.streamErr)
+			}
+			st, storedRevision := recordRunsStored(t, s)
+			if !tc.change && storedRevision != priorRevision {
+				t.Fatalf("refused deferral wrote revision %d over %d", storedRevision, priorRevision)
+			}
+			if tc.change && (storedRevision == priorRevision || st.VerifyHeldRev != tc.revision ||
+				st.VerifyHeldStream != stream || st.VerifyHeldAt != fake.Now().UnixMilli() ||
+				st.VerifyDeferredUntil != tc.end.UnixMilli()) {
+				t.Fatalf("deferral did not write the expected hold and deadline: %+v", st)
+			}
+			if st.Generation != before.Generation || st.LastEventAt != before.LastEventAt || st.Hash() != before.Hash() {
+				t.Fatalf("deferral moved generation, last observation or snapshot: %+v", st)
+			}
+		})
+	}
+	if changed, err := writer.MarkHeld(ctx, verifyHead, 5, stream); changed || err != nil {
+		t.Fatalf("running-suite hold of an earlier request: changed %v, err %v", changed, err)
+	}
+	if st, _ := recordRunsStored(t, s); st.VerifyDeferredUntil != until.UnixMilli() {
+		t.Fatalf("earlier running-suite hold cleared the deadline: %+v", st)
+	}
+	if changed, err := writer.MarkHeld(ctx, verifyHead, 6, stream); !changed || err != nil {
+		t.Fatalf("running-suite hold after deferral: changed %v, err %v", changed, err)
+	}
+	if st, _ := recordRunsStored(t, s); st.VerifyDeferredUntil != 0 || st.VerifyHeldRev != 6 {
+		t.Fatalf("running-suite hold did not clear the deferral: %+v", st)
+	}
+	if changed, err := writer.MarkHeld(ctx, verifyHead, 6, stream); changed || err != nil {
+		t.Fatalf("unchanged running-suite hold: changed %v, err %v", changed, err)
+	}
+}
+
+func deferCached(t *testing.T, writer *Writer, s *Store, revision uint64, stream int64, until time.Time) {
+	t.Helper()
+	if changed, err := writer.MarkDeferred(t.Context(), verifyHead, revision, stream, until); !changed || err != nil {
+		t.Fatalf("defer request %d: changed %v, err %v", revision, changed, err)
+	}
+	waitHeadCached(t, func(st State) bool { return st.VerifyDeferredUntil == until.UnixMilli() }, s)
+}

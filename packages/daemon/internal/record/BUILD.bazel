@@ -253,6 +253,7 @@ go_test(
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
         "outbox_first_publish_test.go",
+        "outbox_fold_test.go",
         "outbox_key_fixture_test.go",
         "outbox_key_test.go",
         "outbox_lifecycle_index_test.go",

@@ -75,7 +75,7 @@ func TestAPullRequestDeliveryOwesAReadOnlyWithASubscriber(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l, b, _ := newTestListener(tc.subs)
-			if err := l.Observe(context.Background(), "pull_request", tc.body); err != nil {
+			if err := l.Observe(context.Background(), "", "pull_request", tc.body); err != nil {
 				t.Fatal(err)
 			}
 			r, kept := readRecord(t, b, testPR)
@@ -102,7 +102,7 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 		}
 	}
 	push := map[string]any{"ref": "refs/heads/main", "repository": map[string]any{"name": "legion", "owner": map[string]any{"login": "cybermonklabs"}}}
-	if err := l.Observe(context.Background(), "push", push); err != nil {
+	if err := l.Observe(context.Background(), "", "push", push); err != nil {
 		t.Fatal(err)
 	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {

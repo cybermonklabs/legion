@@ -196,6 +196,11 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
+	return githubtest.Serve(t, githubtest.Spec{Handle: ciReconcileGitHub(t)})
+}
+
+func ciReconcileGitHub(t *testing.T) http.HandlerFunc {
+	t.Helper()
 	installation := map[string]any{
 		"id":          1,
 		"app_slug":    "cireconcile",
@@ -250,14 +255,10 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 			},
 		}})
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/app/hook/deliveries" {
-			write(w, http.StatusOK, []any{})
-			return
-		}
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	})
-	return githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return mux.ServeHTTP
 }

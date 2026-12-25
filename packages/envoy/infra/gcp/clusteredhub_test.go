@@ -183,7 +183,7 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
-	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
+	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user keeps the redelivery bucket's raise")
 	require.Contains(t, userLine(keyA), `"$KV.`+bus.InterestBucket+`.>"`, "the host user's line is not the host's grant")
 	for _, call := range []string{"$JS.API.STREAM.CREATE.", "$JS.API.STREAM.UPDATE."} {
 		require.NotContains(t, userLine(keyA), call, "the host user, whose listener owns no stream, holds %s", call)

@@ -63,3 +63,7 @@
 ["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120
 ["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120
 ["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120
+["TestTwoImagesADispatchRolloutPausesTheListenersSweep"]	120
+["TestTwoImagesARequestAtTheGatesBoundEndsBeforeAnyEarlierPass"]	120
+["TestTwoImagesRollbackAtASIGTERMTheEarlierImageWaitsOutTheListenersLimit"]	120
+["TestTwoImagesWithNoDispatchTheListenerStopsAndResumesWhenOneTakesTheLease"]	120

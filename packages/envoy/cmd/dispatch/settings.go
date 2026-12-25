@@ -85,6 +85,7 @@ var removedSettings = []removedSetting{
 
 var retiredSettings = []struct{ Name, Replacement string }{
 	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+	{"ENVOY_NATS_REPLICAS", "Dispatch creates and raises no bucket; the replica count is the listener's setting"},
 	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
 	{"DISPATCH_ANSWERER", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_AZURE_CHAT_API_VERSION", commandBarModelReplacesTheAnswerer},

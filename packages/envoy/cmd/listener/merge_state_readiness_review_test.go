@@ -102,13 +102,19 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				body["ref"] = "refs/heads/main"
 			}
 			if tc.event != "restart" {
-				if err := gate.Observe(t.Context(), tc.event, body); err != nil {
+				if err := gate.Observe(t.Context(), "d-"+tc.event, tc.event, body); err != nil {
 					t.Fatalf("webhook before or after readiness: %v", err)
 				}
 			}
 			if readyBeforeTrigger {
 				if after := retained().OwedSeq; after != before+1 {
 					t.Fatalf("the ready gate's %s delivery added %d owed reads, want 1: the gate must pass it to the listener", tc.event, after-before)
+				}
+				if err := gate.Observe(t.Context(), "d-"+tc.event, tc.event, body); err != nil {
+					t.Fatalf("the repeated webhook: %v", err)
+				}
+				if after := retained().OwedSeq; after != before+1 {
+					t.Fatalf("the ready gate's %s delivery told twice added %d owed reads, want 1: the gate must pass its GUID to the listener", tc.event, after-before)
 				}
 			} else {
 				if retained().Owed {
@@ -155,7 +161,7 @@ func TestMergeStateNotReadyKeepsWebhooksServing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"action": tc.action, "ref": tc.ref, "repository": map[string]any{"owner": map[string]any{"login": "acme"}, "name": "widgets"}, "pull_request": map[string]any{"state": "open", "number": float64(7)}}
-			err := gate.Observe(t.Context(), tc.event, body)
+			err := gate.Observe(t.Context(), "", tc.event, body)
 			if err != nil {
 				t.Fatalf("webhook while the merge-state store is opening: %v", err)
 			}

@@ -104,6 +104,9 @@ go_library(
         "task_subagent_send.go",
         "unplaceable_delivery.go",
         "wake.go",
+        "webhook_redelivery.go",
+        "webhook_redelivery_key.go",
+        "webhook_redelivery_settle.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/listener",
     visibility = ["//visibility:private"],
@@ -112,6 +115,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/census",
@@ -122,9 +126,13 @@ go_library(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/limitstate",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
@@ -135,6 +143,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redeliver",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
@@ -146,6 +155,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
         "//packages/envoy/roleholder",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
@@ -200,12 +210,25 @@ go_binary(
     ],
 )
 
+# keep
+go_binary(
+    name = "listener_test_redelivery_compat",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    x_defs = {
+        "main.webhookRedeliveryHoldBackoffBuild": "10s",
+        "main.webhookRedeliveryIntervalBuild": "1s",
+    },
+)
+
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
     ("main.discoveryRetrySpacingBuild", "10ms"),
     ("main.discoveryRetryFirstBuild", "20ms"),
     ("main.ciSummaryTickBuild", "10ms"),
+    ("main.webhookRedeliveryIntervalBuild", "250ms"),
 ]
 
 _LISTENER_DEFS = {
@@ -998,6 +1021,10 @@ go_test(
         "warning_cache_test.go",
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
+        "webhook_redelivery_metrics_test.go",
+        "webhook_redelivery_process_test.go",
+        "webhook_redelivery_settle_test.go",
+        "webhook_redelivery_test.go",
         "write_routes_frozen_bus_test.go",
     ],
     args = [
@@ -1019,6 +1046,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubbody",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -1046,6 +1074,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp/limitstate",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
@@ -1057,6 +1086,7 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
@@ -1078,6 +1108,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redeliver",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",

@@ -23,6 +23,8 @@ workspace_sources(name = "tree")
 # gazelle:build_tags twobuild
 
 # gazelle:exclude proof_failover_test.go
+# gazelle:exclude rate_windows_long_test.go
+# gazelle:exclude twobuild_redelivery_long_test.go
 
 # keep
 EVENT_STORE = [
@@ -151,7 +153,6 @@ go_library(
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/push/webpush",
         "//packages/envoy/internal/dispatch/readiness",
-        "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
@@ -175,6 +176,7 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redeliver",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenerwire",
@@ -235,6 +237,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
     "//packages/envoy/going:decision_models.json",
+    "//packages/envoy/infra/gcp:dispatch.go",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
@@ -493,6 +496,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/githubratetest",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
@@ -544,6 +548,7 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/limitstate",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -580,7 +585,6 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/readiness",
-        "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -616,6 +620,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redeliver",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
@@ -647,6 +652,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
@@ -1004,6 +1010,16 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.webhookRedeliveryIntervalBuild=1s -X main.webhookRedeliveryHoldBackoffBuild=10s",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_redelivery_compat)",
+            }],
+            "command": "envoy-listener",
+        },
     ]),
 }
 
@@ -1011,6 +1027,7 @@ _CURRENT_DATA = [
     ":dispatch_test_current",
     ":dispatch_test_plain",
     ":dispatch_test_rank_cutover",
+    "//packages/envoy/cmd/listener:listener_test_redelivery_compat",
 ]
 
 _CURRENT_DECLARE = {

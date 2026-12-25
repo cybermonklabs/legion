@@ -22,9 +22,33 @@ func namedRequest(request string, err error) error {
 	return fmt.Errorf("%s: %w", request, err)
 }
 
-func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
+func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, opts ...BucketOption) (KeyValue, error) {
 	owner := clientOwning(conn)
-	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), conn, js, config)
+	ctx = withWaitClock(ctx, owner.ownClock())
+	for _, opt := range opts {
+		ctx = opt(ctx)
+	}
+	return ensureKeyValue(ctx, owner.log(), owner.ownStartGuard(), conn, js, config)
+}
+
+// BucketOption changes the stream EnsureKeyValue creates for a bucket it does not find. It rides
+// on the open's context, as the open's clock does (withWaitClock), down to the create's one
+// request (addBucketStream).
+type BucketOption func(context.Context) context.Context
+
+type messageTTLsKey struct{}
+
+// WithMessageTTLs creates the bucket's stream with allow_msg_ttl, so a write that carries a
+// Nats-TTL header expires on its own, in the stream's one create: nats.go's KeyValueConfig has no
+// field for it. nats-server 2.11 and later take it; once set, a server refuses any update that
+// turns it off.
+func WithMessageTTLs() BucketOption {
+	return func(ctx context.Context) context.Context { return context.WithValue(ctx, messageTTLsKey{}, true) }
+}
+
+func messageTTLsOf(ctx context.Context) bool {
+	asked, _ := ctx.Value(messageTTLsKey{}).(bool)
+	return asked
 }
 
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {

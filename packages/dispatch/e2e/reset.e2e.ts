@@ -148,6 +148,15 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     expect(await sql(issueCountAndStamp), "before the reset, the issue's count and its stamp").toBe(
       `1/2 at 1, stamped 1 ${taskProgressRule}`
     );
+    expect(
+      await sql(
+        `with dirty as (
+          update delivery_deploy_cutover set completed_through = '2099-01-01 00:00:00+00'
+          returning completed_through
+        ) select (completed_through is not null)::text from dirty`
+      ),
+      "before the reset, the deploy cutoff has a completion time"
+    ).toBe("true");
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
       .poll(
@@ -235,6 +244,10 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       await tablesTheResetMisses(),
       "the tables of the migrated schema the reset neither empties, reaches through a foreign key, deletes a scenario's rows from, writes back nor keeps with a reason"
     ).toEqual([]);
+    expect(
+      await sql("select (completed_through is null)::text from delivery_deploy_cutover"),
+      "the reset restored the deploy cutoff row with no completion time"
+    ).toBe("true");
     await sql("begin", ...pairsStatements.slice(0, 2), ...taskCountStatements(2, 3), "commit");
     await expect
       .poll(() => sql(issueCountAndStamp), {

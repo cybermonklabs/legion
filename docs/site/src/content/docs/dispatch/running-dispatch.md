@@ -583,10 +583,10 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 
 ### GitHub reads
 
-`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
+`github` reports three background reads, in the order below.
+Each runs under a lease, so one server makes the read in each period.
+The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) runs in the Envoy listener and has no Dispatch health entry.
 
-- `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
-  failed, every 2 minutes.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour (below).
@@ -606,9 +606,9 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `failed`: the newest attempt met a failure. The lists below say which failures count.
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
-  - `off`: this server does not run the read. All four are `off` without the App's private key;
-    `webhook_redelivery` and `ci_reconcile` are also `off` without NATS. In event serving,
-    `ci_reconcile` is `off` even when both are configured.
+  - `off`: this server does not run the read.
+    All three are `off` without the App's private key.
+    `ci_reconcile` is also `off` without NATS or when Dispatch serves the event-fed record.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`.
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
@@ -629,7 +629,7 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
-nothing and met no failure: for example, the sweep before NATS connects, an architecture import
+nothing and met no failure: for example, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import reads a
@@ -651,8 +651,6 @@ that the GitHub client counts on every request a pass sends:
 
 The second kind is a part of its read that a loop gives up:
 
-- The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
-  redelivery request, or a rate limit stops the sweep.
 - The legacy CI reconcile: an unreadable head or commit-status read, or a rate limit that ends the pass.
   Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
@@ -851,8 +849,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   intakes), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
   itself) and `other` (a call no part of Dispatch names, which none makes).
-  `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
-  it calls with the App's own credential alone. The merge-group cancel calls with the cancel
+  The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
   prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
   group cancel request` lines carry those calls and their rate headers instead.
@@ -912,7 +909,7 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+the installation list, an installation lookup or a token mint, is
 charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
 calls instead, every one GitHub answered since the server started, by the part of Dispatch that
 made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,

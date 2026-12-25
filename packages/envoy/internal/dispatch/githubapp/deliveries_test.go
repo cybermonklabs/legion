@@ -45,7 +45,7 @@ func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 	var sizes []int
 	link := ""
 	for {
-		page, err := client.DeliveryPage(context.Background(), link)
+		page, err := client.DeliveryPage(context.Background(), "", link)
 		if err != nil {
 			t.Fatalf("delivery page %q: %v", link, err)
 		}
@@ -79,6 +79,97 @@ func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 	}
 }
 
+// A listing of status asks GitHub for the attempts of that status alone (its status query
+// parameter), and the link of the next page keeps the filter, so every page of it is the same
+// listing: here 250 attempts alternate OK and 503, with one 404 and one that got no HTTP answer
+// (status code 0), and the failure listing reads 126 failed attempts in two pages, the 0 in
+// neither, and the success listing 125 OK ones.
+func TestADeliveryPageOfAStatusListsThatStatusAloneOnEveryPage(t *testing.T) {
+	client, webhook := newDeliveriesClient(t)
+	base := time.Date(2026, 9, 26, 4, 0, 0, 0, time.UTC)
+	for i := range 250 {
+		code := http.StatusOK
+		if i%2 == 1 {
+			code = http.StatusServiceUnavailable
+		}
+		webhook.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
+	}
+	webhook.Record(githubtest.Attempt{GUID: "guid-not-found", Event: "check_run"}, "created", 42, http.StatusNotFound, base.Add(time.Hour))
+	webhook.Record(githubtest.Attempt{GUID: "guid-no-answer", Event: "check_run"}, "created", 42, 0, base.Add(time.Hour))
+
+	for _, listing := range []struct {
+		status githubapp.DeliveryStatus
+		sizes  []int
+		within func(code int) bool
+	}{
+		{githubapp.Failures, []int{100, 26}, func(code int) bool { return code >= 400 && code <= 599 }},
+		{githubapp.Successes, []int{100, 25}, func(code int) bool { return code >= 200 && code <= 399 }},
+	} {
+		var sizes []int
+		link := ""
+		for {
+			page, err := client.DeliveryPage(context.Background(), listing.status, link)
+			if err != nil {
+				t.Fatalf("%s page %q: %v", listing.status, link, err)
+			}
+			sizes = append(sizes, len(page.Attempts))
+			for _, delivery := range page.Attempts {
+				if !listing.within(delivery.StatusCode) {
+					t.Fatalf("the %s listing returned an attempt of status code %d", listing.status, delivery.StatusCode)
+				}
+			}
+			if page.Next == "" {
+				break
+			}
+			if !strings.Contains(page.Next, "status="+string(listing.status)) {
+				t.Fatalf("the %s listing's next link %q names no status filter", listing.status, page.Next)
+			}
+			link = page.Next
+		}
+		if !slices.Equal(sizes, listing.sizes) {
+			t.Fatalf("the %s listing read pages of %v attempts, want %v", listing.status, sizes, listing.sizes)
+		}
+	}
+}
+
+// A page link is read in its own listing: GitHub's cursor belongs to the listing that named it, so
+// the link's status filter, or its lack of one, wins over the status the caller passes. A link a
+// listing of every status named, as an older build's sweep keeps in its progress, reads every
+// status even when the caller asks for failures: here 150 attempts alternate OK and 503, and the
+// second page of the listing of every status, read with Failures, holds 50 attempts, 25 of them
+// OK, and names no status filter.
+func TestAPageLinkIsReadInItsOwnListing(t *testing.T) {
+	client, webhook := newDeliveriesClient(t)
+	base := time.Date(2026, 9, 26, 4, 0, 0, 0, time.UTC)
+	for i := range 150 {
+		code := http.StatusOK
+		if i%2 == 1 {
+			code = http.StatusServiceUnavailable
+		}
+		webhook.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
+	}
+	first, err := client.DeliveryPage(context.Background(), "", "")
+	if err != nil {
+		t.Fatalf("the first page of every status: %v", err)
+	}
+	if first.Next == "" || strings.Contains(first.Next, "status=") {
+		t.Fatalf("the listing of every status named the next page %q, want a link with no status filter", first.Next)
+	}
+	second, err := client.DeliveryPage(context.Background(), githubapp.Failures, first.Next)
+	if err != nil {
+		t.Fatalf("the second page read with Failures: %v", err)
+	}
+	ok := 0
+	for _, attempt := range second.Attempts {
+		if attempt.StatusCode == http.StatusOK {
+			ok++
+		}
+	}
+	if len(second.Attempts) != 50 || ok != 25 {
+		t.Fatalf("the link's page read %d attempts, %d of them OK, want 50 and 25: the link of a listing of every status is read in that listing", len(second.Attempts), ok)
+	}
+}
+
 func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	for _, link := range []string{
@@ -87,8 +178,9 @@ func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 		webhook.URL() + "/app/hook/deliveries/5/attempts",
 		"::not a link",
 		webhook.URL() + "/app/hook/deliveries?per_page=100",
+		webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_1&status=pending",
 	} {
-		if _, err := client.DeliveryPage(context.Background(), link); !errors.Is(err, githubapp.ErrPageLink) {
+		if _, err := client.DeliveryPage(context.Background(), "", link); !errors.Is(err, githubapp.ErrPageLink) {
 			t.Errorf("delivery page %q: got %v, want ErrPageLink", link, err)
 		}
 	}
@@ -97,7 +189,7 @@ func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 	}
 
 	webhook.FailListingAfter(0, http.StatusUnprocessableEntity)
-	_, err := client.DeliveryPage(context.Background(), webhook.URL()+"/app/hook/deliveries?per_page=100&cursor=v1_1")
+	_, err := client.DeliveryPage(context.Background(), "", webhook.URL()+"/app/hook/deliveries?per_page=100&cursor=v1_1")
 	var refused *githubapp.StatusError
 	if !errors.As(err, &refused) || refused.Status != http.StatusUnprocessableEntity {
 		t.Fatalf("a link GitHub answered 422: got %v, want a *githubapp.StatusError of status 422", err)
@@ -125,7 +217,7 @@ func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 
 func TestDeliveriesWithoutAnAppKeyAreErrNoAppKey(t *testing.T) {
 	var client *githubapp.Client
-	if _, err := client.DeliveryPage(context.Background(), ""); !errors.Is(err, githubapp.ErrNoAppKey) {
+	if _, err := client.DeliveryPage(context.Background(), "", ""); !errors.Is(err, githubapp.ErrNoAppKey) {
 		t.Fatalf("list without a key: got %v, want ErrNoAppKey", err)
 	}
 	if err := client.Redeliver(context.Background(), 1); !errors.Is(err, githubapp.ErrNoAppKey) {

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -49,44 +50,68 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 
 func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	other := h.replica()
-	for i, reconciler := range []*Reconciler{h.reconciler, other} {
-		pull := head(int64(41 + i))
-		h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(int64(200+i), "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
-		h.listHeads(pull)
-		reconciler.Pass(h.ctx)
-	}
+	for _, row := range []struct {
+		name   string
+		window bool
+	}{
+		{"a refusal that names no window", false},
+		{"a refusal that names its window", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			other := h.replica()
+			if row.window {
+				h.github.countable, h.github.used = true, 1
+				for _, reconciler := range []*Reconciler{h.reconciler, other} {
+					reconciler.GitHub = h.github.client(reconciler.Limits, githubapp.WithRateCounter(githubrate.NewCounterWithClock(h.github.clock.Now)))
+				}
+			}
+			for i, reconciler := range []*Reconciler{h.reconciler, other} {
+				pull := head(int64(41 + i))
+				h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(int64(200+i), "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+				h.listHeads(pull)
+				reconciler.Pass(h.ctx)
+			}
 
-	limited := head(43)
-	h.listHeads(limited)
-	h.github.setCheckRuns(gitHubRepository, limited.sha, atHead(gitHubRepository, limited.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
-	h.github.rateLimitNext(runsOf(limited))
+			limited := head(43)
+			h.listHeads(limited)
+			h.github.setCheckRuns(gitHubRepository, limited.sha, atHead(gitHubRepository, limited.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+			h.github.rateLimitNext(runsOf(limited))
 
-	h.pass()
+			h.pass()
 
-	scope := githubapp.InstallationScope(h.github.installationID())
-	limit, found, err := h.reconciler.Limits.Get(h.ctx, scope)
-	if err != nil {
-		t.Fatalf("read the shared GitHub rate limits: %v", err)
-	}
-	if !found {
-		t.Fatalf("github_rate_limits holds no limit under %s", scope)
-	}
-	if limit.Wait <= 0 {
-		t.Fatalf("the limit under %s has %s left, want one still in force", scope, limit.Wait)
-	}
-	if read := h.ciReadSHA(gitHubRepository, limited.number); read != "" {
-		t.Fatalf("the head the limit stopped the read of is stamped read at %s, want it unread for a later pass", read)
-	}
+			installation := githubapp.InstallationScope(h.github.installationID())
+			held, unheld := installation, githubapp.WindowScope(installation, githubrate.Core, h.github.coreReset())
+			if row.window {
+				held, unheld = unheld, installation
+			}
+			limit, found, err := h.reconciler.Limits.Get(h.ctx, held)
+			if err != nil {
+				t.Fatalf("read the shared GitHub rate limits: %v", err)
+			}
+			if !found {
+				t.Fatalf("github_rate_limits holds no limit under %s", held)
+			}
+			if limit.Wait <= 0 {
+				t.Fatalf("the limit under %s has %s left, want one still in force", held, limit.Wait)
+			}
+			if _, found, err := h.reconciler.Limits.Get(h.ctx, unheld); err != nil || found {
+				t.Fatalf("github_rate_limits holds a limit under %s too (%t, %v), want the refusal's alone under %s", unheld, found, err, held)
+			}
+			if read := h.ciReadSHA(gitHubRepository, limited.number); read != "" {
+				t.Fatalf("the head the limit stopped the read of is stamped read at %s, want it unread for a later pass", read)
+			}
 
-	h.github.forgetRequests()
+			h.github.forgetRequests()
 
-	h.pass()
-	other.Pass(h.ctx)
+			h.pass()
+			other.Pass(h.ctx)
 
-	if sent := h.github.count(); sent != 0 {
-		t.Fatalf("the two processes sent GitHub %d requests under a limit in force: %+v", sent, h.github.received())
+			if sent := h.github.count(); sent != 0 {
+				t.Fatalf("the two processes sent GitHub %d requests under a limit in force: %+v", sent, h.github.received())
+			}
+		})
 	}
 }
 

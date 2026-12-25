@@ -134,8 +134,8 @@ An apply that creates or updates the app Deployment waits for its rollout up to 
 Create and Update timeouts, which the component sets through Pulumi's `customTimeouts` resource
 option. They add the app pod's `terminationGracePeriodSeconds`, 300 seconds for
 `cloud-sql-proxy` startup (60 attempts with a 5-second timeout), `envoy-dispatch`'s startup
-bound (1,800 seconds, or 60 with `migrateStep`) and a 600-second margin: 2,735 seconds with the
-default grace period, 995 with `migrateStep`, and longer with a longer grace period. With
+bound (1,800 seconds, or 60 with `migrateStep`) and a 600-second margin: 2,760 seconds with the
+default grace period, 1,020 with `migrateStep`, and longer with a longer grace period. With
 `replaceUnderHold: true`, the app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
 stay registered, but the apply does not wait for its readiness
 ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
@@ -149,7 +149,7 @@ annotation for them, so a change to them rolls no pod.
 With `migrateStep`, the app Deployment depends on the migrate Job, so an apply that creates or
 updates the Job waits for it first, up to the Job's Create and Update timeouts, which equal its
 `activeDeadlineSeconds` (`migrateDeadlineSeconds`, 1,800 seconds by default), and only then for
-the app's rollout. The two waits add up: 2,795 seconds with the default grace period and deadline.
+the app's rollout. The two waits add up: 2,820 seconds with the default grace period and deadline.
 The Job's wait is not part of the app's `customTimeouts`, which would count it twice.
 
 A consumer's apply job must budget for those waits: its deadline must exceed the app's wait, with
@@ -179,8 +179,9 @@ ready pod takes the tailnet name down and leaves their NATS traffic alone.
 A stopping app or listener pod keeps serving for a wait after it is told to stop, which is the window its removal from routing has to propagate, and is what its pre-stop wait (`sleep 5` by default) is for.
 The app's wait is `preStopSeconds`, 5 seconds by default, and the listener's is its own 5 seconds.
 The kubelet runs that wait inside the pod's one `terminationGracePeriodSeconds` and signals the container only once it returns, so each pod asks for the wait plus its own stop, and the two ask for different numbers.
-The app asks for `terminationGracePeriodSeconds`, 35 seconds by default: the 5 of the wait added to the thirty `envoy-dispatch`'s own shutdown is built for (`stopGrace` in `packages/envoy/cmd/dispatch/shutdown.go`) rather than taken out of them.
-The component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30.
+The app asks for `terminationGracePeriodSeconds`, 60 seconds by default: the 5 of the wait added to the fifty-five `envoy-dispatch`'s own shutdown can take (`dispatchStopGraceSeconds` in `packages/envoy/infra/gcp/dispatch.go`) rather than taken out of them.
+Those fifty-five hold the longest shutdown: a process that keeps the webhook redelivery gate moves its exit out to 48 seconds after SIGTERM (`gateHandBackExitWait` in `packages/envoy/cmd/dispatch/shutdown.go`: a renewal in flight at SIGTERM, its 5-second fence and its 2-second pass, the hand-back's 40-second bound and a second), so that the hand-back ends and lowers the earlier sweep's fence, and keeps 5 seconds after it to close NATS.
+The component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 55.
 So a deployment whose load balancer needs a longer wait raises both: a wait the grace period does not cover is paid for out of the server's drain, which spends its document service's reserve and kills a slow write mid-commit.
 The listener asks for 40 seconds: the five of the wait added to its own stop of 28 seconds, with a
 margin of 7 seconds (`listenerGraceMargin`) for the kubelet's own latency between the pre-stop

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -105,6 +107,26 @@ func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 	}
 }
 
+func checkLoadedDeploys(t *testing.T, database *store.Store) {
+	t.Helper()
+	var deploys, shipped int64
+	if err := database.Pool.QueryRow(t.Context(), `select
+		(select count(*) from deploys d join delivery_runs r on r.run_id = d.run_id
+			where d.source = 'delivery_run' and d.url = r.url),
+		(select count(distinct j.run_id) from delivery_run_jobs j
+			join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
+			where r.kind = 'deploy' and r.head_branch = 'main' and j.name = $1 and j.conclusion = $2 and j.completed_at is not null)`,
+		productionJob, string(delivery.DeliveryJobConclusionSuccess)).Scan(&deploys, &shipped); err != nil {
+		t.Fatalf("read the loaded deploys: %v", err)
+	}
+	if shipped == 0 {
+		t.Fatalf("the load wrote no deploy run whose production job passed, so no deploy to hold the load to")
+	}
+	if deploys != shipped {
+		t.Errorf("a deploy pass recorded %d deploys of the load, want one for each of the %d deploy runs on main whose production job passed", deploys, shipped)
+	}
+}
+
 func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 	t.Parallel()
 	t.Run("(i) a database migrated to this head on an empty log", func(t *testing.T) {
@@ -118,6 +140,10 @@ func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 		t.Logf("the load's counts: %v", counts.Lines())
 
 		checkLoadedPairs(t, database, counts)
+		checkLoadedDeploys(t, database)
+		if recorded, err := delivery.RecordProductionDeploys(t.Context(), database.Pool, events.NewBroker(), Settings()); err != nil || recorded != 0 {
+			t.Errorf("the first deploy pass after the load recorded %d deploys, %v, want none: the load recorded the history's", recorded, err)
+		}
 		explaintest.RequireControlFails(t, "a load with events_issue_sessions_inserted disabled", "the control",
 			"a load whose COPY writes the pairs through the trigger from one that writes none", nil,
 			func(tb testing.TB) { checkLoadedPairs(tb, control, controlCounts) })
@@ -142,6 +168,7 @@ func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 		if rows, held := counts["issue_sessions"]; held {
 			t.Errorf("a load of main's schema counts issue_sessions=%d, want no such key: the database holds no such table", rows)
 		}
+		checkLoadedDeploys(t, database)
 		t.Logf("the load of main's schema counts: %v", counts.Lines())
 	})
 }

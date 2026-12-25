@@ -16,14 +16,13 @@ import (
 type Read string
 
 const (
-	WebhookRedelivery  Read = "webhook_redelivery"
 	ArchitectureImport Read = "architecture_import"
 	DeliveryReconcile  Read = "delivery_reconcile"
 	CIReconcile        Read = "ci_reconcile"
 )
 
 func Reads() []Read {
-	return []Read{WebhookRedelivery, ArchitectureImport, DeliveryReconcile, CIReconcile}
+	return []Read{ArchitectureImport, DeliveryReconcile, CIReconcile}
 }
 
 const CauseLimit = 1024

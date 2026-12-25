@@ -188,18 +188,86 @@ func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.De
 	return current, true, nil
 }
 
-var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
-		from delivery_runs r
-		join lateral (select j.completed_at from delivery_run_jobs j
-			where j.repo = r.repo and j.run_id = r.run_id and j.name = any($2)
-				and j.conclusion in (` + passingJobConclusionsSQL + `) and j.completed_at is not null
-				and ($3::text is null or j.apply_step is distinct from $3 or j.apply_step_conclusion in (` + passingJobConclusionsSQL + `))
-			order by j.completed_at, j.name limit 1) job on true
-		left join deploys d on d.source = 'delivery_run' and d.run_id = r.run_id
-		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
-			and (d.id is null or (d.commit_sha, d.run_completed_at, d.run_attempt, d.url)
-				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
-		order by job.completed_at, r.run_id`
+const observationBounds = `cross join lateral (
+			select max(a.attempt) filter (where a.started_at <= o.started_at) as below,
+				min(a.attempt) filter (where a.started_at > o.started_at) as above
+			from delivery_run_attempts a
+			where a.repo = o.repo and a.run_id = o.run_id and a.attempt <= o.listing_attempt
+				and a.started_at is not null and not a.conflicted
+		) b`
+
+const observationAttempt = `case when o.listing_attempt is not null and o.started_at is not null
+			and (b.above is null or b.above > coalesce(b.below, 1))
+			and (coalesce(b.below, 1) = o.listing_attempt or b.above = coalesce(b.below, 1) + 1)
+		then coalesce(b.below, 1) end`
+
+var productionCandidatesSQL = `candidate as (
+			select o.id, o.run_id, o.name, o.listing_attempt, o.github_job_id, o.started_at, o.completed_at,
+				coalesce(o.head_sha, r.head_sha) as commit_sha, r.url, b.below, b.above, ` + observationAttempt + ` as attempt
+			from delivery_runs r
+			join delivery_job_observations o on o.repo = r.repo and o.run_id = r.run_id and o.name = any($2)
+			` + observationBounds + `
+			where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
+				and o.conclusion in (` + passingJobConclusionsSQL + `) and o.completed_at is not null
+				and ($3::text is null
+					or case when o.steps ? $3 then o.steps -> $3 ->> 'conclusion' in (` + passingJobConclusionsSQL + `)
+						else not o.steps_listed end)
+		)`
+
+const chosenSQL = `chosen as (
+			select distinct on (run_id) * from candidate where attempt is not null
+			order by run_id, attempt desc, completed_at, name, listing_attempt, github_job_id, id
+		)`
+
+const deployDecisionSQL = `from chosen y
+			cross join (select (select completed_through from delivery_deploy_cutover) as at) cut
+			left join deploys d on d.source = 'delivery_run' and d.run_id = y.run_id
+			left join delivery_run_attempts started on started.repo = $1 and started.run_id = y.run_id and started.attempt = y.attempt
+				and started.started_at is not null and not started.conflicted
+			left join lateral (
+				select o.id, b.below, ` + observationAttempt + ` as attempt
+				from delivery_job_observations o
+				join delivery_runs r on r.repo = o.repo and r.run_id = o.run_id
+				` + observationBounds + `
+				where o.id = d.source_job_observation and o.repo = $1 and o.run_id = d.run_id
+					and coalesce(o.head_sha, r.head_sha) = d.commit_sha and o.completed_at = d.run_completed_at
+			) s on true
+			left join lateral (
+				select case when count(*) = count(x.attempt) then max(x.attempt) end as attempt
+				from (
+					select ` + observationAttempt + ` as attempt
+					from delivery_job_observations o
+					join delivery_runs r on r.repo = o.repo and r.run_id = o.run_id
+					` + observationBounds + `
+					where o.repo = $1 and o.run_id = d.run_id and o.completed_at = d.run_completed_at
+						and coalesce(o.head_sha, r.head_sha) = d.commit_sha
+				) x
+			) own on true`
+
+var productionDeployCandidatesQuery = `with ` + productionCandidatesSQL + `, ` + chosenSQL + `, change as (
+			select y.*, d.deployed_at, d.run_completed_at,
+				case
+					when d.id is null then case when cut.at is null or y.completed_at > cut.at then 'new' end
+					when s.id is not null then
+						case
+							when s.id = y.id then case when d.run_attempt is distinct from y.attempt or d.url is distinct from y.url then 'rename' end
+							when s.attempt is null or y.attempt < s.attempt then null
+							when y.attempt > s.attempt then case when cut.at is null or y.completed_at > cut.at then 'move' end
+							when y.commit_sha is distinct from d.commit_sha then 'move'
+							when y.completed_at <> d.run_completed_at then 'correct'
+						end
+					when y.commit_sha = d.commit_sha and y.completed_at = d.run_completed_at then 'rename'
+					when cut.at is not null and y.completed_at <= cut.at then null
+					when y.attempt > 1 and d.run_completed_at < started.started_at then 'move'
+					when own.attempt is null or y.attempt < own.attempt then null
+					when y.attempt > own.attempt or y.commit_sha is distinct from d.commit_sha then 'move'
+					else 'correct'
+				end as action
+			` + deployDecisionSQL + `
+		)
+		select run_id, commit_sha, url, id, completed_at, attempt, action, deployed_at, run_completed_at
+		from change where action is not null
+		order by completed_at, run_id`
 
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
@@ -232,14 +300,21 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err != nil {
 		return 0, err
 	}
-	var candidates []displaymodel.Deploy
+	type candidate struct {
+		deploy                  displaymodel.Deploy
+		observation             int64
+		action                  string
+		deployedAt, completedAt *time.Time
+	}
+	var candidates []candidate
 	for rows.Next() {
-		deploy := displaymodel.Deploy{Repo: settings.DeployRepo, Program: "delivery", Source: "delivery_run", RecordedBy: DeployedEventActor}
-		if err := rows.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt); err != nil {
+		c := candidate{deploy: displaymodel.Deploy{Repo: settings.DeployRepo, Program: "delivery", Source: "delivery_run", RecordedBy: DeployedEventActor}}
+		if err := rows.Scan(&c.deploy.RunID, &c.deploy.Commit, &c.deploy.URL, &c.observation, &c.deploy.DeployedAt,
+			&c.deploy.RunAttempt, &c.action, &c.deployedAt, &c.completedAt); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		candidates = append(candidates, deploy)
+		candidates = append(candidates, c)
 	}
 	err = rows.Err()
 	rows.Close()
@@ -255,28 +330,42 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	}
 	owed := false
 	stored := make([]displaymodel.Deploy, 0, len(candidates))
-	for _, deploy := range candidates {
+	for _, c := range candidates {
+		deploy := c.deploy
 		current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
 		if err != nil {
 			return 0, err
 		}
 		completed := deploy.DeployedAt
-		same := current.ID != 0 && current.Commit == deploy.Commit
-		if same {
-			deploy.DeployedAt = current.DeployedAt
+		owes := false
+		switch c.action {
+		case "rename":
+			deploy.DeployedAt = *c.deployedAt
+		case "correct":
+			if !c.deployedAt.Equal(*c.completedAt) {
+				deploy.DeployedAt = *c.deployedAt
+			}
+		default:
+			same := current.ID != 0 && current.Commit == deploy.Commit
+			if same {
+				deploy.DeployedAt = current.DeployedAt
+			}
+			owes = !boot && !same
 		}
-		owes := !boot && !same
 		owed = owed || owes
 		row, err := scanDeploy(tx.QueryRow(ctx, `insert into deploys
-			(repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at, fanned_out_at)
-			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, case when $9::bool then null else now() end)
+			(repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at,
+				source_job_observation, fanned_out_at)
+			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, $9, case when $10::bool then null else now() end)
 			on conflict (source, run_id) where run_id is not null do update set
 				commit_sha = excluded.commit_sha, deployed_at = excluded.deployed_at,
 				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at,
-				fanned_out_at = case when $9::bool then null else deploys.fanned_out_at end,
-				fan_out_cursor = case when $9::bool then null else deploys.fan_out_cursor end
+				source_job_observation = excluded.source_job_observation,
+				fanned_out_at = case when $10::bool then null else deploys.fanned_out_at end,
+				fan_out_cursor = case when $10::bool then null else deploys.fan_out_cursor end
 			returning `+deployColumns,
-			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed, owes))
+			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed,
+			c.observation, owes))
 		if err != nil {
 			return 0, err
 		}

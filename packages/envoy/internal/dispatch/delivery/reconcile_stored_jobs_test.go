@@ -419,6 +419,7 @@ func TestAPassWhoseProductionSettingsWereReplacedRecordsNoDeploys(t *testing.T) 
 			mustEncode(t, w, run)
 		})
 		job := listedJob(release, "2024-01-01T02:00:00Z", "2024-01-01T02:09:00Z", "success")
+		job["id"], job["run_attempt"] = deploy.id*10+1, 1
 		job["steps"] = []map[string]any{{"name": "apply", "status": "completed", "conclusion": deploy.apply}}
 		github.answerJobs(deploy.id, job)
 	}
@@ -715,8 +716,8 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	}
 	build := listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success")
 	github.answerJobs(960, build)
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github.fake.newTestClient(), fakeIntakeClock(), nil)
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 960}, Production{})
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github.fake.newTestClient(), fakeIntakeClock(), &SettingsCache{})
+	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 960})
 	requireStoredJob(t, ctx, pool, 960, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 
 	github.answerJobs(960, build, listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))

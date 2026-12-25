@@ -448,7 +448,7 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 		r.limits = map[githubrest.Budget]rateLimit{}
 	}
 	if held, ok := r.limits[budget]; !ok || until.After(held.until) {
-		r.limits[budget] = rateLimit{row: row.ID, err: err, until: until}
+		r.limits[budget] = rateLimit{row: row.ID, err: err, budget: budget, until: until}
 	}
 }
 
@@ -520,6 +520,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
 		}
 		return r.endRefused(ctx, row, follow, told, false)
+	}
+	if errors.As(cause, new(undecodedRow)) {
+		return r.endRefused(ctx, row, nil, func() {
+			r.log.Error("outbox row's payload does not decode, so the row is finished: this daemon can run no row like it",
+				"row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", kept)
+		}, false)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -768,19 +774,34 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.nowFor(row.Kind)
-	delay := retryDelay(row.Kind, row.Attempts)
-	if meanwhile := (answeredMeanwhile{}); errors.As(cause, &meanwhile) {
-		delay = fault.Backoff(row.Attempts)
+	if row.Kind == record.OutboxKindCloseRead && !errors.Is(cause, wait.ErrWaiting) {
+		return r.retryCloseRead(ctx, row, now, cause)
 	}
-	if after, _ := githubrest.RetryAfter(cause); after > delay {
-		delay = after
+	return r.retryAt(ctx, row, r.retryDue(row, row.Attempts, now, cause, nil), cause)
+}
+
+func (r *outbox) retryDue(row record.OutboxRow, attempts int, now time.Time, cause error, folded []record.FoldedRead) time.Time {
+	delay := retryDelay(row.Kind, attempts)
+	if meanwhile := (answeredMeanwhile{}); errors.As(cause, &meanwhile) {
+		delay = fault.Backoff(attempts)
 	}
 	nextAt := now.Add(delay)
+	for _, read := range folded {
+		if read.NextAt.Before(nextAt) {
+			nextAt = read.NextAt.UTC()
+		}
+	}
+	if nextAt.Before(now) {
+		nextAt = now
+	}
+	if after, _ := githubrest.RetryAfter(cause); now.Add(after).After(nextAt) {
+		nextAt = now.Add(after)
+	}
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	return nextAt
 }
 
 var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPullRequestLinkRead}
@@ -810,9 +831,10 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 }
 
 type rateLimit struct {
-	row   int64
-	err   error
-	until time.Time
+	row    int64
+	err    error
+	budget githubrest.Budget
+	until  time.Time
 }
 
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
@@ -835,6 +857,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return true
 	}
 	switch row.Kind {
+	case record.OutboxKindCloseRead:
+		return errors.As(err, new(undecodedRow))
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
@@ -896,10 +920,14 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 	return err
 }
 
+type undecodedRow struct{ error }
+
+func (e undecodedRow) Unwrap() error { return e.error }
+
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		return undecodedRow{fmt.Errorf("decode outbox row %d: %w", row.ID, err)}
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:

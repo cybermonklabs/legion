@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -178,6 +179,7 @@ func (r *outbox) sweep(ctx context.Context) {
 		}
 	}
 	r.wakeUnfinished(ctx)
+	r.forgetGoneReads(ctx)
 }
 
 func (r *outbox) wakeUnfinished(ctx context.Context) {
@@ -416,7 +418,14 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+			return nil
 		}
+		var resource, reset string
+		if named, at, window := githubrest.WindowLimit(limit.err); window {
+			resource, reset = named, at.Format(time.RFC3339)
+		}
+		r.log.Info("outbox row deferred behind a GitHub rate limit", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "budget", limit.budget,
+			"until", limit.until.Format(time.RFC3339), "behind", limit.row, "resource", resource, "reset", reset)
 		return nil
 	}
 	if r.releaseHolds(row) {
@@ -579,6 +588,8 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
 		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
+	case row.Kind == record.OutboxKindCloseRead:
+		r.log.Warn("outbox row gone while its run goes on: after this lease lapsed, another read of its issue may have folded it (FoldCloseReads), its issue's leave may have dropped it, or another lane finished it; the run's finish or retry fences on the token", attrs...)
 	default:
 		r.log.Warn("outbox row gone while its run goes on: another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	}

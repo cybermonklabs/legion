@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,78 +30,88 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
-	cieventstest.ServeForTest(t, database.Pool)
+	seedCIReconcileHead(t, database)
 	_, natsURL := testnats.Start(t)
+	makeCIStateBucket(t, natsURL)
 	withoutApp := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
 	})
 
-	var failure atomic.Pointer[string]
+	var failing atomic.Bool
+	failing.Store(true)
+	var base atomic.Pointer[string]
+	var texts sync.Map
+	answered := ciReconcileGitHub(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries" {
-			if body := failure.Load(); body != nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, *body)
-				return
-			}
-			_, _ = io.WriteString(w, "[]")
+		if !failing.Load() {
+			answered(w, r)
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		prefix := r.Method + " " + *base.Load() + r.URL.RequestURI() + ": status 503: "
+		pad := strings.Repeat("x", (1023-len(prefix))%3)
+		body := pad + strings.Repeat("€", (4096-len(pad))/3)
+		text := prefix + githubapp.ShownBody(body)
+		if utf8.RuneStart(text[1024]) {
+			t.Errorf("byte 1,024 of the failure's text of %s %s starts a character; want one straddling it", r.Method, r.URL)
+		}
+		texts.Store(prefix, text)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, body)
 	}})
-	prefix := "GET " + github.URL + "/app/hook/deliveries?per_page=100: status 503: "
-	pad := strings.Repeat("x", (1023-len(prefix))%3)
-	body := pad + strings.Repeat("€", (4096-len(pad))/3)
-	text := prefix + githubapp.ShownBody(body)
-	if utf8.RuneStart(text[1024]) {
-		t.Fatalf("byte 1,024 of the failure's text starts a character; want one straddling it")
-	}
-	failure.Store(&body)
-	marker := " … (cut from " + strconv.Itoa(len(text)) + " bytes)"
+	base.Store(&github.URL)
 
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "100ms"
+	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "100ms"
+	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: gitHubReadsSigningKey, Env: env,
 	})
 	process.waitHealthy(t)
 
 	failed := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
-		return failedOn503(answer, githubreads.WebhookRedelivery)
+		return failedOn503(answer, githubreads.CIReconcile)
 	})
-	t.Logf("/healthz with the sweep failed: %d %s", failed.status, failed.body)
+	t.Logf("/healthz with the CI reconcile failed: %d %s", failed.status, failed.body)
 	if failed.status != http.StatusOK || !failed.OK {
 		t.Fatalf("/healthz with a failed GitHub read = %d %s, want 200 with ok true", failed.status, failed.body)
 	}
-	failedAt := attemptTime(t, failed, githubreads.WebhookRedelivery)
-	cause := *failed.reads[string(githubreads.WebhookRedelivery)].Cause
-	if len(cause) > githubreads.CauseLimit || !utf8.ValidString(cause) || !strings.HasPrefix(cause, prefix) || !strings.HasSuffix(cause, marker) {
-		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 starting %q and ending %q",
-			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, prefix, marker)
+	failedAt := attemptTime(t, failed, githubreads.CIReconcile)
+	cause := *failed.reads[string(githubreads.CIReconcile)].Cause
+	var text string
+	texts.Range(func(prefix, noted any) bool {
+		if strings.HasPrefix(cause, prefix.(string)) {
+			text = noted.(string)
+			return false
+		}
+		return true
+	})
+	if text == "" {
+		t.Fatalf("cause %q starts with no request GitHub answered 503", cause)
+	}
+	marker := " … (cut from " + strconv.Itoa(len(text)) + " bytes)"
+	if len(cause) > githubreads.CauseLimit || !utf8.ValidString(cause) || !strings.HasSuffix(cause, marker) {
+		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 of %q, ending %q",
+			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, text, marker)
 	}
 	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 		if entry := failed.reads[string(read)]; entry.State != "no_attempt" || entry.At != nil || entry.Cause != nil {
 			t.Errorf("%s of a read that sent nothing is not no_attempt with at and cause null: %s", read, failed.body)
 		}
 	}
-	if entry := failed.reads[string(githubreads.CIReconcile)]; entry.State != "off" {
-		t.Errorf("%s, which is disabled in event serving, is not off: %s", githubreads.CIReconcile, failed.body)
-	}
 
-	failure.Store(nil)
+	failing.Store(false)
 	succeeded := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
-		entry := answer.reads[string(githubreads.WebhookRedelivery)]
+		entry := answer.reads[string(githubreads.CIReconcile)]
 		if entry.State != "succeeded" || entry.At == nil || entry.Cause != nil {
-			return fmt.Sprintf("%s is %q, not succeeded with cause null", githubreads.WebhookRedelivery, entry.State)
+			return fmt.Sprintf("%s is %q, not succeeded with cause null", githubreads.CIReconcile, entry.State)
 		}
 		if at, err := time.Parse(time.RFC3339Nano, *entry.At); err != nil || !at.After(failedAt) {
-			return fmt.Sprintf("%s succeeded at %s, not after the failed attempt at %s", githubreads.WebhookRedelivery, *entry.At, failedAt.Format(time.RFC3339Nano))
+			return fmt.Sprintf("%s succeeded at %s, not after the failed attempt at %s", githubreads.CIReconcile, *entry.At, failedAt.Format(time.RFC3339Nano))
 		}
 		return ""
 	})
-	t.Logf("/healthz with the sweep succeeded: %d %s", succeeded.status, succeeded.body)
+	t.Logf("/healthz with the CI reconcile succeeded: %d %s", succeeded.status, succeeded.body)
 	if succeeded.status != http.StatusOK || !succeeded.OK {
 		t.Fatalf("/healthz with every GitHub read answered = %d %s, want 200 with ok true", succeeded.status, succeeded.body)
 	}
@@ -133,7 +144,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
@@ -143,8 +153,8 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		var missing []string
 		for _, read := range githubreads.Reads() {
 			if read == githubreads.CIReconcile {
-				if entry := answer.reads[string(read)]; entry.State != "off" {
-					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))
+				if entry := answer.reads[string(read)]; entry.State != "off" || entry.At != nil || entry.Cause != nil {
+					missing = append(missing, fmt.Sprintf("%s is %+v, not off with at and cause null", read, entry))
 				}
 				continue
 			}
@@ -172,7 +182,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		t.Fatalf("Dispatch logged %v for the architecture pass; want one structured source line for ARCH with one GitHub request", lines)
 	}
 	names := map[githubreads.Read][]string{
-		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
 		githubreads.DeliveryReconcile:  {"acme/deploy", "/app/installations"},
 	}

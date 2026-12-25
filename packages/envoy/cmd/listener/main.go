@@ -680,11 +680,13 @@ type webhookRoute struct {
 
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 
+const githubWebhookPath = "/webhook/github"
+
 func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter, copySizes *metrics.Histogram, opts ...webhook.HandlerOption) []webhookRoute {
 	bodies := bodybudget.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) http.Handler {
+		routes = append(routes, webhookRoute{githubWebhookPath, func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies,
 				append([]webhook.GitHubOption{
 					webhook.WithCILane(lane, ciLane), webhook.WithStatusApp(github.MergeWindowAppID),
@@ -990,6 +992,10 @@ func main() {
 		logger.Info("github repository renames: every envelope of the current repository is published a second time under the former name",
 			slog.String("renames", github.RepositoryRenames.String()))
 	}
+	redelivery, err := webhookRedeliverySetting(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	var ln net.Listener
 	if cfg.ListenSocket != nil {
@@ -1059,6 +1065,9 @@ func main() {
 	if webhookCfg.GitHub != nil {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
+	if redelivery != nil {
+		redelivery.countOn(met)
+	}
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
 	missing := &missingBuckets{}
@@ -1080,6 +1089,11 @@ func main() {
 		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
+	}
+	var redeliverySettle *redeliverySettler
+	if redelivery != nil {
+		redeliverySettle = newRedeliverySettler(redelivery.hook, logger.Slog())
+		hooks = settleAccepted(hooks, redeliverySettle.accepted)
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
@@ -1659,6 +1673,12 @@ func main() {
 			}, logger.Slog())
 		}()
 		kvLoopsDone = append(kvLoopsDone, mergeStateDone)
+	}
+
+	if redelivery != nil {
+		kvLoopsDone = append(kvLoopsDone, startWebhookRedelivery(kvLoopsCtx, redelivery, redeliverySettle, client, cfg.NATSReplicas, instance+"/"+id.New(), logger))
+	} else {
+		logger.Info(webhookRedeliveryEnv + " unset or off: the listener asks GitHub to redeliver no failed webhook delivery")
 	}
 
 	if edge == nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
@@ -96,6 +97,59 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 			if raw != jetStreamAccount {
 				require.NotContains(t, err.Error(), raw, "the refusal prints the value it refused")
 			}
+		})
+	}
+}
+
+func TestWebhookListenerWritesAndReadsTheImportedRedeliveryBucket(t *testing.T) {
+	t.Parallel()
+	const bucket = bus.WebhookRedeliveryBucket
+	const key = "probe"
+	value := []byte("written by the webhook listener")
+	for _, account := range []string{config.GlobalNATSAccount, envoyAccount} {
+		t.Run(account, func(t *testing.T) {
+			keys := testnats.NewCalloutKeys(t)
+			adminSeed, adminKey := testnats.User(t)
+			accounts := testnats.CalloutAccounts{
+				JetStream: jetStreamAccount,
+				Clients:   envoyAccount,
+				Services:  []string{"$JS.API.>", "$KV." + bucket + ".>"},
+				Streamed:  []string{"$JS.API.>"},
+			}
+			url := testnats.StartWithCalloutAccounts(t, keys, accounts,
+				testnats.StaticUser{NKey: adminKey, Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}})
+			admin, err := testnats.ConnectSeed(t, url, adminSeed)
+			require.NoError(t, err)
+			defer admin.Close()
+			adminJS, err := admin.JetStream()
+			require.NoError(t, err)
+			_, err = adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+			require.NoError(t, err, "could not create the bucket through the import")
+
+			now := time.Now()
+			tokens := map[string]platformToken{
+				"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+			}
+			settings := serviceSettings(t, url, keys)
+			settings.Account = account
+			startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens)}, Decide)
+
+			nc, err := connectWithServiceToken(t, url, "webhook-listener-token")
+			require.NoError(t, err)
+			require.Equal(t, account, testnats.ConnAccount(t, nc))
+			js, err := nc.JetStream(nats.MaxWait(5 * time.Second))
+			require.NoError(t, err)
+			_, err = js.Publish("$KV."+bucket+"."+key, value)
+			if account == config.GlobalNATSAccount {
+				require.ErrorIs(t, err, nats.ErrNoStreamResponse, "the account with no import got a reply to its write")
+				return
+			}
+			require.NoError(t, err, "could not write the key through the import")
+			kv, err := js.KeyValue(bucket)
+			require.NoError(t, err)
+			entry, err := kv.Get(key)
+			require.NoError(t, err, "could not read the key through the import")
+			require.Equal(t, value, entry.Value())
 		})
 	}
 }

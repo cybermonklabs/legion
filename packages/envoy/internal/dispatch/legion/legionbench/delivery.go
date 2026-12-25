@@ -3,6 +3,7 @@ package legionbench
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -390,6 +391,11 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	}
 	prs := planPullRequests(spec, history)
 	runs := planRuns(spec, prs)
+	held, err := existingTables(ctx, pool, []string{"pull_request_deploys", "delivery_job_observations"})
+	if err != nil {
+		return err
+	}
+	observed := slices.Contains(held, "delivery_job_observations")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the delivery history: %w", err)
@@ -441,6 +447,16 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 		"completed_at", "conclusion"}, &jobSource{spec: spec, runs: runs}); err != nil {
 		return fmt.Errorf("copy the run jobs: %w", err)
 	}
+	if observed {
+		if _, err := tx.Exec(ctx, `
+			insert into delivery_job_observations (repo, run_id, name, listing_attempt, started_at, completed_at, conclusion)
+			select j.repo, j.run_id, j.name, 1, j.started_at, j.completed_at, j.conclusion
+			from delivery_run_jobs j
+			join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
+			where j.repo = $1 and r.kind = 'deploy'`, repos[0]); err != nil {
+			return fmt.Errorf("observe the deploy runs' jobs: %w", err)
+		}
+	}
 	for _, trigger := range triggers {
 		if _, err := tx.Exec(ctx, `alter table `+trigger[0]+` enable trigger `+trigger[1]); err != nil {
 			return fmt.Errorf("turn %s on again: %w", trigger[1], err)
@@ -449,14 +465,37 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the delivery history: %w", err)
 	}
-	if held, err := existingTables(ctx, pool, []string{"pull_request_deploys"}); err != nil || len(held) == 0 {
-		return err
+	if !slices.Contains(held, "pull_request_deploys") {
+		return nil
 	}
-	if _, err := delivery.RecordProductionDeploys(ctx, pool, events.NewBroker(), Settings()); err != nil {
-		return fmt.Errorf("record the history's deploys: %w", err)
+	if observed {
+		if _, err := delivery.RecordProductionDeploys(ctx, pool, events.NewBroker(), Settings()); err != nil {
+			return fmt.Errorf("record the history's deploys: %w", err)
+		}
+	} else if err := recordDeploysAsBefore(ctx, pool); err != nil {
+		return err
 	}
 	if _, err := linearhistory.ShipLinearly(ctx, pool, Settings()); err != nil {
 		return fmt.Errorf("attribute the history's pull requests to their deploys: %w", err)
+	}
+	return nil
+}
+
+func recordDeploysAsBefore(ctx context.Context, pool *store.Pool) error {
+	recordedBy, err := json.Marshal(delivery.DeployedEventActor)
+	if err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at, fanned_out_at)
+		select r.repo, 'delivery', r.head_sha, job.completed_at, 'delivery_run', r.run_id, r.run_attempt, r.url, $3::jsonb, job.completed_at, now()
+		from delivery_runs r
+		join lateral (select j.completed_at from delivery_run_jobs j
+			where j.repo = r.repo and j.run_id = r.run_id and j.name = any($2) and j.conclusion = $4 and j.completed_at is not null
+			order by j.completed_at, j.name limit 1) job on true
+		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'`,
+		repos[0], Settings().ProductionJobNames, recordedBy, string(delivery.DeliveryJobConclusionSuccess)); err != nil {
+		return fmt.Errorf("record the history's deploys as a build before the job observations: %w", err)
 	}
 	return nil
 }

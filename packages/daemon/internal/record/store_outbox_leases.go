@@ -65,6 +65,21 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+// OutboxRowsGone is each of ids that names no row of the outbox, of any kind or lease: a row
+// another transaction finished or deleted.
+func (s *Postgres) OutboxRowsGone(ctx context.Context, tx pgx.Tx, ids []int64) ([]int64, error) {
+	rows, err := tx.Query(ctx, `select wanted.id from unnest($1::bigint[]) as wanted(id)
+		where not exists (select 1 from outbox where outbox.id = wanted.id)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d outbox rows are gone: %w", len(ids), err)
+	}
+	gone, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d outbox rows are gone: %w", len(ids), err)
+	}
+	return gone, nil
+}
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
 	if err != nil {
@@ -278,6 +293,58 @@ func (s *Postgres) RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token 
 		return false, fmt.Errorf("record start failure of %s: %w", identity.Issue, err)
 	}
 	return true, nil
+}
+
+// FoldedRead is a read of an issue's checks that FoldCloseReads folded into another row of the
+// issue: its id, and its due time and failed attempts as the fold found them.
+type FoldedRead struct {
+	ID       int64
+	NextAt   time.Time
+	Attempts int
+}
+
+// FoldCloseReads folds into row, a read of its issue's checks (OutboxKindCloseRead) whose read
+// failed, every other read of the issue that no live lease holds: one an ask queued while row ran,
+// since the read in flight may have read Dispatch before the ask's event, or one a crashed process
+// left whose lease has lapsed. It runs only while row.LeaseToken still holds row (heldUnder),
+// and locks row so first: where the lease no longer holds it, another runner took the row or it is
+// gone, and it folds nothing and answers ErrOutboxLeaseLost. It deletes the rows it folds in one
+// statement that leaves row's own id out, so a row whose own lease lapsed on the database's clock
+// is never folded into itself, and a row a live lease holds runs on. Under the project hold
+// (store.ProjectLock), such a row is another daemon's only in the seconds before a daemon that lost
+// its hold stops. It answers each row it folded, and row's failed attempts raised to the
+// greatest of its own and theirs, which it writes to row, so the retry the caller makes next in tx
+// (RetryOutbox) counts this failure on the longest climb among them, and the caller backs off from
+// the same count.
+func (s *Postgres) FoldCloseReads(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]FoldedRead, int, error) {
+	var own int
+	err := tx.QueryRow(ctx, "select attempts from outbox where id = $1 and "+heldUnder("$2")+" for update", row.ID, row.LeaseToken).Scan(&own)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, ErrOutboxLeaseLost)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("lock outbox row %d to fold the waiting reads of %s: %w", row.ID, row.Issue, err)
+	}
+	rows, err := tx.Query(ctx, `delete from outbox where issue = $1 and kind = $2 and id <> $3
+		and not coalesce(lease_token <> '' and lease_until > now(), false)
+		returning id, next_at, attempts`, row.Issue, string(OutboxKindCloseRead), row.ID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, err)
+	}
+	folded, err := pgx.CollectRows(rows, pgx.RowToStructByPos[FoldedRead])
+	if err != nil {
+		return nil, 0, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, err)
+	}
+	most := own
+	for _, read := range folded {
+		most = max(most, read.Attempts)
+	}
+	if most != own {
+		if _, err := tx.Exec(ctx, "update outbox set attempts = $2 where id = $1", row.ID, most); err != nil {
+			return nil, 0, fmt.Errorf("raise outbox row %d to the failed attempts of the reads it folded: %w", row.ID, err)
+		}
+	}
+	return folded, most, nil
 }
 
 func leaseToken() (string, error) {

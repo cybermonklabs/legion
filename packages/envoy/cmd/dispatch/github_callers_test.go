@@ -510,6 +510,24 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
 		}},
+		{"deploy_provenance", "the provenance repair of the delivery reconcile's pass (delivery.Reconcile.RepairDeployProvenance)", "deploy_provenance", func(t *testing.T) {
+			started := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+			if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
+				Repo: "acme/deploy", RunID: 9002, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha9002", HeadCommitAt: started,
+				StartedAt: started, URL: "https://github.com/acme/deploy/actions/runs/9002", HeadBranch: new("main"), RunAttempt: new(2),
+			}); err != nil {
+				t.Fatalf("seed the re-run deploy run: %v", err)
+			}
+			if err := delivery.UpsertRunJobs(t.Context(), database.Pool, "acme/deploy", 9002, new(2), []delivery.DeliveryRunJob{{
+				Repo: "acme/deploy", RunID: 9002, Name: "production", JobID: 90021, RunAttempt: new(2), StartedAt: &started,
+				CompletedAt: new(started.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
+			}}, delivery.ListedAfterEnd(new(2))); err != nil {
+				t.Fatalf("seed the re-run's production job: %v", err)
+			}
+			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RepairDeployProvenance(t.Context()); err != nil {
+				t.Fatalf("repair the deploy provenance: %v", err)
+			}
+		}},
 		{"ci_results_repair", "the CI-results repair of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.WithCIResults): its check of the App's installations and its read of the CI-results run an event missed (delivery.CIResults.Read)", delivery.CIResultsRepairCaller, func(t *testing.T) {
 			repairDatabase := storetest.Open(t)
 			if _, err := repairDatabase.Pool.Exec(t.Context(), `
@@ -536,17 +554,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
-		}},
-		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
-			if err != nil || sweeper == nil {
-				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
-			}
-			sweepLeases := leases(t, "webhook redelivery")
-			leasedPass(t, "the webhook redelivery sweep", func(ctx context.Context, record githubreads.Recorder) {
-				sweeper.GitHubReads = record
-				sweeper.Run(ctx, time.Hour, sweepLeases)
-			})
 		}},
 		{"merge_group_cancel", "the merge-group cancel worker's pass", "merge_group_cancel", func(t *testing.T) {
 			cancelBoot := boot

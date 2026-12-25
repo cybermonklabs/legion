@@ -118,9 +118,9 @@ type mergeStateReadiness struct {
 	listener atomic.Pointer[mergestate.Listener]
 }
 
-func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
+func (s *mergeStateReadiness) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	if listener := s.listener.Load(); listener != nil {
-		return listener.Observe(ctx, event, body)
+		return listener.Observe(ctx, delivery, event, body)
 	}
 	return nil
 }

@@ -1,0 +1,746 @@
+package redeliver_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const boundRunes = 600
+
+func longText(unit string) string {
+	return strings.Repeat(unit, boundRunes/len(unit)+1)[:boundRunes]
+}
+
+type gitHubTexts struct{ guid, event, action string }
+
+func textsOf(name string) gitHubTexts {
+	return gitHubTexts{
+		guid:   longText("guid-" + name + "-"),
+		event:  longText("event-" + name + "-"),
+		action: longText("action-" + name + "-"),
+	}
+}
+
+func (g gitHubTexts) whole() []string { return []string{g.guid, g.event, g.action} }
+
+func (g gitHubTexts) inLine(line, what string) []sighting {
+	return []sighting{
+		{where: "the guid of " + what, shown: lineAttr(line, "guid"), text: g.guid, alone: true},
+		{where: "the event of " + what, shown: lineAttr(line, "event"), text: g.event, alone: true},
+		{where: "the action of " + what, shown: lineAttr(line, "action"), text: g.action, alone: true},
+	}
+}
+
+func (h *harness) failText(texts gitHubTexts, code int, ago time.Duration) githubtest.Delivery {
+	return h.webhook.Record(githubtest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, code, h.clock.Now().Add(-ago))
+}
+
+func (h *harness) linesOf(msg string) []string {
+	var lines []string
+	for _, line := range strings.Split(h.logs.String(), "\n") {
+		if strings.Contains(line, `msg="`+msg+`"`) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func (h *harness) oneLine(msg string) string {
+	h.t.Helper()
+	lines := h.linesOf(msg)
+	if len(lines) != 1 {
+		h.t.Fatalf("the sweep logged %d lines %q, want one; the log is %d bytes", len(lines), msg, len(h.logs.String()))
+	}
+	return lines[0]
+}
+
+func lineAttr(line, name string) string {
+	at := strings.Index(line, " "+name+"=")
+	if at < 0 {
+		return ""
+	}
+	rest := line[at+len(name)+2:]
+	if !strings.HasPrefix(rest, `"`) {
+		value, _, _ := strings.Cut(rest, " ")
+		return value
+	}
+	quoted, err := strconv.QuotedPrefix(rest)
+	if err != nil {
+		return ""
+	}
+	value, err := strconv.Unquote(quoted)
+	if err != nil {
+		return ""
+	}
+	return value
+}
+
+type sighting struct {
+	where, shown, text string
+	alone              bool
+	quote              func(string) string
+}
+
+func inTimeQuotes(text string) string {
+	quoted := (&time.ParseError{Value: text, Message: "."}).Error()
+	return strings.TrimSuffix(strings.TrimPrefix(quoted, "parsing time "), ".")
+}
+
+func requireCut(t *testing.T, s sighting) {
+	t.Helper()
+	cut := githubapp.ShownBody(s.text)
+	if cut == s.text {
+		t.Fatalf("%s: the text is %d bytes, which githubapp.ShownBody shows whole; the test needs one it cuts", s.where, len(s.text))
+	}
+	ending := cut[strings.LastIndex(cut, "…"):]
+	if s.quote != nil {
+		cut = s.quote(cut)
+	}
+	switch {
+	case s.shown == "":
+		t.Errorf("%s is missing; want the %d-byte text as githubapp.ShownBody shows it, ending %q", s.where, len(s.text), ending)
+	case strings.Contains(s.shown, s.text):
+		t.Errorf("%s holds the %d-byte text whole; want it as githubapp.ShownBody shows it, %d bytes ending %q", s.where, len(s.text), len(cut), ending)
+	case s.alone && s.shown != cut:
+		t.Errorf("%s is %.60q… (%d bytes); want the text as githubapp.ShownBody shows it, %d bytes ending %q", s.where, s.shown, len(s.shown), len(cut), ending)
+	case !s.alone && !strings.Contains(s.shown, cut):
+		t.Errorf("%s (%d bytes) does not hold the text as githubapp.ShownBody shows it, %d bytes ending %q", s.where, len(s.shown), len(cut), ending)
+	}
+}
+
+var shownMost = 512*utf8.UTFMax + len(fmt.Sprintf("… (%d bytes)", math.MaxInt))
+
+var shownEnd = regexp.MustCompile(`… \(\d+ bytes\)$`)
+
+func requireBounded(t *testing.T, s sighting) {
+	t.Helper()
+	start := s.text[:min(len(s.text), 32)]
+	switch {
+	case s.shown == "":
+		t.Errorf("%s is missing; want the %d-byte text's start %q, cut to a bound", s.where, len(s.text), start)
+	case strings.Contains(s.shown, s.text):
+		t.Errorf("%s (%d bytes) holds the %d-byte text whole; want it cut to a bound", s.where, len(s.shown), len(s.text))
+	case len(s.shown) > shownMost:
+		t.Errorf("%s is %d bytes; want at most %d, the longest text githubapp.ShownBody makes", s.where, len(s.shown), shownMost)
+	case !shownEnd.MatchString(s.shown):
+		t.Errorf("%s ends %q; want githubapp.ShownBody's `… (<n> bytes)`", s.where, s.shown[max(0, len(s.shown)-60):])
+	case !strings.Contains(s.shown, start):
+		t.Errorf("%s is %.200q…; want it to hold the start of the text, %q", s.where, s.shown, start)
+	}
+}
+
+func (h *harness) requireNoneWhole(texts ...string) {
+	h.t.Helper()
+	logged := h.logs.String()
+	for _, text := range texts {
+		if n := strings.Count(logged, text); n > 0 {
+			h.t.Errorf("the sweep's log holds GitHub's %d-byte text %.40q… whole %d times; want it only as githubapp.ShownBody shows it", len(text), text, n)
+		}
+	}
+}
+
+func (h *harness) sweeperOver(legacy natsgo.KeyValue) (*redeliver.Sweeper, bus.KeyValue) {
+	kv := bus.NewKeyValue(legacy, h.state.WatchHandle(), h.state.Streams())
+	sweeper := h.sweeper()
+	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return kv, nil }
+	return sweeper, kv
+}
+
+type refusingCall struct {
+	natsgo.KeyValue
+	call, prefix string
+	when         func() bool
+}
+
+func (r refusingCall) refuses(call, key string) bool {
+	return call == r.call && strings.HasPrefix(key, r.prefix) && (r.when == nil || r.when())
+}
+
+func (r refusingCall) Get(key string) (natsgo.KeyValueEntry, error) {
+	if r.refuses("Get", key) {
+		return nil, natsgo.ErrInvalidKey
+	}
+	return r.KeyValue.Get(key)
+}
+
+func (r refusingCall) Update(key string, value []byte, last uint64) (uint64, error) {
+	if r.refuses("Update", key) {
+		return 0, natsgo.ErrInvalidKey
+	}
+	return r.KeyValue.Update(key, value, last)
+}
+
+func (r refusingCall) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	if r.refuses("Delete", key) {
+		return natsgo.ErrInvalidKey
+	}
+	return r.KeyValue.Delete(key, opts...)
+}
+
+func (h *harness) sealBucketOnRedelivery(status int) {
+	ctx := testwait.Context(h.t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
+		if err := testnats.SealStream(ctx, h.state.Streams(), "KV_"+h.state.Bucket()); err != nil {
+			h.t.Errorf("seal the sweep's bucket while GitHub redelivers: %v", err)
+		}
+		return status
+	})
+}
+
+func TestTheSweepsDecisionLinesShowGitHubsTextToABound(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	texts := textsOf("redelivered")
+	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+
+	if got := outcome(h.sweep(), texts.guid); got != redeliver.Redelivered {
+		t.Fatalf("the sweep's outcome %q, want %q", got, redeliver.Redelivered)
+	}
+	for _, s := range texts.inLine(h.oneLine("webhook redelivered"), "the webhook redelivered line") {
+		requireCut(t, s)
+	}
+	h.requireNoneWhole(texts.whole()...)
+}
+
+func TestARecordWriteFailureShowsTheGUIDToABound(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	texts := textsOf("record")
+	failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+	h.sealBucketOnRedelivery(http.StatusServiceUnavailable)
+	h.webhook.AnswerAfterRedelivering(failed.ID, http.StatusNotFound)
+
+	report, err := h.sweeper().Sweep(context.Background())
+	if err != nil {
+		t.Fatalf("the sweep whose record write was refused answered %.200v; want no error and an incomplete sweep", err)
+	}
+	if got := outcome(report, texts.guid); got != redeliver.Expired {
+		t.Fatalf("the sweep's outcome %q, want %q: the decision whose write after the request is the record's", got, redeliver.Expired)
+	}
+	if report.Complete {
+		t.Fatalf("the sweep whose record write was refused reported itself complete")
+	}
+	line := h.oneLine("webhook redelivery record not written; the delivery is decided again by the next sweep")
+	requireCut(t, sighting{where: "the guid of the record-not-written line", shown: lineAttr(line, "guid"), text: texts.guid, alone: true})
+	notRecorded := h.oneLine("webhook redelivery outcome not recorded; the delivery is decided again once its claim expires")
+	for _, s := range texts.inLine(notRecorded, "the outcome-not-recorded line") {
+		requireCut(t, s)
+	}
+	h.requireNoneWhole(texts.whole()...)
+}
+
+func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.clock.Advance(time.Duration((90-h.clock.Now().Second())%60) * time.Second)
+	texts := textsOf("entry")
+	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+	h.sealBucketOnRedelivery(http.StatusOK)
+
+	report, err := h.sweeper().Sweep(context.Background())
+	if err != nil {
+		t.Fatalf("the sweep whose index entry write was refused answered %.200v; want no error and an incomplete sweep", err)
+	}
+	if got := outcome(report, texts.guid); got != redeliver.Redelivered {
+		t.Fatalf("the sweep's outcome %q, want %q: the decision whose write after the request is an index entry", got, redeliver.Redelivered)
+	}
+	if report.Complete {
+		t.Fatalf("the sweep whose index entry write was refused reported itself complete")
+	}
+	line := h.oneLine("webhook redelivery index entry not written; the delivery is decided again by the next sweep")
+	requireCut(t, sighting{where: "the guid of the entry-not-written line", shown: lineAttr(line, "guid"), text: texts.guid, alone: true})
+	shownKey := lineAttr(line, "key")
+	timed := len(redeliver.PendingKey(h.clock.Now(), ""))
+	if !strings.HasPrefix(shownKey, redeliver.PendingPrefix) || len(shownKey) < timed {
+		t.Fatalf("the key of the entry-not-written line is %.60q, want an index entry's key", shownKey)
+	}
+	requireCut(t, sighting{where: "the key of the entry-not-written line", shown: shownKey, text: shownKey[:timed] + texts.guid, alone: true})
+	notRecorded := h.oneLine("webhook redelivery outcome not recorded; the delivery is decided again once its claim expires")
+	for _, s := range texts.inLine(notRecorded, "the outcome-not-recorded line") {
+		requireCut(t, s)
+	}
+	h.requireNoneWhole(texts.whole()...)
+}
+
+func TestARecordNamingAnotherDeliveryShowsBothGUIDsToABound(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now().UTC()
+	stored, named := textsOf("stored"), textsOf("named")
+	failed := h.failText(named, http.StatusServiceUnavailable, 2*time.Hour)
+	record, err := json.Marshal(map[string]any{
+		"attempts": 1, "refusals": 0, "last_attempt_at": now.Add(-2 * time.Hour),
+		"next_attempt_at": now.Add(-time.Hour), "first_delivered_at": failed.DeliveredAt,
+		"delivery": failed,
+	})
+	if err != nil {
+		t.Fatalf("encode the record: %v", err)
+	}
+	if _, err := h.state.Create("guid."+stored.guid, record); err != nil {
+		t.Fatalf("store the record under the other GUID: %v", err)
+	}
+
+	_, err = h.sweeper().Sweep(context.Background())
+	if err == nil {
+		t.Fatalf("the sweep read a record stored under one GUID whose delivery names another and answered no error")
+	}
+	for _, text := range []string{stored.guid, named.guid} {
+		requireCut(t, sighting{where: "the error the sweep answered", shown: err.Error(), text: text})
+	}
+	h.requireNoneWhole(stored.guid, named.guid)
+}
+
+func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
+	t.Parallel()
+	notJSON := []byte("not a record")
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, h *harness, texts gitHubTexts) []sighting
+	}{
+		{"a refused request, then the delivery's recovery", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+			h.webhook.AnswerAfterRedelivering(failed.ID, http.StatusInternalServerError)
+			if got := outcome(h.sweep(), texts.guid); got != redeliver.RequestRefused {
+				t.Fatalf("the first sweep's outcome %q, want %q", got, redeliver.RequestRefused)
+			}
+			h.clock.Advance(redeliver.Interval)
+			if got := outcome(h.sweep(), texts.guid); got != redeliver.Delivered {
+				t.Fatalf("the second sweep's outcome %q, want %q", got, redeliver.Delivered)
+			}
+			return append(texts.inLine(h.oneLine("webhook redelivery request refused"), "the request-refused line"),
+				texts.inLine(h.oneLine("webhook delivery recovered"), "the recovered line")...)
+		}},
+		{"an expiry", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+			h.webhook.Refuse(failed.ID, http.StatusNotFound)
+			if got := outcome(h.sweep(), texts.guid); got != redeliver.Expired {
+				t.Fatalf("the sweep's outcome %q, want %q", got, redeliver.Expired)
+			}
+			return texts.inLine(h.oneLine("webhook delivery expired undelivered"), "the expired line")
+		}},
+		{"a claim not undone, whose refusal quotes the record's key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+			h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
+			sweeper, kv := h.sweeperOver(refusingCall{
+				KeyValue: h.state.Legacy(), call: "Update", prefix: "guid.",
+				when: func() bool { return len(h.requests()) > 0 },
+			})
+			report, err := sweeper.Sweep(context.Background())
+			if err != nil {
+				t.Fatalf("the sweep at the rate limit: %.200v", err)
+			}
+			if got := outcome(report, texts.guid); got != redeliver.RateLimited {
+				t.Fatalf("the sweep's outcome %q, want %q", got, redeliver.RateLimited)
+			}
+			_, refused := kv.Update("guid."+texts.guid, []byte(`{}`), 1)
+			if refused == nil || !strings.Contains(refused.Error(), texts.guid) {
+				t.Fatalf("the bucket's refusal of the record's update is %.80v; want one that quotes the key", refused)
+			}
+			line := h.oneLine("webhook redelivery claim not undone after a rate limit; the delivery is decided again once its claim expires")
+			return append(texts.inLine(line, "the claim-not-undone line"),
+				sighting{where: "the error of the claim-not-undone line", shown: lineAttr(line, "error"), text: refused.Error(), alone: true})
+		}},
+		{"a live claim the back-fill could not index", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			now := h.clock.Now().UTC()
+			if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
+				t.Fatalf("write the cursor the older build left: %v", err)
+			}
+			failed := h.failText(texts, http.StatusServiceUnavailable, 2*time.Hour)
+			claimed, err := json.Marshal(map[string]any{
+				"attempts": 1, "refusals": 0, "last_attempt_at": now.Add(-2 * time.Hour),
+				"next_attempt_at": now.Add(-time.Hour), "first_delivered_at": failed.DeliveredAt,
+				"delivery": failed, "in_flight": true, "claimed_at": now,
+			})
+			if err != nil {
+				t.Fatalf("encode the claimed record: %v", err)
+			}
+			if _, err := h.state.Create("guid."+texts.guid, claimed); err != nil {
+				t.Fatalf("write the claimed record: %v", err)
+			}
+			sweeper, _ := h.sweeperOver(refusingPending{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")})
+			if _, err := sweeper.Sweep(context.Background()); err != nil {
+				t.Fatalf("the sweep whose back-fill entry was refused: %.200v", err)
+			}
+			refused := h.oneLine("webhook redelivery index entry not written; the delivery is decided again by the next sweep")
+			backfill := h.oneLine("webhook redelivery claim not back-filled into the index; the next sweep reads every record again")
+			return []sighting{
+				{where: "the guid of the entry-not-written line", shown: lineAttr(refused, "guid"), text: texts.guid, alone: true},
+				{where: "the key of the entry-not-written line", shown: lineAttr(refused, "key"), text: redeliver.PendingKey(now.Add(claimDeadline), texts.guid), alone: true},
+				{where: "the guid of the claim-not-back-filled line", shown: lineAttr(backfill, "guid"), text: texts.guid, alone: true},
+				{where: "the error of the claim-not-back-filled line", shown: lineAttr(backfill, "error"), text: texts.guid},
+			}
+		}},
+		{"a record the back-fill could not index", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			now := h.clock.Now().UTC()
+			if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
+				t.Fatalf("write the cursor an older build left: %v", err)
+			}
+			failed := h.failText(texts, http.StatusServiceUnavailable, 2*time.Hour)
+			if _, err := h.state.Create("guid."+texts.guid, recordWithoutPending(t, now, failed)); err != nil {
+				t.Fatalf("write the record an older build wrote: %v", err)
+			}
+			sweeper, _ := h.sweeperOver(refusingRecord{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")})
+			if _, err := sweeper.Sweep(context.Background()); err != nil {
+				t.Fatalf("the sweep whose back-fill record write was refused: %.200v", err)
+			}
+			backfill := h.oneLine("webhook redelivery record not back-filled into the index; the next sweep reads every record again")
+			return []sighting{
+				{where: "the guid of the record-not-back-filled line", shown: lineAttr(backfill, "guid"), text: texts.guid, alone: true},
+				{where: "the error of the record-not-back-filled line", shown: lineAttr(backfill, "error"), text: texts.guid},
+			}
+		}},
+		{"an index entry not deleted, whose refusal quotes its key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			stray := redeliver.PendingKey(h.clock.Now().Add(-5*time.Minute), texts.guid)
+			if _, err := h.state.Put(stray, nil); err != nil {
+				t.Fatalf("write the stray index entry: %v", err)
+			}
+			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Delete", prefix: redeliver.PendingPrefix})
+			if _, err := sweeper.Sweep(context.Background()); err != nil {
+				t.Fatalf("the sweep whose delete of a stray entry was refused: %.200v", err)
+			}
+			refused := kv.Delete(stray)
+			if refused == nil || !strings.Contains(refused.Error(), texts.guid) {
+				t.Fatalf("the bucket's refusal of the entry's delete is %.80v; want one that quotes the key", refused)
+			}
+			line := h.oneLine("webhook redelivery index entry not deleted")
+			return []sighting{
+				{where: "the key of the entry-not-deleted line", shown: lineAttr(line, "key"), text: stray, alone: true},
+				{where: "the error of the entry-not-deleted line", shown: lineAttr(line, "error"), text: refused.Error(), alone: true},
+			}
+		}},
+		{"a record that does not decode, read by the back-fill", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			if _, err := h.state.Create("guid."+texts.guid, notJSON); err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+			_, err := h.sweeper().Sweep(context.Background())
+			if err == nil {
+				t.Fatalf("the sweep read a record that does not decode and answered no error")
+			}
+			return []sighting{{where: "the error the sweep answered", shown: err.Error(), text: texts.guid}}
+		}},
+		{"a listed delivery whose record does not decode", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+			if _, err := h.state.Create("guid."+texts.guid, notJSON); err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+			if _, err := h.state.Put("index", fmt.Appendf(nil, `{"at":%q}`, h.clock.Now().Format(time.RFC3339))); err != nil {
+				t.Fatalf("write the back-fill marker: %v", err)
+			}
+			_, err := h.sweeper().Sweep(context.Background())
+			if err == nil {
+				t.Fatalf("the sweep read a record that does not decode and answered no error")
+			}
+			return []sighting{{where: "the error the sweep answered", shown: err.Error(), text: texts.guid}}
+		}},
+		{"a listed delivery whose record read is refused, the refusal quoting its key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
+			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Get", prefix: "guid."})
+			_, err := sweeper.Sweep(context.Background())
+			if err == nil {
+				t.Fatalf("the sweep whose record read was refused answered no error")
+			}
+			if !errors.Is(err, bus.ErrInvalidKey) || !errors.Is(err, natsgo.ErrInvalidKey) {
+				t.Fatalf("the error the sweep answered, %.200v, is not a bus.ErrInvalidKey and a nats.ErrInvalidKey", err)
+			}
+			_, refused := kv.Get("guid." + texts.guid)
+			if refused == nil || !strings.Contains(refused.Error(), texts.guid) {
+				t.Fatalf("the bucket's refusal of the record's read is %.80v; want one that quotes the key", refused)
+			}
+			return []sighting{
+				{where: "the error the sweep answered", shown: err.Error(), text: texts.guid},
+				{where: "the bucket's refusal in the error the sweep answered", shown: err.Error(), text: refused.Error()},
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			texts := textsOf("site")
+			for _, s := range tc.run(t, h, texts) {
+				requireCut(t, s)
+			}
+			h.requireNoneWhole(texts.whole()...)
+		})
+	}
+}
+
+func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		guid  string
+		check func(t *testing.T, h *harness, guid string)
+	}{
+		{"a GUID holding a space", longText("guid with a space-"), func(t *testing.T, h *harness, guid string) {
+			if err := h.state.RefusesRead("guid." + guid); !errors.Is(err, bus.ErrInvalidSubject) {
+				t.Fatalf("a read of the record's key is refused with %.80v; the case needs a key no read takes", err)
+			}
+		}},
+		{"a GUID whose index entry is too long to write", strings.Repeat("g", 3930), func(t *testing.T, h *harness, guid string) {
+			if err := h.state.RefusesRead("guid." + guid); err != nil {
+				t.Fatalf("a read of the record's key is refused with %.80v; the case needs a key a read takes", err)
+			}
+			if _, err := h.state.Put(redeliver.PendingKey(h.clock.Now(), guid), nil); !errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("a write of the index entry's key answered %.80v; the case needs a key the bucket refuses as too long", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			tc.check(t, h, tc.guid)
+			ordinary := h.fail("guid-ordinary", http.StatusServiceUnavailable, 2*time.Minute)
+			h.webhook.Record(githubtest.Attempt{GUID: tc.guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
+
+			report, err := h.sweeper().Sweep(context.Background())
+			if err != nil {
+				t.Fatalf("the sweep answered %.200v; want it to leave the delivery out and go on", err)
+			}
+			if !report.Complete {
+				t.Fatalf("the sweep ended incomplete; want it complete, with the delivery it cannot key left out")
+			}
+			if got := outcome(report, "guid-ordinary"); got != redeliver.Redelivered {
+				t.Fatalf("the ordinary delivery's outcome %q, want %q", got, redeliver.Redelivered)
+			}
+			if got, want := h.requests(), []int64{ordinary.ID}; !slices.Equal(got, want) {
+				t.Fatalf("redelivery requests %v, want %v", got, want)
+			}
+			if got := outcome(report, tc.guid); got != "" {
+				t.Fatalf("the delivery the bucket cannot key was decided %q; want it left out", got)
+			}
+			if got := h.cursor(); !got.Equal(h.clock.Now()) {
+				t.Fatalf("the cursor is at %s, want the complete sweep's start %s", got, h.clock.Now())
+			}
+			line := h.oneLine("webhook redelivery left out a delivery whose GUID the bucket cannot key")
+			if !strings.Contains(line, "level=WARN") {
+				t.Fatalf("the left-out line is not at WARN: %.120s", line)
+			}
+			if refusal := lineAttr(line, "error"); refusal == "" {
+				t.Fatalf("the left-out line names no refusal: %.120s", line)
+			}
+			requireCut(t, sighting{where: "the guid of the left-out line", shown: lineAttr(line, "guid"), text: tc.guid, alone: true})
+			h.requireNoneWhole(tc.guid)
+		})
+	}
+}
+
+var (
+	refusalFiller = strings.Repeat("x", 1<<20-len(`{"message":"Server Error","filler":""}`))
+	largeRefusal  = `{"message":"Server Error","filler":"` + refusalFiller + `"}`
+)
+
+var longNextLink = "/app/hook/deliveries?per_page=100&cursor=" + strings.Repeat("v", 1<<16)
+
+func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Request, fake http.Handler)) string {
+	h.t.Helper()
+	origin, err := url.Parse(h.webhook.URL())
+	if err != nil {
+		h.t.Fatalf("parse the fake's origin: %v", err)
+	}
+	fake := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(origin) }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { front(w, r, fake) }))
+	h.t.Cleanup(func() {
+		testwait.Returns(h.t, "the server in front of GitHub to close", server.Close)
+	})
+	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, server.URL)
+	if err != nil {
+		h.t.Fatalf("App client: %v", err)
+	}
+	return server.URL
+}
+
+func isListing(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries"
+}
+
+func refuseLargely(t *testing.T, w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := io.WriteString(w, largeRefusal); err != nil {
+		t.Errorf("write GitHub's refusal: %v", err)
+	}
+}
+
+var undecodableDeliveredAt = strings.Repeat("v", 100_000)
+
+func listingOf(deliveredAt string) string {
+	return `[{"id":17,"guid":"guid-undecodable","delivered_at":"` + deliveredAt +
+		`","redelivery":false,"duration":0.3,"status":"Invalid HTTP Response: 503","status_code":503,` +
+		`"event":"pull_request_review","action":"submitted","installation_id":1,"repository_id":7}]`
+}
+
+var (
+	extraText            = strings.Repeat("x", 100_000)
+	extraTextDeliveredAt = "2026-11-20T00:00:00Z" + extraText
+)
+
+func (h *harness) answerListing(t *testing.T, listing string) {
+	t.Helper()
+	h.inFrontOfGitHub(func(w http.ResponseWriter, r *http.Request, fake http.Handler) {
+		if isListing(r) {
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := io.WriteString(w, listing); err != nil {
+				t.Errorf("write GitHub's listing: %v", err)
+			}
+			return
+		}
+		fake.ServeHTTP(w, r)
+	})
+}
+
+var malformedHeaderLine = strings.Repeat("h", 1<<16)
+
+func answerMalformed(t *testing.T, w http.ResponseWriter) {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		t.Errorf("the server's writer %T cannot hand over its connection", w)
+		return
+	}
+	conn, buffered, err := hijacker.Hijack()
+	if err != nil {
+		t.Errorf("take the connection from the server: %v", err)
+		return
+	}
+	defer conn.Close()
+	if _, err := buffered.WriteString("HTTP/1.1 200 OK\r\n" + malformedHeaderLine + "\r\n\r\n"); err != nil {
+		t.Errorf("write the malformed answer: %v", err)
+		return
+	}
+	if err := buffered.Flush(); err != nil {
+		t.Errorf("write the malformed answer: %v", err)
+	}
+}
+
+func (h *harness) failedListing(t *testing.T, what, text string) []sighting {
+	t.Helper()
+	_, err := h.sweeper().Sweep(context.Background())
+	if err == nil {
+		t.Fatalf("the sweep whose %s answered no error", what)
+	}
+	runningSweep(h.sweeper())
+	line := h.oneLine("webhook redelivery sweep failed")
+	return []sighting{
+		{where: "the error the sweep answered", shown: err.Error(), text: text},
+		{where: "the error of the sweep-failed line", shown: lineAttr(line, "error"), text: text},
+	}
+}
+
+func (h *harness) refusedRedelivery(t *testing.T, guid, text string, answer func(w http.ResponseWriter)) []sighting {
+	t.Helper()
+	h.inFrontOfGitHub(func(w http.ResponseWriter, r *http.Request, fake http.Handler) {
+		if r.Method == http.MethodPost {
+			answer(w)
+			return
+		}
+		fake.ServeHTTP(w, r)
+	})
+	h.fail(guid, http.StatusServiceUnavailable, time.Minute)
+	if got := outcome(h.sweep(), guid); got != redeliver.RequestRefused {
+		t.Fatalf("the sweep's outcome %q, want %q", got, redeliver.RequestRefused)
+	}
+	line := h.oneLine("webhook redelivery request refused")
+	return []sighting{{where: "the error of the request-refused line", shown: lineAttr(line, "error"), text: text}}
+}
+
+func TestTheSweepShowsGitHubsErrorBodyAndNextLinkToABound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		require func(t *testing.T, s sighting)
+		run     func(t *testing.T, h *harness) (shown []sighting, whole string)
+	}{
+		{"a listing GitHub refuses with a body past the bound", requireCut, func(t *testing.T, h *harness) ([]sighting, string) {
+			h.inFrontOfGitHub(func(w http.ResponseWriter, r *http.Request, fake http.Handler) {
+				if isListing(r) {
+					refuseLargely(t, w, http.StatusInternalServerError)
+					return
+				}
+				fake.ServeHTTP(w, r)
+			})
+			return h.failedListing(t, "listing GitHub refused", largeRefusal), refusalFiller
+		}},
+		{"a next page link past the bound", requireCut, func(t *testing.T, h *harness) ([]sighting, string) {
+			origin := h.inFrontOfGitHub(func(w http.ResponseWriter, r *http.Request, fake http.Handler) {
+				if isListing(r) {
+					w.Header().Set("Link", "<http://"+r.Host+longNextLink+`>; rel="next"`)
+				}
+				fake.ServeHTTP(w, r)
+			})
+			h.fail("guid-paged", http.StatusServiceUnavailable, time.Minute)
+			link := origin + longNextLink
+			return h.failedListing(t, "next page link is past the bound", link), link
+		}},
+		{"a redelivery request GitHub refuses with a body past the bound", requireCut, func(t *testing.T, h *harness) ([]sighting, string) {
+			return h.refusedRedelivery(t, "guid-refused", largeRefusal, func(w http.ResponseWriter) {
+				refuseLargely(t, w, http.StatusUnprocessableEntity)
+			}), refusalFiller
+		}},
+		{"a listing GitHub answers 200 with a value the client cannot decode", requireCut, func(t *testing.T, h *harness) ([]sighting, string) {
+			h.answerListing(t, listingOf(undecodableDeliveredAt))
+			shown := h.failedListing(t, "listing holds a delivered_at the client cannot decode", undecodableDeliveredAt)
+			for i := range shown {
+				shown[i].quote = inTimeQuotes
+			}
+			return shown, undecodableDeliveredAt
+		}},
+		{"a listing GitHub answers 200 with a valid time and extra text past the bound", requireCut, func(t *testing.T, h *harness) ([]sighting, string) {
+			h.answerListing(t, listingOf(extraTextDeliveredAt))
+			shown := h.failedListing(t, "listing holds a delivered_at with extra text after a valid time", extraTextDeliveredAt)
+			for i := range shown {
+				shown[i].quote = inTimeQuotes
+				requireBounded(t, sighting{where: shown[i].where + ", in its reason", shown: shown[i].shown, text: extraText})
+				if reason := `": extra text: "` + extraText[:256]; !strings.Contains(shown[i].shown, reason) {
+					t.Errorf("%s is %.200q…; want it to name the reason and the start of the text after the time, %.40q…", shown[i].where, shown[i].shown, reason)
+				}
+			}
+			return shown, extraText
+		}},
+		{"a listing whose answer fails at the transport on a header line past the bound", requireBounded, func(t *testing.T, h *harness) ([]sighting, string) {
+			h.inFrontOfGitHub(func(w http.ResponseWriter, r *http.Request, fake http.Handler) {
+				if isListing(r) {
+					answerMalformed(t, w)
+					return
+				}
+				fake.ServeHTTP(w, r)
+			})
+			return h.failedListing(t, "listing's answer holds a header line with no colon", malformedHeaderLine), malformedHeaderLine
+		}},
+		{"a redelivery request whose answer fails at the transport on a header line past the bound", requireBounded, func(t *testing.T, h *harness) ([]sighting, string) {
+			return h.refusedRedelivery(t, "guid-malformed", malformedHeaderLine, func(w http.ResponseWriter) {
+				answerMalformed(t, w)
+			}), malformedHeaderLine
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessWithoutClient(t)
+			shown, whole := tc.run(t, h)
+			for _, s := range shown {
+				tc.require(t, s)
+			}
+			h.requireNoneWhole(whole)
+		})
+	}
+}

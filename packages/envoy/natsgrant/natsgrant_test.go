@@ -51,6 +51,50 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	}
 }
 
+var redeliveryCalls = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+	"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
+	"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+	"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.$KV.envoy_webhook_redelivery.cursor",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+	"$KV.envoy_webhook_redelivery.pending.20261220.22.55.0f6e7d70-1b2c-11f0-8e3a-7d1f5c2b9a10",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.example-watch",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.example-watch",
+	"$JS.FC.KV_envoy_webhook_redelivery.example-watch.1",
+}
+
+func TestOnlyTheWebhookListenersAndDispatchsGrantsReachTheRedeliveryBucket(t *testing.T) {
+	t.Parallel()
+	control := natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.WebhookRedeliveryBucket)}
+	require.Len(t, redeliveryCalls, len(control.Publish), "redeliveryCalls has no call for some entry of KVWrite")
+	for i, call := range redeliveryCalls {
+		require.True(t, bus.SubjectContains(control.Publish[i], call), "KVWrite's entry %s does not publish %s", control.Publish[i], call)
+	}
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	refused := map[string]natsgrant.Permissions{"SessionPattern()": natsgrant.SessionPattern(), "Session(ses_a)": session}
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for name, grant := range map[string]natsgrant.Permissions{
+			"WebhookListener":     natsgrant.WebhookListener(id),
+			"WebhookListenerHost": natsgrant.WebhookListenerHost(id),
+			"Dispatch":            natsgrant.Dispatch(id),
+		} {
+			for _, call := range redeliveryCalls {
+				require.True(t, publishes(grant, call), "%s(%q) does not publish %s", name, id, call)
+			}
+		}
+		refused["Listener("+id+")"] = natsgrant.Listener(id)
+		refused["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
+		refused["Host("+id+")"] = natsgrant.Host(id)
+		refused["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
+	}
+	for name, grant := range refused {
+		for _, call := range redeliveryCalls {
+			require.False(t, publishes(grant, call), "%s publishes %s", name, call)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 	stream := "KV_" + consumernames.SessionBucket

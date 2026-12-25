@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestRateReadingIdleGraphQLCounterHasNoConflict(t *testing.T) {
+func TestAnIdleGraphQLCounterOpensNoWindow(t *testing.T) {
 	for _, idle := range []bool{false, true} {
 		name := "control: a fixed GraphQL reset"
 		if idle {
@@ -39,15 +41,10 @@ func TestRateReadingIdleGraphQLCounterHasNoConflict(t *testing.T) {
 				if line["error"] != nil {
 					t.Errorf("pass %d is an error line: %v", i+1, line["error"])
 				}
+				wantWindows(t, fmt.Sprintf("line %d", i+1), line, githubrate.GraphQL, nil)
 			}
-			conflicts := 0
-			for _, line := range logtest.JSONLines(t, written.String()) {
-				if line["msg"] == githubrate.ConflictMsg {
-					conflicts++
-				}
-			}
-			if conflicts != 0 {
-				t.Errorf("got %d conflict records, want 0: %s", conflicts, written.String())
+			if want := []time.Duration{githubrate.Interval, githubrate.Interval, githubrate.Interval}; !slices.Equal(clock.waits, want) {
+				t.Errorf("the waits after the passes are %v, want %v: the idle reset's last minute never comes before the next pass", clock.waits, want)
 			}
 		})
 	}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,6 +87,8 @@ type rateReadingGitHub struct {
 	repositoryListings      map[int64]int
 	tokenCalls              map[int64]int
 	workflowReads           []string
+	secondReset             time.Time
+	secondUsed              int
 }
 
 func newRateReadingGitHub(t *testing.T, coreReset, graphQLReset time.Time, installations ...rateInstallation) (*rateReadingGitHub, string) {
@@ -269,6 +272,8 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		header.Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
 	}
 	path := r.URL.Path
+	pull, pullRead := strings.CutPrefix(path, "/repos/"+installation.repository+"/pulls/")
+	pullRead = pullRead && pull != "" && !strings.Contains(pull, "/")
 	switch {
 	case r.Method == http.MethodGet && path == "/installation/repositories" && r.URL.Query().Get("per_page") == "1":
 		g.repositoryListings[id]++
@@ -318,6 +323,9 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"graphql": map[string]any{"limit": installation.graphQLLimit, "used": installation.graphQLUsed, "remaining": installation.graphQLLimit - installation.graphQLUsed, "reset": graphQLReset},
 			}})
 		}
+	case !g.secondReset.IsZero() && r.Method == http.MethodGet && pullRead:
+		counter(githubrate.Core, g.secondUsed, installation.coreLimit, g.secondReset.Unix())
+		_, _ = fmt.Fprintf(w, `{"number":%s}`, pull)
 	case r.Method == http.MethodGet && path == "/repos/"+installation.repository+"/pulls/1":
 		counter(githubrate.Core, installation.coreUsed, installation.coreLimit, coreReset)
 		_, _ = fmt.Fprint(w, `{"number":1}`)
@@ -1374,30 +1382,41 @@ type heldInstallation struct {
 	everyTransport bool
 }
 
-func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
-	if scope == h.scope {
-		return 30 * time.Minute, time.Now().Add(-time.Minute), nil
+// Held answers a limit on h.scope, in force for the next half hour, and none on
+// any other scope. Its Recorded is zero: a Limit's record time is the store's alone to set.
+func (h heldInstallation) Held(_ context.Context, scope string) ([]limitstate.Limit, error) {
+	if scope != h.scope {
+		return nil, nil
 	}
-	return 0, time.Time{}, nil
+	return []limitstate.Limit{{Scope: h.scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
 }
 
-func (h heldInstallation) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+func (h heldInstallation) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+	for _, scope := range scopes {
+		if scope == h.scope {
+			return limitstate.Limit{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}, true, nil
+		}
+	}
+	return limitstate.Limit{}, false, nil
+}
+
+func (h heldInstallation) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	if !h.everyTransport {
-		return 0, time.Time{}, nil
+		return limitstate.Limit{}, false, nil
 	}
-	return h.Wait(ctx, scope)
+	return h.InForce(ctx, scopes...)
 }
 
-func (h heldInstallation) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (h heldInstallation) Record(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
-func (h heldInstallation) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (h heldInstallation) RecordRESTPrimary(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
-func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (h heldInstallation) Strike(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
@@ -1523,9 +1542,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if _, untagged := own[githubrate.Other]; untagged {
 		t.Errorf("the reading counts calls no caller tagged: %v", own)
 	}
-	if _, counted := own["webhook_redelivery"]; counted {
-		t.Errorf("the reading counts calls of the webhook redelivery sweep, which reads with the App's JWT alone: %v", own)
-	}
 }
 
 const intakeKind = "webhook_intake"
@@ -1620,8 +1636,6 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted++
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": fmt.Sprintf("ghs_server_%d", g.minted), "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
-		case r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries":
-			_, _ = fmt.Fprint(w, `[]`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
@@ -1697,16 +1711,25 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func TestRateReadingRejectsConflictingWindows(t *testing.T) {
+// GitHub keeps several core windows of one installation at once, so an answer whose reset lies
+// more than githubrate.ResetDrift from the window the reading read before names another window,
+// and the line names it beside that one. The reading's workflows read answers core window X,
+// which resets 15 minutes after the start, then at the second pass a window that resets 70
+// minutes after it, then X again. The second line is no error: its core_used and core_reset are
+// the 70-minute window's, the one its answer named, its core_windows names both windows, and no
+// github_rate_conflict line is written. The next pass is in X's last minute, and its line reads X
+// there. X's entry of that line's core_windows holds the reading's three calls on X, the listing
+// and two workflows reads, and its core_own the four calls on both windows.
+func TestRateReadingNamesTheOtherWindowItAnswered(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
-	reset := start.Add(15 * time.Minute)
+	reset, other := start.Add(15*time.Minute), start.Add(70*time.Minute)
 	github, base := newRateReadingGitHub(t, reset, start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 5076, coreLimit: 15000, graphQLUsed: 10, graphQLLimit: 5000})
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter()))
 	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
 		github.change(func(installations []rateInstallation) []rateInstallation {
 			if pass == 1 {
-				installations[0].coreReset = start.Add(70 * time.Minute).Unix()
+				installations[0].coreReset = other.Unix()
 				installations[0].coreUsed = 5077
 			} else {
 				installations[0].coreReset = reset.Unix()
@@ -1720,21 +1743,30 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("got %d readings, want three: %s", len(lines), written.String())
 	}
-	if lines[1]["error"] != nil || lines[1]["core_used"] != float64(5076) || lines[1]["core_reset"] != reset.UTC().Format(time.RFC3339) {
-		t.Fatalf("the conflicting answer did not produce a normal reading of the held window: %v", lines[1])
+	second := lines[1]
+	if second["error"] != nil || second["core_used"] != float64(5077) || second["core_reset"] != rfc3339(other) {
+		t.Errorf("the second line is %v, want no error and the window its answer named: core_used 5077, core_reset %s", second, rfc3339(other))
 	}
-	if !strings.Contains(written.String(), `"msg":"`+githubrate.ConflictMsg+`"`) {
-		t.Fatalf("the conflict has no separate diagnostic: %s", written.String())
+	wantWindows(t, "the second line", second, githubrate.Core, []lineWindow{
+		{Used: 5076, Limit: 15000, Reset: rfc3339(reset), Own: map[string]int{rateReadingCaller: 2}},
+		{Used: 5077, Limit: 15000, Reset: rfc3339(other), Own: map[string]int{rateReadingCaller: 1}},
+	})
+	if strings.Contains(written.String(), `"msg":"github_rate_conflict"`) {
+		t.Errorf("the reading wrote a github_rate_conflict line: %s", written.String())
 	}
 	if clock.waits[1] != 4*time.Minute+15*time.Second {
-		t.Errorf("after the conflict, wait = %s, want the established reset's last minute", clock.waits[1])
+		t.Errorf("after the second line, wait = %s, want 4m15s, to X's last minute", clock.waits[1])
 	}
 	last := lines[2]
-	if last["error"] != nil || last["core_reset"] != reset.UTC().Format(time.RFC3339) || last["core_used"] != float64(7868) || last["before_reset"] != true {
-		t.Fatalf("the real window did not recover: %v", last)
+	if last["error"] != nil || last["core_reset"] != rfc3339(reset) || last["core_used"] != float64(7868) || last["before_reset"] != true {
+		t.Errorf("the last line is %v, want X's reading in its last minute: core_used 7868, core_reset %s, before_reset true", last, rfc3339(reset))
 	}
-	if own := last["core_own"].(map[string]any); own[rateReadingCaller] != float64(3) {
-		t.Errorf("own calls after the conflict = %v, want the listing and two valid reads", own)
+	windows, _ := windowsOf(t, last, githubrate.Core)
+	if i := slices.IndexFunc(windows, func(w lineWindow) bool { return w.Reset == rfc3339(reset) }); i < 0 || windows[i].Own[rateReadingCaller] != 3 {
+		t.Errorf("the last line's core_windows is %+v, want X's entry with own rate_reading 3: the listing and two workflows reads", windows)
+	}
+	if own, _ := last["core_own"].(map[string]any); own[rateReadingCaller] != float64(4) {
+		t.Errorf("the last line's core_own is %v, want rate_reading 4, the sum over both windows", own)
 	}
 }
 
@@ -1837,5 +1869,68 @@ func TestTheReadingWritesThePointBound(t *testing.T) {
 		if _, present := refused[field]; present {
 			t.Errorf("installation 103's error line carries %s: %v", field, refused)
 		}
+	}
+}
+
+// readInstallation fills the line it is given: every field it does not read itself (the counters,
+// their windows and points, before_reset, error) reaches the installation's line as the pass set
+// it, on a reading that succeeds and on one that fails. Each such field of githubrate.Reading is
+// set on the base line, so a field added to the struct is checked too, and a line rebuilt by hand
+// that leaves one out fails here.
+func TestAReadingFillsTheLineThePassGivesIt(t *testing.T) {
+	t.Parallel()
+	owned := map[string]bool{"Core": true, "GraphQL": true, "CoreWindows": true, "GraphQLWindows": true,
+		"GraphQLPoints": true, "GraphQLPointsBound": true, "BeforeReset": true, "Error": true}
+	var base githubrate.Reading
+	value := reflect.ValueOf(&base).Elem()
+	var given []string
+	for i := range value.NumField() {
+		name := value.Type().Field(i).Name
+		if owned[name] {
+			continue
+		}
+		field := value.Field(i)
+		switch field.Kind() {
+		case reflect.String:
+			field.SetString("base-" + name)
+		case reflect.Int:
+			field.SetInt(7)
+		case reflect.Map:
+			set := reflect.MakeMap(field.Type())
+			key := reflect.ValueOf("base-" + name)
+			if field.Type().Elem().Kind() == reflect.String {
+				set.SetMapIndex(key, reflect.ValueOf("read"))
+			} else {
+				set.SetMapIndex(key, reflect.ValueOf(1).Convert(field.Type().Elem()))
+			}
+			field.Set(set)
+		default:
+			t.Fatalf("githubrate.Reading.%s is a %s, which this test cannot set: give it a value here", name, field.Kind())
+		}
+		given = append(given, name)
+	}
+	start := time.Now().Truncate(time.Second)
+	for _, row := range []struct {
+		name    string
+		failure string
+	}{{"a reading that succeeds", ""}, {"a reading that fails", rateLimitRefused}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := newRateReadingGitHub(t, start.Add(30*time.Minute), start.Add(40*time.Minute),
+				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000, failure: row.failure})
+			reading := newRateReading(rateReadingClient(t, url, githubapp.WithRateCounter(githubrate.NewCounter())),
+				slog.New(slog.DiscardHandler), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
+			var held readingHeld
+			line := reading.readInstallation(t.Context(), base, 101, &held)
+			if (line.Error != "") != (row.failure != "") {
+				t.Fatalf("the reading's error is %q, want one only for a reading that fails", line.Error)
+			}
+			got := reflect.ValueOf(line)
+			for _, name := range given {
+				if want := value.FieldByName(name).Interface(); !reflect.DeepEqual(got.FieldByName(name).Interface(), want) {
+					t.Errorf("the installation's line has %s = %v, want %v, as the pass set it on the line it gave", name, got.FieldByName(name).Interface(), want)
+				}
+			}
+		})
 	}
 }

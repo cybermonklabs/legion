@@ -135,6 +135,7 @@ go_test(
         "dispatch_existing_network_test.go",
         "dispatch_frontdoor_test.go",
         "dispatch_issue_create_scope_test.go",
+        "dispatch_listener_redelivery_test.go",
         "dispatch_merge_bot_runner_test.go",
         "dispatch_merge_bot_sizes_test.go",
         "dispatch_merge_group_cancel_test.go",

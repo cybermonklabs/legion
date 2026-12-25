@@ -515,6 +515,15 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
 				then delivery_runs.jobs_complete_attempt end
 	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
+		if err != nil || run.RunAttempt == nil || run.AttemptStartedAt == nil {
+			return err
+		}
+		_, err = q.Exec(ctx, `insert into delivery_run_attempts as a (repo, run_id, attempt, started_at) values ($1, $2, $3, $4)
+			on conflict (repo, run_id, attempt) do update set
+				started_at = coalesce(a.started_at, excluded.started_at),
+				conflicted = a.conflicted or (a.read_at is null and a.started_at is not null)
+			where a.started_at is distinct from excluded.started_at`,
+			run.Repo, run.RunID, *run.RunAttempt, *run.AttemptStartedAt)
 		return err
 	})
 }
@@ -567,6 +576,10 @@ const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, listing JobsListing) error {
 	complete := jobsComplete(jobs)
 	final := listing.afterEnd && !listing.short && complete
+	observed, err := observationsOf(jobs)
+	if err != nil {
+		return fmt.Errorf("write the jobs of run %d: %w", runID, err)
+	}
 	type foldedJob struct {
 		name                                       string
 		startedAt, completedAt                     *time.Time
@@ -605,11 +618,12 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		names[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
 			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
-	var found, current, proved bool
+	current, proved := true, false
 	write := func(q dbWriter) error {
+		var found bool
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id, run_attempt,
+			select repo, run_id, kind, run_attempt,
 				$12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves
 			from delivery_runs where repo = $1 and run_id = $2 for no key update
 		), read_attempt as materialized (
@@ -634,32 +648,37 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step = excluded.apply_step,
 				apply_step_conclusion = excluded.apply_step_conclusion
 			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
-		)
+		), `+observationWrites(13)+`
 		select exists (select 1 from locked), exists (select 1 from read_attempt), coalesce((select proves from read_attempt), false)
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, attempt, listing.attempt, final).Scan(&found, &current, &proved); err != nil {
+	`, append([]any{repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, attempt, listing.attempt, final}, observed.arguments()...)...).Scan(&found, &current, &proved); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
 			return fmt.Errorf("write the jobs of run %d of %s: %w", runID, repo, ErrRunGone)
 		}
-		if !current {
-			return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, ErrRunAttemptMoved)
-		}
 		return nil
 	}
 	if !final {
-		return appliedOnce(ctx, pool, effectRunJobs, write)
+		err = appliedOnce(ctx, pool, effectRunJobs, write)
+	} else {
+		err = appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
+			if err := write(q); err != nil || !proved {
+				return err
+			}
+			if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_digest = `+runJobsDigest+`
+				where r.repo = $1 and r.run_id = $2`, repo, runID); err != nil {
+				return fmt.Errorf("record the digest of the jobs of run %d: %w", runID, err)
+			}
+			return nil
+		})
 	}
-	return appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
-		if err := write(q); err != nil || !proved {
-			return err
-		}
-		if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_digest = `+runJobsDigest+`
-			where r.repo = $1 and r.run_id = $2`, repo, runID); err != nil {
-			return fmt.Errorf("record the digest of the jobs of run %d: %w", runID, err)
-		}
-		return nil
-	})
+	if err != nil {
+		return err
+	}
+	if !current {
+		return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, ErrRunAttemptMoved)
+	}
+	return nil
 }
 
 func attemptText(attempt *int) string {

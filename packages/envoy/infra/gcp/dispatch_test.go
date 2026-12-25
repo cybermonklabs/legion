@@ -1774,7 +1774,7 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -1794,10 +1794,11 @@ func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	for container, env := range envs {
 		require.Equal(t, inClusterNatsURL, env["NATS_URLS"], container)
 		require.Equal(t, "1", env["ENVOY_ALLOW_REMOTE_NATS"], container)
-		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
 		require.NotContains(t, env, "ENVOY_NATS_SOCKS5_PROXY", "%s dials the hub itself", container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_NATS_REPLICAS")
 	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchNatsReplicas), envs["envoy-listener"]["ENVOY_NATS_REPLICAS"])
 	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
@@ -1823,10 +1824,11 @@ func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 
 	envs := dispatchNatsEnvs(t, m)
 	for container, env := range envs {
-		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
 		require.Equal(t, dispatchSocks5Proxy, env["ENVOY_NATS_SOCKS5_PROXY"], container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_NATS_REPLICAS")
 	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchNatsReplicas), envs["envoy-listener"]["ENVOY_NATS_REPLICAS"])
 	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
@@ -1838,8 +1840,8 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 		edit     func(*gcp.DispatchArgs)
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
-		{"dialling the hub in the cluster", setInClusterNats, 3},
+		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 3},
+		{"dialling the hub in the cluster", setInClusterNats, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -1870,14 +1872,16 @@ func TestDispatchListenerKeepsServingUntilItsRemovalFromRoutingPropagates(t *tes
 }
 
 // If this test fails because it is brittle, delete it.
+// The app pod's grace period is its 5 s preStop wait plus the 55 s envoy-dispatch's shutdown
+// takes (dispatchStopGraceSeconds), which holds a webhook redelivery hand-back.
 func TestDispatchAppPodKeepsServingUntilItsRemovalFromRoutingPropagates(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 
-	const wait = 5
+	const wait, stop = 5, 55
 	template := deploymentPodTemplate(t, m, "example-dispatch")
-	require.EqualValues(t, 35, template["spec"].(map[string]any)["terminationGracePeriodSeconds"])
+	require.EqualValues(t, wait+stop, template["spec"].(map[string]any)["terminationGracePeriodSeconds"])
 	app := podContainer(t, template, "envoy-dispatch")
 	require.Equal(t, map[string]any{"preStop": map[string]any{"exec": map[string]any{"command": []any{"sleep", strconv.Itoa(wait)}}}},
 		app["lifecycle"])

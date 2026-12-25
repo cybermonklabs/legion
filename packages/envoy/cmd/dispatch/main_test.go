@@ -636,31 +636,6 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 	}
 }
 
-func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
-	t.Parallel()
-	const token = "madeUpGitHubToken0123"
-	at := "@"
-	for name, base := range map[string]string{
-		"a user name and a token":  "https://ghuser:" + token + at + "ghe.invalid/api/v3",
-		"a token as the user name": "https://" + token + at + "ghe.invalid/api/v3",
-		"a token in the query":     "https://ghe.invalid/api/v3?access_token=" + token,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var out bytes.Buffer
-			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
-				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
-				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
-			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
-				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
-			}
-			if strings.Contains(out.String(), token[:10]) {
-				t.Errorf("the output %q holds part of the token", out.String())
-			}
-		})
-	}
-}
-
 func TestDevSignInRefusesADatabaseURLPrintingNoPartOfItsPassword(t *testing.T) {
 	t.Parallel()
 	at := "@"
@@ -1172,7 +1147,6 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		{Read: githubreads.CIReconcile, At: failedAt, Cause: "a read this process does not run"},
 	})
 	reads := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
-		githubreads.WebhookRedelivery:  true,
 		githubreads.ArchitectureImport: true,
 		githubreads.DeliveryReconcile:  true,
 		githubreads.CIReconcile:        false,
@@ -1188,7 +1162,6 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		return answer
 	}
 	fromTheCopy := map[string]map[string]any{
-		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("succeeded", &succeededAt, nil),
 		"delivery_reconcile":  entry("failed", &failedAt, &cause),
 		"ci_reconcile":        entry("off", nil, nil),
@@ -1209,7 +1182,6 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: reads.runs}
 	_, health = probeGitHubReads(t, database, unloaded)
 	requireGitHubReads(t, "before the copy has loaded", health.GitHub, map[string]map[string]any{
-		"webhook_redelivery":  entry("unknown", nil, nil),
 		"architecture_import": entry("unknown", nil, nil),
 		"delivery_reconcile":  entry("unknown", nil, nil),
 		"ci_reconcile":        entry("off", nil, nil),
@@ -1874,19 +1846,19 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 
 func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"cenus", "backfill-embeddings"} {
+	for _, name := range []string{"cenus", "backfill-embeddings", "redeliver-webhooks"} {
 		var stdout, stderr bytes.Buffer
 		code := runSubcommand(context.Background(), []string{name}, envGetter(nil), &stdout, &stderr)
 		if code != 2 {
 			t.Fatalf("%s: exit %d, want 2", name, code)
 		}
-		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census", "redeliver-webhooks"} {
+		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census", "rebuild-refs"} {
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("%s: stderr %q lacks %q", name, stderr.String(), want)
 			}
 		}
-		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") {
-			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings", name, stderr.String())
+		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") || strings.Contains(stderr.String(), "redeliver-webhooks,") {
+			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings or redeliver-webhooks", name, stderr.String())
 		}
 	}
 }

@@ -88,6 +88,37 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 	}
 }
 
+func TestAnIncompleteRateRefusalKeepsTheProxyReadError(t *testing.T) {
+	client, fake := newProxyRig(t)
+	now := time.Now()
+	cache := clockedCache(&now)
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		if status.Load() == http.StatusOK {
+			w.Header().Set("ETag", keptETag)
+			answering(keptPull)(w, r)
+			return
+		}
+		w.Header().Set("Retry-After", "7200")
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(int(status.Load()))
+		fmt.Fprint(w, `{"message":"cut`)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
+	now = now.Add(40 * time.Second)
+	status.Store(http.StatusTooManyRequests)
+	for _, path := range []string{upstreamPull, "repos/acme/web/pulls/8"} {
+		got := cacheRequest(client, cache, path)
+		wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
+		if got.Header().Get("Age") != "" || got.Header().Get("Retry-After") != "" {
+			t.Fatalf("incomplete refusal returned headers %v, want neither cached answer nor Retry-After", got.Header())
+		}
+	}
+}
+
 func TestASuspendedInstallationIsA404GitHubAppNotInstalledAndRemembered(t *testing.T) {
 	var lookups atomic.Int32
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

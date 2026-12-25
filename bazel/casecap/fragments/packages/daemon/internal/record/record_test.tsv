@@ -394,7 +394,6 @@
 ["TestOutboxPayloadsRoundTripThroughPostgres"]	300
 ["TestOutboxProjectReadsUseTheProjectIndex"]	300
 ["TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue"]	300
-["TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds"]	300
 ["TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport"]	300
 ["TestOwedNewsOwesEachAgentWhatItHasNotTaken"]	300
 ["TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"]	300

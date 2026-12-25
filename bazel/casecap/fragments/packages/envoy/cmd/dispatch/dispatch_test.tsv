@@ -13,7 +13,6 @@
 ["TestAConfiguredPeerIsReadSecondFromTheRight"]	120
 ["TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker"]	120
 ["TestADecisionsRecordOfAnotherBuildReleasesNoWait"]	120
-["TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket"]	120
 ["TestADevSignInServerRestartedAfterAKillStarts"]	120
 ["TestAFailedFillKeepsServingAndRefusesUntilAFillEnds"]	120
 ["TestAFailedInstallationBetweenTwoGoodOnesLogsItsOwnFailure"]	120
@@ -282,10 +281,7 @@
 ["TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext"]	120
 ["TestPprofUnsetStartsNoListener"]	120
 ["TestProjectOwnerCommandGivesTheProject"]	120
-["TestRateReadingIdleGraphQLCounterHasNoConflict"]	120
 ["TestRateReadingIsOneJSONLine"]	120
-["TestRateReadingLogsConflictingAnswer"]	120
-["TestRateReadingRejectsConflictingWindows"]	120
 ["TestReadyzAnswersWhileEveryPooledConnectionIsHeld"]	120
 ["TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld"]	120
 ["TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther"]	120
@@ -299,9 +295,6 @@
 ["TestReadyzWaitsForThisProcessToJoinTheRegistry"]	120
 ["TestRebuildRefsReadsTheServedAndFormerOrigins"]	120
 ["TestRebuildRefsRefusesWithoutServerURL"]	120
-["TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting"]	120
-["TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase"]	120
-["TestRedeliveryReportShowsGitHubsTextToABound"]	120
 ["TestResolveBootConfigAcceptsAgentSecretsURLAndTokenFile"]	120
 ["TestResolveBootConfigDefaultsAndValidatesEnvoyURL"]	120
 ["TestResolveBootConfigDevSignInChecksTheAddressItBinds"]	120

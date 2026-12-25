@@ -3,7 +3,6 @@
 package core_test
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -68,7 +66,6 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		requireIssueEventPublished(t, live.process, live.conn, live.port)
 		requireCommentQuietPublished(t, live.process, live.conn, live.port)
 		requireAgentStreamRelayed(t, live.sessionConn, live.port)
-		requireWebhookRedeliveryBucket(t, bustest.HeldClient(t, live.uri, bus.WithEnvironment(testnats.SeedOnly(live.clientSeed))), live.process, live.github)
 
 		select {
 		case err := <-live.sessionErrs:
@@ -123,11 +120,8 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 
 type liveDispatch struct {
 	server       *releaseServer
-	github       *dispatchGitHub
 	process      *cmdtest.Process
 	port         int
-	uri          string
-	clientSeed   string
 	conn         *natsgo.Conn
 	errs         <-chan error
 	js           natsgo.JetStreamContext
@@ -146,7 +140,7 @@ func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) live
 	})
 	databaseURL := dispatchDatabase(t)
 	github := newDispatchGitHub(t)
-	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
+	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
 	t.Logf("Dispatch fixture reached /healthz in %s", time.Since(began).Round(time.Millisecond))
 	conn, errs := connect(t, uri, seeds.client)
@@ -154,7 +148,7 @@ func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) live
 	require.NoError(t, err)
 	sessionConn, sessionErrs := connect(t, uri, seeds.session)
 	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
-	return liveDispatch{server: server, github: github, process: process, port: port, uri: uri, clientSeed: seeds.client,
+	return liveDispatch{server: server, process: process, port: port,
 		conn: conn, errs: errs, js: js, sessionConn: sessionConn, sessionErrs: sessionErrs,
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
@@ -184,18 +178,10 @@ func startDispatchServer(t *testing.T, grant core.Permissions) (dispatchSeeds, *
 func testClientPermissions() core.Permissions {
 	client := core.HostPermissions(testClientMachineID)
 	client.Publish.Deny = slices.DeleteFunc(client.Publish.Deny, func(lane string) bool { return lane == contracts.GithubTopicPrefix+">" })
-	redelivery := "KV_" + bus.WebhookRedeliveryBucket
 	client.Publish.Allow = append(client.Publish.Allow,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchJobDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchLegionStateDurable,
-		"$JS.API.STREAM.INFO."+redelivery,
-		"$JS.API.DIRECT.GET."+redelivery+".>",
-		"$JS.API.STREAM.MSG.GET."+redelivery,
-		"$KV."+bus.WebhookRedeliveryBucket+".>",
-		"$JS.API.CONSUMER.CREATE."+redelivery+".>",
-		"$JS.API.CONSUMER.DELETE."+redelivery+".>",
-		"$JS.FC."+redelivery+".>",
 	)
 	return client
 }
@@ -453,35 +439,6 @@ func requireAgentFrame(t *testing.T, socket *websocket.Conn, event, data string)
 	}
 }
 
-func requireWebhookRedeliveryBucket(t *testing.T, client *bus.Client, process *cmdtest.Process, github *dispatchGitHub) {
-	t.Helper()
-	process.WaitForOutput(t, "dispatch: redelivering the GitHub App webhook's failed deliveries")
-	github.requireCalled(t, "GET /app/hook/deliveries")
-	ctx := testwait.Context(t)
-	js, err := client.Connection().JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	kv, err := bus.OpenKeyValue(ctx, client.Connection(), js, bus.WebhookRedeliveryBucket)
-	require.NoError(t, err)
-	_, err = kv.Put("test", []byte("value"))
-	require.NoError(t, err)
-	entry, err := kv.Get("test")
-	require.NoError(t, err)
-	require.Equal(t, []byte("value"), entry.Value())
-	watchCtx, cancel := context.WithCancel(ctx)
-	watch, err := kv.WatchKeys(watchCtx, "test")
-	if err != nil {
-		cancel()
-	}
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_ = watch.Stop()
-		cancel()
-	})
-	update := testwait.Receive(t, "the redelivery bucket watch's delivery of its key", watch.Updates())
-	require.NotNil(t, update)
-	require.Equal(t, "test", update.Key())
-}
-
 func postDispatchJSON(t *testing.T, port int, path, body string) []byte {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, dispatchURL(port, path), strings.NewReader(body))
@@ -505,21 +462,9 @@ func dispatchURL(port int, path string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(port) + path
 }
 
-type dispatchGitHub struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	paths  []string
-}
-
-func newDispatchGitHub(t *testing.T) *dispatchGitHub {
+func newDispatchGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
-	fake := &dispatchGitHub{}
-	fake.server = githubtest.Serve(t, githubtest.Spec{
-		Record: func(request *http.Request) {
-			fake.mu.Lock()
-			defer fake.mu.Unlock()
-			fake.paths = append(fake.paths, request.Method+" "+request.URL.Path)
-		},
+	return githubtest.Serve(t, githubtest.Spec{
 		Handle: func(w http.ResponseWriter, request *http.Request) {
 			path := request.Method + " " + request.URL.Path
 			switch {
@@ -548,22 +493,10 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 				_, _ = fmt.Fprintf(w, `{"resources":{"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":%d}}}`, time.Now().Add(time.Hour).Unix())
 			case strings.HasPrefix(path, "GET /repos/acme/widgets/actions/workflows/"):
 				_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
-			case path == "GET /app/hook/deliveries":
-				_, _ = fmt.Fprint(w, "[]")
 			default:
 				t.Errorf("unexpected GitHub App request %s", path)
 				http.NotFound(w, request)
 			}
 		},
-	})
-	return fake
-}
-
-func (f *dispatchGitHub) requireCalled(t *testing.T, want string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the GitHub fake to receive %s", want), func() ([]string, bool) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return slices.Clone(f.paths), slices.Contains(f.paths, want)
 	})
 }

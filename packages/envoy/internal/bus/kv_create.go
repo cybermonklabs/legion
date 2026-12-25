@@ -56,6 +56,7 @@ func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamCont
 	if err != nil {
 		return bucketCreateAnswer{}, err
 	}
+	stream.AllowMsgTTL = messageTTLsOf(ctx)
 	answer := bucketCreateAnswer{stream: stream}
 	if err := ctx.Err(); err != nil {
 		return answer, err

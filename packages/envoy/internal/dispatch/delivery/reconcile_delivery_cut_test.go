@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 const deployListing = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
@@ -210,7 +210,7 @@ func TestARefusedDeployRunDoesNotHoldTheIntakeSlot(t *testing.T) {
 		http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, shippedRunJobs())
+		mustEncode(t, w, shippedRunJobs(900))
 	})
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
@@ -243,10 +243,11 @@ func TestAnAcceptedDeployReplaysItsMissingJobs(t *testing.T) {
 		"POST /graphql": refuseDeliveryRead(t, "merged pull request search"),
 		deployListing:   refuseDeliveryRead(t, "deploy run listing"),
 	})
+	commit := fmt.Sprintf("%040x", 900)
 	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
-			"id": 900, "head_sha": "cafef00d", "status": "completed", "conclusion": "success", "run_attempt": 1,
-			"path": ".github/workflows/deploy.yml", "created_at": "2024-01-01T02:00:00Z",
+			"id": 900, "head_sha": commit, "status": "completed", "conclusion": "success", "run_attempt": 1,
+			"path": ".github/workflows/deploy.yml", "head_branch": "main", "created_at": "2024-01-01T02:00:00Z",
 			"run_started_at": "2024-01-01T02:01:00Z", "updated_at": "2024-01-01T02:10:00Z",
 		})
 	})
@@ -258,7 +259,8 @@ func TestAnAcceptedDeployReplaysItsMissingJobs(t *testing.T) {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		mustEncode(t, w, map[string]any{"jobs": []map[string]any{{
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
+			"id": 9001, "run_attempt": 1, "head_sha": commit,
 			"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:01:00Z",
 			"completed_at": "2024-01-01T02:10:00Z", "conclusion": "success",
 		}}})
@@ -282,6 +284,13 @@ func TestAnAcceptedDeployReplaysItsMissingJobs(t *testing.T) {
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 900)
 	if err != nil || len(jobs) != 1 || jobs[0].Name != "widgets-release / widgets-release" {
 		t.Fatalf("jobs after replay = %+v, %v; want the stored production job", jobs, err)
+	}
+	requireStoredFinalJobAttempt(t, ctx, pool, 900, 1)
+	if got := count(t, ctx, pool, `select count(*) from deploys d
+		join delivery_job_observations o on o.id = d.source_job_observation
+		where d.repo = 'acme/widgets' and d.run_id = 900 and d.run_attempt = 1
+		and o.github_job_id = 9001 and o.listing_attempt = 1`); got != 1 {
+		t.Errorf("deploys linked to an observation of run 900's first attempt = %d, want 1", got)
 	}
 	r.runOnce(ctx)
 	if got := reads.Load(); got != 4 {
@@ -317,6 +326,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{"jobs": []map[string]any{{
+			"id": 9001, "run_attempt": 1, "head_sha": "cafef00d",
 			"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:01:00Z",
 			"completed_at": "2024-01-01T02:10:00Z", "conclusion": "success",
 		}}})
@@ -357,7 +367,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 			return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), 1)
 		},
 	}
-	if _, err := sweep.Sweep(ctx, redeliver.Options{}); err != nil {
+	if _, err := sweep.Sweep(ctx); err != nil {
 		t.Fatalf("establish the sweep cursor: %v", err)
 	}
 	c.Advance(time.Minute)
@@ -390,7 +400,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 		}
 	}
 	assertStored(false)
-	if _, err := sweep.Sweep(ctx, redeliver.Options{}); err != nil {
+	if _, err := sweep.Sweep(ctx); err != nil {
 		t.Fatalf("redeliver the missed deliveries: %v", err)
 	}
 	awaitAcknowledged(t, natsClient)
@@ -863,7 +873,7 @@ func TestADeployRunWhosePayloadHoldsANulEscapeIsSavedAndReplayed(t *testing.T) {
 		mustEncode(t, w, run)
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, shippedRunJobs())
+		mustEncode(t, w, shippedRunJobs(900))
 	})
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
@@ -1126,7 +1136,7 @@ func answerDeployRun900(t *testing.T, fake *fakeGitHub) {
 		mustEncode(t, w, run)
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, shippedRunJobs())
+		mustEncode(t, w, shippedRunJobs(900))
 	})
 }
 

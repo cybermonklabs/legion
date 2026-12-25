@@ -96,9 +96,17 @@ func TestAnInstallationsWindowsAreTheCountersFromGitHubsAnswers(t *testing.T) {
 	if got := counter.Windows(AppKey("4242")); len(got) != 0 || got == nil {
 		t.Fatalf("the App's windows %+v, want an empty list", got)
 	}
+	later := reset.Add(time.Hour)
+	if _, err := counter.Observe("7", Core, Bucket{Used: 2, Limit: 15000, Reset: later}); err != nil {
+		t.Fatal(err)
+	}
+	second := Window{Resource: Core, Limit: 15000, Remaining: 14998, Used: 2, Reset: later.UTC()}
+	if got := counter.Windows("7"); !reflect.DeepEqual(got, []Window{want[0], second, want[1]}) {
+		t.Fatalf("overlapping windows = %+v, want both core windows and the GraphQL window", got)
+	}
 	at = reset
-	if got := counter.Windows("7"); len(got) != 0 {
-		t.Fatalf("windows after the reset %+v, want none", got)
+	if got := counter.Windows("7"); !reflect.DeepEqual(got, []Window{second}) {
+		t.Fatalf("windows after the first reset = %+v, want the second core window only", got)
 	}
 }
 
@@ -169,5 +177,24 @@ func TestOneContinuousHoldIsOneHoldID(t *testing.T) {
 	accumulator.AddHold("7", later)
 	if _, taken = accumulator.Take("7"); !reflect.DeepEqual(taken, []Hold{later}) {
 		t.Fatalf("a hold after the last one ended: took\n%+v\nwant a new hold\n%+v", taken, []Hold{later})
+	}
+}
+
+func TestOverlappingHoldsOnDifferentRESTWindowsKeepTheirIDs(t *testing.T) {
+	at := time.Unix(2_000_000_000, 0).UTC()
+	window := func(reset time.Time) Hold {
+		return Hold{
+			HoldID:    HoldID("installation:7/core/"+strconv.FormatInt(reset.Unix(), 10), at),
+			ScopeKind: ScopeInstallation, ScopeID: "7", Stops: StopsResource, StopsName: Core,
+			StartedAt: at, Until: reset, Cause: CausePrimaryLimit,
+		}
+	}
+	first, second := window(at.Add(time.Hour)), window(at.Add(2*time.Hour))
+	acc := NewAccumulator()
+	acc.AddHold("7", first)
+	acc.AddHold("7", second)
+	_, got := acc.Take("7")
+	if !reflect.DeepEqual(got, []Hold{first, second}) {
+		t.Fatalf("overlapping REST holds = %+v, want both window identities", got)
 	}
 }

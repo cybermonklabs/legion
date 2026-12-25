@@ -33,7 +33,6 @@
 ["TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey"]	300
 ["TestASignInStartedOnOneProcessCompletesOnTheOther"]	300
 ["TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn"]	300
-["TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain"]	300
 ["TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess"]	300
 ["TestAnAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt"]	300
 ["TestBothProcessesJudgeARouteAgainstOneRoster"]	300

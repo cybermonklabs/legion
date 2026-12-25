@@ -507,7 +507,7 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 				id := int64(900 + len(runs))
 				run := changeTestRun(id, DeliveryRunKindDeploy, started, started)
 				run.HeadBranch = new("main")
-				job := DeliveryRunJob{Repo: repo, RunID: id, Name: jobName, StartedAt: &started, CompletedAt: &started,
+				job := DeliveryRunJob{Repo: repo, RunID: id, Name: jobName, RunAttempt: new(1), StartedAt: &started, CompletedAt: &started,
 					Conclusion: conclusion, ApplyStep: stepName, ApplyStepConclusion: stepConclusion}
 				if err := UpsertRun(ctx, pool, run); err != nil {
 					t.Fatal(err)
@@ -544,11 +544,12 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		recorded, err := pgx.CollectRows(candidates, func(row pgx.CollectableRow) (int64, error) {
-			var id int64
-			var head, url string
+			var id, observation int64
+			var head, url, action string
 			var attempt *int
 			var completed time.Time
-			err := row.Scan(&id, &head, &attempt, &url, &completed)
+			var deployedAt, runCompleted *time.Time
+			err := row.Scan(&id, &head, &url, &observation, &completed, &attempt, &action, &deployedAt, &runCompleted)
 			return id, err
 		})
 		if err != nil {

@@ -344,17 +344,18 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 }
 
 type verifyWait struct {
-	generation uint64
-	hash       string
-	claimID    string
-	claimedAt  int64
-	requested  uint64
-	stream     int64
-	askedAt    int64
-	since      int64
-	timeouts   int
-	heldAt     int64
-	retryAt    int64
+	generation    uint64
+	hash          string
+	claimID       string
+	claimedAt     int64
+	requested     uint64
+	stream        int64
+	askedAt       int64
+	since         int64
+	timeouts      int
+	heldAt        int64
+	deferredUntil int64
+	retryAt       int64
 }
 
 func waitFor(state State, now int64) verifyWait {
@@ -447,7 +448,12 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.keepWait(key, wait)
 		return
 	}
-	if ttl := z.store.ttl; ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds() {
+	if wait.stream == 0 {
+		wait.stream = z.waitStream(ctx, logger, st.CIHead)
+	}
+	matchingHold := wait.stream != 0 && st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested
+	deferred := matchingHold && st.VerifyDeferredUntil != 0 && now < st.VerifyDeferredUntil
+	if ttl := z.store.ttl; !deferred && ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds() {
 		z.giveUp(ctx, logger, key, st, wait, now, "the head's last observation is the bucket's TTL old")
 		return
 	}
@@ -470,14 +476,21 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
 	}
-	if wait.stream == 0 {
-		wait.stream = z.waitStream(ctx, logger, st.CIHead)
-	}
-	if st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested && st.VerifyHeldAt != wait.heldAt {
+	switch {
+	case deferred:
+		wait.timeouts = 0
+		if wait.deferredUntil != st.VerifyDeferredUntil {
+			wait.deferredUntil = st.VerifyDeferredUntil
+			logger.Info("checks verify request deferred; Dispatch waits for a GitHub rate limit to end",
+				append(fields, slog.String("until", time.UnixMilli(st.VerifyDeferredUntil).UTC().Format(time.RFC3339Nano)))...)
+		}
+	case matchingHold && st.VerifyDeferredUntil == 0 && st.VerifyHeldAt != wait.heldAt:
+		wait.deferredUntil = 0
 		wait.heldAt, wait.timeouts = st.VerifyHeldAt, 0
 		logger.Info("checks verify request held; Dispatch read that GitHub still runs a check suite of the head",
 			append(fields, slog.String("held_at", time.UnixMilli(st.VerifyHeldAt).UTC().Format(time.RFC3339Nano)))...)
-	} else {
+	default:
+		wait.deferredUntil = 0
 		wait.timeouts++
 		logger.Warn("checks verify request unanswered; the head is not announced until Dispatch answers", fields...)
 		if wait.timeouts%verifyTimeoutsPerError == 0 {

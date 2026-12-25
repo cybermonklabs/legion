@@ -110,6 +110,36 @@ func (r *outbox) closeReadStartedAt() time.Time {
 	return r.now().UTC()
 }
 
+func (r *outbox) retryCloseRead(ctx context.Context, row record.OutboxRow, now time.Time, cause error) error {
+	var folded []record.FoldedRead
+	var attempts int
+	var nextAt time.Time
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		folded, attempts, err = r.records.FoldCloseReads(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		nextAt = r.retryDue(row, attempts, now, cause, folded)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), nil)
+	}); err != nil {
+		if errors.Is(err, record.ErrOutboxLeaseLost) {
+			return nil
+		}
+		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
+	}
+	if len(folded) == 0 {
+		return nil
+	}
+	for _, read := range folded {
+		r.log.Info("outbox close read failed with another read of its issue waiting; the waiting read is folded into this row",
+			"row", row.ID, "issue", row.Issue, "folded_row", read.ID, "folded_due", read.NextAt.UTC(), "folded_attempts", read.Attempts,
+			"attempts", attempts+1, "due", nextAt)
+	}
+	r.closeReads.folded(row, folded)
+	return nil
+}
+
 type answeredMeanwhile struct{ error }
 
 func (e answeredMeanwhile) Unwrap() error { return e.error }
@@ -173,6 +203,53 @@ func (s *closeReadStreaks) ended(id int64) {
 	defer s.mu.Unlock()
 	delete(s.failing, id)
 	delete(s.chosen, id)
+}
+
+func (s *closeReadStreaks) remembered() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]int64, 0, len(s.failing))
+	for id := range s.failing {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (r *outbox) forgetGoneReads(ctx context.Context) {
+	ids := r.closeReads.remembered()
+	if len(ids) == 0 {
+		return
+	}
+	var gone []int64
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		gone, err = r.records.OutboxRowsGone(ctx, tx, ids)
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.log.Warn("outbox sweep could not read which of the close reads it remembers are gone; the next sweep reads again", "error", err)
+		}
+		return
+	}
+	for _, id := range gone {
+		r.closeReads.ended(id)
+	}
+}
+
+func (s *closeReadStreaks) folded(row record.OutboxRow, folded []record.FoldedRead) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	streak, held := s.failing[row.ID]
+	for _, read := range folded {
+		if gone, ok := s.failing[read.ID]; ok && (!held || gone.since.Before(streak.since)) {
+			streak, held = closeReadStreak{issue: row.Issue, since: gone.since}, true
+		}
+		delete(s.failing, read.ID)
+		delete(s.chosen, read.ID)
+	}
+	if held {
+		s.failing[row.ID] = streak
+	}
 }
 
 func (s *closeReadStreaks) answered(id int64, now time.Time) map[int64]closeReadStreak {

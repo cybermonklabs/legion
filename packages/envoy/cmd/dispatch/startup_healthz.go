@@ -127,7 +127,6 @@ func gitHubReadEntryOf(read githubreads.Read, runs, loaded bool, rows map[github
 }
 
 type gitHubReadsMember struct {
-	WebhookRedelivery  gitHubReadEntry `json:"webhook_redelivery"`
 	ArchitectureImport gitHubReadEntry `json:"architecture_import"`
 	DeliveryReconcile  gitHubReadEntry `json:"delivery_reconcile"`
 	CIReconcile        gitHubReadEntry `json:"ci_reconcile"`
@@ -146,7 +145,6 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 		return gitHubReadEntryOf(read, runs, loaded, rows)
 	}
 	return &gitHubReadsMember{
-		WebhookRedelivery:  entry(githubreads.WebhookRedelivery),
 		ArchitectureImport: entry(githubreads.ArchitectureImport),
 		DeliveryReconcile:  entry(githubreads.DeliveryReconcile),
 		CIReconcile:        entry(githubreads.CIReconcile),

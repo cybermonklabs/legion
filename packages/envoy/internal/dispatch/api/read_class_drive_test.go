@@ -117,7 +117,7 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
 	},
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {target: "/api/v1/github/app-installation/acme/widgets",
-		statement: statementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
+		statement: statementOf(`\bfrom\s+github_rate_limits\s+where\s+\(\s*scope\s*=\s*\$1\s+or\s+starts_with\(\s*scope\s*,`)},
 	"GET /api/v1/repositories/{owner}/{repo}/snippet": {
 		target:      "/api/v1/repositories/" + driveRepo + "/snippet?blob=" + shaOne + "/" + driveSnippetPath + "&from=1&to=2",
 		statement:   statementOf(`\bfrom\s+projects\s+p\s+where\s+p\.key\s*=\s*any\(\$1::text\[\]\)\s+and\s+p\.default_repo\s*=\s*\$2::text\b`),

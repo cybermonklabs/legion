@@ -15,8 +15,10 @@ import (
 
 type Bucket interface {
 	Get(key string) (value []byte, revision uint64, err error)
+	GetFromLeader(key string) (value []byte, revision uint64, err error)
 	Create(key string, value []byte) (uint64, error)
 	Update(key string, value []byte, last uint64) (uint64, error)
+	PutExpiring(key string, value []byte, ttl time.Duration) error
 	Delete(key string, revision uint64) error
 	Scan(ctx context.Context, filter string, visit func(key string, value []byte) error) error
 }
@@ -101,10 +103,31 @@ func (k KV) Get(key string) ([]byte, uint64, error) {
 	return entry.Value(), entry.Revision(), nil
 }
 
+// GetFromLeader reads key with a stream message get, which the stream's leader alone answers
+// (bus.KeyValue.GetFromLeader), where Get's direct get, on the AllowDirect stream behind every
+// bucket bus opens, may be answered by a copy behind. RequestTimeout bounds it.
+func (k KV) GetFromLeader(key string) ([]byte, uint64, error) {
+	entry, err := k.KV.GetFromLeader(context.Background(), key)
+	if err != nil {
+		return nil, 0, err
+	}
+	return entry.Value(), entry.Revision(), nil
+}
+
 func (k KV) Create(key string, value []byte) (uint64, error) { return k.KV.Create(key, value) }
 
 func (k KV) Update(key string, value []byte, last uint64) (uint64, error) {
 	return k.KV.Update(key, value, last)
+}
+
+// PutExpiring publishes value on key's subject with a Nats-TTL of ttl, which the server honours
+// only on a stream that allows per-message TTLs (Open turns that on): on any other it refuses the
+// write, so no receipt is ever kept without its lifetime.
+func (k KV) PutExpiring(key string, value []byte, ttl time.Duration) error {
+	msg := nats.NewMsg("$KV." + k.KV.Bucket() + "." + key)
+	msg.Data = value
+	_, err := k.JS.PublishMsg(msg, nats.MsgTTL(ttl))
+	return err
 }
 
 func (k KV) Delete(key string, revision uint64) error {

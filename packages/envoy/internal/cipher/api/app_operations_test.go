@@ -66,9 +66,6 @@ var appBodies = map[string]struct {
 	"GET /app/installations":               {http.StatusOK, `[{"id":7,"account":{"login":"acme"}}]`},
 	"GET /app/installations/7":             {http.StatusOK, `{"id":7,"account":{"login":"acme"}}`},
 	"GET /repos/acme/widgets/installation": {http.StatusOK, `{"id":7,"account":{"login":"acme"}}`},
-	"GET /app/hook/deliveries":             {http.StatusOK, `[{"id":9,"guid":"0b3e2f10-0000-4000-8000-000000000009","status":"Invalid HTTP Response: 502"}]`},
-	"GET /app/hook/deliveries/9":           {http.StatusOK, `{"id":9,"guid":"0b3e2f10-0000-4000-8000-000000000009"}`},
-	"POST /app/hook/deliveries/9/attempts": {http.StatusAccepted, `{}`},
 }
 
 func newAppGitHub(t *testing.T) *appGitHub {
@@ -94,7 +91,7 @@ func newAppGitHub(t *testing.T) *appGitHub {
 		}
 		h := w.Header()
 		h.Set("Content-Type", "application/json; charset=utf-8")
-		h.Set("Link", `<`+g.server.URL+r.URL.Path+`?per_page=1&cursor=v1_8`+`>; rel="next", <`+g.server.URL+r.URL.Path+`?page=9>; rel="last"`)
+		h.Set("Link", `<`+g.server.URL+r.URL.Path+`?per_page=1&page=2`+`>; rel="next", <`+g.server.URL+r.URL.Path+`?page=9>; rel="last"`)
 		h.Set("X-RateLimit-Limit", "5000")
 		h.Set("X-RateLimit-Remaining", "4998")
 		h.Set("X-RateLimit-Used", "2")
@@ -284,15 +281,6 @@ var appCalls = []appCall{
 	{wire.AppOperationGetRepositoryInstallation, http.MethodGet, "/repos/acme/widgets/installation", "", func(c *cipherappops.Client) (cipherappops.Answer, error) {
 		return c.GetRepositoryInstallation(testContext(), "acme", "widgets")
 	}},
-	{wire.AppOperationListHookDeliveries, http.MethodGet, "/app/hook/deliveries", "cursor=v1_8&per_page=100", func(c *cipherappops.Client) (cipherappops.Answer, error) {
-		return c.ListHookDeliveries(testContext(), 100, "v1_8")
-	}},
-	{wire.AppOperationGetHookDelivery, http.MethodGet, "/app/hook/deliveries/9", "", func(c *cipherappops.Client) (cipherappops.Answer, error) {
-		return c.GetHookDelivery(testContext(), 9)
-	}},
-	{wire.AppOperationRedeliverHookDelivery, http.MethodPost, "/app/hook/deliveries/9/attempts", "", func(c *cipherappops.Client) (cipherappops.Answer, error) {
-		return c.RedeliverHookDelivery(testContext(), 9)
-	}},
 }
 
 func appCallNamed(t *testing.T, operation string) appCall {
@@ -346,13 +334,6 @@ func TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer(t *testi
 					t.Fatalf("%s's answer holds the App's JSON Web Token", c.name)
 				}
 			}
-			listed, err := client.ListHookDeliveries(testContext(), 1, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cursor, ok := cipherappops.NextCursor(listed); !ok || cursor != "v1_8" {
-				t.Fatalf("NextCursor of a listing = %q, %t; want the rel=\"next\" link's cursor v1_8", cursor, ok)
-			}
 		})
 	}
 }
@@ -389,9 +370,8 @@ func TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone(t *testing.T) {
 		wire.AppOperationGetInstallation,
 		wire.AppOperationGetRepositoryInstallation,
 	}
-	all := append(slices.Clone(reads), wire.AppOperationListHookDeliveries, wire.AppOperationGetHookDelivery, wire.AppOperationRedeliverHookDelivery)
 	want := map[string][]string{
-		"dispatch":       all,
+		"dispatch":       reads,
 		"legion-daemond": reads,
 	}
 	for name, operations := range want {
@@ -410,26 +390,16 @@ func TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone(t *testing.T) {
 func TestAppOperationsGiveTheDaemonsTheFourReadsAlone(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
-	for _, account := range []string{appDaemonAccount} {
-		client := rig.client(t, account)
-		for _, operation := range []string{wire.AppOperationListHookDeliveries, wire.AppOperationGetHookDelivery, wire.AppOperationRedeliverHookDelivery} {
-			_, err := appCallNamed(t, operation).call(client)
-			refusedAs(t, account+" asking for "+operation, err, http.StatusForbidden, "APP_OPERATION_NOT_PERMITTED")
+	client := rig.client(t, appDaemonAccount)
+	for _, operation := range appops.All {
+		c := appCallNamed(t, operation)
+		before := len(rig.github.requests())
+		if answered, err := c.call(client); err != nil || answered.Status != http.StatusOK {
+			t.Fatalf("%s asking for %s = %+v, %v; want GitHub's 200", appDaemonAccount, operation, answered, err)
 		}
-		if sent := rig.github.requests(); len(sent) != 0 {
-			t.Fatalf("%s's refused operations sent GitHub %+v, want nothing", account, sent)
+		if sent := rig.github.requests()[before:]; len(sent) != 1 || sent[0].method != c.method || sent[0].path != c.path || sent[0].query != c.query {
+			t.Fatalf("%s's %s sent GitHub %+v, want one %s %s?%s", appDaemonAccount, operation, sent, c.method, c.path, c.query)
 		}
-		for _, operation := range appops.Reads {
-			c := appCallNamed(t, operation)
-			before := len(rig.github.requests())
-			if answered, err := c.call(client); err != nil || answered.Status != http.StatusOK {
-				t.Fatalf("%s asking for %s = %+v, %v; want GitHub's 200", account, operation, answered, err)
-			}
-			if sent := rig.github.requests()[before:]; len(sent) != 1 || sent[0].path != c.path {
-				t.Fatalf("%s's %s sent GitHub %+v, want one %s", account, operation, sent, c.path)
-			}
-		}
-		rig.github.reset()
 	}
 }
 
@@ -448,7 +418,9 @@ func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 		`{"operation":"getApp","path":"/app/installations/7/access_tokens"}`,
 		`{"operation":"getApp","method":"POST"}`,
 		`{"operation":"getApp","page":1}`,
+		`{"operation":"getInstallation","installation_id":7,"owner":"acme"}`,
 		`{"operation":"getInstallation","installation_id":7,"delivery_id":9}`,
+		`{"operation":"listInstallations","page":1,"per_page":100,"cursor":"v1_8&per_page=1"}`,
 		`{"operation":"listInstallations","page":0,"per_page":1}`,
 		`{"operation":"listInstallations","page":1,"per_page":101}`,
 		`{"operation":"listInstallations","page":1}`,
@@ -458,14 +430,13 @@ func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 		`{"operation":"getRepositoryInstallation","owner":"acme/../../app","repo":"widgets"}`,
 		`{"operation":"getRepositoryInstallation","owner":"acme","repo":".."}`,
 		`{"operation":"getRepositoryInstallation","owner":"acme","repo":"widgets/../../app/hook/config"}`,
-		`{"operation":"listHookDeliveries","per_page":100,"cursor":"v1 8"}`,
-		`{"operation":"listHookDeliveries","per_page":100,"cursor":"` + strings.Repeat("a", 257) + `"}`,
-		`{"operation":"listHookDeliveries"}`,
-		`{"operation":"redeliverHookDelivery","delivery_id":0}`,
 		`{"operation":"createAccessToken","installation_id":7}`,
-		`{"operation":"getHookDeliveries"}`,
+		`{"operation":"listHookDeliveries","per_page":100,"cursor":"v1_8"}`,
+		`{"operation":"getHookDelivery","delivery_id":9}`,
+		`{"operation":"redeliverHookDelivery","delivery_id":9}`,
+		`{"operation":"GetApp"}`,
 		`{}`,
-		`{"operation":"getApp"} {"operation":"redeliverHookDelivery","delivery_id":9}`,
+		`{"operation":"getApp"} {"operation":"getInstallation","installation_id":7}`,
 		`[{"operation":"getApp"}]`,
 	} {
 		if status, answered := rig.post(t, dispatchAccount, body); status != http.StatusBadRequest || !strings.Contains(answered, `"APP_OPERATION_INVALID"`) {
@@ -480,12 +451,6 @@ func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 	}
 	if status, answered := rig.post(t, dispatchAccount, `{"operation":"getApp"}`); status != http.StatusOK || answered != appBodies["GET /app"].body {
 		t.Fatalf("the control, getApp's own body, = %d %s, want GitHub's answer", status, answered)
-	}
-	if status, answered := rig.post(t, dispatchAccount, `{"operation":"listHookDeliveries","per_page":100,"cursor":"v1_8&per_page=1"}`); status != http.StatusOK {
-		t.Fatalf("a cursor holding & = %d %s, want GitHub's answer", status, answered)
-	}
-	if sent := rig.github.requests(); len(sent) != 2 || sent[1].query != "cursor=v1_8%26per_page%3D1&per_page=100" {
-		t.Fatalf("a cursor holding & sent GitHub %+v, want it as the one cursor value beside per_page=100", sent)
 	}
 }
 
@@ -517,11 +482,11 @@ func TestAppOperationsCarryGitHubsRefusalAsGitHubsAnswer(t *testing.T) {
 		spent.Header.Get("X-RateLimit-Remaining") != "0" || spent.Header.Get("Retry-After") != "60" || spent.Header.Get(wire.HeaderUpstream) != wire.UpstreamGitHub {
 		t.Fatalf("GitHub's rate-limited 403 = %+v, %v; want it carried with its rate headers and marked as GitHub's", spent, err)
 	}
-	_, err = rig.client(t, appDaemonAccount).RedeliverHookDelivery(testContext(), 9)
-	refusedAs(t, "the broker's own 403", err, http.StatusForbidden, "APP_OPERATION_NOT_PERMITTED")
+	_, err = rig.client(t, listenerAccount).GetApp(testContext())
+	refusedAs(t, "the broker's own 403", err, http.StatusForbidden, "ACCOUNT_LACKS_POWER")
 }
 
-func TestAppOperationsSendARedeliveryOnceAndAReadAgainOnARefusedReusedToken(t *testing.T) {
+func TestAppOperationsSendAReadAgainOnARefusedReusedToken(t *testing.T) {
 	t.Parallel()
 	unauthorized := func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -554,47 +519,23 @@ func TestAppOperationsSendARedeliveryOnceAndAReadAgainOnARefusedReusedToken(t *t
 			t.Fatalf("a read whose new token Cloud KMS refuses sent GitHub %v, want one request", sent)
 		}
 	})
-	t.Run("a redelivery", func(t *testing.T) {
-		t.Parallel()
-		rig := newAppOpsRig(t, appOpsSetup{})
-		signed := len(rig.kms.Asked())
-		rig.github.answerOnce("POST /app/hook/deliveries/9/attempts", unauthorized)
-		client := rig.client(t, dispatchAccount)
-		answered, err := client.RedeliverHookDelivery(testContext(), 9)
-		if err != nil || answered.Status != http.StatusUnauthorized {
-			t.Fatalf("a redelivery GitHub refused the reused token for = %+v, %v; want GitHub's 401 carried", answered, err)
-		}
-		if sent := rig.github.requests(); len(sent) != 1 || len(rig.kms.Asked()) != signed {
-			t.Fatalf("a redelivery sent GitHub %d requests with Cloud KMS signing %d tokens, want one request and none", len(sent), len(rig.kms.Asked())-signed)
-		}
-		if _, err := client.GetApp(testContext()); err != nil {
-			t.Fatal(err)
-		}
-		if sent := rig.github.requests(); len(sent) != 2 || len(rig.kms.Asked()) != signed+1 {
-			t.Fatalf("the operation after a refused redelivery signed %d tokens, want one new token", len(rig.kms.Asked())-signed)
-		}
-	})
 }
 
 func TestAppOperationsSendNothingAgainThatGitHubRefused(t *testing.T) {
 	t.Parallel()
 	const unauthorized = `{"message":"A JSON web token could not be decoded","status":"401"}`
-	for _, c := range []appCall{appCallNamed(t, wire.AppOperationGetInstallation), appCallNamed(t, wire.AppOperationRedeliverHookDelivery)} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newAppOpsRig(t, appOpsSetup{secretType: policy.TypeGitHubApp})
-			rig.github.answerOnce(c.method+" "+c.path, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = io.WriteString(w, unauthorized)
-			})
-			answered, err := c.call(rig.client(t, dispatchAccount))
-			if err != nil || answered.Status != http.StatusUnauthorized || string(answered.Body) != unauthorized || answered.Header.Get(wire.HeaderUpstream) != wire.UpstreamGitHub {
-				t.Fatalf("%s GitHub answered 401 = %+v, %v; want GitHub's 401 carried", c.name, answered, err)
-			}
-			if sent := rig.github.requests(); len(sent) != 1 {
-				t.Fatalf("%s GitHub answered 401 sent GitHub %v, want one request", c.name, sent)
-			}
-		})
+	c := appCallNamed(t, wire.AppOperationGetInstallation)
+	rig := newAppOpsRig(t, appOpsSetup{secretType: policy.TypeGitHubApp})
+	rig.github.answerOnce(c.method+" "+c.path, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, unauthorized)
+	})
+	answered, err := c.call(rig.client(t, dispatchAccount))
+	if err != nil || answered.Status != http.StatusUnauthorized || string(answered.Body) != unauthorized || answered.Header.Get(wire.HeaderUpstream) != wire.UpstreamGitHub {
+		t.Fatalf("%s GitHub answered 401 = %+v, %v; want GitHub's 401 carried", c.name, answered, err)
+	}
+	if sent := rig.github.requests(); len(sent) != 1 {
+		t.Fatalf("%s GitHub answered 401 sent GitHub %v, want one request", c.name, sent)
 	}
 }
 
@@ -606,31 +547,27 @@ func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) 
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"id":7,`)
 	})
-	rig.github.answerOnce("GET /app/hook/deliveries/9", func(w http.ResponseWriter, _ *http.Request) {
+	rig.github.answerOnce("GET /app/installations", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(bytes.Repeat([]byte(" "), wire.AppOperationAnswerLimit+1))
 	})
-	rig.github.answerOnce("POST /app/hook/deliveries/9/attempts", func(w http.ResponseWriter, _ *http.Request) {
+	client := rig.client(t, dispatchAccount)
+	_, err := client.GetInstallation(testContext(), 7)
+	refusedAs(t, "an answer GitHub cut off", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
+	_, err = client.ListInstallations(testContext(), 1, 100)
+	refusedAs(t, "an answer past the limit", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
+
+	unanswered := newAppOpsRig(t, appOpsSetup{secretType: policy.TypeGitHubApp})
+	unanswered.github.answerOnce("GET /app/installations/7", func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err == nil {
 			conn.Close()
 		}
 	})
-	client := rig.client(t, dispatchAccount)
-	_, err := client.GetInstallation(testContext(), 7)
-	refusedAs(t, "an answer GitHub cut off", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
-	_, err = client.GetHookDelivery(testContext(), 9)
-	refusedAs(t, "an answer past the limit", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
-	_, err = client.RedeliverHookDelivery(testContext(), 9)
-	refusedAs(t, "a redelivery GitHub gave no answer to", err, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE")
-	posts := 0
-	for _, sent := range rig.github.requests() {
-		if sent.method == http.MethodPost {
-			posts++
-		}
-	}
-	if posts != 1 {
-		t.Fatalf("the redelivery GitHub gave no answer to was sent %d times, want once", posts)
+	_, err = unanswered.client(t, dispatchAccount).GetInstallation(testContext(), 7)
+	refusedAs(t, "a read GitHub gave no answer to", err, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE")
+	if sent := unanswered.github.requests(); len(sent) != 1 {
+		t.Fatalf("the read GitHub gave no answer to was sent GitHub %v, want once", sent)
 	}
 
 	unchecked := newAppOpsRig(t, appOpsSetup{unchecked: true})

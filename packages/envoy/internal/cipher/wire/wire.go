@@ -410,12 +410,11 @@ type MachineLookupRequest struct {
 // field this type does not declare, a URL, an App id, a header, a permission or a payload to sign
 // among them, is refused.
 type AppOperationRequest struct {
-	// The operation: getApp, listInstallations, getInstallation, getRepositoryInstallation,
-	// listHookDeliveries, getHookDelivery or redeliverHookDelivery.
+	// The operation: getApp, listInstallations, getInstallation or getRepositoryInstallation.
 	Operation string `json:"operation" required:"true"`
 	// The page of installations to read, from 1 (listInstallations).
 	Page int `json:"page,omitempty"`
-	// How many entries a page holds, 1 to 100 (listInstallations and listHookDeliveries).
+	// How many installations a page holds, 1 to 100 (listInstallations).
 	PerPage int `json:"per_page,omitempty"`
 	// The installation's id, from 1 (getInstallation).
 	InstallationID int64 `json:"installation_id,omitempty"`
@@ -423,11 +422,6 @@ type AppOperationRequest struct {
 	Owner string `json:"owner,omitempty"`
 	// The repository's name (getRepositoryInstallation).
 	Repo string `json:"repo,omitempty"`
-	// The cursor of a page after the first, as the rel="next" link of the page before it names it,
-	// sent to GitHub as that one query value; absent for the first page (listHookDeliveries).
-	Cursor string `json:"cursor,omitempty"`
-	// The delivery's id, from 1 (getHookDelivery and redeliverHookDelivery).
-	DeliveryID int64 `json:"delivery_id,omitempty"`
 }
 
 const (
@@ -435,9 +429,6 @@ const (
 	AppOperationListInstallations         = "listInstallations"
 	AppOperationGetInstallation           = "getInstallation"
 	AppOperationGetRepositoryInstallation = "getRepositoryInstallation"
-	AppOperationListHookDeliveries        = "listHookDeliveries"
-	AppOperationGetHookDelivery           = "getHookDelivery"
-	AppOperationRedeliverHookDelivery     = "redeliverHookDelivery"
 )
 
 const HeaderUpstream = "Cipher-Upstream"

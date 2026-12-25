@@ -54,14 +54,6 @@ type CallerCalls struct {
 	Calls  []CallCount `json:"calls"`
 }
 
-type Window struct {
-	Resource  string    `json:"resource"`
-	Limit     int       `json:"limit"`
-	Remaining int       `json:"remaining"`
-	Used      int       `json:"used"`
-	Reset     time.Time `json:"reset"`
-}
-
 type Hold struct {
 	HoldID    string    `json:"hold_id"`
 	ScopeKind ScopeKind `json:"scope_kind"`
@@ -95,6 +87,7 @@ type callKey struct{ caller, resource, class string }
 
 type holdKey struct {
 	scope     string
+	heldScope string
 	kind      ScopeKind
 	id        string
 	stops     Stops
@@ -153,7 +146,11 @@ func (a *Accumulator) AddHold(scope string, hold Hold) {
 }
 
 func holdKeyOf(scope string, hold Hold) holdKey {
-	return holdKey{scope: scope, kind: hold.ScopeKind, id: hold.ScopeID, stops: hold.Stops, stopsName: hold.StopsName, cause: hold.Cause}
+	heldScope := hold.HoldID
+	if at := strings.LastIndexByte(heldScope, '@'); at >= 0 {
+		heldScope = heldScope[:at]
+	}
+	return holdKey{scope: scope, heldScope: heldScope, kind: hold.ScopeKind, id: hold.ScopeID, stops: hold.Stops, stopsName: hold.StopsName, cause: hold.Cause}
 }
 
 func (c *Counter) Refused(ctx context.Context, authorization, resource string) {
@@ -244,14 +241,18 @@ func (a *Accumulator) Retain(keep func(scope string) bool) map[string]Dropped {
 func (c *Counter) Windows(installation string) []Window {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now()
 	windows := []Window{}
 	for _, resource := range []string{Core, GraphQL} {
-		held := c.established(installation, resource)
-		if held == nil || held.limit <= 0 || held.reset.IsZero() {
-			continue
+		start := len(windows)
+		for _, w := range c.live(counterKey{installation: installation, counter: resource}, now) {
+			if w.limit <= 0 || w.reset.IsZero() {
+				continue
+			}
+			used := max(w.used, 0)
+			windows = append(windows, Window{Resource: resource, Limit: w.limit, Remaining: max(w.limit-used, 0), Used: used, Reset: w.reset.UTC()})
 		}
-		used := max(held.used, 0)
-		windows = append(windows, Window{Resource: resource, Limit: held.limit, Remaining: max(held.limit-used, 0), Used: used, Reset: held.reset.UTC()})
+		slices.SortStableFunc(windows[start:], func(a, b Window) int { return a.Reset.Compare(b.Reset) })
 	}
 	return windows
 }

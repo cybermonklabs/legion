@@ -267,6 +267,7 @@ const storeDeletes = [
 
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  { table: "delivery_deploy_cutover", set: "completed_through = NULL" },
   {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",

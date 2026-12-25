@@ -190,7 +190,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 		finish(body)
 	}
 	_, own := counter.Own("101")
-	wantCounts(t, "legacy drift filter", own, map[string]int{"merge_window": 1})
+	wantCounts(t, "every window", own, map[string]int{"merge_window": 2, "api": 1})
 	now = manifest.End.Add(time.Minute)
 	stream.Checkpoint()
 	now = manifest.Start.Add(-time.Minute)

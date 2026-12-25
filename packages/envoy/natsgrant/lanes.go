@@ -24,6 +24,7 @@ func WebhookListenerHost(machineID string) Permissions {
 
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
+	grant.Publish = append(grant.Publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
 	grant.Publish = append(grant.Publish, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
 	grant.Subscribe = append(grant.Subscribe,

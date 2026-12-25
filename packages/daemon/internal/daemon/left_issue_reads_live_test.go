@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -33,6 +34,8 @@ const (
 	leftReadsFinishedLine = "outbox close read finishes after its failed read: nothing reads its issue's checks now"
 	leftReadsEndedLine    = "outbox close read ended"
 	leftReadsStartsLine   = "outbox close read starts"
+	leftReadsAskedLine    = "workflow: a read of an issue's checks is asked for"
+	leftReadsFoldedLine   = "outbox close read failed with another read of its issue waiting; the waiting read is folded into this row"
 )
 
 const (
@@ -47,6 +50,14 @@ const (
 	leftReadsPastAMinute    = 120 * time.Second
 	leftReadsSettle         = 15 * time.Second
 	leftReadsPoll           = 250 * time.Millisecond
+
+	leftReadsFoldAfter       = 6
+	leftReadsFoldSetupWithin = 5 * time.Minute
+	leftReadsArrivalPoll     = 20 * time.Millisecond
+	leftReadsFoldWithin      = 15 * time.Second
+	leftReadsClimbFor        = 3 * time.Minute
+	leftReadsClimbQuiet      = 2 * time.Minute
+	leftReadsCheck           = "c-fold"
 )
 
 type leftReadsRowFailed struct{}
@@ -83,11 +94,12 @@ func (row leftReadsRow) String() string {
 		row.id, row.kind, row.attempts, leftReadsStamp(row.nextAt), lease, row.lastError)
 }
 
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
+//nolint:paralleltest // fixtureenv.Live changes the process environment, and the proof measures wall-clock intervals.
 func TestLeftIssueReadsLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newLeftReadsProof(t)
 	r.row("reads-time-out", r.readsTimeOut)
+	r.row("one-read-per-issue", r.oneReadPerIssue)
 	r.outboxEvidence("before the backlog")
 	r.row("backlog", r.backlog)
 	r.row("no-reader-no-row", r.noReaderNoRow)
@@ -173,7 +185,11 @@ func (r *leftReadsProof) setUpDispatch() {
 		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "testing", "labels": []string{"legion"}}, http.StatusOK, nil)
 		*issue.key = created.Key
 	}
-	r.note("filed K1 %s, with no production check, and K2 %s, with an open one, each at testing with the legion label", r.k1, r.k2)
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+r.k2+"/artifacts", map[string]string{"name": "verification.md",
+		"content": ":::check{#" + leftReadsCheck + " surface=\"cli\" when=\"after_merge\" run=\"go test ./...\"}\nThe merged change answers.\n:::\n"},
+		http.StatusCreated, nil)
+	r.note("filed K1 %s, with no production check, and K2 %s, with an open one and a Verification document with the after_merge check %s, each at testing with the legion label",
+		r.k1, r.k2, leftReadsCheck)
 }
 
 func leftReadsMerge(key string, number int, mergedAt time.Time) record.Merge {
@@ -275,6 +291,198 @@ func (r *leftReadsProof) readsTimeOut() {
 		}
 		r.note("%s's close_read row: %s", key, most)
 	}
+}
+
+func (r *leftReadsProof) oneReadPerIssue() {
+	held := r.holdReadWithAnAsk()
+	fold, firstEnd := r.foldAndEventRead(held)
+	r.oneRowClimbs(held, fold, firstEnd)
+}
+
+type leftReadsHeld struct {
+	path    string
+	place   int
+	arrived time.Time
+	ended   time.Time
+	row     float64
+	attempt float64
+}
+
+func (r *leftReadsProof) holdReadWithAnAsk() leftReadsHeld {
+	held := leftReadsHeld{path: leftReadsResults(r.k2)}
+	deadline := time.Now().Add(leftReadsFoldSetupWithin)
+	reads := func() []leftReadsRow { return leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead) }
+	var tried *leftReadsRow
+	r.within("asked-while-held", deadline, leftReadsPoll, func() bool {
+		tried = leftReadsMostTried(reads())
+		return tried != nil && tried.attempts >= leftReadsFoldAfter
+	}, func() string {
+		return fmt.Sprintf("%s's close_read rows have not failed %d times within %s: %s", r.k2, leftReadsFoldAfter, leftReadsFoldSetupWithin, leftReadsLines(reads()))
+	})
+	r.note("%s's close_read row %d has failed %d times", r.k2, tried.id, tried.attempts)
+	held.place = len(r.front.arrivals(held.path))
+	r.within("asked-while-held", deadline, leftReadsArrivalPoll, func() bool {
+		arrivals := r.front.arrivals(held.path)
+		if len(arrivals) <= held.place {
+			return false
+		}
+		held.arrived = arrivals[held.place].Arrived
+		return true
+	}, func() string {
+		return fmt.Sprintf("no further read of %s's results reached the front within %s once its read had failed %d times", r.k2, leftReadsFoldSetupWithin, leftReadsFoldAfter)
+	})
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+r.k2+"/results", map[string]any{
+		"check": leftReadsCheck, "verdict": "pass", "commit": headCommit(r.k2, "merge"), "surface": "cli", "run": "go test ./...",
+		"observed": "the merged change answers",
+	}, http.StatusCreated, nil)
+	recorded := time.Now()
+	starts := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsStartsLine && line.Attrs["issue"] == r.k2 && !line.at.After(held.arrived)
+	})
+	if len(starts) == 0 {
+		r.fail("asked-while-held", "the daemon logged no %q of %s before the held read reached the front at %s", leftReadsStartsLine, r.k2, leftReadsStamp(held.arrived))
+	}
+	held.row, _ = starts[len(starts)-1].Attrs["row"].(float64)
+	held.attempt, _ = starts[len(starts)-1].Attrs["attempt"].(float64)
+	r.note("the front holds the read of %s's results that reached it at %s, row %v's attempt %v; the person recorded a pass of %s on %s through Dispatch's route at %s, %s after it arrived",
+		r.k2, leftReadsStamp(held.arrived), held.row, held.attempt, leftReadsCheck, r.k2, leftReadsStamp(recorded), recorded.Sub(held.arrived).Round(time.Millisecond))
+	held.ended = r.endOf(held.path, held.place, "asked-while-held")
+	r.note("the held read ended at %s", leftReadsStamp(held.ended))
+
+	asks := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsAskedLine && line.Attrs["issue"] == r.k2
+	})
+	var during []loggedRecord
+	for _, line := range asks {
+		if !line.at.Before(held.arrived) && !line.at.After(held.ended) {
+			during = append(during, line)
+		}
+	}
+	if len(during) == 0 {
+		r.fail("asked-while-held", "the daemon logged no %q of %s from the held read's arrival %s to its end %s; its asks of %s: %s",
+			leftReadsAskedLine, r.k2, leftReadsStamp(held.arrived), leftReadsStamp(held.ended), r.k2, leftReadsAsks(asks))
+	}
+	r.note("the daemon logged %q of %s with outcome=%v at %s, while the read was held", leftReadsAskedLine, r.k2, during[0].Attrs["outcome"], leftReadsStamp(during[0].at))
+	return held
+}
+
+func (r *leftReadsProof) foldAndEventRead(held leftReadsHeld) (loggedRecord, time.Time) {
+	foldBy := held.ended.Add(leftReadsFoldWithin)
+	var reads []leftReadsRow
+	var folds []loggedRecord
+	r.within("folded", foldBy, leftReadsPoll, func() bool {
+		reads = leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead)
+		folds = r.daemonLog.matching(func(line loggedRecord) bool {
+			return line.Message == leftReadsFoldedLine && line.Attrs["issue"] == r.k2 && line.Attrs["row"] == held.row && !line.at.Before(held.arrived)
+		})
+		return len(reads) == 1 && float64(reads[0].id) == held.row && len(folds) > 0
+	}, func() string {
+		return fmt.Sprintf("%s after the held read ended, %s's close_read rows are %s, and the daemon logged %d lines %q of row %v; want row %v alone and that line",
+			leftReadsFoldWithin, r.k2, leftReadsLines(reads), len(folds), leftReadsFoldedLine, held.row, held.row)
+	})
+	fold := folds[0]
+	r.note("the daemon logged %q at %s: row %v folded row %v, due %v at %v failed attempts, and is due %v at %v failed attempts; %s has that close_read row alone",
+		leftReadsFoldedLine, leftReadsStamp(fold.at), held.row, fold.Attrs["folded_row"], fold.Attrs["folded_due"], fold.Attrs["folded_attempts"],
+		fold.Attrs["due"], fold.Attrs["attempts"], r.k2)
+
+	var next frontArrival
+	r.within("event-read-now", foldBy, leftReadsPoll, func() bool {
+		arrivals := r.front.arrivals(held.path)
+		if len(arrivals) <= held.place+1 {
+			return false
+		}
+		next = arrivals[held.place+1]
+		return true
+	}, func() string {
+		return fmt.Sprintf("no read of %s's results reached the front within %s after the held read ended at %s", r.k2, leftReadsFoldWithin, leftReadsStamp(held.ended))
+	})
+	if next.Arrived.After(foldBy) {
+		r.fail("event-read-now", "%s's next read reached the front at %s, %s after the held read ended, want within %s",
+			r.k2, leftReadsStamp(next.Arrived), next.Arrived.Sub(held.ended).Round(time.Millisecond), leftReadsFoldWithin)
+	}
+	r.note("%s's next read reached the front at %s, %s after the held read ended", r.k2, leftReadsStamp(next.Arrived), next.Arrived.Sub(held.ended).Round(time.Millisecond))
+	return fold, r.endOf(held.path, held.place+1, "one-row-climbs")
+}
+
+func (r *leftReadsProof) oneRowClimbs(held leftReadsHeld, fold loggedRecord, firstEnd time.Time) {
+	climbUntil, quietUntil := fold.at.Add(leftReadsClimbFor), firstEnd.Add(leftReadsClimbQuiet)
+	until := climbUntil
+	if quietUntil.After(until) {
+		until = quietUntil
+	}
+	r.note("the first read after the fold ended at %s; watching the daemon and the front until %s", leftReadsStamp(firstEnd), leftReadsStamp(until))
+	if wait := time.Until(until); wait > 0 {
+		time.Sleep(wait)
+	}
+
+	others := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsAskedLine && line.Attrs["issue"] == r.k2 && line.at.After(held.ended) && !line.at.After(until)
+	})
+	if len(others) > 0 {
+		r.fail("one-ask", "the daemon logged %d more asks of %s's read from the held read's end to %s: %s", len(others), r.k2, leftReadsStamp(until), leftReadsAsks(others))
+	}
+	r.note("the daemon logged no other ask of %s's read from the held read's end to %s", r.k2, leftReadsStamp(until))
+
+	climbing := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsStartsLine && line.Attrs["issue"] == r.k2 && line.at.After(fold.at) && !line.at.After(climbUntil)
+	})
+	if len(climbing) == 0 {
+		r.fail("one-row-climbs", "the daemon logged no %q of %s in the %s after the fold, want at least the read the fold made due", leftReadsStartsLine, r.k2, leftReadsClimbFor)
+	}
+	var named []string
+	for _, line := range climbing {
+		row, _ := line.Attrs["row"].(float64)
+		tried, _ := line.Attrs["attempt"].(float64)
+		named = append(named, fmt.Sprintf("row %v attempt %v at %s", row, tried, leftReadsStamp(line.at)))
+		if row != held.row || tried <= held.attempt {
+			r.fail("one-row-climbs", "in the %s after the fold the daemon started reads of %s as %s; want each of row %v at an attempt above %v",
+				leftReadsClimbFor, r.k2, strings.Join(named, ", "), held.row, held.attempt)
+		}
+	}
+	var early []string
+	for _, arrival := range r.front.arrivals(held.path) {
+		if arrival.Arrived.After(firstEnd) && !arrival.Arrived.After(quietUntil) {
+			early = append(early, leftReadsStamp(arrival.Arrived))
+		}
+	}
+	if len(early) > 0 {
+		r.fail("one-row-climbs", "reads of %s's results reached the front at %s, within %s after the first read after the fold ended at %s",
+			r.k2, strings.Join(early, ", "), leftReadsClimbQuiet, leftReadsStamp(firstEnd))
+	}
+	r.note("in the %s after the fold the daemon started reads of %s as %s, and no read of its results reached the front from %s to %s",
+		leftReadsClimbFor, r.k2, strings.Join(named, ", "), leftReadsStamp(firstEnd), leftReadsStamp(quietUntil))
+}
+
+func (r *leftReadsProof) within(assertion string, deadline time.Time, poll time.Duration, done func() bool, why func() string) {
+	for !done() {
+		if time.Now().After(deadline) {
+			r.fail(assertion, "%s", why())
+		}
+		time.Sleep(poll)
+	}
+}
+
+func (r *leftReadsProof) endOf(path string, i int, assertion string) time.Time {
+	arrived := r.front.arrivals(path)[i].Arrived
+	var ended time.Time
+	r.within(assertion, arrived.Add(leftReadsHeldMost+leftReadsSettle), leftReadsPoll, func() bool {
+		ended = r.front.arrivals(path)[i].Ended
+		return !ended.IsZero()
+	}, func() string {
+		return fmt.Sprintf("the read of %s that reached the front at %s has not ended %s later", path, leftReadsStamp(arrived), leftReadsHeldMost+leftReadsSettle)
+	})
+	return ended
+}
+
+func leftReadsAsks(asks []loggedRecord) string {
+	if len(asks) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(asks))
+	for _, line := range asks {
+		parts = append(parts, fmt.Sprintf("%s outcome=%v", leftReadsStamp(line.at), line.Attrs["outcome"]))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (r *leftReadsProof) backlog() {
@@ -386,18 +594,17 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 	path := leftReadsResults(r.k2)
 	deadline := r.booted.Add(leftReadsFailuresWithin)
 	var settling time.Time
-	for {
+	found := testwait.Holds(time.Until(deadline)+leftReadsSettle, leftReadsPoll, func() bool {
 		read := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
 		if read == nil {
 			r.fail("backoff-past-a-minute", "%s has no close_read row before its %dth failed attempt", r.k2, leftReadsFailures)
-			return
+			return false
 		}
 		if read.attempts < leftReadsFailures {
 			if time.Now().After(deadline) {
 				r.fail("backoff-past-a-minute", "%s's close_read row has failed %d times within %s of the boot, want %d", r.k2, read.attempts, leftReadsFailuresWithin, leftReadsFailures)
 			}
-			time.Sleep(leftReadsPoll)
-			continue
+			return false
 		}
 		starts := r.daemonLog.matching(func(line loggedRecord) bool {
 			return line.Message == leftReadsStartsLine && line.Attrs["row"] == float64(read.id) && line.Attrs["attempt"] == float64(read.attempts)
@@ -419,13 +626,11 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 				r.fail("backoff-past-a-minute", "%s's close_read row %d has failed %d times, and %s later the front shows no ended read of its results for its attempt %d (%d start lines of it)",
 					r.k2, read.id, read.attempts, leftReadsSettle, read.attempts, len(starts))
 			}
-			time.Sleep(leftReadsPoll)
-			continue
+			return false
 		}
 		again := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
 		if again == nil || again.id != read.id || again.attempts != read.attempts || !again.nextAt.Equal(read.nextAt) {
-			time.Sleep(leftReadsPoll)
-			continue
+			return false
 		}
 		wait := read.nextAt.Sub(own.Ended)
 		held := r.front.arrivals(path)
@@ -436,7 +641,10 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 			r.fail("backoff-past-a-minute", "%s's close_read row, failed %d times, is due %s after its last read ended, want at least %s",
 				r.k2, read.attempts, wait.Round(time.Millisecond), leftReadsPastAMinute)
 		}
-		return
+		return true
+	})
+	if !found {
+		r.fail("backoff-past-a-minute", "%s's close_read row and ended results read did not settle within the proof deadline", r.k2)
 	}
 }
 

@@ -1,6 +1,8 @@
 package mergestate
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -77,6 +79,34 @@ type Record struct {
 	Closed        bool                `json:"closed,omitempty"`
 	ClosedAt      int64               `json:"closed_at,omitempty"`
 	Merged        bool                `json:"merged,omitempty"`
+	InFlight      map[string]int64    `json:"in_flight,omitempty"`
+}
+
+const receiptLifetime = 73 * time.Hour
+
+const receiptPrefix = "receipt."
+
+func receiptKey(token string) string { return receiptPrefix + token }
+
+// Receipt says the listener applied a delivery to every record it reached (Listener.Observe). At
+// is when the listener last took the delivery, Unix milliseconds: a receipt older than
+// receiptLifetime says nothing, whether or not the bucket has removed it yet.
+type Receipt struct {
+	At int64 `json:"at"`
+}
+
+const deliveryTokenBytes = 64
+
+func deliveryToken(delivery string) string {
+	if len(delivery) <= deliveryTokenBytes && !strings.ContainsFunc(delivery, notTokenRune) {
+		return delivery
+	}
+	sum := sha256.Sum256([]byte(delivery))
+	return "_" + base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func notTokenRune(c rune) bool {
+	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-')
 }
 
 type Answer struct {
@@ -107,7 +137,7 @@ func RepositoryKeys(owner, repo string) string {
 	return KeyPrefix + "." + keyCleaner.Replace(owner) + "." + keyCleaner.Replace(repo) + ".*." + keySuffix
 }
 
-const AllKeys = ">"
+const AllKeys = "*.*.*.*." + keySuffix
 
 func IsKey(key string) bool {
 	return (strings.HasPrefix(key, KeyPrefix+".") || strings.HasPrefix(key, topicKeyPrefix+".")) && strings.HasSuffix(key, "."+keySuffix) && strings.Count(key, ".") == 4
@@ -165,7 +195,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
 			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED"}
+			Merged: r.Merged || a.State == "MERGED", InFlight: r.InFlight}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}

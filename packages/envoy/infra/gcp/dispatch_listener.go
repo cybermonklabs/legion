@@ -37,7 +37,18 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	values := envVars(env)
 	values = append(values, natsCredential)
 	values = append(values, secretEnv("ENVOY_API_TOKEN", listenerSecret, "ENVOY_API_TOKEN"))
-	return values, nil
+	return append(values, dispatchListenerRedeliveryEnv(s)...), nil
+}
+
+func dispatchListenerRedeliveryEnv(s dispatchSettings) corev1.EnvVarArray {
+	if s.appClientID == "" {
+		return nil
+	}
+	return corev1.EnvVarArray{
+		valueEnv("ENVOY_WEBHOOK_REDELIVERY", "on"),
+		valueEnv("ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID", s.appClientID),
+		secretEnv("ENVOY_WEBHOOK_REDELIVERY_APP_KEY", s.appKeySecretName, s.appKeySecretKey),
+	}
 }
 
 func dispatchServiceAccountSubject(s dispatchSettings) string {

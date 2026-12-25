@@ -304,6 +304,14 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 	return err
 }
 
+// ListWorkflowRunJobsOfEveryAttempt lists all attempts' jobs and requires a whole listing.
+func (c *Client) ListWorkflowRunJobsOfEveryAttempt(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
+	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=all", runID)
+	what := fmt.Sprintf("jobs of every attempt of %s/%s run %d", owner, repo, runID)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
+	return err
+}
+
 // ListWorkflowRunAttemptJobs lists one attempt's jobs and requires a whole listing.
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)

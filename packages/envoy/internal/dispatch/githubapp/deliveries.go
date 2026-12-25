@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -43,22 +44,35 @@ const deliveriesPath = "/app/hook/deliveries"
 const deliveriesPerPage = 100
 
 // ErrPageLink is a page link DeliveryPage does not follow: one it cannot parse, one that names
-// anything but the deliveries listing at the client's own API origin, or one that names no cursor.
+// anything but the deliveries listing at the client's own API origin, one that names no cursor, or
+// one whose status filter GitHub does not take.
 var ErrPageLink = errors.New("not a link to this API's webhook delivery listing")
 
-// DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, whatever
-// their status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
-// delivered whatever its failures, and GitHub's status=failure filter takes only status codes from
-// 400 to 599, which leaves out an attempt that got no HTTP answer. It reads the first page when
-// link is empty, and otherwise the page at the cursor link names, as an earlier page's Next gave
-// it. A caller may have kept the link since, and the page is read with the App's JWT, so a link
-// that names anything but the deliveries listing at the client's API origin, or names no cursor, is
-// refused as ErrPageLink before any request. The request is never the link itself: it is the
-// listing's own path with the link's cursor, as every listing reads the page a Link names. Next is
-// that request for the cursor of the next page GitHub's Link names. GitHub keeps three days of
+// DeliveryStatus is the listing's status filter, GitHub's status query parameter: Failures,
+// Successes, or the zero value for every attempt whatever its status.
+type DeliveryStatus string
+
+const (
+	// Failures lists the attempts whose status code is from 400 to 599 (GitHub's status=failure).
+	// GitHub documents no status code for an attempt that got no HTTP answer, and such an attempt
+	// is in neither listing.
+	Failures DeliveryStatus = "failure"
+	// Successes lists the attempts whose status code is from 200 to 399 (GitHub's status=success).
+	Successes DeliveryStatus = "success"
+)
+
+// DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, of status
+// (DeliveryStatus). It reads the first page when link is empty, and otherwise the page at the
+// cursor link names, as an earlier page's Next gave it, in the listing that link names: its status
+// filter is the link's own, and status is not read. A caller may have kept the link since, and the
+// page is read with the App's JWT, so a link that names anything but the deliveries listing at the
+// client's API origin, names no cursor, or names a status filter GitHub does not take is refused as
+// ErrPageLink before any request. The request is never the link itself: it is the listing's own
+// path with the link's cursor and status filter, as every listing reads the page a Link names. Next
+// is that request for the cursor of the next page GitHub's Link names. GitHub keeps three days of
 // attempts. A rate-limited answer is a *RateLimitError, and any other answer but 200 a
 // *StatusError, so a caller tells GitHub's refusal of a link from a failure of the network.
-func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, error) {
+func (c *Client) DeliveryPage(ctx context.Context, status DeliveryStatus, link string) (DeliveryPage, error) {
 	if c == nil {
 		return DeliveryPage{}, ErrNoAppKey
 	}
@@ -67,23 +81,27 @@ func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, e
 		return DeliveryPage{}, err
 	}
 	if link != "" {
-		cursor, err := c.deliveriesCursor(link)
+		cursor, linked, err := c.deliveriesCursor(link)
 		if err != nil {
 			return DeliveryPage{}, err
 		}
 		q.Set("cursor", cursor)
+		status = linked
+	}
+	if status != "" {
+		q.Set("status", string(status))
 	}
 	target.RawQuery = q.Encode()
 	jwt, err := c.appJWT()
 	if err != nil {
 		return DeliveryPage{}, err
 	}
-	body, status, _, response, err := c.readListPage(ctx, jwt, target.String(), restOptions{scope: c.appScope}, nil)
+	body, code, _, response, err := c.readListPage(ctx, jwt, target.String(), restOptions{scope: c.appScope}, nil)
 	if err != nil {
 		return DeliveryPage{}, err
 	}
-	if status != http.StatusOK {
-		return DeliveryPage{}, fmt.Errorf("GET %s: %w", ShownBody(target.String()), &StatusError{Status: status, Body: string(body)})
+	if code != http.StatusOK {
+		return DeliveryPage{}, fmt.Errorf("GET %s: %w", ShownBody(target.String()), &StatusError{Status: code, Body: string(body)})
 	}
 	var page DeliveryPage
 	next, err := c.checkPageRelation(response.Header, "next")
@@ -104,16 +122,22 @@ func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, e
 	return page, nil
 }
 
-func (c *Client) deliveriesCursor(link string) (string, error) {
+func (c *Client) deliveriesCursor(link string) (string, DeliveryStatus, error) {
 	parsed, err := url.Parse(link)
 	if err != nil || !c.isAPIOrigin(parsed) || parsed.Path != strings.TrimSuffix(c.apiOrigin.Path, "/")+deliveriesPath {
-		return "", fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
+		return "", "", fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
 	}
-	cursor := parsed.Query().Get("cursor")
+	query := parsed.Query()
+	cursor := query.Get("cursor")
 	if cursor == "" {
-		return "", fmt.Errorf("%w: %q names no cursor", ErrPageLink, ShownBody(link))
+		return "", "", fmt.Errorf("%w: %q names no cursor", ErrPageLink, ShownBody(link))
 	}
-	return cursor, nil
+	switch status := DeliveryStatus(query.Get("status")); status {
+	case "", Failures, Successes:
+		return cursor, status, nil
+	default:
+		return "", "", fmt.Errorf("%w: %q names a status filter GitHub does not take", ErrPageLink, ShownBody(link))
+	}
 }
 
 // ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub
@@ -123,7 +147,8 @@ var ErrNoDelivery = errors.New("GitHub no longer has the delivery")
 // Redeliver asks GitHub to attempt a recorded delivery again
 // (`POST /app/hook/deliveries/{id}/attempts`). GitHub answers 202 and delivers asynchronously;
 // the outcome appears in the listing as a new attempt under the delivery's GUID. A rate-limited
-// answer is a *RateLimitError, and a 404 is ErrNoDelivery.
+// answer is a *RateLimitError, a 404 is ErrNoDelivery, and any other answer but 202 a *StatusError,
+// so a caller tells GitHub's refusal, which sends nothing, from a request whose answer was lost.
 func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -141,14 +166,15 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
 	}
 	if status != http.StatusAccepted {
-		return fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return fmt.Errorf("POST %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 	}
 	return nil
 }
 
-// RateLimitError is GitHub refusing a request because the App is over a rate limit. Wait is how
-// long GitHub asks for before the next request. GitHub warns that requests made while limited
-// may get the integration banned.
+// RateLimitError reports a GitHub rate limit that refused or held a request. Until is the time the
+// limit ends, and Wait is the remaining wait when that deadline was set. The deadline comes from
+// the shared ledger when the client reads or records a hold there, otherwise from the clock used
+// to classify the refusal. GitHub warns that requests made while limited may get the integration banned.
 //
 // Body is GitHub's refusal, the body it answered the request with, and the error's text carries
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
@@ -167,11 +193,19 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 type RateLimitError struct {
 	Status   int
 	Wait     time.Duration
+	Until    time.Time
 	Body     string
 	Scope    string
 	Held     bool
 	Recorded time.Time
 	wording  string
+	resource string
+	reset    time.Time
+}
+
+func (e *RateLimitError) useRecordedLimit(row limitstate.Limit) {
+	e.Until = row.Until
+	e.Wait = max(e.Wait, row.Wait)
 }
 
 func (e *RateLimitError) Error() string {
@@ -221,7 +255,11 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
-	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, kind
+	limited := &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}
+	if kind == githubrate.PrimaryLimit {
+		limited.resource, limited.reset, _ = githubrate.NamedWindow(header)
+	}
+	return limited, kind
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
@@ -278,14 +316,15 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	spent, worded := e.kind == githubrate.PrimaryLimit, e.kind == githubrate.SecondaryLimit
 	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
-		return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
+		return &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
 	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
 	retryAfter := header.Get("Retry-After") != ""
 	if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
 		return nil, false
 	}
-	limited = &RateLimitError{Status: status, Wait: githubrate.LimitWait(header, now)}
+	wait := githubrate.LimitWait(header, now)
+	limited = &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait)}
 	if status/100 == 2 {
 		limited.wording = e.limitWording(header)
 	} else {

@@ -195,13 +195,16 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				if got := h.verifyRequestWrites(writes); got != 1 {
 					t.Fatalf("request puts = %d, want one held request", got)
 				}
-				holds := 0
+				holds, errs, deferrals := 0, 1, 0
 				if afterWhole && gate != "cancellation" {
 					holds = 1
 				}
-				if got := h.proofEpisodeErrors(request.Revision); got != 1 || h.proofEpisodeHolds(request.Revision) != holds {
-					t.Fatalf("the unanswered request logged %d ERRORs and %d held lines, want one and %d:\n%s",
-						got, h.proofEpisodeHolds(request.Revision), holds, h.loopLogs.String())
+				if gate == "installation" {
+					holds, errs, deferrals = 0, 0, 1
+				}
+				if got := h.proofEpisodeErrors(request.Revision); got != errs || h.proofEpisodeHolds(request.Revision) != holds || h.proofEpisodeDeferrals(request.Revision) != deferrals {
+					t.Fatalf("the unanswered request logged %d ERRORs, %d held lines and %d deferral lines, want %d, %d and %d:\n%s",
+						got, h.proofEpisodeHolds(request.Revision), h.proofEpisodeDeferrals(request.Revision), errs, holds, deferrals, h.loopLogs.String())
 				}
 			})
 		}

@@ -216,6 +216,63 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 	}
 }
 
+func TestWebhookListenerHostPermissionsOpenTheRedeliveryBucketOnRealServers(t *testing.T) {
+	t.Parallel()
+	const otherMachineID = "example-host-b"
+	otherSeed, otherKey := testnats.User(t)
+	other := core.ListenerHostPermissions(otherMachineID)
+	seed, server, uri := startGrantServer(t, core.WebhookListenerHostPermissions(liveMachineID),
+		core.User{Name: otherMachineID, NKey: otherKey, Publish: &other.Publish, Subscribe: &other.Subscribe, HasSeed: true})
+
+	held := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	js, err := held.Connection().JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	stream := "KV_" + bus.WebhookRedeliveryBucket
+	_, err = js.StreamInfo(stream)
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the fixture must leave the bucket for the webhook listener to create")
+
+	config := &natsgo.KeyValueConfig{
+		Bucket: bus.WebhookRedeliveryBucket, TTL: 72 * time.Hour, Storage: natsgo.FileStorage, Replicas: 1,
+	}
+	kv, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
+	require.NoError(t, err, "create the %s bucket", bus.WebhookRedeliveryBucket)
+	const cursor, pending = "cursor", "pending.20261220.22.55.0f6e7d70-1b2c-11f0-8e3a-7d1f5c2b9a10"
+	written, err := kv.Put(cursor, []byte(`{"since":"2026-12-20T22:53:00Z"}`))
+	require.NoError(t, err, "write the cursor")
+
+	kv, err = bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
+	require.NoError(t, err, "reopen the %s bucket", bus.WebhookRedeliveryBucket)
+	entry, err := kv.Get(cursor)
+	require.NoError(t, err, "read back the cursor")
+	require.Equal(t, written, entry.Revision(), "the cursor read back")
+	_, err = kv.Put(pending, nil)
+	require.NoError(t, err, "write an index entry")
+	watch, err := kv.WatchFilteredKeys(testwait.Context(t), []string{cursor, "pending.20261220.22.55.*"})
+	require.NoError(t, err, "watch the cursor and one minute's index entries")
+	t.Cleanup(func() { _ = watch.Stop() })
+	var keys []string
+	for {
+		update := testwait.Receive(t, "the redelivery bucket watch's next delivery", watch.Updates())
+		if update == nil {
+			break
+		}
+		keys = append(keys, update.Key())
+	}
+	require.Equal(t, []string{cursor, pending}, keys, "the keys the watch delivered before its end marker")
+
+	conn, errs := connect(t, uri, otherSeed)
+	create := "$JS.API.STREAM.CREATE." + stream
+	write := "$KV." + bus.WebhookRedeliveryBucket + "." + cursor
+	for _, subject := range []string{create, write} {
+		require.NoError(t, conn.Publish(subject, []byte(`{}`)))
+		requireViolation(t, conn, errs, `Publish to "`+subject+`"`)
+	}
+	for _, v := range violationsOnceLogged(t, server, write) {
+		require.Equal(t, "Publish", v[1], "the server refused what the grant should allow: %s", v[0])
+		require.Contains(t, []string{create, write}, v[2], "the server refused what the grant should allow: %s", v[0])
+	}
+}
+
 func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	listener := buildEnvoyCommand(t, "listener")
