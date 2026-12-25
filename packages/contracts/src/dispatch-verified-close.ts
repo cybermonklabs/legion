@@ -96,9 +96,30 @@ export const PullRequestFinalizedPayloadSchema = z.object({
   protected: z.boolean(),
 });
 
+/**
+ * A plan task's optional `fixes_defect`, in the stored plan record and the plan_task block: the
+ * receipt of the defect report the task fixes. A defect is a new task (R22): `CLOSE_DEFECT_OPEN`
+ * holds until a task naming the defect is delivered or cancelled with a recorded reason.
+ */
+export const PlanTaskFixesDefectSchema = z.object({ fixes_defect: z.uuid().optional() });
+
+/**
+ * One task a plan version removes, named with the reason its architect records. The plan write
+ * carries them as `cancellations`; Dispatch stores each reason on the task's slot as `cancel_reason`.
+ */
+export const PlanTaskCancellationSchema = z.object({ task: key, reason: z.string().min(1) });
+
+export const PlanCancellationsSchema = z.object({ cancellations: z.array(PlanTaskCancellationSchema).optional() });
+
+/** A task slot's stored cancellation reason; null while the task is not cancelled or was cancelled without one. */
+export const TaskSlotCancelReasonSchema = z.object({ cancel_reason: z.string().nullable() });
+
 export type VerifiedCloseRefusalCode = z.output<typeof refusalCode>;
 export type VerifiedCloseRequest = z.output<typeof VerifiedCloseRequestSchema>;
 export type VerifiedCloseRecord = z.output<typeof VerifiedCloseRecordSchema>;
 export type VerifiedCloseState = z.output<typeof VerifiedCloseStateSchema>;
 export type IssueClosedDisposition = z.output<typeof IssueClosedDispositionSchema>;
 export type PullRequestFinalizedPayload = z.output<typeof PullRequestFinalizedPayloadSchema>;
+export type PlanTaskFixesDefect = z.output<typeof PlanTaskFixesDefectSchema>;
+export type PlanTaskCancellation = z.output<typeof PlanTaskCancellationSchema>;
+export type TaskSlotCancelReason = z.output<typeof TaskSlotCancelReasonSchema>;
