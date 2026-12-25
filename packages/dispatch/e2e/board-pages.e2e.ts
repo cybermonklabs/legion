@@ -2,10 +2,13 @@
  *  and searches; the rows read its list requests, the rank after a reload and the search hits */
 import { writeFile } from "node:fs/promises";
 
+import type { Route } from "@playwright/test";
+
 import { TIMING_MARK } from "../web/src/lib/timing-contract";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
 import { sql } from "./psql";
+import { expectMountedRows, readsOf, WINDOW_VIEWPORT } from "./row-window";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -68,15 +71,16 @@ test("the Board's first load reads pages and counts, not the entire project @pho
         .filter((params) => params.get("status") === "done")
         .map((params) => params.get("limit"))
     ).toEqual(["1"]);
-    await expect(triage.getByRole("article")).toHaveCount(50);
+    await expect(triage.getByTestId("board-column-header")).toContainText("53");
     await triage.getByRole("button", { name: "Load more Triage cards" }).scrollIntoViewIfNeeded();
-    await expect(triage.getByRole("article")).toHaveCount(53);
     await expect(triage.getByRole("article", { name: "BOARD-53 Visible card 53" })).toBeVisible();
+    await expect(triage.getByRole("button", { name: "Load more Triage cards" })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Show Icebox and Done" }).click();
     const done = board.getByRole("region", { name: "Done", exact: true });
     await done.scrollIntoViewIfNeeded();
-    await expect(done.getByRole("article")).toHaveCount(12);
+    await expect(done.getByTestId("board-column-header")).toContainText("12");
+    await expect(done.getByRole("article").first()).toBeVisible();
   } finally {
     await context.close();
   }
@@ -104,9 +108,9 @@ test("a drag past the first page keeps its rank on reload, and search narrows bo
   const progress = board.getByRole("region", { name: "In progress", exact: true });
   const source = todo.getByRole("article", { name: "RANK-1 Needle source" });
   const neighbour = progress.getByRole("article", { name: "RANK-53 Position 51" });
-  const showNextPage = async () => {
+  const showNextPage = async (cards: number) => {
     await progress.scrollIntoViewIfNeeded();
-    await expect(progress.getByRole("article")).toHaveCount(50);
+    await expect(progress.getByTestId("board-column-header")).toContainText(String(cards));
     await expect(neighbour).toHaveCount(0);
     await progress
       .getByRole("button", { name: "Load more In progress cards" })
@@ -114,23 +118,28 @@ test("a drag past the first page keeps its rank on reload, and search narrows bo
     await expect(neighbour).toBeVisible();
   };
   await expect(source).toBeVisible();
-  await showNextPage();
+  await showNextPage(53);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(source).toBeVisible();
   const patch = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
       new URL(response.url()).pathname === "/api/v1/issues/RANK-1"
   );
-  await mouseDrag(page, source, neighbour, 4);
+  await mouseDrag(page, source, neighbour, 4, () =>
+    page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  );
   expect((await patch).status()).toBe(200);
   expect((await getIssue("RANK-1")).status).toBe("in_progress");
 
   await page.reload();
-  await showNextPage();
+  await showNextPage(54);
   const keys = await progress
-    .getByRole("article")
+    .locator("[data-board-card]")
     .evaluateAll((cards) => cards.map((card) => card.getAttribute("data-board-card")));
-  expect(keys).toHaveLength(54);
-  expect(keys.slice(49, 52)).toEqual(["RANK-52", "RANK-1", "RANK-53"]);
+  const at = keys.indexOf("RANK-52");
+  expect(at, "RANK-52 is mounted at the end of the column").toBeGreaterThanOrEqual(0);
+  expect(keys.slice(at, at + 3)).toEqual(["RANK-52", "RANK-1", "RANK-53"]);
 
   await page.getByRole("searchbox", { name: "Search issues" }).fill("Needle");
   await expect(progress.getByRole("article")).toHaveText([/Needle source/]);
@@ -138,4 +147,205 @@ test("a drag past the first page keeps its rank on reload, and search narrows bo
   await backlog.scrollIntoViewIfNeeded();
   await expect(backlog.getByRole("article")).toHaveText([/Needle control/]);
   await expect(todo.getByRole("article")).toHaveCount(0);
+});
+
+const BOARD_CARD_FLOOR_PX = 96;
+
+const BOARD_OVERSCAN = 6;
+
+const NEAR_SIDEWAYS_PX = 640;
+
+const BOARD_PAGE_ROWS = 50;
+
+const MOST_CELL_CARDS =
+  Math.ceil(WINDOW_VIEWPORT.height / BOARD_CARD_FLOOR_PX) + 2 * BOARD_OVERSCAN;
+
+// SLOW(>=2s): 900 issues seeded in SQL and three pages of a column scrolled through.
+test("each Board column mounts one window of its cards, and a column far off screen sideways mounts none", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "WIN", name: "Board window" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'WIN-' || n, 'WIN', n, 'Card ' || n,
+           (array['triage', 'todo', 'in_progress'])[1 + (n - 1) / 300],
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 900) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const reads = readsOf(page, (request) => {
+    const url = new URL(request.url());
+    return (
+      request.method() === "GET" &&
+      url.pathname === "/api/v2/projects/WIN/issues" &&
+      url.searchParams.get("status") === "triage"
+    );
+  });
+  await page.goto("/projects/WIN/issues");
+  const board = page.getByRole("region", { name: "Project board", exact: true });
+  const triage = board.getByRole("region", { name: "Triage", exact: true });
+  await expect(triage.getByRole("article", { name: "WIN-1 Card 1" })).toBeVisible();
+  await expect(triage.getByTestId("board-column-header")).toContainText("300");
+  const order = Array.from({ length: 300 }, (_, index) => `WIN-${index + 1}`);
+  const column = { key: "data-board-card", rows: '[data-board-column="triage"] [data-board-card]' };
+  const opened = await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
+  expect(reads, "Triage read a page before the reader reached its end").toHaveLength(1);
+  const placement = await page.evaluate((margin) => {
+    const width = window.innerWidth;
+    const columns = [...document.querySelectorAll<HTMLElement>("section[data-board-column]")];
+    return columns.map((section) => {
+      const { left, right } = section.getBoundingClientRect();
+      return {
+        cards: section.querySelectorAll("[data-board-card]").length,
+        near: right > -margin && left < width + margin,
+      };
+    });
+  }, NEAR_SIDEWAYS_PX);
+  const near = placement.filter((entry) => entry.near).length;
+  expect(
+    placement.filter((entry) => !entry.near).reduce((cards, entry) => cards + entry.cards, 0),
+    "a column far off screen sideways mounts cards"
+  ).toBe(0);
+  expect(
+    placement.reduce((cards, entry) => cards + entry.cards, 0),
+    "the Board mounts more than one window of cards per column near the screen"
+  ).toBeLessThanOrEqual(near * MOST_CELL_CARDS);
+
+  for (const pages of [2, 3]) {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => reads.length).toBe(pages);
+    await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
+  }
+  await expect(triage.getByRole("article", { name: "WIN-1 Card 1" })).toHaveCount(0);
+
+  await page.setViewportSize({ height: WINDOW_VIEWPORT.height, width: 700 });
+  const sideways = page.getByTestId("board-scroll-container");
+  await sideways.evaluate((box) => {
+    box.scrollLeft = box.scrollWidth;
+  });
+  await sideways.evaluate((box) => {
+    box.scrollLeft = 400;
+  });
+  await expect(
+    triage.locator("[data-board-card]"),
+    "the clipped column mounts nothing, so this state cannot test its reads"
+  ).not.toHaveCount(0);
+  const readsWhileMounted = reads.length;
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(1_000);
+  expect(
+    reads,
+    "a column clipped off screen, with its cards still mounted, read its next page"
+  ).toHaveLength(readsWhileMounted);
+  await sideways.evaluate((box) => {
+    box.scrollLeft = box.scrollWidth;
+  });
+  await expect(triage.locator("[data-board-card]")).toHaveCount(0);
+  const readsWhenClipped = reads.length;
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(1_000);
+  expect(reads, "a column far off screen read its next page").toHaveLength(readsWhenClipped);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sideways.evaluate((box) => {
+    box.scrollLeft = 0;
+  });
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const walked = MOST_CELL_CARDS + 2;
+  const landed = `WIN-${walked + 1}`;
+  expect(opened, "the walk's last card was mounted at the start").not.toContain(landed);
+  for (let walk = 1; walk <= 3; walk += 1) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const first = triage.getByRole("article", { name: "WIN-1 Card 1" });
+    await first.focus();
+    for (let press = 0; press < walked; press += 1) await page.keyboard.press("j");
+    const card = triage.getByRole("article", { name: `${landed} Card ${walked + 1}` });
+    await expect(card, `walk ${walk} lost a press at the window's edge`).toBeFocused();
+    await expect(card).toBeInViewport();
+    await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
+  }
+
+  let refusal: Route | undefined;
+  await page.route("**/api/v1/issues/WIN-3", async (route) => {
+    if (route.request().method() !== "PATCH") {
+      await route.fallback();
+      return;
+    }
+    refusal = route;
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const moved = triage.getByRole("article", { name: "WIN-3 Card 3" });
+  await moved.focus();
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { boardFocusSeen: string[] }).boardFocusSeen = seen;
+    document.addEventListener(
+      "focusin",
+      (event) => {
+        const node = event.target as Element | null;
+        seen.push(
+          node?.closest("[data-board-card]")?.getAttribute("data-board-card") ??
+            node?.closest("section[data-board-column]")?.getAttribute("data-board-column") ??
+            "elsewhere"
+        );
+      },
+      true
+    );
+  });
+  await page.keyboard.press("Shift+L");
+  await expect.poll(() => refusal !== undefined).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.locator('[data-board-card="WIN-3"]')).toHaveCount(0);
+  await refusal?.fulfill({
+    body: JSON.stringify({ code: "RANK_INPUT", error: "the board changed" }),
+    contentType: "application/json",
+    status: 409,
+  });
+  const restored = page.locator('[data-board-card="WIN-3"]');
+  await expect(restored, "the refused card was drawn nowhere on the board").toHaveCount(1, {
+    timeout: 30_000,
+  });
+  await expect(
+    triage.locator('[data-board-card="WIN-3"]'),
+    "the refused card was drawn outside the column it returned to"
+  ).toHaveCount(1);
+  await expect(restored, "the refused move left the focus off the card").toBeFocused();
+  await expect(restored, "the card the focus returned to is off screen").toBeInViewport();
+  await page.waitForTimeout(1_000);
+  await expect(restored, "the focus moved on after the refusal settled").toBeFocused();
+  const visited = await page.evaluate(
+    () => (window as unknown as { boardFocusSeen: string[] }).boardFocusSeen
+  );
+  expect(visited, "the focus never moved after the move, so this record proves nothing").toContain(
+    "WIN-3"
+  );
+  expect(
+    visited.filter((place) => place === "todo"),
+    `the focus visited the column the move was refused from: ${visited.join(", ")}`
+  ).toStrictEqual([]);
+  await page.unroute("**/api/v1/issues/WIN-3");
+
+  await page.reload();
+  await expect(triage.getByRole("article", { name: "WIN-1 Card 1" })).toBeVisible();
+  const readsBeforeTheWalk = reads.length;
+  await triage.getByRole("article", { name: "WIN-1 Card 1" }).focus();
+  for (let press = 1; press < BOARD_PAGE_ROWS; press += 1) await page.keyboard.press("j");
+  const lastOfThePage = triage.getByRole("article", {
+    name: `WIN-${BOARD_PAGE_ROWS} Card ${BOARD_PAGE_ROWS}`,
+  });
+  await expect(lastOfThePage, "the walk lost a press inside the first page").toBeFocused();
+  await expect
+    .poll(() => reads.length, { message: "the walk's end read no further page" })
+    .toBeGreaterThan(readsBeforeTheWalk);
+  const onTheNextPage = triage.getByRole("article", {
+    name: `WIN-${BOARD_PAGE_ROWS + 1} Card ${BOARD_PAGE_ROWS + 1}`,
+  });
+  await expect(onTheNextPage).toHaveCount(1);
+  await page.keyboard.press("j");
+  await expect(onTheNextPage, "the step onto the new page lost its focus").toBeFocused();
+  await expect(onTheNextPage).toBeInViewport();
+  await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
 });
