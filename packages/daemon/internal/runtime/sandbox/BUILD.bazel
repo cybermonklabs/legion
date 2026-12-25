@@ -263,7 +263,7 @@ go_test(
     env = {
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_daemon"],  # keep
     shards = 4,  # keep
     tags = [
         "resources:memory:2100",

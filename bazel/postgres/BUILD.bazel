@@ -1,6 +1,7 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
+load(":snapshot.bzl", "postgres_snapshot")
 
 alias(
     name = "postgres",
@@ -102,12 +103,36 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+postgres_snapshot(
+    name = "daemon_snapshot",
+    testonly = True,
+    builder = "//packages/daemon/internal/testpg/cmd/buildtemplate",
+)
+
+postgres_server(
+    name = "server_daemon",
+    snapshot = ":daemon_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_snapshot(
+    name = "dispatch_snapshot",
+    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+)
+
+postgres_server(
+    name = "server_dispatch",
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
 postgres_server(
     name = "server_autovacuum",
     args = [
         "-c",
         "autovacuum_naptime=1s",
     ],
+    snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
 
@@ -119,6 +144,7 @@ postgres_server(
         "-c",
         "max_connections=200",
     ],
+    snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
 

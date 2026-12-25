@@ -109,7 +109,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shards = 2,  # keep
     deps = [
         "//packages/envoy/clock",

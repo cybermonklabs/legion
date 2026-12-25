@@ -30,7 +30,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodes_test.tsv",
     embed = [":schemanodes"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/graphstore",

@@ -93,7 +93,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":dispatch-seed_lib"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shards = 6,  # keep
     deps = [
         "//packages/envoy/cipheroauth",

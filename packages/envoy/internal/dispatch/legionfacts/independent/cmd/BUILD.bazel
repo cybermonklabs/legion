@@ -22,7 +22,7 @@ go_test(
     srcs = ["main_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/independent/cmd/cmd_test.tsv",
     embed = [":cmd_lib"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/store/storetest",
