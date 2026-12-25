@@ -42,9 +42,9 @@ func clusterOfShardAt(t testing.TB, i int) *cluster {
 // runShard starts the process's clusters before run, the process's tests, and stops them after
 // them, so no test case waits for a cluster's start or its first meta leader. Runs on one cluster
 // never overlap, since calloutd's queue group lets one run's calloutd place another run's process,
-// so the first hub's pair with and without the added settings, whose two runs go at once, takes a
-// cluster for each (topLevel.clusters). harness is the Main the tests also need (storetest.Run): the
-// clusters start beside its own setup, Dispatch's database template among it.
+// so the pair with and without the added settings, whose two runs go at once, takes a cluster for
+// each (topLevel.clusters). harness is the Main the tests also need (storetest.Run): the clusters
+// start beside its own setup, Dispatch's database template among it.
 func runShard(harness func(run func() int) int, run func() int) int {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -126,7 +126,7 @@ func runShard(harness func(run func() int) int, run func() int) int {
 }
 
 // databaseLeftOut spares a process whose tests start no program of Dispatch's (topLevel.dispatch)
-// storetest's template, which takes seconds on the target's Postgres server.
+// storetest's template, which takes seconds on a Postgres server; such a test's target starts none.
 var databaseLeftOut bool
 
 // alarmSpare is how long before the test binary's alarm each wait of a run gives up (late), and the

@@ -507,3 +507,7 @@ func TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Untagged(t *testing.T
 func TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Storeaudit(t *testing.T) {
 	eachNeededStoreMissingAloneIsNamed(t, storesites.Dispatch, "KV_envoy_webhook_redelivery", storeaudit)
 }
+
+func TestAddedSettingsHideNoStoreInDispatchUntagged(t *testing.T) {
+	addedSettingsHideNoStore(t, storesites.Dispatch)
+}

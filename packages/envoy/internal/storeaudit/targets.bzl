@@ -12,7 +12,7 @@ TESTS = [
     ("TestNoSwitchedProcessWritesOnTheFirstHubInTheListenerBesideDispatchUnderTheReleasesGrantStoreaudit", False, 1, True),
     ("TestNoSwitchedProcessWritesOnTheFirstHubInTheListenerBesideDispatchUnderTheReducedGrantUntagged", False, 1, True),
     ("TestNoSwitchedProcessWritesOnTheFirstHubInTheListenerBesideDispatchUnderTheReducedGrantStoreaudit", False, 1, True),
-    ("TestNoSwitchedProcessWritesOnTheFirstHubInDispatchUnderTheReleasesGrantUntagged", True, 2, True),
+    ("TestNoSwitchedProcessWritesOnTheFirstHubInDispatchUnderTheReleasesGrantUntagged", True, 1, True),
     ("TestNoSwitchedProcessWritesOnTheFirstHubInDispatchUnderTheReleasesGrantStoreaudit", False, 1, True),
     ("TestNoSwitchedProcessWritesOnTheFirstHubInDispatchUnderTheReducedGrantUntagged", False, 1, True),
     ("TestNoSwitchedProcessWritesOnTheFirstHubInDispatchUnderTheReducedGrantStoreaudit", False, 1, True),
@@ -129,4 +129,5 @@ TESTS = [
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore7Storeaudit", False, 1, True),
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Untagged", True, 1, True),
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Storeaudit", False, 1, True),
+    ("TestAddedSettingsHideNoStoreInDispatchUntagged", False, 2, True),
 ]

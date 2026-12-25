@@ -102,8 +102,6 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
-    # Dispatch's runs take databases of the Postgres server the target's services start.
-    services = ["postgres"],  # keep
     shared_inner = True,  # keep
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
@@ -130,8 +128,10 @@ go_test(
 )
 
 # The memory a target reserves by how many clusters its test's runs take: the clusters, the processes
-# of the runs and the Postgres server. Two is Dispatch's first-hub pair, which runs two processes of
-# Dispatch at once.
+# of the runs and the Postgres server that some of them start. Two is a pair of runs that one test
+# makes at once to compare them (addedSettingsHideNoStore). A target also reserves two CPUs a cluster,
+# for the cluster's three servers and its run's processes: with Bazel's one a test, the memory lets
+# three targets start at once on the ci job's four CPUs, and a slow machine's take most of their minute.
 # keep
 _MEMORY = {
     1: 2500,
@@ -154,7 +154,10 @@ _MEMORY = {
         ],
         services = ["postgres"] if database else [],
         shared = True,
-        tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + (["resources:memory:%d" % _MEMORY[clusters]] if clusters else []),
+        tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + ([
+            "cpu:%d" % (2 * clusters),
+            "resources:memory:%d" % _MEMORY[clusters],
+        ] if clusters else []),
     )
     for n, (test, ci, clusters, database) in enumerate(TESTS)
     if n > 0

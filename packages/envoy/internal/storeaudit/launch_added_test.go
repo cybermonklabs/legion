@@ -11,16 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/storesites"
 )
 
-// addedSettingsHideNoStore runs p, a process that drops an added setting (droppedSettings), on the
-// first hub under the release's grant in the untagged pass twice at once, as two subtests: with its
-// added settings on a first hub of withOn, as noSwitchedProcessWritesOnTheFirstHub judges it, and
-// without them, but those a run without them keeps, on a first hub of withoutOn, judged as every run
-// and on its writes. Two runs never share a cluster: each calloutd queue-subscribes in one group, so
-// one run's calloutd could place the other's process. Once both have ended it holds the run without
-// them to the run with them: it requests no store the run with them does not, so no added setting
-// hides one, and it drives each periodic task and event the run with them drove.
-func addedSettingsHideNoStore(t *testing.T, list storesites.List, p storesites.Process, withOn, withoutOn *cluster) {
-	t.Helper()
+// addedSettingsHideNoStore runs the process, one that drops an added setting (droppedSettings), on
+// the first hub under the release's grant in the untagged pass twice at once, as two subtests: with
+// its added settings, judged as noSwitchedProcessWritesOnTheFirstHub judges it, and without them, but
+// those a run without them keeps (withoutAddedRun), each on a cluster of its own. Two runs never
+// share a cluster: each calloutd queue-subscribes in one group, so one run's calloutd could place the
+// other's process. Once both have ended it holds the run without them to the run with them: it
+// requests no store the run with them does not, so no added setting hides one, and it drives each
+// periodic task and event the run with them drove.
+func addedSettingsHideNoStore(t *testing.T, name string) {
+	list, p, withOn := soleRun(t, name)
+	withoutOn := clusterOfShardAt(t, 1)
 	var with, without *result
 	var runs sync.WaitGroup
 	runs.Go(func() {
