@@ -72,9 +72,18 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 	}
 	changedIssues("TL")
 	mixIssues := changedIssues("MIX")
+	columnTypes := func(table string) string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Admin,
+			"SELECT name, type FROM system.columns WHERE database = 'events' AND table = '"+strings.TrimPrefix(table, "events.")+"' ORDER BY position")
+	}
 	mixQuadratic := make(map[string]map[string]int, len(columns))
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
 		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
+		wantTypes := columnTypes(quadratic)
+		if got := columnTypes("events." + view); wantTypes == "" || got != wantTypes {
+			t.Fatalf("events.%s columns and types: got %q, quadratic view has %q", view, got, wantTypes)
+		}
 		for _, project := range []string{"TL", "MIX"} {
 			want := make(map[string]int)
 			where := "project = '" + project + "'"
