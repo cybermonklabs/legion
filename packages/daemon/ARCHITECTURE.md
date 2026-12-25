@@ -157,20 +157,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   State, issue records and the CLI show each standing wait.
 
-- The review launch pins the branch and base revisions from the assignment.
-  The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
-  The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
-  When the reviewer names a pull request, a matching active assignment supplies the head.
-  An unnamed submission still targets the task's own pull request.
-  A confirmed submission clears the exact matching assignment in the transaction that records or reads back the review.
-  Returning an identical confirmed review also fulfills an assignment of the same pull request at the same head, without another post.
-  To replace an unfinished side review, assign the pull request of the task the reviewer serves.
-  When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
-  An issue can record or link an assigned pull request without changing the assignment.
-  The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder;
-  then the launch fails, charged, under the cause `assigned_head_moved`.
-  Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
+- The review launch pins the head and base revisions its Dispatch task names.
+  A reviewer posts its own GitHub review; the daemon posts none.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   The task brief names the working copy and the exact checkout it should use.

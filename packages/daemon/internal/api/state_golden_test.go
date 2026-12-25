@@ -703,7 +703,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
 	golden(t, "child-rerun.json", EmptyResponse{})
-	golden(t, "review-assign.json", EmptyResponse{})
 }
 
 func TestOwnerPlanRouteGoldens(t *testing.T) {

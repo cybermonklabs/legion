@@ -93,11 +93,9 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "escalate",
     "sign_off",
     "report_defect",
-    "submit_review",
     "withdraw_defect",
     "close_root",
     "rerun_child",
-    "assign_review",
     "read_record",
     "read_release_records",
     "handoff_complete",
@@ -114,7 +112,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "declare_wait",
     "read_build",
     "report_defect",
-    "submit_review",
   ],
   controller: [
     "read_build",
@@ -142,7 +139,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
-  assign_review: ["issue", "repo", "pull_request", "head"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
   set_status: ["issue", "status", "sequence"],
@@ -530,16 +526,6 @@ function toolSchema(pi: PiApi): unknown {
     failed_tasks: phaseOp.failed_tasks,
     report: phaseOp.report,
     task_report: phaseOp.task_report,
-    merged_pull_request: phaseOp.merged_pull_request,
-    event: phaseOp.event,
-    body: phaseOp.body,
-    comments: phaseOp.comments,
-    pull_request: z
-      .unknown()
-      .describe(
-        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
-      )
-      .optional(),
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -603,12 +589,6 @@ function toolSchema(pi: PiApi): unknown {
       .string()
       .describe(
         "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
-      )
-      .optional(),
-    repo: z
-      .string()
-      .describe(
-        "assign_review's repository: the reviewer's issue's own repository, as owner/name, which holds the pull request"
       )
       .optional(),
   });
@@ -810,7 +790,6 @@ export function createLegionTool(deps: {
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
-        PHASE_OP_SENTENCES.submitReview +
         "withdraw_defect (issue, defect, reason) is the owning architect's: it takes back a defect of an issue you own, by the id " +
         "report_defect answered, saying why. The daemon refuses it from any other caller (DEFECT_WITHDRAW_NOT_OWNER), for a defect it " +
         "does not hold (DEFECT_NOT_FOUND), for a check's own defect (DEFECT_IS_A_CHECK), for one a merged change carries " +
@@ -977,30 +956,6 @@ export function createLegionTool(deps: {
         "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
         "An answer to a rerun_child can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
         "Then read the child again before you decide again. " +
-        "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
-        "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
-        "head commit as GitHub answers it. Record the assignment before you ask the reviewer to review. " +
-        "The reviewer launches at the assigned pull request's head, even if the issue's own pull request is open. " +
-        "If the reviewer runs at another head, the daemon restarts it at the assigned head when its turn ends or before the daemon delivers a task. " +
-        "Nothing updates an " +
-        "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +
-        "GitHub still counts needs no new assignment after a push. A launch at a head GitHub no longer answers waits up to " +
-        "3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
-        "and your notice of that failure names the head GitHub answers. An assign_review the daemon records also retries " +
-        "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
-        "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +
-        "again once the daemon is back. Each new assignment replaces the previous assignment for the issue. " +
-        "A confirmed review of the assigned pull request at the assigned head clears that assignment. An identical review the daemon already recorded for the same request also counts. " +
-        "To replace an unfinished side review, assign the pull request of the task the reviewer serves. Pass the head GitHub reports. " +
-        "After the submission completes that replacement, the next launch reads the task's pull request at its current head. " +
-        "Starting the issue's next change also clears any unfinished assignment. " +
-        "You can assign a pull request that an issue already records or links. Recording or linking it later leaves the assignment in place. " +
-        "The daemon records no assignment for the following refusals. " +
-        "It refuses a pull request GitHub cannot find (PULL_REQUEST_NOT_FOUND) or one whose head is in a fork (PULL_REQUEST_FROM_FORK). " +
-        "If GitHub reports a different head, the HEAD_NOT_CURRENT reply names that head. Use that head in a new assignment. " +
-        "It refuses a repository other than the named issue's repository (REVIEW_REPOSITORY_MISMATCH) or a named issue outside the architect's tree (ISSUE_OUTSIDE_TREE). " +
-        "If the GitHub read fails (GITHUB_UNREAD), try the assignment again. " +
-        "If the named issue starts a new run or the daemon admits its tree again during the read (REVIEW_ASSIGNMENT_STALE), call assign_review again. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1533,30 +1488,6 @@ export function createLegionTool(deps: {
             await client.childRerun({
               grantId,
               issue: requiredString(parameters, operation, "issue"),
-            });
-            return jsonSuccess({});
-          }
-          case "assign_review": {
-            const issue = requiredString(parameters, operation, "issue");
-            const repo = requiredString(parameters, operation, "repo");
-            const pullRequest = parameters.pull_request;
-            if (!isWholeFromOne(pullRequest)) {
-              throw new Error(
-                `${operation}'s pull_request is the pull request's number, a whole number from 1`
-              );
-            }
-            const head = requiredString(parameters, operation, "head");
-            if (!/^[0-9a-f]{40}$/.test(head)) {
-              throw new Error(
-                `${operation}'s head is the pull request's full 40-character lower-case head commit`
-              );
-            }
-            await client.reviewAssign({
-              grantId: await mintClaimGrant(client, active),
-              issue,
-              repo,
-              pullRequest,
-              head,
             });
             return jsonSuccess({});
           }

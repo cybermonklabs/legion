@@ -2218,67 +2218,6 @@ These arrive as comments on the Dispatch issue:
   started its worker, and each role answers in its own turn. No hook writes to an architect: the
   daemon's own wake to an architect is a notice. For an issue with a plan, the moves back are one
   task's, and the line ends with that task: `… Prompted: implementer, tester, reviewer. Task: a.`
-- **A red check.** Nothing moves for it. The daemon names every check GitHub reported, with the
-  conclusion GitHub gave it, in one message each to the architect that owns the issue, the worker
-  of the issue's current phase and the implementer, and judges none of them. Re-run a check that
-  failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
-  holds the merge under the base branch's own required checks.
-- **A review round that no review decides.** Legion's reviewer must approve the head or request
-  changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
-  for the decision. Only the review App or an account with write access to the repository decides a
-  round, so an approval or request for changes from anyone else leaves it undecided too. A review
-  from the review App decides a round only when it is the reviewer's own: the reviewer submits it
-  with the `legion` tool's `submit_review`. For its task's own pull request, the tool sends
-  `LEGION_REVIEW_HEAD`. With `pull_request`, optional `head` is the commit read on that pull request.
-  If omitted, the daemon uses its recorded head. `REVIEW_HEAD_MOVED` refuses a supplied head
-  the record has left. The daemon records the review's
-  id, claim, session, head and entry (`submittedReviews`). A review decides only when that recorded
-  head is the pull request's current head, compared exactly, when the daemon hears of the review
-  from its webhook; the daemon reads no review from GitHub's list. GitHub rewrites a review's `commit_id` to the
-  current head, so its record of a review can name a head the review never saw, and no clock tells
-  a force push that puts an earlier head back from the arrival of that head the first time; the
-  daemon's own record is the word for the code the review read. A review-App review that no such
-  record names, such as one another session of the review App posted (the controller's, an
-  architect's), is nobody's and decides nothing; the remedy is the reviewer's own review through
-  `submit_review`. A person's review decides by its webhook on the `commit_id`
-  that event carried. A person's
-  approval leaves the issue in `needs_review` until the reviewer completes its round, since an
-  agent can approve on a person's account: a review the reviewer submits after it decides the
-  round instead, and the reviewer's completion at the approved head with no review of its own ends
-  the round on the person's approval. A completion at another head, or at none, leaves the round
-  stuck, and the stuck notice names both heads: the reviewer has not read the approved code, and
-  its review of the head ends the round. The daemon reads the author's permission from GitHub
-  before it applies the review: an account GitHub answers `404` for, or a `403` that is not its
-  rate limit, has no write access, and stands so for five minutes; write access is read again
-  for every review.
-  Any other failed read is retried, a rate limit once the wait GitHub names has passed, and while
-  that wait stands the daemon reads nothing from GitHub. The daemon logs each review that decides
-  nothing for permission reasons as `workflow: a review decides nothing: its author is neither the
-  review App nor an account with write access to the repository`, with the author's login, and logs
-  a permission it read as no write access with GitHub's own answer. A `403` that is not a rate limit
-  is logged at error as `workflow: GitHub refuses the review App's installation a review author's
-  repository permission`, naming the installation's owner: the review App's installation cannot
-  read the repository's collaborators, so until it can, no review but the review App's decides a
-  round.
-- **A review round stuck on an approval of an earlier head.** The architect is told `the reviewer
-  approved <sha> on pull request #<n>, which does not approve head <sha>: a push since may have
-  changed code, so only an APPROVE of <head> or a REQUEST_CHANGES ends the round`. The approval
-  counts for the head it names and no other, since any push may change code, and a push on its way
-  from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
-  approval of the head itself, which ends the round once the record reaches that head and GitHub
-  reports that head one the issue may advance on.
-- **A later review round reads the whole change, or from an older commit.** The reviewer's task of
-  a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
-  commit to the head. A review moves that commit only when it is the reviewer's own (the daemon
-  recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
-  row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
-  entry when it was submitted, is the entry on that row. A review recorded at another entry, such
-  as a review of a round before a new generation or a carried hand-over's promotion entered the
-  reviewer again, decides its round as any other and leaves the commit where it stands; so does a
-  person's review. The next round then reads from an older commit, or the whole change where none
-  stands, and a new generation clears the commit, so its first round reads the whole change. The
-  `submittedReviews` that `read_record` lists show the entry and head of each review of the
-  reviewer's.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
@@ -2325,9 +2264,7 @@ These arrive as comments on the Dispatch issue:
   branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
   by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
   nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
-  issue on it. A pull request recorded open at another head tells the architect, and when the
-  daemon's next read of the issue finds none open on the branch the architect is told too
-  ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
+  issue on it.
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
@@ -2872,44 +2809,6 @@ A temporary 5xx needs no issue edit: once Dispatch answers the read, the next su
 An event the daemon cannot decode fails each attempt that still includes it, because Dispatch never rewrites a log.
 The line comes back at each attempt, every 10 minutes once the interval reaches its cap.
 A person can end the repeated line with an edit or move that writes the issue's next event: once the daemon applies that event at or past the omitted summary's sequence, the retry owes no further read.
-
-## An architect is told `pull-request-missing`
-
-The notice's reason names the issue, the repository, the branch and the handoff commit: `<KEY>'s
-implementer completed at <commit>, and GitHub shows no open pull request on <owner>/<repo>
-legion/<KEY>, so <KEY> stays in implementing.` The daemon's read of that issue — made at its own start and after
-every handoff — found an issue in `implementing` whose implementer recorded its handoff, with no
-open or merged pull request recorded and none GitHub lists open on its branch. That happens
-when the implementer's completion was applied without GitHub's answer (the read failed), or when
-the pull request was closed without merging since. An own pull request merged since tells the architect
-`pr-merged` instead, and the implementer's completion moves the issue on it.
-
-For a next change after a retained predecessor merge, with no own pull request and only an external record corrected,
-the architect uses the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
-Do not open an empty pull request or claim a completion for that route.
-
-For ordinary PR-based work, the issue stays in `implementing` until a pull request is open on the branch at the handoff commit.
-The implementer opens it, and the daemon records it from its webhook or its next read of the issue.
-The daemon then moves the issue to its task's next step, or to its merge and its retro where implementing is the last step.
-When the work should not go on, the architect decides the issue's phase as for a pull request closed without merging.
-The notice comes once per handoff commit, from whichever read finds it first.
-
-The same notice tells of a completion that waits on a pull request open at another head:
-`<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>
-legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
-daemon moves an issue on only on a pull request at the commit its implementer's completion
-reports, so a pull request that opens, reopens or is pushed at another head after that completion
-leaves the issue waiting, and so does one recorded at another head when the completion was
-applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
-pull request's head holds the completion's commit, the implementer stands on that head
-(`jj git fetch`, then, if it succeeds, `jj new 'exactly(remote_bookmarks(exact:"legion/<KEY>", exact:"origin"), 1)'`) and completes there with a report whose `head`
-names it; where the completion's commit is newer, GitHub did not move the pull request onto the
-push, and the implementer carries it with an empty commit of its own, pushes it and completes at
-that new commit. The daemon then moves the issue on. This notice comes each time the pull request
-opens or reopens, or its head moves, at a head other than the completion's commit, a head already
-told among them, and once when the daemon holds a completion applied without GitHub's answer on
-such a pull request. A pull request the daemon records from a completion's own read of GitHub
-tells nothing: that completion decides the issue.
 
 ## GitHub, NATS and the Secrets Broker
 

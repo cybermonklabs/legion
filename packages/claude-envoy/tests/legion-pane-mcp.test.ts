@@ -461,7 +461,7 @@ test("a restarted Claude Legion pane replays a bound report whose Dispatch reply
       "the replacement pane to replay the report without a second tool call",
       () => `${answered.length} replay receipts sent\n${restarted.output()}`,
     )
-    expect(answered).toEqual([committedBody])
+    expect(answered).toEqual([committedBody ?? ""])
     expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
   } finally {
     dispatch.close()

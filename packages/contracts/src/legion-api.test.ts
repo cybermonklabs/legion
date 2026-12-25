@@ -82,8 +82,6 @@ import {
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
   LegionRepositoryVisibilityResponse,
-  LegionReviewAssignRequest,
-  LegionReviewSubmitRequest,
   LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
@@ -166,36 +164,7 @@ test("a completion carries its handoff report as the text of one JSON object wit
   ).toBeFalse();
 });
 
-test("a review submission names its event, a body for every event but approve, its inline comments and the pull request it is of", () => {
-  const approve = { grantId: "grant", event: "approve", body: "" } as const;
-  expect(LegionReviewSubmitRequest.parse(approve)).toEqual(approve);
-  const changes = {
-    grantId: "grant",
-    event: "request_changes" as const,
-    body: "The test misses the empty case.",
-    head: "b".repeat(40),
-    comments: [
-      { path: "src/a.ts", line: 3, side: "RIGHT" as const, body: "This branch never runs." },
-      { path: "src/b.ts", line: 1, body: "Name the case." },
-    ],
-    pullRequest: { repo: "acme/widgets", number: 1247 },
-  };
-  expect(LegionReviewSubmitRequest.parse(changes)).toEqual(changes);
-  const refused = [
-    { ...approve, event: "dismiss" },
-    { ...changes, body: " \t\n" },
-    { ...changes, event: "comment", body: "" },
-    { ...changes, comments: [{ path: "src/a.ts", line: 0, body: "x" }] },
-    { ...changes, comments: [{ path: "src/a.ts", line: 3, side: "MIDDLE", body: "x" }] },
-    { ...changes, comments: [{ line: 3, body: "x" }] },
-    { ...changes, comments: [{ path: "src/a.ts", line: 3, body: "x", position: 4 }] },
-    { ...changes, pullRequest: { repo: "acme/widgets" } },
-    { ...changes, pullRequest: { repo: "acme/widgets", number: 0 } },
-    { ...approve, footer: "<!-- legion: {} -->" },
-  ];
-  for (const body of refused) {
-    expect(LegionReviewSubmitRequest.safeParse(body).success, JSON.stringify(body)).toBeFalse();
-  }
+test("a review submission answer names the review and its head", () => {
   const answer = { reviewId: 3021984, head: "b".repeat(40) };
   expect(LegionReviewSubmitResponse.parse(answer)).toEqual(answer);
 });
@@ -318,7 +287,6 @@ const schemas: Record<string, z.ZodType> = {
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
-  "review-assign.json": LegionEmptyResponse,
   "plan-register.json": LegionPlanRegisterResponse,
   "task-stop.json": LegionEmptyResponse,
   "project-pause.json": LegionProjectPauseResponse,
@@ -1487,11 +1455,6 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     [
-      "review submit",
-      LegionReviewSubmitRequest,
-      { grantId: "grant-208", event: "approve", body: "" },
-    ],
-    [
       "issue status",
       LegionIssueStatusRequest,
       { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
@@ -1590,17 +1553,6 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
-      "review assignment",
-      LegionReviewAssignRequest,
-      {
-        grantId: "grant-208",
-        issue: "LEGION-209",
-        repo: "acme/widgets",
-        pullRequest: 42,
-        head: "51de000000000000000000000000000000000042",
-      },
-    ],
-    [
       "register plan",
       LegionPlanRegisterRequest,
       {
@@ -1687,27 +1639,6 @@ test("every request the plugin sends parses and names its required fields", () =
       `${name} refuses a missing required field`
     ).toBeFalse();
   }
-});
-
-test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {
-  const request = {
-    grantId: "grant-208",
-    issue: "LEGION-209",
-    repo: "acme/widgets",
-    pullRequest: 42,
-    head: "51de000000000000000000000000000000000042",
-  };
-  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
-  for (const field of ["grantId", "issue", "repo", "head"] as const) {
-    expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
-  }
-  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
-    expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
-  }
-  for (const pullRequest of [0, -1, 4.2]) {
-    expect(LegionReviewAssignRequest.safeParse({ ...request, pullRequest }).success).toBeFalse();
-  }
-  expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
 });
 
 test("a defect answer is read with every field optional and its state as a word", () => {

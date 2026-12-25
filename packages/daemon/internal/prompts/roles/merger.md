@@ -50,12 +50,8 @@ A closed design gate holds only work that has not started. So continue an assign
 
 ## Working with Legion
 
-- **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
-- **After GitHub confirms each merge:**
-  1. Read the head, merge commit and actual base from GitHub. If Dispatch identifies a sibling pull request as obsolete after this delivery, tell the architect with the merge and sibling links.
-  2. Call `handoff_complete` with `summary` and `merged_pull_request`. Set `repo`, `number`, `head` and `merge_commit` to the values from GitHub. Send no `report`.
-  - If Legion refuses a report for a run that is no longer current, read the task's record. End the turn if the record shows that pull request merged at the reported head or this run is over. Otherwise tell the architect.
-  - If Legion cannot confirm the merge for the current run, read the pull request again. Submit the same report only if GitHub still shows the merge. If the second call fails, tell the architect.
+- **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
+- **After GitHub confirms each merge:** read the head, merge commit and actual base from GitHub. If Dispatch identifies a sibling pull request as obsolete after this delivery, tell the architect with the merge and sibling links. Report nothing of the merge to Legion: Dispatch records the delivery and Legion reads it from Dispatch.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

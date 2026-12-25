@@ -15,14 +15,12 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
-  LEGION_REVIEW_EVENTS,
   LegionInstant,
   type LegionIssue,
   legionHandoffReportRules,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
   legionPlanReasonRules,
-  legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -61,7 +59,6 @@ export const PHASE_OPS = [
   "declare_wait",
   "read_build",
   "report_defect",
-  "submit_review",
 ] as const;
 export type PhaseOp = (typeof PHASE_OPS)[number];
 
@@ -148,38 +145,6 @@ const reportPullRequest = z.object({
     })
     .optional(),
 });
-
-const REVIEW_COMMENT_REFUSAL =
-  "submit_review's comments each give `path`, `line` (a whole number of 1 or more), `side` LEFT or RIGHT where it names one, and `body`";
-
-const reviewComment = z.strictObject(
-  {
-    path: z.string({ error: REVIEW_COMMENT_REFUSAL }).min(1, { error: REVIEW_COMMENT_REFUSAL }),
-    line: z
-      .number({ error: REVIEW_COMMENT_REFUSAL })
-      .int({ error: REVIEW_COMMENT_REFUSAL })
-      .min(1, { error: REVIEW_COMMENT_REFUSAL }),
-    side: z.enum(["LEFT", "RIGHT"], { error: REVIEW_COMMENT_REFUSAL }).optional(),
-    body: z.string({ error: REVIEW_COMMENT_REFUSAL }).min(1, { error: REVIEW_COMMENT_REFUSAL }),
-  },
-  { error: REVIEW_COMMENT_REFUSAL }
-);
-
-const REVIEWED_PULL_REQUEST_REFUSAL =
-  "submit_review's pull_request names `repo`, as owner/name, and `number`, a whole number of 1 or more";
-
-const reviewedPullRequest = z.strictObject(
-  {
-    repo: z
-      .string({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .regex(/^[^/\s]+\/[^/\s]+$/, { error: REVIEWED_PULL_REQUEST_REFUSAL }),
-    number: z
-      .number({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .int({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .min(1, { error: REVIEWED_PULL_REQUEST_REFUSAL }),
-  },
-  { error: REVIEWED_PULL_REQUEST_REFUSAL }
-);
 
 function returnTo(op: "handoff_complete" | "request_backward_move") {
   const error = `${op}'s return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first`;
@@ -285,14 +250,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
           error: "failed_tasks must name distinct implementation inputs",
         })
         .optional(),
-      merged_pull_request: z
-        .strictObject({
-          repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
-          number: z.number().int().positive(),
-          head: z.string().regex(COMMIT_ID_PATTERN),
-          merge_commit: z.string().regex(COMMIT_ID_PATTERN),
-        })
-        .optional(),
     })
       .refine(
         (args) => legionPlanRatingLoneField(args.plan_rating, args.plan_reason) !== "rating",
@@ -334,20 +291,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .string({ error: DEFECT_CHECK_REFUSAL })
         .refine((value) => value.trim() !== "", { error: DEFECT_CHECK_REFUSAL })
         .optional(),
-    }),
-    operation("submit_review", {
-      event: z.enum(LEGION_REVIEW_EVENTS, {
-        error: "submit_review's event is approve, request_changes or comment",
-      }),
-      body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
-      comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
-      pull_request: reviewedPullRequest.optional(),
-    }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
-      error: "submit_review's body is required for request_changes and comment",
     }),
   ],
   {
@@ -412,10 +355,7 @@ export const PHASE_OP_SENTENCES = {
     "`task-stopped` (its owner stopped its task with stop_task). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
     "`attempts`, the four counts it failed with. A todo written on a root held `task-stopped` starts its task again at its " +
-    "first step (a task that never started waits for its gate and its line, as any task does before its first step). " +
-    "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
-    "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
-    "Nothing else says that a review App review is a role's. ",
+    "first step (a task that never started waits for its gate and its line, as any task does before its first step). ",
   readReleaseRecords:
     "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +
     "every release, resume and hold the daemon recorded, and over them the counts of releases, of the releases among them that suspended no " +
@@ -450,22 +390,6 @@ export const PHASE_OP_SENTENCES = {
     "In a pod, an Oh My Pi role relaunched onto the daemon's contract loads the build that relaunch installed under the role's own state home, " +
     "and a Claude Code role installs no plugin: it loads its pod image's own claude-envoy. " +
     "read_build reads no project state. ",
-  submitReview:
-    "submit_review (`event`: approve, request_changes or comment; `body`; `comments`, each with `path`, `line`, `side` LEFT or RIGHT where it names one, and `body`; `pull_request` with `repo` and `number`; optional `head`) " +
-    "posts your review as the review App on your task's pull request. With `pull_request`, you can name your task's pull request, an open pull request linked to your task, or your assigned pull request. " +
-    "When you do not name a pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
-    "For a named pull request, `head` is the full commit you read. If you omit it, the daemon uses the head of the reviewer's matching assignment, or the pull request's recorded head if none matches. " +
-    "The daemon clears the exact matching assignment when it records a confirmed review for a named target or returns that review for an identical request. " +
-    "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. " +
-    "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
-    "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report. " +
-    "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +
-    "an event that is none of the three (REVIEW_EVENT_INVALID), a request for changes or a comment with no body (REVIEW_BODY_REQUIRED), " +
-    "a comment with no path or body, a line below 1 or a side that is neither LEFT nor RIGHT (REVIEW_COMMENT_INVALID), " +
-    "a task with no pull request (REVIEW_NO_PULL_REQUEST), a pull request the review may not be of (REVIEW_PULL_REQUEST_NOT_ASSIGNED), " +
-    "and ambiguous recovery after a lost answer (REVIEW_SUBMISSION_AMBIGUOUS: the review may already be posted). " +
-    "If GitHub did not confirm the review, GITHUB_WRITE_FAILED asks you to submit the same request again. " +
-    "A retry recovers one exact review. If an unknown create has no visible match, wait two minutes before another create is permitted. ",
 } as const;
 
 export const STALE_ENTRY_INSTRUCTION =
@@ -520,7 +444,6 @@ export function legionToolDescription(host: {
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
-    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -818,32 +741,6 @@ export async function executePhaseOp(
       });
     case "read_build":
       return readBuild(runtime);
-    case "submit_review": {
-      const { comments, pull_request: pullRequest } = args;
-      let head = args.head;
-      if (pullRequest === undefined) {
-        const { LEGION_REVIEW_HEAD: configured } = runtime.env ?? process.env;
-        head = configured;
-      }
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
-        throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
-        );
-      }
-      return retryWhileDaemonRestarts(
-        "submit_review",
-        async () =>
-          daemon.reviewSubmit({
-            grantId: await mintClaimGrant(daemon, claim),
-            event: args.event,
-            ...(head === undefined ? {} : { head }),
-            body: args.body ?? "",
-            ...(comments === undefined ? {} : { comments }),
-            ...(pullRequest === undefined ? {} : { pullRequest }),
-          }),
-        runtime.restart
-      );
-    }
   }
 }
 
@@ -982,8 +879,7 @@ async function completeTaskReport(
     namesCheck(args) ||
     args.verdict === "pending" ||
     args.wake_at !== undefined ||
-    args.plan_rating !== undefined ||
-    args.merged_pull_request !== undefined
+    args.plan_rating !== undefined
   ) {
     throw new Error(
       "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
@@ -1040,29 +936,6 @@ async function completeHandoff(
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
-  if (args.merged_pull_request !== undefined) {
-    if (
-      claim.role !== "merger" ||
-      namesCheck(args) ||
-      args.verdict !== undefined ||
-      args.report !== undefined ||
-      args.wake_at !== undefined ||
-      args.failed_tasks !== undefined ||
-      rating !== undefined
-    ) {
-      throw new Error(
-        "Only the merger may report a merged_pull_request. Send only summary and merged_pull_request."
-      );
-    }
-    const { repo, number, head, merge_commit: mergeCommit } = args.merged_pull_request;
-    return daemon.handoffComplete({
-      grantId: await mintClaimGrant(daemon, claim),
-      summary: args.summary,
-      verdict: "",
-      commit: head,
-      mergedPullRequest: { repo, number, mergeCommit },
-    });
-  }
   const rootArchitect = claim.role === "architect" && claim.issue === claim.tree;
   if (namesCheck(args)) {
     if (rootArchitect) throw new Error(ROOT_COMPLETION_REFUSAL);

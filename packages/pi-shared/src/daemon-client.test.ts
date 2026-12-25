@@ -626,7 +626,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
-    readonly reviewAssign: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
   };
@@ -783,18 +782,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/children/rerun",
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
-    ],
-    [
-      "reviewAssign",
-      "/legion/v1/reviews/assign",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-209",
-        repo: "acme/widgets",
-        pullRequest: 42,
-        head: "51de000000000000000000000000000000000042",
-      },
-      "review-assign.json",
     ],
     [
       "planRegister",

@@ -1,0 +1,13 @@
+kind: Removed
+body: >-
+  The daemon posts no GitHub review and decides no attestation from a GitHub read. `POST
+  /legion/v1/reviews/submit` and `POST /legion/v1/reviews/assign` answer 410 ROUTE_REMOVED (entry
+  20261225072159, review-routes-removed): a reviewer posts its own review and gives its verdict in
+  its report, and reviews the revision its Dispatch task names. Gone with them are the reviewer's
+  restart at a moved review head, the completion's ancestry compare of an attestation's inputs and
+  the `task_attestation_read` outbox read, the workflow core's returns and forward-merge reads built
+  on them, the `ATTESTATION_STALE_READ` and `ATTESTATION_OLD_HEAD` refusals, and the outbox's
+  GitHub rate-limit deferral, which no outbox read is left to need.
+time: 2026-12-25T14:31:16Z
+custom:
+    Issue: INFRA-3570

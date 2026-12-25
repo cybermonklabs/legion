@@ -505,7 +505,7 @@ A report for a stopped or superseded attempt can remain readable as history with
 ## Review signalling
 
 The reviewer reports its verdict in Dispatch at the checked revision.
-When it has an assigned pull request, it also uses `submit_review` to post the review GitHub requires at that head.
+When its task names a pull request, the reviewer also posts the review GitHub requires at that head itself; Legion posts no review.
 A GitHub review, dismissal or request for changes does not replace the worker's task verdict.
 An unassigned issue link does not make a pull request part of the task.
 

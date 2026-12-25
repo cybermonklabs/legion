@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
-import { COMMIT_ID_PATTERN } from "./dispatch-tools-constants";
 import { goBlankPattern } from "./go-blank";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
@@ -1930,37 +1929,6 @@ export const LegionHandoffCompleteRequest = z
     message: "lookId is carried only by a report naming checkOpenedAt",
   });
 
-export function legionReviewBodyMissing(event: string, body: string | undefined): boolean {
-  return event !== "approve" && goBlankPattern.test(body ?? "");
-}
-
-export const LegionReviewSubmitRequest = z
-  .strictObject({
-    grantId: nonEmptyString,
-    event: z.enum(LEGION_REVIEW_EVENTS),
-    head: z
-      .string()
-      .regex(/^[0-9a-f]{40}$/)
-      .optional(),
-    body: z.string(),
-    comments: z
-      .array(
-        z.strictObject({
-          path: nonEmptyString,
-          line: z.number().int().positive(),
-          side: z.enum(["LEFT", "RIGHT"]).optional(),
-          body: nonEmptyString,
-        })
-      )
-      .optional(),
-    pullRequest: z
-      .strictObject({ repo: nonEmptyString, number: z.number().int().positive() })
-      .optional(),
-  })
-  .refine((request) => !legionReviewBodyMissing(request.event, request.body), {
-    message: "body is required for request_changes and comment",
-  });
-
 export const LegionReviewSubmitResponse = z.object({
   reviewId: z.number().int().positive().optional(),
   head: nonEmptyString.optional(),
@@ -2095,14 +2063,6 @@ export const LegionRootCloseRequest = z.strictObject({
 export const LegionChildRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
-});
-
-export const LegionReviewAssignRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  repo: nonEmptyString,
-  pullRequest: z.number().int().positive(),
-  head: z.string().regex(/^[0-9a-f]{40}$/),
 });
 
 export const LegionPlanRegisterRequest = z.strictObject({

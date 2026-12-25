@@ -68,8 +68,6 @@ function recordAnswer(
 
 const RETRO_REPORT = { commit: "c".repeat(40) };
 
-const REVIEW_ANSWER = { reviewId: 3021984, head: "b".repeat(40) };
-
 type DaemonRefusal = { readonly status: number; readonly code: string; readonly error: string };
 
 function runtime(
@@ -96,7 +94,6 @@ function runtime(
     "/legion/v1/state": state,
     "/legion/v1/grants": daemonFixture("grant.json"),
     "/legion/v1/handoff/complete": daemonFixture("handoff-complete.json"),
-    "/legion/v1/reviews/submit": REVIEW_ANSWER,
   };
   const stub = (async (input, init) => {
     const url = new URL(input.toString());
@@ -563,45 +560,6 @@ test("a look's report names its check and its look and is posted as it is, with 
   }
 });
 
-test.each([40, 64])(
-  "a merger reports %i-character GitHub commits",
-  async (length) => {
-    const { ops, routes, posted, lookups } = runtime(
-      { ...implementer, role: "merger" },
-      stateAtPhase("merging")
-    );
-    const head = "1".repeat(length);
-    const mergeCommit = "2".repeat(length);
-    await expect(
-      executePhaseOp(ops, {
-        op: "handoff_complete",
-        summary: "Merged",
-        merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
-      })
-    ).resolves.toEqual({});
-    expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
-    expect(lookups).toEqual([]);
-    expect(posted.at(-1)).toEqual({
-      grantId: "grant-for-one-command",
-      summary: "Merged",
-      verdict: "",
-      commit: head,
-      mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
-    });
-
-    const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
-    await expect(
-      executePhaseOp(control.ops, {
-        op: "handoff_complete",
-        summary: "Merged",
-        merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
-      })
-    ).rejects.toThrow("Only the merger");
-    expect(control.routes).toEqual([]);
-  },
-  210_000
-);
-
 test.each(["done", "verifying"] as const)(
   "the tool prepares a phase completion without check_opened_at in %s",
   async (phase) => {
@@ -992,124 +950,6 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
     commit: head,
     report,
   });
-});
-
-test("submit_review mints a grant and posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
-  const reviewer: ClaimCapability = {
-    ...implementer,
-    role: "reviewer",
-    claimToken: "legion-legion-legion-208-reviewer",
-  };
-  const { ops, routes, posted } = runtime(reviewer);
-  const comments = [
-    { path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." },
-    { path: "src/b.ts", line: 9, body: "Name the case." },
-  ];
-  await expect(
-    executePhaseOp(ops, {
-      op: "submit_review",
-      event: "request_changes",
-      body: "The test misses the empty case.",
-      comments,
-      pull_request: { repo: "acme/widgets", number: 1247 },
-      head: "a".repeat(40),
-    })
-  ).resolves.toEqual(REVIEW_ANSWER);
-  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/reviews/submit"]);
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    event: "request_changes",
-    head: "a".repeat(40),
-    body: "The test misses the empty case.",
-    comments,
-    pullRequest: { repo: "acme/widgets", number: 1247 },
-  });
-
-  await expect(executePhaseOp(ops, { op: "submit_review", event: "approve" })).resolves.toEqual(
-    REVIEW_ANSWER
-  );
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    event: "approve",
-    body: "",
-    head: "b".repeat(40),
-  });
-});
-
-test("submit_review refuses a missing or malformed launch head before minting a grant", async () => {
-  for (const head of [undefined, "", "not-a-head"]) {
-    const { ops, routes } = runtime();
-    await expect(
-      executePhaseOp(
-        { ...ops, env: head === undefined ? {} : { LEGION_REVIEW_HEAD: head } },
-        { op: "submit_review", event: "approve" }
-      )
-    ).rejects.toThrow("LEGION_REVIEW_HEAD");
-    expect(routes).toEqual([]);
-  }
-});
-
-test("submit_review never substitutes the pane head for a named pull request", async () => {
-  for (const head of [undefined, "a".repeat(40)]) {
-    const { ops, posted } = runtime();
-    await executePhaseOp(ops, {
-      op: "submit_review",
-      event: "approve",
-      pull_request: { repo: "acme/widgets", number: 77 },
-      ...(head === undefined ? {} : { head }),
-    });
-    expect(posted.at(-1)).toEqual({
-      grantId: "grant-for-one-command",
-      event: "approve",
-      body: "",
-      pullRequest: { repo: "acme/widgets", number: 77 },
-      ...(head === undefined ? {} : { head }),
-    });
-  }
-});
-
-test("submit_review refuses each argument the route would refuse, by its name, before any request", async () => {
-  const { ops, routes } = runtime();
-  const COMMENT =
-    "submit_review's comments each give `path`, `line` (a whole number of 1 or more), `side` LEFT or RIGHT where it names one, and `body`";
-  for (const [input, message] of [
-    [{}, "submit_review's event is approve, request_changes or comment"],
-    [{ event: "dismiss" }, "submit_review's event is approve, request_changes or comment"],
-    [
-      { event: "request_changes" },
-      "submit_review's body is required for request_changes and comment",
-    ],
-    [
-      { event: "comment", body: " \t" },
-      "submit_review's body is required for request_changes and comment",
-    ],
-    [{ event: "comment", body: "x", comments: [{ path: "a.ts", line: 0, body: "x" }] }, COMMENT],
-    [{ event: "comment", body: "x", comments: [{ path: "", line: 1, body: "x" }] }, COMMENT],
-    [
-      { event: "comment", body: "x", comments: [{ path: "a.ts", line: 1, side: "UP", body: "x" }] },
-      COMMENT,
-    ],
-    [{ event: "comment", body: "x", comments: [{ path: "a.ts", line: 1, body: "" }] }, COMMENT],
-    [
-      {
-        event: "comment",
-        body: "x",
-        comments: [{ path: "a.ts", line: 1, body: "x", position: 2 }],
-      },
-      COMMENT,
-    ],
-    [
-      { event: "approve", pull_request: { repo: "acme/widgets", number: 0 } },
-      "submit_review's pull_request names `repo`, as owner/name, and `number`, a whole number of 1 or more",
-    ],
-    [
-      { event: "approve", footer: "<!-- legion: {} -->" },
-      'submit_review does not accept field "footer"',
-    ],
-  ] as const) {
-    await expect(executePhaseOp(ops, { op: "submit_review", ...input })).rejects.toThrow(message);
-  }
-  expect(routes).toEqual([]);
 });
 
 test("the retro's completion sends plan_rating and plan_reason as planRating and planReason", async () => {
