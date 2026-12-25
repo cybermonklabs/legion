@@ -16,7 +16,6 @@ import (
 
 func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	opened := projectedAt.Add(-2 * time.Hour)
-	approved := 1
 	held := lineIssue("LEGION-703", "LEGION-700", "in_progress", phase.Held, "S")
 	held.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldEscalated}
 	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Implementing, "U")
@@ -61,16 +60,6 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			{Issue: "LEGION-501", Index: 2, AdmittedAt: opened},
 		},
 		lifecycles: []string{"LEGION-300", "LEGION-600", "LEGION-700", "LEGION-710"},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-100": {record.DesignStepSpec: {Issue: "LEGION-100", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 6, At: opened}, EverOpened: true}},
-			"LEGION-300": {record.DesignStepSpec: {Issue: "LEGION-300", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
-			"LEGION-600": {record.DesignStepSpec: {Issue: "LEGION-600", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
-			"LEGION-700": {record.DesignStepSpec: {Issue: "LEGION-700", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 9, At: opened}, EverOpened: true}},
-		},
 		mirror: []record.DispatchIssueRow{
 			{Key: "LEGION-110", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900", "LEGION-901"}},
 			{Key: "LEGION-201", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
@@ -163,8 +152,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			Reason: "Its own first phase waits for the open issues below it: LEGION-602 and LEGION-603. " +
 				"It waits on LEGION-900, which is not done."},
 		"LEGION-401": {State: api.WhyUnlisted,
-			Reason: "The design gate of its tree stands shut: LEGION-401 waits for a person's approval of each gated " +
-				"step's document at its current version, and the daemon starts no issue of that tree until it opens."},
+			Reason: "The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, " +
+				"so no slot has been offered to it. No rule of the held list says what it waits for."},
 		"LEGION-703": {State: api.WhyUnlisted,
 			Reason: "The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, " +
 				"so no slot has been offered to it. No rule of the held list says what it waits for."},

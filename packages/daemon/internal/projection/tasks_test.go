@@ -320,10 +320,6 @@ func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, gen
 	return run
 }
 
-func noForget(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error {
-	return nil
-}
-
 func openTaskPullRequest(key, branch, base string, number int, head string, state record.MergeState) record.PullRequest {
 	return record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: branch, Base: base, HeadSHA: head,
 		State: record.PullRequestOpen, MergeState: state, Generation: 1}
@@ -578,8 +574,7 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 		if _, err := recordtest.SeedAt(ctx, tx, records, member, phase.Implementing); err != nil {
 			return err
 		}
-		_, err := records.ClearTreeGeneration(ctx, tx, root, 1, noForget)
-		return err
+		return records.ClearTreeGeneration(ctx, tx, root, 1)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +655,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
 		_, _, err := records.EndRun(ctx, tx, run.Ref, "")
 		mustTaskWrite(t, err)
-		if _, err := records.ClearGeneration(ctx, tx, first, noForget); err != nil {
+		if err := records.ClearGeneration(ctx, tx, first); err != nil {
 			return err
 		}
 		second := taskIssue(key, key, 2)

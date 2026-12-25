@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -15,9 +14,6 @@ func TestABlockedByCycleIsNamedAsACycleInAdmissionBlocked(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
 			treeRoot("LEGION-101", "todo", phase.Admitted), treeRoot("LEGION-120", "todo", phase.Admitted)},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour)),
-			"LEGION-101": shutGate("LEGION-101")},
 		mirror: []record.DispatchIssueRow{
 			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Blockers: []string{"LEGION-100"}},
 			{Key: "LEGION-120", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},

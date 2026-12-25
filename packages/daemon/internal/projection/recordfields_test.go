@@ -287,7 +287,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		PullRequests:     []record.WaitPullRequest{{Repo: "acme/gadgets", Number: 7, Hold: record.PullRequestHoldOpen, Since: mergedAt}},
 		Defects:          []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
 		Unread:           &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
-		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
 	})
 
 	const atStep = "LEGION-505"

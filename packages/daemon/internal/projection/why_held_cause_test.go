@@ -46,15 +46,13 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	unlabelled := treeRoot("LEGION-100", "todo", phase.Admitted)
 	unlabelled.HandedOver = false
-	labelOff := projectionStore{issues: []record.Issue{unlabelled},
-		gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)}}
+	labelOff := projectionStore{issues: []record.Issue{unlabelled}}
 	labelOffWithChild := labelOff
 	labelOffWithChild.mirror = []record.DispatchIssueRow{{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100"}}
 	underLive := treeRoot("LEGION-101", "todo", phase.Admitted)
 	underLive.Parent, underLive.Ancestry = record.ParentOf("LEGION-100"), []string{"LEGION-100"}
 	ancestry := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted), underLive}}
 	ancestryWithChild := ancestry
-	ancestryWithChild.gates = map[string]map[record.DesignStep]record.DesignGate{"LEGION-101": openGate("LEGION-101", opened)}
 	ancestryWithChild.mirror = []record.DispatchIssueRow{{Key: "LEGION-102", Project: "LEGION", Status: "todo", Parent: "LEGION-101"}}
 	askingRoot := treeRoot("LEGION-100", "in_progress", phase.AwaitingPerson)
 	askingRoot.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
@@ -62,19 +60,10 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		issues:     []record.Issue{askingRoot, treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
 		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
 		lifecycles: []string{"LEGION-100"},
-		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
-	}
-	shutTree := projectionStore{
-		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
-		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
-		lifecycles: []string{"LEGION-100"},
-		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": shutGate("LEGION-100")},
 	}
 	unclassified := projectionStore{
 		issues: []record.Issue{treeRoot("LEGION-100", "triage", phase.Done),
 			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
-		gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 	}
 	waitingParent := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: opened}
@@ -82,7 +71,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		issues:     []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted), waitingParent},
 		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
 		lifecycles: []string{"LEGION-100"},
-		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 		mirror:     []record.DispatchIssueRow{{Key: "LEGION-102", Project: "LEGION", Status: "todo", Parent: "LEGION-101"}},
 	}
 	childrenFinished := awaitingChildren
@@ -92,7 +80,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	taskStopped := projectionStore{
 		issues:     []record.Issue{stoppedRoot},
 		lifecycles: []string{"LEGION-100"},
-		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 	}
 
 	byRoot := []string{"LEGION-100"}
@@ -133,12 +120,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		{record.HeldRootAwaitingPerson, api.WhyUnlisted}: {awaitingPerson,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldRootAwaitingPerson, HeldBy: byRoot},
 			"Its tree's root, LEGION-100, has handed work to a person, and the daemon starts no issue of that tree before that root resumes."},
-		{record.HeldDesignGate, api.WhyBlocked}: {linked(shutTree),
-			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDesignGate, HeldBy: byRoot},
-			"The design gate of its tree stands shut: LEGION-100 waits for a person's approval of each gated step's document at its current version, and the daemon starts no issue of that tree until it opens."},
-		{record.HeldDesignGate, api.WhyUnlisted}: {shutTree,
-			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDesignGate, HeldBy: byRoot},
-			"The design gate of its tree stands shut: LEGION-100 waits for a person's approval of each gated step's document at its current version, and the daemon starts no issue of that tree until it opens."},
 		{record.HeldAwaitingChildren, api.WhyBlocked}: {awaitingChildren,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-102"}},
 			"It waits on its open children: the daemon runs no phase of its own work, and holds the start it had, while a child of it is open."},
@@ -245,8 +226,6 @@ func TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks(t *testing.T) {
 			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
 		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
 		lifecycles: []string{"LEGION-100"},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour))},
 		mirror: []record.DispatchIssueRow{
 			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
 			{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
@@ -259,19 +238,19 @@ func TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks(t *testing.T) {
 }
 
 func TestABlockedChildInACycleReadsTheCycleWhateverItsHeldWord(t *testing.T) {
+	waitingChild := treeRoot("LEGION-101", "in_progress", phase.AwaitingChildren)
+	waitingChild.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: projectedAt.Add(-time.Hour)}
 	store := projectionStore{
-		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
-			treeRoot("LEGION-101", "todo", phase.Admitted)},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour)),
-			"LEGION-101": shutGate("LEGION-101")},
+		issues:     []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted), waitingChild},
+		lifecycles: []string{"LEGION-100", "LEGION-101"},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Blockers: []string{"LEGION-100"}},
+			{Key: "LEGION-101", Project: "LEGION", Status: "in_progress", Parent: "LEGION-100", Blockers: []string{"LEGION-100"}},
+			{Key: "LEGION-102", Project: "LEGION", Status: "todo", Parent: "LEGION-101"},
 		},
 	}
 	blockedWhy(t, store,
-		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-101"}},
-		[]string{"LEGION-100"},
+		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-102"}},
+		[]string{"LEGION-100", "LEGION-102"},
 		api.WhyView{State: api.WhyBlocked,
 			Reason: "A blocked_by link holds it under LEGION-100, which stands above it in its own tree."})
 }

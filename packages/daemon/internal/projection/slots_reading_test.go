@@ -62,12 +62,6 @@ func (f *slotsFixture) runs(tree string) {
 	if !slices.Contains(f.store.lifecycles, tree) {
 		f.store.lifecycles = append(f.store.lifecycles, tree)
 	}
-	if f.store.gates == nil {
-		f.store.gates = map[string]map[record.DesignStep]record.DesignGate{}
-	}
-	if _, gated := f.store.gates[tree]; !gated {
-		f.store.gates[tree] = openGate(tree, slotsBefore(600))
-	}
 }
 
 func (f *slotsFixture) add(issue record.Issue) {
@@ -634,10 +628,9 @@ func TestHolderStatesInTheState(t *testing.T) {
 	asking.Awaiting = &record.Awaiting{Ask: "ask-6", Since: record.EventMark{Seq: 5, At: slotsBefore(120)}}
 	f.hold(asking, admitted)
 	holders = append(holders, holder{"ACME-6", record.HolderPerson, slotsBeforePtr(120)})
-	gated := slotsRoot("ACME-7", "in_progress", phase.AwaitingPerson, "g")
-	gated.Awaiting = &record.Awaiting{GateVersion: 2, Artifact: "artifact-ACME-7", Since: record.EventMark{Seq: 6, At: slotsBefore(90)}}
-	f.store.gates["ACME-7"] = shutGate("ACME-7")
-	f.hold(gated, admitted)
+	secondAsk := slotsRoot("ACME-7", "in_progress", phase.AwaitingPerson, "g")
+	secondAsk.Awaiting = &record.Awaiting{Ask: "ask-7", Since: record.EventMark{Seq: 6, At: slotsBefore(90)}}
+	f.hold(secondAsk, admitted)
 	holders = append(holders, holder{"ACME-7", record.HolderPerson, slotsBeforePtr(90)})
 
 	f.hold(implementing("ACME-8", "h"), admitted)

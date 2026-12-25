@@ -36,7 +36,6 @@ type projectionStore struct {
 	mirror         []record.DispatchIssueRow
 	lifecycles     []string
 	heldLifecycles map[string]treelifecycle.Lifecycle
-	gates          map[string]map[record.DesignStep]record.DesignGate
 	owed           []record.OwedStart
 	rank           record.RankState
 	assignments    map[string][]record.Assignment
@@ -75,16 +74,6 @@ func (s projectionStore) TreeLifecycles(_ context.Context, _ pgx.Tx, project str
 		}
 	}
 	return open, nil
-}
-
-func (s projectionStore) Gates(_ context.Context, _ pgx.Tx, trees []string) (map[string]map[record.DesignStep]record.DesignGate, error) {
-	gates := make(map[string]map[record.DesignStep]record.DesignGate, len(s.gates))
-	for _, tree := range trees {
-		if rows, held := s.gates[tree]; held {
-			gates[tree] = rows
-		}
-	}
-	return gates, nil
 }
 
 func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.OwedStart, error) {
@@ -231,19 +220,6 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 	return slices.SortedFunc(maps.Values(chain), func(a, b record.Issue) int { return cmp.Compare(a.Key, b.Key) }), nil
 }
 
-func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
-	var resting []record.DesignGate
-	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
-		for _, step := range record.DesignSteps() {
-			gate, held := s.gates[issue][step]
-			if held && slices.ContainsFunc(ancestors, gate.RestsOnIssue) {
-				resting = append(resting, gate)
-			}
-		}
-	}
-	return resting, nil
-}
-
 func (s projectionStore) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]record.Issue, error) {
 	return s.IssuesOf(ctx, tx, "", keys)
 }
@@ -297,11 +273,6 @@ func TestProjectShowsWhatAnAwaitingRootWaitsOn(t *testing.T) {
 			},
 		},
 		{
-			Key: "LEGION-GATE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-GATE",
-			Phase: phase.AwaitingPerson, Status: "in_progress", Rank: "B", HandedOver: true,
-			Awaiting: &record.Awaiting{GateVersion: 4, Artifact: "artifact-gate"},
-		},
-		{
 			Key: "LEGION-RUN", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-RUN",
 			Phase: phase.Admitted, Status: "in_progress", Rank: "C", HandedOver: true,
 			Awaiting: &record.Awaiting{Ask: "ask-2"},
@@ -316,11 +287,6 @@ func TestProjectShowsWhatAnAwaitingRootWaitsOn(t *testing.T) {
 	if ask == nil || ask.Kind != "ask" || ask.Ask != "ask-1" || ask.Since == nil || !ask.Since.Equal(since) ||
 		ask.AnsweredAt == nil || !ask.AnsweredAt.Equal(answeredAt) || ask.AnsweredBy != record.AnsweredByReply {
 		t.Fatalf("ask waitingOn = %#v, want ask-1 since %s answered by reply at %s", ask, since, answeredAt)
-	}
-	gate := got.Issues["LEGION-GATE"].WaitingOn
-	if gate == nil || gate.Kind != "gate" || gate.GateVersion != 4 || gate.ArtifactID != "artifact-gate" ||
-		gate.Since != nil || gate.AnsweredAt != nil || gate.AnsweredBy != "" {
-		t.Fatalf("gate waitingOn = %#v, want unanswered gate version 4 of artifact-gate with no start time", gate)
 	}
 	if run := got.Issues["LEGION-RUN"].WaitingOn; run != nil {
 		t.Fatalf("admitted root waitingOn = %#v, want none", run)
@@ -877,8 +843,6 @@ func lineIssue(key, tree, status string, stands phase.Phase, rank string) record
 }
 
 func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
-	opened := projectedAt.Add(-2 * time.Hour)
-	approved := 1
 	store := projectionStore{
 		issues: []record.Issue{
 			lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
@@ -889,11 +853,7 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			lineIssue("LEGION-50", "LEGION-50", "todo", phase.Accepting, "B"),
 		},
 		lifecycles: []string{"LEGION-10", "LEGION-50"},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-10": {record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
-			"LEGION-50": {record.DesignStepSpec: {Issue: "LEGION-50", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
-		},
-		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
+		owed:       []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"LEGION-10", "LEGION-12"},
@@ -907,38 +867,37 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	}
 	want := []string{"LEGION-10", "LEGION-12", "LEGION-20", "LEGION-11", "LEGION-30"}
 	if !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting = %#v, want %#v: the approved root's own first phase and the returning child first, then the board's rank",
+		t.Fatalf("admission.waiting = %#v, want %#v: the root's own first phase and the returning child first, then the board's rank",
 			got.Admission.Waiting, want)
-	}
-
-	gate := store.gates["LEGION-10"][record.DesignStepSpec]
-	gate.ApprovedMark.At = projectedAt
-	store.gates["LEGION-10"] = map[record.DesignStep]record.DesignGate{record.DesignStepSpec: gate}
-	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
-	if err != nil {
-		t.Fatalf("Project with the gate opened last: %v", err)
-	}
-	if rank := got.Admission.Rank; rank == nil || rank.Unread != nil {
-		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision current", rank)
-	}
-	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want the returned keys in the line's own order, then Dispatch's, %#v", got.Admission.Waiting, want)
-	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
-		t.Fatalf("admission.slots with a decision read for the returned keys in another order = %+v, want no belowFirstWaiting", slots)
 	}
 
 	store.rank.Decision.Bands[0].Returned = []string{"LEGION-12", "LEGION-10"}
 	store.rank.Decision.First = "LEGION-12"
 	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
-		t.Fatalf("Project with the decision read for the new order: %v", err)
+		t.Fatalf("Project with the decision read for the returned keys in another order: %v", err)
 	}
-	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want %#v", got.Admission.Waiting, want)
+	if rank := got.Admission.Rank; rank == nil || rank.Unread != nil {
+		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision current", rank)
 	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-12" {
-		t.Fatalf("admission.slots with the decision read for the new order = %+v, want LEGION-12 first waiting", slots)
+	if !reflect.DeepEqual(got.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting with the decision's returned keys swapped = %#v, want the returned keys in the line's own order, then Dispatch's, %#v", got.Admission.Waiting, want)
+	}
+	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
+		t.Fatalf("admission.slots with a decision read for the returned keys in another order = %+v, want no belowFirstWaiting", slots)
+	}
+
+	store.rank.Decision.Bands[0].Returned = []string{"LEGION-10", "LEGION-12"}
+	store.rank.Decision.First = "LEGION-10"
+	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project with the decision read for the line's order: %v", err)
+	}
+	if !reflect.DeepEqual(got.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting with the decision read for the line's order = %#v, want %#v", got.Admission.Waiting, want)
+	}
+	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-10" {
+		t.Fatalf("admission.slots with the decision read for the line's order = %+v, want LEGION-10 first waiting", slots)
 	}
 }
 
@@ -976,84 +935,6 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 	for _, key := range []string{"LEGION-20", "OTHER-30", "OTHER-40"} {
 		if _, listed := got.Issues[key]; !listed {
 			t.Fatalf("the state lists %v, want %s among them: the issue list is every project's", slices.Sorted(maps.Keys(got.Issues)), key)
-		}
-	}
-}
-
-func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
-	approved := 3
-	store := projectionStore{
-		issues: []record.Issue{
-			{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-				Phase: phase.Implementing, Status: "in_progress", Rank: "A", HandedOver: true},
-			{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-				Phase: phase.Admitted, Status: "in_progress", Rank: "B", HandedOver: true},
-		},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-208": {
-				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "spec-doc",
-					LatestVersion: 3, ApprovedVersion: &approved},
-			},
-		},
-	}
-
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION",
-		Steps: []record.DesignStep{record.DesignStepCriteria}, Now: projectedAt})
-	if err != nil {
-		t.Fatalf("Project: %v", err)
-	}
-	want := []api.GatedStepView{{Step: record.DesignStepCriteria, Status: api.GatedStepUnregistered}}
-	if root := got.Issues["LEGION-208"]; !reflect.DeepEqual(root.GatedSteps, want) {
-		t.Errorf("the root's gatedSteps = %+v, want %+v: the one step the deployment gates, and not its spec row", root.GatedSteps, want)
-	} else if root.DesignGate == nil || root.DesignGate.ArtifactID != "spec-doc" || root.DesignGate.CurrentVersion != 3 {
-		t.Errorf("the root's designGate = %+v, want the spec row beside the list", root.DesignGate)
-	}
-	if child := got.Issues["LEGION-209"]; len(child.GatedSteps) != 0 {
-		t.Errorf("the child's gatedSteps = %+v, want none: its tree is held at its root's steps", child.GatedSteps)
-	}
-}
-
-func TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues(t *testing.T) {
-	approved, approvedBelow := 3, 1
-	spec := func(root string) record.DesignGate {
-		return record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec-" + root, LatestVersion: 3, ApprovedVersion: &approved}
-	}
-	store := projectionStore{
-		issues: []record.Issue{
-			{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-				Phase: phase.Implementing, Status: "in_progress", Rank: "A", HandedOver: true},
-			{Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-300",
-				Phase: phase.Implementing, Status: "in_progress", Rank: "B", HandedOver: true},
-		},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-208": {
-				record.DesignStepSpec: spec("LEGION-208"),
-				record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-208",
-					LatestVersion: 2, ApprovedVersion: &approvedBelow},
-			},
-			"LEGION-300": {record.DesignStepSpec: spec("LEGION-300")},
-		},
-	}
-
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
-	if err != nil {
-		t.Fatalf("Project: %v", err)
-	}
-	specView := func(root string) api.GatedStepView {
-		return api.GatedStepView{Step: record.DesignStepSpec, ArtifactID: "spec-" + root, CurrentVersion: 3, ApprovedVersion: &approved,
-			Status: api.GatedStepApproved}
-	}
-	for _, tc := range []struct {
-		root string
-		want []api.GatedStepView
-	}{
-		{root: "LEGION-208", want: []api.GatedStepView{specView("LEGION-208"),
-			{Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-208", CurrentVersion: 2, ApprovedVersion: &approvedBelow,
-				Status: api.GatedStepWaiting}}},
-		{root: "LEGION-300", want: []api.GatedStepView{specView("LEGION-300")}},
-	} {
-		if view := got.Issues[tc.root]; !reflect.DeepEqual(view.GatedSteps, tc.want) {
-			t.Errorf("%s's gatedSteps = %+v, want %+v", tc.root, view.GatedSteps, tc.want)
 		}
 	}
 }
