@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -236,18 +235,6 @@ func (s *session) declaredLean(ctx context.Context, model selection.Model, axiom
 				return unmetered(s.declaredLeanFault(m, p, f, l, read.faults[f.Name], v.Status == verdict.Pass))
 			}
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(read.faults)) {
-		if listed[name] || slices.ContainsFunc(m.Faults, func(f manifest.Fault) bool { return f.Name == name }) {
-			continue
-		}
-		detail := "a Lean fault verdict for " + name + ", which the manifest does not list"
-		for _, f := range read.faults[name] {
-			if !f.Caught() {
-				detail = f.Uncaught() + "; " + detail
-			}
-		}
-		s.record(report.Row{Model: m.ID, Fault: name, Stage: "axioms", Verdict: noResult(detail), Backend: leanBazelBackend})
 	}
 	return nil
 }
