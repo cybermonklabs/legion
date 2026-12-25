@@ -58,6 +58,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 			return intake.Result{}, err
 		}
+		if err := e.markPersonMovePastClose(ctx, tx, issue, fact); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
@@ -169,6 +172,41 @@ func closedInLinger(issue record.Issue) (bool, error) {
 		return false, err
 	}
 	return stored.ClosedInLinger != nil, nil
+}
+
+// markPersonMovePastClose records, in the stored wait of a child the daemon closed on its checks,
+// the sequence of a status move that is not the daemon's and that the close did not know about.
+// record.ChildOpen reads it: such a child is back in its work, and its parent waits for it again.
+//
+// The actor is known here and nowhere later. A recorded status cannot carry it, because the status
+// a person's move applies and the status the child ended in are the same word; and Issue.MovedAt
+// cannot, because an admission pass stamps that mark for the daemon's own listed echo as well,
+// which a drive of the listing path measures. Both routes reach this one point with the actor
+// still true: a live event decodes it, and a listed write carries it onto the fact.
+//
+// The status the event carries is not read, and must not be: a person's round trip away from the
+// status the child ended in and back to it leaves the applied status where it was, and only the
+// newest change of the event log reaches this point, so an equality test would drop exactly the
+// move this mark exists for. Any event past the close that is not the daemon's counts, which is
+// the conservative direction: it holds the parent for one admission pass more, never fewer.
+func (e *Engine) markPersonMovePastClose(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
+	if issue.ClosedOnChecksAt == nil {
+		return nil
+	}
+	stored, err := storedWaitOf(*issue)
+	if err != nil {
+		return err
+	}
+	if stored.ClosedAtSeq == 0 || fact.Seq <= stored.ClosedAtSeq || stored.PersonMovedAtSeq >= fact.Seq {
+		return nil
+	}
+	stored.PersonMovedAtSeq = fact.Seq
+	if err := putStoredWait(issue, stored); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a move that is not the daemon's reached a child closed on its checks; its parent waits for it again",
+		"issue", issue.Key, "sequence", fact.Seq, "closedAtSequence", stored.ClosedAtSeq, "status", fact.Status, "applied", issue.DispatchStatus)
+	return e.WriteIssue(ctx, tx, *issue)
 }
 
 func (e *Engine) closeStoredWait(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {

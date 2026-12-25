@@ -1424,6 +1424,11 @@ func statusMoved(payload record.StatusWrite, issue dispatch.Issue) bool {
 	return issue.Status != payload.ObservedStatus && issue.Status != payload.Status
 }
 
+// overAcceptance drops an ordinary status row whose issue the daemon has already accepted or
+// closed, where Dispatch shows that acceptance or close. The close reads record.ClosedByItsRecord,
+// the one condition the listing gates and record.ChildOpen read: a recorded status of done no
+// longer says on its own that the daemon finished, since a close on the issue's checks leaves the
+// status the issue ended in until Dispatch's close arrives, and the row runs inside that window.
 func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue) (bool, error) {
 	if payload.Kind != record.OrdinaryStatusRow ||
 		payload.Status == shown.Status {
@@ -1434,7 +1439,7 @@ func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, paylo
 	case workflow.PhaseStatus(phase.Retro):
 		holds = record.Accepted
 	case record.DoneStatus:
-		holds = func(recorded record.Issue) bool { return recorded.Status == record.DoneStatus }
+		holds = record.ClosedByItsRecord
 	default:
 		return false, nil
 	}

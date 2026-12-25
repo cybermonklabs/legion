@@ -137,16 +137,24 @@ func ClosedByItsRecord(recorded Issue) bool {
 	return recorded.Status == DoneStatus || recorded.Phase == phase.Done && recorded.ClosedOnChecksAt != nil
 }
 
-// backInItsWork states a child the daemon closed on its checks whose record has since applied a
-// Dispatch event past the sequence that close closed at, with a status inside the workflow: a
-// person took the child back into its work, and its parent waits for it again. closeOnChecks
-// stamps that sequence into the stored wait (StoredWait.ClosedAtSeq), beside the close itself.
-// The record keeps the phase it ended in until Dispatch's close arrives, so the status the record
-// applied, not its standing, says whether the child is in the workflow.
+// backInItsWork states a child the daemon closed on its checks that a move which is not the
+// daemon's has since taken back into its work, so that its parent waits for it again. Two things
+// must hold:
 //
-// A record whose stored wait carries no sequence — one written before the close stamped it, or one
-// this reader cannot parse — answers false, so such a child reads as closed, which is what the
-// rules below it already say. ChildOpen answers a bool, so there is no error to carry out; a
+//   - the status the record applied is inside the workflow. The record keeps the phase it ended
+//     in until Dispatch's close arrives, so the applied status, not the record's standing, says
+//     this: InWorkflow reads a phase-done record as out of the workflow whatever its status;
+//   - the stored wait carries a move past the close that was not the daemon's. closeOnChecks
+//     stamps the sequence it closed at (StoredWait.ClosedAtSeq), and the workflow's Dispatch-event
+//     path stamps StoredWait.PersonMovedAtSeq when it applies a status move whose actor is not the
+//     daemon (markPersonMovePastClose). Nothing read here can stand in for that stamp: the status
+//     a person's move applies and the status the child ended in are the same word, so sequence and
+//     status alone read the daemon's own echo as a person's move, and Issue.MovedAt reads the same
+//     way, because an admission pass stamps it for the daemon's listed echo too.
+//
+// A record whose stored wait carries no close sequence — one written before the close stamped it,
+// or one this reader cannot parse — answers false, so such a child reads as closed, which is what
+// the rules below it already say. ChildOpen answers a bool, so there is no error to carry out; a
 // stored wait that will not parse is read by the writers of close-wait.md, which do report it.
 func backInItsWork(recorded Issue) bool {
 	if recorded.ClosedOnChecksAt == nil || OutOfWorkflow(recorded.DispatchStatus) {
@@ -156,7 +164,7 @@ func backInItsWork(recorded Issue) bool {
 	if len(recorded.CloseWait) == 0 || json.Unmarshal(recorded.CloseWait, &stored) != nil {
 		return false
 	}
-	return stored.ClosedAtSeq > 0 && recorded.LastDispatchSeq > stored.ClosedAtSeq
+	return stored.ClosedAtSeq > 0 && stored.PersonMovedAtSeq > stored.ClosedAtSeq
 }
 
 func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {

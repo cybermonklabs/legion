@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -95,4 +98,81 @@ func doneRecordOf(appliedSeq int64) record.Issue {
 func verifyingRecordOf(appliedSeq int64) record.Issue {
 	return record.Issue{Key: listedGateKey, Tree: "LEGION-820", Phase: phase.Verifying, Status: "testing",
 		DispatchStatus: "testing", LastDispatchSeq: appliedSeq}
+}
+
+// record.backInItsWork reads StoredWait.PersonMovedAtSeq, which the workflow's Dispatch-event path
+// stamps when it applies a status move whose actor is not the daemon. This drives the listing path
+// itself — reconcileListing, the listed write, the event log read and the admission pass — to hold
+// that a listed write of a person's event records that sequence and a listed write of the daemon's
+// own echo records none. Issue.MovedAt cannot carry this: an admission pass stamps it for both,
+// which this test measured before the mark moved into the stored wait.
+func TestAListedWriteRecordsThePersonMoveSequenceOnlyForAPersonsEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		actorKind, actorID string
+		moves              bool
+	}{
+		{name: "a person's move the boot left out", actorKind: "user", actorID: "user:smoke", moves: true},
+		{name: "the daemon's own echo the boot left out", actorKind: "session", actorID: dispatch.DaemonSession(listedRoot)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newClosedOnChecksListingRig(t, tc.actorKind, tc.actorID)
+			if err := rig.reconcile(context.Background()); err != nil {
+				t.Fatalf("the reconcile of the listing = %v", err)
+			}
+			after := readIssue(t, rig.direct, listedRoot)
+			if after == nil {
+				t.Fatal("the issue is gone after the reconcile")
+			}
+			var stored record.StoredWait
+			if err := json.Unmarshal(after.CloseWait, &stored); err != nil {
+				t.Fatalf("read the stored wait of %s: %v", listedRoot, err)
+			}
+			moved := stored.PersonMovedAtSeq > stored.ClosedAtSeq
+			t.Logf("MEASURED %s: applied sequence %d, DispatchStatus %q, closed at sequence %d, person moved at sequence %d, moved_at %s",
+				tc.name, after.LastDispatchSeq, after.DispatchStatus, stored.ClosedAtSeq, stored.PersonMovedAtSeq, after.MovedAt.UTC())
+			if moved != tc.moves {
+				t.Errorf("the listed write recorded a move of %s past its close = %t, want %t: closedAtSeq %d, personMovedAtSeq %d",
+					listedRoot, moved, tc.moves, stored.ClosedAtSeq, stored.PersonMovedAtSeq)
+			}
+			// record.ChildOpen is not read here: the rig's issue is a tree of its own, which the
+			// predicate answers by its own standing before it reaches the arm for a closed child.
+			// TestAnAppliedMovePastTheChecksCloseHoldsTheParentOfThatChild reads the predicate over
+			// a member, for this mark and for each of its other states.
+		})
+	}
+}
+
+func newClosedOnChecksListingRig(t *testing.T, actorKind, actorID string) *reconcileRig {
+	t.Helper()
+	direct, faulted, fault := faultedPools(t)
+	logged, log := watchedLog()
+	closed := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	// The listed status differs from the one the record applied: listedWrite reads the event log,
+	// and so carries the event's actor onto the fact, only for a listing that moved the status.
+	listing := []dispatch.IssueSummary{{Key: listedRoot, ResolvedRepo: "acme/widgets", Title: listedRoot,
+		Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 2}}
+	// issue_key is load-bearing: intake reads the daemon's own actor as the session
+	// dispatch.DaemonSession(<the event's issue key>), so an event without it is nobody's daemon.
+	event, err := json.Marshal(map[string]any{"seq": 2, "type": "issue.updated", "issue_key": listedRoot,
+		"actor": map[string]string{"kind": actorKind, "id": actorID}, "payload": map[string]any{"changed": []string{"status"}}})
+	if err != nil {
+		t.Fatalf("encode the listed event: %v", err)
+	}
+	client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{events: []json.RawMessage{event}},
+		shown: map[string]dispatch.Issue{}, listing: listing}
+	w := catchUpRigOn(t, faulted, client, 1, log)
+	w.consumers = bootClaimConsumers(t, direct)
+	w.repositories = newRepositories("CAPTURE", ghrepo.Renames{})
+	issue := record.Issue{Key: listedRoot, Tree: listedRoot, Project: "CAPTURE", Title: listedRoot,
+		Phase: phase.Done, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "A", HandedOver: true,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1, ClosedOnChecksAt: &closed}
+	wait, err := json.Marshal(record.StoredWait{Entered: closed.Add(-time.Hour), Closed: &closed, ClosedAtSeq: 1})
+	if err != nil {
+		t.Fatalf("encode the stored wait: %v", err)
+	}
+	issue.CloseWait = wait
+	putOutboxIssue(t, direct, record.NewStore(), issue)
+	seedFixtureRank(t, direct, "CAPTURE", nil, []string{listedRoot}, []string{listedRoot})
+	return &reconcileRig{direct: direct, fault: fault, logged: logged, w: w, listing: listing}
 }
