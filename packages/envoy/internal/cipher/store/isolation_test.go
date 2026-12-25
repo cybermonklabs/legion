@@ -3,6 +3,8 @@ package store_test
 import (
 	"context"
 	"fmt"
+	neturl "net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func repeatableReadDatabase(t *testing.T) string {
@@ -72,6 +75,34 @@ func TestABrokerConnectionRunsAtReadCommittedOnARepeatableReadDatabase(t *testin
 	}
 	t.Cleanup(func() { listener.Close(context.Background()) })
 	read("the listener connection", "read committed", listener.QueryRow)
+
+	reused, err := st.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a pooled connection: %v", err)
+	}
+	if err := pgmigrate.ResetSession(ctx, reused.Conn()); err != nil {
+		reused.Release()
+		t.Fatalf("reset the session as the migration runner does before it gives the connection back: %v", err)
+	}
+	read("a pooled connection after discard all", "read committed", reused.QueryRow)
+	reused.Release()
+
+	asking, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatalf("parse the test database's URL: %v", err)
+	}
+	query := asking.Query()
+	query.Set("DEFAULT_TRANSACTION_ISOLATION", "repeatable read")
+	asking.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+	shouting, err := store.Open(ctx, asking.String())
+	if err != nil {
+		t.Fatalf("open the broker's store from a URL naming the isolation in upper case: %v", err)
+	}
+	t.Cleanup(shouting.Close)
+	if got, ok := shouting.Pool.Config().ConnConfig.RuntimeParams["DEFAULT_TRANSACTION_ISOLATION"]; ok {
+		t.Errorf("a URL naming the isolation in upper case leaves %q under that name in the startup parameters, beside the setting's own", got)
+	}
+	read("the pool of a store whose URL named the isolation in upper case", "read committed", shouting.Pool.QueryRow)
 }
 
 // Brokers that start for the first time at once on a database whose default isolation is

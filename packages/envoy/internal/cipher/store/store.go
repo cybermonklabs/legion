@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,6 +66,11 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	for key := range config.ConnConfig.RuntimeParams {
+		if strings.EqualFold(key, "default_transaction_isolation") {
+			delete(config.ConnConfig.RuntimeParams, key)
+		}
 	}
 	config.ConnConfig.RuntimeParams["default_transaction_isolation"] = "read committed"
 	for _, opt := range opts {
@@ -253,7 +259,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}
 	run := s.locking.ForRun()
 	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
-		return pgx.BeginTxFunc(ctx, conn, readCommitted, func(tx pgx.Tx) error {
+		return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
 			}
@@ -268,7 +274,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			return err
 		}
 		var fixes []pgmigrate.Fix
-		err = pgx.BeginTxFunc(ctx, conn, readCommitted, func(tx pgx.Tx) error {
+		err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
 			}
@@ -331,7 +337,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				return err
 			}
 			var fixes []pgmigrate.Fix
-			err := pgx.BeginTxFunc(ctx, conn, readCommitted, func(tx pgx.Tx) error {
+			err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 				if err := lockAndPin(ctx, run, tx); err != nil {
 					return err
 				}
@@ -356,8 +362,6 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}
 	return nil
 }
-
-var readCommitted = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 
 func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
