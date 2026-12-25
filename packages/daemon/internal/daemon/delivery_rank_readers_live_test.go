@@ -306,7 +306,7 @@ func (p *deliveryRankProof) readersBot() {
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		_, client, err := dispatchCredential(p.t.Context(), cfg, "", broker, log)
+		_, client, _, err := dispatchCredential(p.t.Context(), cfg, "", broker, log)
 		if err != nil {
 			p.t.Fatal(err)
 		}

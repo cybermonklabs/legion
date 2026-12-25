@@ -55,6 +55,25 @@ A change that adds one of them applies it first, and fails here at once until it
 volume "<volume>", which runtime.kubernetes.pod.volumes gives it from ConfigMap "<name>": …`), as the daemon's boot would;
 a change that removes or renames one the pod still names passes here and fails at the restart.
 
+## Check the daemon's credentials before removing its shared bearer
+
+Run `legion probe-credentials --config <legion.yaml>` in an isolated candidate pod with the replacement daemon's image, configuration, ServiceAccount, environment and mounts.
+Keep the incumbent daemon running.
+The command trades the daemon's credential, calls Dispatch's `whoami` and project read, looks up the project's controller at the Envoy listener, and writes one probe-only agent registry record for issue zero.
+It does not start a daemon, renew its token, declare a Dispatch contract, or start a worker.
+
+A successful run prints two lines:
+
+```text
+probe-credentials: Dispatch credential=broker session="legion-daemon:EXAMPLE"
+probe-credentials: Envoy listener credential=broker session="controller-session"
+```
+
+The listener line reports the controller session returned by the lookup, or `session=""` if the role has no holder.
+A refusal names the service on stderr and exits 1.
+With `envoy_token_file` set, a successful probe reports `credential=bearer` on the listener line.
+Before removing the bearer, require `credential=broker` on both lines and confirm that both services authenticated the candidate's calls with its own Cipher credential.
+
 ## Reuse the probe verdict during a rollout
 
 Run `legion probe-boot` while the incumbent daemon serves.

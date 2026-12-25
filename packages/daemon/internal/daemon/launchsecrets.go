@@ -18,11 +18,18 @@ type launchSecret struct {
 	read func() (string, error)
 }
 
+func readEnvoyToken(cfg config.Config) (string, error) {
+	if cfg.EnvoyTokenFile == "" {
+		return "", nil
+	}
+	return config.ReadSecretPointer("envoy_token_file", cfg.EnvoyTokenFile)
+}
+
 func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []launchSecret {
 	var secrets []launchSecret
 	if cfg.EnvoyTokenFile != "" {
 		secrets = append(secrets, launchSecret{"ENVOY_TOKEN", func() (string, error) {
-			return config.ReadSecretPointer("envoy_token_file", cfg.EnvoyTokenFile)
+			return readEnvoyToken(cfg)
 		}})
 	}
 	if cfg.GitOrigin.CAFile != "" {
