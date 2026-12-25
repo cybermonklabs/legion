@@ -114,7 +114,7 @@ enum Mode {
 message StatusRequest {
   // If set, query only this mounted workspace's lower fill, without scanning its upper.
   string lower_ready_workspace = 1;
-  // On the record socket, query save availability for this workspace without starting a save.
+  // On the record socket, query save availability and final progress without starting a save.
   string save_workspace = 2;
 }
 
@@ -136,6 +136,8 @@ message StatusResult {
   optional bool lower_ready = 6;
   // Present only for a save availability query on the record socket.
   optional bool save_enabled = 7;
+  // Present once this sidecar has accepted a final save for the workspace.
+  SaveResult save = 8;
 }
 
 message MountStatus {
@@ -297,6 +299,8 @@ message SaveRequest {
     DEBOUNCE = 2;
     // Before a command that displaces paths (R5).
     DISPLACE = 3;
+    // The session's last save before it shuts down.
+    SHUTDOWN = 4;
   }
   Reason reason = 1;
   // LEGION_SESSION_ID of the caller, as Request.session_id.
@@ -305,6 +309,8 @@ message SaveRequest {
   // How long the caller waits; 0 is 2000 (R4.1). A save not recorded by then answers LOCAL.
   uint32 wait_ms = 4;
   string workspace_path = 5;
+  // Return permanent save failures as LOCAL results with a refusal reason.
+  bool report_progress = 6;
 }
 
 message SaveResult {
@@ -335,4 +341,6 @@ message SaveResult {
   string pending_reason = 8;
   // The pending save also has a scratch directory to capture.
   bool scratch_pending = 9;
+  // A retry of this attempt cannot record the pending snapshot.
+  bool permanent_refusal = 10;
 }

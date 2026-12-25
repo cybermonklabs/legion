@@ -1,9 +1,7 @@
 /**
- * Legion's save hook (lattice's K4 member 10, spec R4.1): after a tool call that can write in a
- * virtual workspace, ask vwsd on record.sock to save the workspace off the pod, wait up to 2 s, and
- * tell the agent in the tool result what the save reached: `recorded` (the workspace's head row
- * names the snapshot), `stored`, `local` (only on the pod) or `superseded` (a newer pod holds the
- * workspace). The messages are those of vws.proto beside this file, a byte copy of lattice's
+ * After a tool call that can write in a virtual workspace, ask vwsd on record.sock to
+ * save off the pod. Only shutdown waits for its save in the foreground.
+ * The messages are those of vws.proto beside this file, a byte copy of lattice's
  * proto/lattice/vws/v1/vws.proto; vws-save.test.ts holds this encoding to protobuf-go's.
  */
 import { connect } from "node:net";
@@ -12,7 +10,7 @@ import { connect } from "node:net";
 export const RECORD_SOCKET = "/vws/run/record.sock";
 /** Where vwsd mounts virtual workspaces; a workspace elsewhere is a checkout, which saves nothing. */
 const WORKSPACES_ROOT = "/vws/workspaces/";
-/** How long the harness waits for a save (R4.1). */
+/** The detached request's bound before vwsd reports pending work. */
 export const SAVE_WAIT_MS = 2000;
 export const FINAL_SAVE_WAIT_MS = 120_000;
 const MAX_REPLY_BYTES = 256 << 20; // vwsd's record socket answer limit
@@ -44,6 +42,8 @@ export interface SaveRequest {
   toolCallId: string;
   waitMs: number;
   workspacePath: string;
+  shutdown?: boolean;
+  reportProgress?: boolean;
 }
 
 export type SaveState = "local" | "stored" | "recorded" | "superseded";
@@ -58,6 +58,7 @@ export interface SaveAnswer {
   unsavedSinceMs?: number;
   pendingReason?: string;
   scratchPending?: boolean;
+  permanentRefusal?: boolean;
 }
 
 const textEncoder = new TextEncoder();
@@ -83,12 +84,16 @@ function bytesField(out: number[], field: number, value: Uint8Array): void {
 export function encodeSaveRequest(r: SaveRequest): Uint8Array {
   const save: number[] = [];
   varint(save, (1 << 3) | 0);
-  varint(save, 1); // reason TOOL_CALL
+  varint(save, r.shutdown ? 4 : 1); // SHUTDOWN or TOOL_CALL
   bytesField(save, 2, textEncoder.encode(r.sessionId));
   bytesField(save, 3, textEncoder.encode(r.toolCallId));
   varint(save, (4 << 3) | 0);
   varint(save, r.waitMs);
   bytesField(save, 5, textEncoder.encode(r.workspacePath));
+  if (r.reportProgress) {
+    varint(save, 6 << 3);
+    varint(save, 1);
+  }
   return encodeRequest(r.sessionId, 10, save);
 }
 
@@ -183,6 +188,7 @@ export function decodeSaveAnswer(envelope: Uint8Array): SaveAnswer {
         if (f === 7 && typeof v === "number" && v > 0 && v <= 8.64e15) answer.unsavedSinceMs = v;
         if (f === 8 && v instanceof Uint8Array) answer.pendingReason = textDecoder.decode(v);
         if (f === 9 && typeof v === "number") answer.scratchPending = v !== 0;
+        if (f === 10 && typeof v === "number") answer.permanentRefusal = v !== 0;
       }
       return answer;
     }
@@ -247,13 +253,125 @@ export async function saveAvailability(
       for (const [member, result] of fields(response)) {
         if (member !== 1 || !(result instanceof Uint8Array)) continue;
         for (const [key, value] of fields(result)) {
-          if (key === 7) return value === 1;
+          if (key === 7 && typeof value === "number") return value !== 0;
         }
       }
     }
-    return false;
+    return undefined;
   } catch {
     return undefined;
+  }
+}
+
+interface PendingWrite {
+  sessionId: string;
+  toolCallId: string;
+  since: number;
+}
+
+/** The agent can report pending edits while vwsd works on one coalesced request. */
+export class WorkspaceSaves {
+  private checking?: Promise<boolean | undefined>;
+  private availability?: boolean;
+  private pending?: PendingWrite;
+  private unsavedSince?: number;
+  private warned = false;
+  private received?: SaveAnswer;
+  private running = false;
+  private closing = false;
+
+  constructor(
+    private readonly socket: string,
+    private readonly workspacePath: string
+  ) {}
+
+  check(sessionId: string): Promise<boolean | undefined> {
+    if (this.availability === true) return Promise.resolve(true);
+    this.checking ??= saveAvailability(this.socket, sessionId, this.workspacePath).then(
+      (enabled) => {
+        this.availability = enabled;
+        this.checking = undefined;
+        return enabled;
+      }
+    );
+    return this.checking;
+  }
+
+  wrote(sessionId: string, toolCallId: string): string | undefined {
+    const now = Date.now();
+    this.unsavedSince ??= now;
+    const received = this.received;
+    if (received?.state === "superseded") return saveLine(received);
+
+    this.pending = { sessionId, toolCallId, since: this.pending?.since ?? now };
+    void this.drain(sessionId);
+    if (this.availability === false) return undefined;
+
+    if (received?.permanentRefusal) return saveLine(received);
+    const since = this.unsavedSince;
+    const at = new Date(since).toISOString();
+    if (!this.warned && now - since >= 60_000) {
+      this.warned = true;
+      return `save warning: edits since ${at} may still be only on this pod`;
+    }
+    return `saving. Edits since ${at} may still be only on this pod`;
+  }
+
+  async finalSave(sessionId: string): Promise<SaveAnswer | undefined> {
+    this.closing = true;
+    if ((await this.check(sessionId)) === false) return undefined;
+    return requestSave(
+      this.socket,
+      {
+        sessionId,
+        toolCallId: "",
+        waitMs: FINAL_SAVE_WAIT_MS,
+        workspacePath: this.workspacePath,
+        shutdown: true,
+        reportProgress: true,
+      },
+      FINAL_SAVE_WAIT_MS + 500
+    );
+  }
+
+  private takePending(): PendingWrite | undefined {
+    const pending = this.pending;
+    this.pending = undefined;
+    return pending;
+  }
+
+  private async drain(sessionId: string): Promise<void> {
+    if (this.running || this.closing) return;
+    this.running = true;
+    try {
+      if (!(await this.check(sessionId))) return;
+      while (!this.closing) {
+        const write = this.takePending();
+        if (write === undefined) break;
+        const answer = await requestSave(
+          this.socket,
+          {
+            sessionId: write.sessionId,
+            toolCallId: write.toolCallId,
+            waitMs: SAVE_WAIT_MS,
+            workspacePath: this.workspacePath,
+            reportProgress: true,
+          },
+          SAVE_WAIT_MS + 500
+        );
+        this.received = answer;
+        if (answer.state === "recorded") {
+          this.unsavedSince = this.pending?.since;
+          this.warned = false;
+        } else if (answer.state === "superseded") {
+          break;
+        } else if (answer.unsavedSinceMs !== undefined) {
+          this.unsavedSince = Math.min(this.unsavedSince ?? write.since, answer.unsavedSinceMs);
+        }
+      }
+    } finally {
+      this.running = false;
+    }
   }
 }
 

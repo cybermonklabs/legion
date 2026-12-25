@@ -394,6 +394,8 @@ const (
 	SaveRequest_DEBOUNCE SaveRequest_Reason = 2
 	// Before a command that displaces paths (R5).
 	SaveRequest_DISPLACE SaveRequest_Reason = 3
+	// The session's last save before it shuts down.
+	SaveRequest_SHUTDOWN SaveRequest_Reason = 4
 )
 
 // Enum value maps for SaveRequest_Reason.
@@ -403,12 +405,14 @@ var (
 		1: "TOOL_CALL",
 		2: "DEBOUNCE",
 		3: "DISPLACE",
+		4: "SHUTDOWN",
 	}
 	SaveRequest_Reason_value = map[string]int32{
 		"REASON_UNSPECIFIED": 0,
 		"TOOL_CALL":          1,
 		"DEBOUNCE":           2,
 		"DISPLACE":           3,
+		"SHUTDOWN":           4,
 	}
 )
 
@@ -1033,7 +1037,7 @@ type StatusRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// If set, query only this mounted workspace's lower fill, without scanning its upper.
 	LowerReadyWorkspace string `protobuf:"bytes,1,opt,name=lower_ready_workspace,json=lowerReadyWorkspace,proto3" json:"lower_ready_workspace,omitempty"`
-	// On the record socket, query save availability for this workspace without starting a save.
+	// On the record socket, query save availability and final progress without starting a save.
 	SaveWorkspace string `protobuf:"bytes,2,opt,name=save_workspace,json=saveWorkspace,proto3" json:"save_workspace,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1096,7 +1100,9 @@ type StatusResult struct {
 	// Present only for a lower-only query; false means the lower fill has not completed.
 	LowerReady *bool `protobuf:"varint,6,opt,name=lower_ready,json=lowerReady,proto3,oneof" json:"lower_ready,omitempty"`
 	// Present only for a save availability query on the record socket.
-	SaveEnabled   *bool `protobuf:"varint,7,opt,name=save_enabled,json=saveEnabled,proto3,oneof" json:"save_enabled,omitempty"`
+	SaveEnabled *bool `protobuf:"varint,7,opt,name=save_enabled,json=saveEnabled,proto3,oneof" json:"save_enabled,omitempty"`
+	// Present once this sidecar has accepted a final save for the workspace.
+	Save          *SaveResult `protobuf:"bytes,8,opt,name=save,proto3" json:"save,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1178,6 +1184,13 @@ func (x *StatusResult) GetSaveEnabled() bool {
 		return *x.SaveEnabled
 	}
 	return false
+}
+
+func (x *StatusResult) GetSave() *SaveResult {
+	if x != nil {
+		return x.Save
+	}
+	return nil
 }
 
 type MountStatus struct {
@@ -2190,8 +2203,10 @@ type SaveRequest struct {
 	// How long the caller waits; 0 is 2000 (R4.1). A save not recorded by then answers LOCAL.
 	WaitMs        uint32 `protobuf:"varint,4,opt,name=wait_ms,json=waitMs,proto3" json:"wait_ms,omitempty"`
 	WorkspacePath string `protobuf:"bytes,5,opt,name=workspace_path,json=workspacePath,proto3" json:"workspace_path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Return permanent save failures as LOCAL results with a refusal reason.
+	ReportProgress bool `protobuf:"varint,6,opt,name=report_progress,json=reportProgress,proto3" json:"report_progress,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SaveRequest) Reset() {
@@ -2259,6 +2274,13 @@ func (x *SaveRequest) GetWorkspacePath() string {
 	return ""
 }
 
+func (x *SaveRequest) GetReportProgress() bool {
+	if x != nil {
+		return x.ReportProgress
+	}
+	return false
+}
+
 type SaveResult struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	State      SaveResult_State       `protobuf:"varint,1,opt,name=state,proto3,enum=lattice.vws.v1.SaveResult_State" json:"state,omitempty"`
@@ -2277,8 +2299,10 @@ type SaveResult struct {
 	PendingReason string `protobuf:"bytes,8,opt,name=pending_reason,json=pendingReason,proto3" json:"pending_reason,omitempty"`
 	// The pending save also has a scratch directory to capture.
 	ScratchPending bool `protobuf:"varint,9,opt,name=scratch_pending,json=scratchPending,proto3" json:"scratch_pending,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// A retry of this attempt cannot record the pending snapshot.
+	PermanentRefusal bool `protobuf:"varint,10,opt,name=permanent_refusal,json=permanentRefusal,proto3" json:"permanent_refusal,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *SaveResult) Reset() {
@@ -2374,6 +2398,13 @@ func (x *SaveResult) GetScratchPending() bool {
 	return false
 }
 
+func (x *SaveResult) GetPermanentRefusal() bool {
+	if x != nil {
+		return x.PermanentRefusal
+	}
+	return false
+}
+
 var File_vws_proto protoreflect.FileDescriptor
 
 const file_vws_proto_rawDesc = "" +
@@ -2422,7 +2453,7 @@ const file_vws_proto_rawDesc = "" +
 	"\bINTERNAL\x10\x05\"j\n" +
 	"\rStatusRequest\x122\n" +
 	"\x15lower_ready_workspace\x18\x01 \x01(\tR\x13lowerReadyWorkspace\x12%\n" +
-	"\x0esave_workspace\x18\x02 \x01(\tR\rsaveWorkspace\"\xe8\x02\n" +
+	"\x0esave_workspace\x18\x02 \x01(\tR\rsaveWorkspace\"\x98\x03\n" +
 	"\fStatusResult\x128\n" +
 	"\x05state\x18\x01 \x01(\x0e2\".lattice.vws.v1.StatusResult.StateR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -2431,7 +2462,8 @@ const file_vws_proto_rawDesc = "" +
 	"\x06mounts\x18\x05 \x03(\v2\x1b.lattice.vws.v1.MountStatusR\x06mounts\x12$\n" +
 	"\vlower_ready\x18\x06 \x01(\bH\x00R\n" +
 	"lowerReady\x88\x01\x01\x12&\n" +
-	"\fsave_enabled\x18\a \x01(\bH\x01R\vsaveEnabled\x88\x01\x01\":\n" +
+	"\fsave_enabled\x18\a \x01(\bH\x01R\vsaveEnabled\x88\x01\x01\x12.\n" +
+	"\x04save\x18\b \x01(\v2\x1a.lattice.vws.v1.SaveResultR\x04save\":\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05READY\x10\x01\x12\x0f\n" +
@@ -2517,7 +2549,7 @@ const file_vws_proto_rawDesc = "" +
 	"\bWHITEOUT\x10\x05\x12\x0e\n" +
 	"\n" +
 	"OPAQUE_DIR\x10\x06\x12\x10\n" +
-	"\fREDIRECT_DIR\x10\a\"\x97\x02\n" +
+	"\fREDIRECT_DIR\x10\a\"\xce\x02\n" +
 	"\vSaveRequest\x12:\n" +
 	"\x06reason\x18\x01 \x01(\x0e2\".lattice.vws.v1.SaveRequest.ReasonR\x06reason\x12\x1d\n" +
 	"\n" +
@@ -2525,12 +2557,14 @@ const file_vws_proto_rawDesc = "" +
 	"\ftool_call_id\x18\x03 \x01(\tR\n" +
 	"toolCallId\x12\x17\n" +
 	"\await_ms\x18\x04 \x01(\rR\x06waitMs\x12%\n" +
-	"\x0eworkspace_path\x18\x05 \x01(\tR\rworkspacePath\"K\n" +
+	"\x0eworkspace_path\x18\x05 \x01(\tR\rworkspacePath\x12'\n" +
+	"\x0freport_progress\x18\x06 \x01(\bR\x0ereportProgress\"Y\n" +
 	"\x06Reason\x12\x16\n" +
 	"\x12REASON_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tTOOL_CALL\x10\x01\x12\f\n" +
 	"\bDEBOUNCE\x10\x02\x12\f\n" +
-	"\bDISPLACE\x10\x03\"\xbf\x03\n" +
+	"\bDISPLACE\x10\x03\x12\f\n" +
+	"\bSHUTDOWN\x10\x04\"\xec\x03\n" +
 	"\n" +
 	"SaveResult\x126\n" +
 	"\x05state\x18\x01 \x01(\x0e2 .lattice.vws.v1.SaveResult.StateR\x05state\x12\x1f\n" +
@@ -2542,7 +2576,9 @@ const file_vws_proto_rawDesc = "" +
 	"\tuncovered\x18\x06 \x03(\fR\tuncovered\x121\n" +
 	"\x15unsaved_since_unix_ms\x18\a \x01(\x03R\x12unsavedSinceUnixMs\x12%\n" +
 	"\x0epending_reason\x18\b \x01(\tR\rpendingReason\x12'\n" +
-	"\x0fscratch_pending\x18\t \x01(\bR\x0escratchPending\"S\n" +
+	"\x0fscratch_pending\x18\t \x01(\bR\x0escratchPending\x12+\n" +
+	"\x11permanent_refusal\x18\n" +
+	" \x01(\bR\x10permanentRefusal\"S\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05LOCAL\x10\x01\x12\n" +
@@ -2632,20 +2668,21 @@ var file_vws_proto_depIdxs = []int32{
 	2,  // 20: lattice.vws.v1.Error.code:type_name -> lattice.vws.v1.Error.Code
 	3,  // 21: lattice.vws.v1.StatusResult.state:type_name -> lattice.vws.v1.StatusResult.State
 	14, // 22: lattice.vws.v1.StatusResult.mounts:type_name -> lattice.vws.v1.MountStatus
-	1,  // 23: lattice.vws.v1.MountStatus.mode:type_name -> lattice.vws.v1.Mode
-	0,  // 24: lattice.vws.v1.MountRequest.listing:type_name -> lattice.vws.v1.Listing
-	1,  // 25: lattice.vws.v1.MountRequest.mode:type_name -> lattice.vws.v1.Mode
-	22, // 26: lattice.vws.v1.ChangesRequest.position:type_name -> lattice.vws.v1.ChangesPositionRequest
-	4,  // 27: lattice.vws.v1.ChangesBegin.mode:type_name -> lattice.vws.v1.ChangesBegin.Mode
-	29, // 28: lattice.vws.v1.ChangesFrame.entries:type_name -> lattice.vws.v1.ChangeEntry
-	5,  // 29: lattice.vws.v1.ChangeEntry.kind:type_name -> lattice.vws.v1.ChangeEntry.Kind
-	6,  // 30: lattice.vws.v1.SaveRequest.reason:type_name -> lattice.vws.v1.SaveRequest.Reason
-	7,  // 31: lattice.vws.v1.SaveResult.state:type_name -> lattice.vws.v1.SaveResult.State
-	32, // [32:32] is the sub-list for method output_type
-	32, // [32:32] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	31, // 23: lattice.vws.v1.StatusResult.save:type_name -> lattice.vws.v1.SaveResult
+	1,  // 24: lattice.vws.v1.MountStatus.mode:type_name -> lattice.vws.v1.Mode
+	0,  // 25: lattice.vws.v1.MountRequest.listing:type_name -> lattice.vws.v1.Listing
+	1,  // 26: lattice.vws.v1.MountRequest.mode:type_name -> lattice.vws.v1.Mode
+	22, // 27: lattice.vws.v1.ChangesRequest.position:type_name -> lattice.vws.v1.ChangesPositionRequest
+	4,  // 28: lattice.vws.v1.ChangesBegin.mode:type_name -> lattice.vws.v1.ChangesBegin.Mode
+	29, // 29: lattice.vws.v1.ChangesFrame.entries:type_name -> lattice.vws.v1.ChangeEntry
+	5,  // 30: lattice.vws.v1.ChangeEntry.kind:type_name -> lattice.vws.v1.ChangeEntry.Kind
+	6,  // 31: lattice.vws.v1.SaveRequest.reason:type_name -> lattice.vws.v1.SaveRequest.Reason
+	7,  // 32: lattice.vws.v1.SaveResult.state:type_name -> lattice.vws.v1.SaveResult.State
+	33, // [33:33] is the sub-list for method output_type
+	33, // [33:33] is the sub-list for method input_type
+	33, // [33:33] is the sub-list for extension type_name
+	33, // [33:33] is the sub-list for extension extendee
+	0,  // [0:33] is the sub-list for field type_name
 }
 
 func init() { file_vws_proto_init() }

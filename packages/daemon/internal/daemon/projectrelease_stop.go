@@ -23,10 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, reason string) map[claim.Token]string {
+func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, reason string) (map[claim.Token]string, time.Time) {
 	refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: r.wallBound(run.bound), Reason: reason},
 		newRefusals())
-	return r.awaitSettled(ctx, tokens, false, r.stopDeadline(run), refused)
+	deadline := r.stopDeadline(run)
+	return r.awaitSettled(ctx, tokens, false, deadline, refused), deadline
 }
 
 func (r *projectReleaser) settlementClock() clock.Clock {

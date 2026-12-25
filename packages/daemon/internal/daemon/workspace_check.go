@@ -182,6 +182,27 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 	return read && now == pod
 }
 
+func finalWorkspaceSaveStatus(ctx context.Context, reader runtime.PodWorkspaceSaveReader, issue, pod string) (ready bool, detail string) {
+	if pod == "" {
+		return false, "the runtime could not identify the pod"
+	}
+	answered, state, err := reader.PodWorkspaceSaveStatus(ctx, issue, pod)
+	if err != nil {
+		return false, err.Error()
+	}
+	if answered != pod {
+		return false, fmt.Sprintf("the save status named pod %q instead of %s", answered, pod)
+	}
+	switch state {
+	case shimwire.WorkspaceSaveCheckout, shimwire.WorkspaceSaveRecorded:
+		return true, ""
+	case shimwire.WorkspaceSaveLocal, shimwire.WorkspaceSaveStored, shimwire.WorkspaceSaveSuperseded:
+		return false, "the final workspace save state is " + state
+	default:
+		return false, "no final workspace save state was confirmed"
+	}
+}
+
 func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
 	readAt := r.now().UTC()
 	work, failed := r.readIssueWorkspace(ctx, row.Issue, payload)

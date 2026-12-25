@@ -383,7 +383,7 @@ func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept b
 
 func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, pod *releasePod, last releaseRead) {
 	tokens := releaseStopTokens(pod.stop)
-	pending := r.stopClaims(ctx, run, tokens, "the project release stops it to delete its pod")
+	pending, stopDeadline := r.stopClaims(ctx, run, tokens, "the project release stops it to delete its pod")
 	if ctx.Err() != nil {
 		return
 	}
@@ -413,8 +413,23 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	if !last.read && run.unreached(pod) {
 		last = r.launcherRead(ctx, pod.sandbox.Issue)
 	}
+	reader, readsSave := r.pods.(runtime.PodWorkspaceSaveReader)
+	saveReason := ""
+	if readsSave {
+		saveReason = r.waitForWorkspaceSave(ctx, reader, pod.sandbox.Issue, pod.sandbox.PodUID, stopDeadline)
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	authorized, unsettled := false, ""
 	err := r.pods.SuspendIssue(ctx, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
+		if readsSave {
+			current, known := reader.IssuePod(pod.sandbox.Issue)
+			if !known || (current != "" && current != pod.sandbox.PodUID) {
+				unsettled = "the runtime could not confirm that the release still named the pod it was about to delete"
+				return false, nil
+			}
+		}
 		authorized = ctx.Err() == nil && !r.mark.finished() && heldBy(r.issueViews(pod.sandbox.Issue)) == ""
 		return authorized, nil
 	}, func(ctx context.Context, read runtime.ActRead) error {
@@ -437,6 +452,12 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	run.mu.Lock()
 	line := &run.result.Sandboxes[pod.line]
 	writeDeleted(line, last)
+	if saveReason != "" {
+		if line.Reason != "" {
+			line.Reason += reasonSeparator
+		}
+		line.Reason += saveReason
+	}
 	outcome := line.Outcome
 	run.mu.Unlock()
 	r.log.Info("project release: deleted an issue pod", "release", run.id, "sandbox", pod.sandbox.Name, "outcome", outcome)
@@ -444,6 +465,38 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.log.Warn("project release: could not end a deleted pod's hold streaks", "release", run.id, "issue", pod.sandbox.Issue, "error", err)
 	}
 	r.record(ctx, run)
+}
+
+func (r *projectReleaser) waitForWorkspaceSave(ctx context.Context, reader runtime.PodWorkspaceSaveReader, issue, pod string, deadline time.Time) string {
+	clock := r.settlementClock()
+	bound := clock.NewTimer(deadline.Sub(clock.Now()))
+	defer bound.Stop()
+	reread := time.NewTicker(r.reread)
+	defer reread.Stop()
+	detail := "no final workspace save state was confirmed"
+	for {
+		if current, known := reader.IssuePod(issue); known && (current == "" || current != pod) {
+			return ""
+		}
+		left := deadline.Sub(clock.Now())
+		if left <= 0 {
+			return "the final workspace save was unconfirmed at the release bound: " + detail
+		}
+		probe, cancel := context.WithTimeout(ctx, left)
+		ready, why := finalWorkspaceSaveStatus(probe, reader, issue, pod)
+		cancel()
+		if ready {
+			return ""
+		}
+		detail = why
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-bound.C():
+			return "the final workspace save was unconfirmed at the release bound: " + detail
+		case <-reread.C:
+		}
+	}
 }
 
 func (run *releaseRun) unreached(pod *releasePod) bool {

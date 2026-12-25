@@ -389,6 +389,11 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
 
+type PodWorkspaceSaveReader interface {
+	IssuePodReader
+	PodWorkspaceSaveStatus(ctx context.Context, issue, pod string) (podUID, state string, err error)
+}
+
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
 
 var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")

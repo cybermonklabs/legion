@@ -100,6 +100,14 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 }
 
 func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, a claim.SessionActivity) (bool, error) {
+	return s.putClaimActivity(ctx, token, generation, a, nil)
+}
+
+func (s *Store) PutClaimActivityWithFinalSave(ctx context.Context, token claim.Token, a claim.SessionActivity, receipt claim.FinalSaveReceipt) (bool, error) {
+	return s.putClaimActivity(ctx, token, receipt.Generation, a, &receipt)
+}
+
+func (s *Store) putClaimActivity(ctx context.Context, token claim.Token, generation uint64, a claim.SessionActivity, receipt *claim.FinalSaveReceipt) (bool, error) {
 	if generation > math.MaxInt64 {
 		return false, nil
 	}
@@ -114,6 +122,14 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 	}
 	var known bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if receipt != nil {
+			if _, err := tx.Exec(ctx, `update claims set final_workspace_save = $3::jsonb
+				where token = $1 and generation = $2 and
+				(final_workspace_save is null or (final_workspace_save->>'received_at')::timestamptz <= $4)`,
+				string(token), int64(generation), receipt, receipt.ReceivedAt); err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, `with reported as (
 			update claims set activity_at = $2, activity_background = $3,
 				activity_background_since = case when not $3 then null
@@ -609,6 +625,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			then '' else claims.activity_kinds end,
 		activity_next_reminder_at = case when claims.generation <> excluded.generation
 			then null else claims.activity_next_reminder_at end,
+		final_workspace_save = case when claims.generation <> excluded.generation
+			then null else claims.final_workspace_save end,
 		updated_at = now()`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),
 		c.Session, c.SessionFile, locator, string(c.State), c.Failure,

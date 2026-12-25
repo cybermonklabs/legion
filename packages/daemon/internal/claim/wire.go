@@ -135,6 +135,13 @@ type FinalSave struct {
 	Detail string `json:"detail"`
 }
 
+type FinalSaveReceipt struct {
+	FinalSave
+	Generation uint64    `json:"generation"`
+	PodUID     string    `json:"pod_uid"`
+	ReceivedAt time.Time `json:"received_at"`
+}
+
 type SessionActivity struct {
 	At             time.Time      `json:"at"`
 	BackgroundWork BackgroundWork `json:"backgroundWork"`

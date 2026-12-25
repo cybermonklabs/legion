@@ -417,7 +417,7 @@ func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverId
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pending := r.stopClaims(pg.Worker(ctx, pg.ClassSupervise), run, podless, "the project release stops it; it has no pod of the project")
+			pending, _ := r.stopClaims(pg.Worker(ctx, pg.ClassSupervise), run, podless, "the project release stops it; it has no pod of the project")
 			if len(pending) == 0 {
 				return
 			}
@@ -527,7 +527,7 @@ func (r *projectReleaser) takeOthers(ctx context.Context, run *releaseRun, other
 			controllers = append(controllers, c.Token)
 		}
 	}
-	pending := r.stopClaims(ctx, run, controllers, "the project release stops it to delete its pod")
+	pending, _ := r.stopClaims(ctx, run, controllers, "the project release stops it to delete its pod")
 	controller := claim.ControllerToken(r.project)
 	for _, i := range others {
 		run.mu.Lock()

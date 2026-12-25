@@ -446,6 +446,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 }
 
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+	receivedAt := time.Now().UTC()
 	var req claim.ActivityRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) {
 		return
@@ -461,13 +462,17 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
 		return
 	}
-	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
+	readClaim := (*supervise.Machine).Claim
+	if req.FinalSave != nil {
+		readClaim = (*supervise.Machine).Published
+	}
+	_, held, ok := s.authenticatedClaim(req.ClaimToken, req.Secret, readClaim)
 	if !ok {
 		reason := s.refuseReportClaim(w, r, req.ClaimToken, req.Secret)
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	if s.refuseIfStaleClaim(w, r, held) {
 		return
 	}
 	if result := req.FinalSave; result != nil {
@@ -487,7 +492,17 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return
 	}
-	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
+	var known bool
+	var err error
+	if result := req.FinalSave; result != nil {
+		receipt := claim.FinalSaveReceipt{FinalSave: *result, Generation: held.Generation, ReceivedAt: receivedAt}
+		if held.Locator != nil && held.Locator.Sandbox != nil {
+			receipt.PodUID = held.Locator.Sandbox.PodUID
+		}
+		known, err = s.claimActivity.PutClaimActivityWithFinalSave(r.Context(), req.ClaimToken, req.Activity, receipt)
+	} else {
+		known, err = s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
+	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
 			"session", req.SessionID)
@@ -500,7 +515,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if result := req.FinalSave; result != nil {
-		s.log.Warn("api: final workspace save did not record", "claim", req.ClaimToken,
+		s.log.Info("api: recorded the result of a final workspace save", "claim", req.ClaimToken,
 			"session", req.SessionID, "state", result.State, "detail", result.Detail)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -618,11 +633,15 @@ func recordedAt(at time.Time) string {
 }
 
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
+	return s.authenticatedClaim(token, secret, (*supervise.Machine).Claim)
+}
+
+func (s *server) authenticatedClaim(token claim.Token, secret string, readClaim func(*supervise.Machine) supervise.Claim) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {
 		return nil, supervise.Claim{}, false
 	}
-	held := m.Claim()
+	held := readClaim(m)
 	if len(held.CapabilityHash) == 0 || subtle.ConstantTimeCompare(held.CapabilityHash, capabilityHash(secret)) != 1 {
 		return nil, supervise.Claim{}, false
 	}

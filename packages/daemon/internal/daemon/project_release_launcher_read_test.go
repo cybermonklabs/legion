@@ -89,3 +89,63 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 		})
 	}
 }
+
+type projectSavePods struct {
+	*releasePods
+	probe func(issue, pod string) (podUID, state string, err error)
+}
+
+func (p *projectSavePods) IssuePod(issue string) (string, bool) {
+	for _, pod := range p.sandboxes {
+		if pod.Issue == issue {
+			return pod.PodUID, true
+		}
+	}
+	return "", true
+}
+
+func (p *projectSavePods) PodWorkspaceSaveStatus(_ context.Context, issue, pod string) (string, string, error) {
+	return p.probe(issue, pod)
+}
+
+func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
+	t.Parallel()
+	const issue, uid = "LEGION-208", "uid-208"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: issue,
+		Issue: issue, Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+		t.Fatal(err)
+	}
+	pods := &releasePods{
+		sandboxes: []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue,
+			Issue: issue, Tree: issue, PodUID: uid, ConfiguredImage: true}},
+		launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}},
+	}
+	probes := 0
+	probe := func(key, pod string) (string, string, error) {
+		if key != issue || pod != uid {
+			return "", "", errors.New("the release queried another pod")
+		}
+		pods.mu.Lock()
+		defer pods.mu.Unlock()
+		if len(pods.deleted) != 0 {
+			t.Errorf("the project released %v before checking the final save", pods.deleted)
+		}
+		probes++
+		if probes == 1 {
+			return uid, "local", nil
+		}
+		return uid, "recorded", nil
+	}
+	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+	result := runRelease(t, records, sup, pods, func(r *projectReleaser) {
+		r.pods = &projectSavePods{releasePods: pods, probe: probe}
+		r.reread = r.poll
+	})
+	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, launcherReadPod)
+	if line.Outcome != api.ReleaseDeletedClean || probes != 2 || !slices.Equal(pods.deleted, []string{issue}) {
+		t.Fatalf("release outcome = %s, save probes = %d, deleted = %v, want clean deletion after local then recorded",
+			line.Outcome, probes, pods.deleted)
+	}
+}
