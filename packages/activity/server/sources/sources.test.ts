@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 
 import {
   createSources,
+  droppedMembershipLimit,
   revisionPartSessions,
   revisionRangeSessions,
   TranscriptObservationError,
@@ -19,6 +20,9 @@ async function collect<T>(rows: AsyncIterable<T>) {
   for await (const row of rows) out.push(row);
   return out;
 }
+
+// How many rows the fake store adds to its membership answer that the schema refuses.
+let brokenMembershipRows = 0;
 
 test("batches classifier interval reads without dropping or duplicating session keys", async () => {
   await fixture(async (source, requests) => {
@@ -330,6 +334,17 @@ async function fixture(
                   endedAt: null,
                   evidence: ["title", "folder", "parent", "claim"],
                 },
+                // Rows the schema refuses: no evidence word at all, and a start of the wrong shape.
+                ...Array.from({ length: brokenMembershipRows }, (_, index) => ({
+                  issueKey: "DEMO-1",
+                  host,
+                  sessionId: `refused-${index}`,
+                  title: null,
+                  role: null,
+                  startedAt: index % 2 === 0 ? cut.from : "soon",
+                  endedAt: null,
+                  evidence: index % 2 === 0 ? [] : ["title"],
+                })),
               ]
             : null;
       return rows === null
@@ -414,6 +429,101 @@ test("reads the canonical membership identity and preserves each evidence kind",
       queries.members,
     ]);
   });
+});
+
+test("drops the membership rows it cannot read, counts them, and keeps the others", async () => {
+  brokenMembershipRows = 2;
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await fixture(async (source) => {
+      const rows = await collect(source.memberships(cut, new AbortController().signal));
+      expect(rows.map((row) => row.sessionId)).toEqual([sessionId]);
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
+  expect(said).toEqual([
+    "Activity dropped 2 membership rows it could not read; the first failed at evidence.",
+  ]);
+});
+
+test("says nothing when every membership row reads", async () => {
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await fixture(async (source) => {
+      expect((await collect(source.memberships(cut, new AbortController().signal))).length).toEqual(
+        1
+      );
+    });
+  } finally {
+    log.mockRestore();
+  }
+  expect(said).toEqual([]);
+});
+
+test("a read that refuses exactly the cap keeps going", async () => {
+  brokenMembershipRows = droppedMembershipLimit;
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await fixture(async (source) => {
+      const rows = await collect(source.memberships(cut, new AbortController().signal));
+      expect(rows.map((row) => row.sessionId)).toEqual([sessionId]);
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
+  expect(said).toEqual([
+    `Activity dropped ${droppedMembershipLimit} membership rows it could not read; the first failed at evidence.`,
+  ]);
+});
+
+test("a read that refuses more rows than the cap fails, and says the count before it does", async () => {
+  brokenMembershipRows = droppedMembershipLimit + 1;
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await fixture(async (source) => {
+      await expect(collect(source.memberships(cut, new AbortController().signal))).rejects.toThrow(
+        "invalid membership row"
+      );
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
+  expect(said).toEqual([
+    `Activity dropped ${droppedMembershipLimit + 1} membership rows it could not read; the first failed at evidence.`,
+  ]);
+});
+
+test("the issue-link coverage names the membership rows this version could not read", async () => {
+  brokenMembershipRows = 2;
+  const log = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await fixture(async (source) => {
+      await collect(source.memberships(cut, new AbortController().signal));
+      const links = (await source.coverage(cut, new AbortController().signal)).find(
+        (row) => row.source === "issue links"
+      );
+      expect(links?.detail).toContain("Membership rows this version could not read: 2.");
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
 });
 
 test("reads each claim period of a root claim row once the store has the column", async () => {
@@ -1052,7 +1162,7 @@ test("issue link coverage reports rejected memberships without certifying claims
       through: null,
       state: "unknown",
       detail:
-        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).",
+        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).",
     });
   });
 });

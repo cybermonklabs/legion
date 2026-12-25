@@ -665,6 +665,7 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(links?.state, "unknown");
     assert.match(links.detail ?? "", /^Rejected membership rows with invalid issue keys: 1\./);
     assert.match(links.detail ?? "", /Rejected membership rows without a transcript host: 1\./);
+    assert.match(links.detail ?? "", /Membership rows this version could not read: 0\./);
     assert.match(links.detail ?? "", /Claim-linked session coverage depends on the store/);
     assert(!allTimeline.receipt.coverage.some(({ host }) => host === ""));
     selection.set("root", "NOT-1");
