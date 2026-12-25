@@ -109,6 +109,57 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	})
 }
 
+func TestAChildAStopHoldsDoesNotHoldItsAdmittedParentChildrenFirst(t *testing.T) {
+	t.Parallel()
+	const (
+		root    = "LEGION-720"
+		stopped = "LEGION-721"
+		running = "LEGION-722"
+	)
+	for _, tc := range []struct {
+		name      string
+		stoppedBy string
+		waits     bool
+	}{
+		{name: "a child a stop above it holds", stoppedBy: "LEGION-799"},
+		{name: "control: a child no stop holds", waits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			parent := issueFixture(root)
+			parent.Parent, parent.Phase, parent.Status = nil, phase.Admitted, "todo"
+			child := issueFixture(stopped)
+			child.Tree, child.Parent, child.Phase, child.Status, child.StoppedBy = root, ParentOf(root), phase.Done, "in_progress", tc.stoppedBy
+			issues := []Issue{parent, child}
+			inTx(t, st, func(tx pgx.Tx) {
+				for _, issue := range issues {
+					seedAt(t, tx, issue, issue.Phase)
+				}
+				if tc.stoppedBy != "" {
+					must(t, records.MarkStopped(ctx, tx, []string{stopped}, tc.stoppedBy))
+				}
+				must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-720", LatestVersion: 1, ApprovedVersion: new(1)}))
+				must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: stopped, Project: "LEGION", Seq: 1, Status: Carry("in_progress"),
+					Parent: Carry(root), Blockers: Carry[[]string](nil)}))
+				must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: running, Project: "LEGION", Seq: 1, Status: Carry("done"),
+					Parent: Carry(root), Blockers: Carry[[]string](nil)}))
+				read, err := records.Issues(ctx, tx)
+				must(t, err)
+				facts, err := ReadLineFacts(ctx, tx, records, "LEGION", read, nil)
+				must(t, err)
+				_, waits := ChildWaitsOf(facts)[root]
+				if waits != tc.waits {
+					t.Fatalf("%s at admitted waits children first = %t (%+v), want %t: a child a stop holds runs only on its own move, so its parent takes its own first phase as a fresh root does",
+						root, waits, ChildWaitsOf(facts), tc.waits)
+				}
+			})
+		})
+	}
+}
+
 func TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren(t *testing.T) {
 	t.Parallel()
 	waiting := Issue{Key: "LEGION-801", Tree: "LEGION-800", Project: "LEGION", Phase: phase.AwaitingChildren,

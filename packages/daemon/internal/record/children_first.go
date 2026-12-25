@@ -70,7 +70,7 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	if err != nil {
 		return nil, nil, err
 	}
-	return waitsOf(waits, candidates), waitsOf(waits, parents), nil
+	return withoutStoppedChildren(waitsOf(waits, candidates), pass.own()), waitsOf(waits, parents), nil
 }
 
 func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait {
@@ -81,6 +81,18 @@ func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait 
 		}
 	}
 	return picked
+}
+
+func withoutStoppedChildren(waits map[string]ChildWait, own map[string]Issue) map[string]ChildWait {
+	for parent, wait := range waits {
+		wait.Open = slices.DeleteFunc(slices.Clone(wait.Open), func(child OpenChild) bool { return own[child.Key].StoppedBy != "" })
+		if len(wait.Open) == 0 {
+			delete(waits, parent)
+			continue
+		}
+		waits[parent] = wait
+	}
+	return waits
 }
 
 func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, children map[string][]DispatchIssueRow,
