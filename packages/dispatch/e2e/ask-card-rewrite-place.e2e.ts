@@ -42,7 +42,7 @@ const REWRITTEN_PARAGRAPHS = [
 const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const STILL_PX = 1;
-const AFTER_END_MS = 3_200;
+const AFTER_END_MS = 5_000;
 const DRAWING_MS = 9_000;
 
 function questionOf(paragraphs: readonly string[]): string {
@@ -681,7 +681,7 @@ for (const reduced of [false, true]) {
 }
 
 // SLOW(>=2s): a card is opened and nothing is pressed, and every frame is read for 9 s.
-test("a card draws part of its question late, with no Rewrite at all", async ({ browser }) => {
+test("a card with no Rewrite draws its question once and never moves", async ({ browser }) => {
   await seedProject();
   const seeded = await seedPlace("ask in no document");
   const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
@@ -700,7 +700,7 @@ test("a card draws part of its question late, with no Rewrite at all", async ({ 
     expect(
       Math.abs(largest.px),
       `with no Rewrite, ${largest.measure} moves ${largest.px} px in one frame, ${largest.at} ms after the card was drawn`
-    ).toBeGreaterThan(STEP_PX);
+    ).toBeLessThanOrEqual(STILL_PX);
   } finally {
     await alice.close();
   }

@@ -5,7 +5,6 @@ import { drawnHeight } from "./block-question";
 const EASE_MS = 160;
 const LONGEST_EASE_MS = 400;
 const EASE_MS_PER_PX = 6;
-const HAND_OVER_MS = 2_500;
 
 function easeMs(from: number, to: number): number {
   return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
@@ -90,35 +89,28 @@ export function useGrowingBox(
       free();
       return undefined;
     }
-    const childHeight = (): number => box.firstElementChild?.getBoundingClientRect().height ?? 0;
-    let held = box.getBoundingClientRect().height;
-    let timer = 0;
-    const settle = (): void => {
-      watch.disconnect();
-      const height = childHeight();
-      if (height <= 0) {
-        free();
-        return;
-      }
-      held = height;
-      easeTo(box, height, reduced);
-      timer = window.setTimeout(free, LONGEST_EASE_MS + 40);
-    };
-    const follow = (): void => {
-      window.clearTimeout(timer);
-      const height = childHeight();
-      if (height > held) {
-        held = height;
-        easeTo(box, height, reduced);
-      }
-      timer = window.setTimeout(settle, HAND_OVER_MS);
-    };
-    const watch = new ResizeObserver(follow);
-    follow();
     const child = box.firstElementChild;
+    const childHeight = (): number => child?.getBoundingClientRect().height ?? 0;
+    box.style.removeProperty("overflow");
+    let drawn = box.getBoundingClientRect().height;
+    let eased = 0;
+    const ease = (): void => {
+      const height = childHeight();
+      if (height <= 0 || Math.abs(height - drawn) <= 0.5) return;
+      const from = drawn;
+      drawn = height;
+      window.clearTimeout(eased);
+      box.style.transition = "none";
+      box.style.height = `${from}px`;
+      box.getBoundingClientRect();
+      easeTo(box, height, reduced);
+      eased = window.setTimeout(free, easeMs(from, height) + 40);
+    };
+    ease();
+    const watch = new ResizeObserver(ease);
     if (child !== null) watch.observe(child);
     return () => {
-      window.clearTimeout(timer);
+      window.clearTimeout(eased);
       watch.disconnect();
     };
   }, [box, floorSource, growing, filled]);
