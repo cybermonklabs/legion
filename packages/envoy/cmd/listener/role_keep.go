@@ -204,16 +204,14 @@ func (e *unsettledConfirm) Error() string {
 func (e *unsettledConfirm) Unwrap() []error { return []error{e.err, e.readErr} }
 
 func (e *unsettledConfirm) stored(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bool, error) {
-	if e.endID != "" {
-		stored, err := cfg.client.NextStoredMessage(ctx, e.subject, e.after+1)
-		if err != nil {
-			return false, err
-		}
-		var landed bus.KeptRoleCursor
-		return json.Unmarshal(stored.Data, &landed) == nil && landed.EndID == e.endID, nil
-	}
 	stored, err := cfg.client.ReadKeptRoleCursorAt(ctx, e.role, e.subject)
-	return err == nil && stored.Cursor.Kept >= e.kept, err
+	if err != nil {
+		return false, err
+	}
+	if e.endID != "" {
+		return stored.Sequence > e.after && stored.Cursor.EndID == e.endID, nil
+	}
+	return stored.Cursor.Kept >= e.kept, nil
 }
 
 func settleConfirm(ctx context.Context, cfg listenerDeliveryHandlerConfig, err error) {
@@ -360,22 +358,23 @@ func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCur
 }
 
 // settleEnd settles the end write of cursor, sent after the cursor message at expected, whose
-// answer was lost with err, by reading the cursor message after the one it expected.
+// answer was lost with err, by reading the lane's last cursor message (last_by_subj, which loads
+// one block, where a read by subject from expected walks every block since that write). The write
+// names expected as the subject's last sequence, so it landed right after expected or not at all:
+// the last message is this write, or one at expected when nothing landed and err stands, or
+// another walk's, which moved the cursor whether or not this write landed before it.
 func (c *roleKeepLaneCursor) settleEnd(ctx context.Context, cursor bus.KeptRoleCursor, expected uint64, err error) error {
 	kept := cursor.Kept
-	stored, readErr := c.cfg.client.NextStoredMessage(ctx, c.subject, expected+1)
+	last, readErr := c.cfg.client.ReadKeptRoleCursorAt(ctx, c.role, c.subject)
 	if lostConnection(readErr) != nil {
 		return &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: kept, endID: cursor.EndID, after: expected, err: err, readErr: readErr}
 	}
-	if readErr != nil {
+	if readErr != nil || last.Sequence <= expected {
 		return err
 	}
-	var landed bus.KeptRoleCursor
-	if json.Unmarshal(stored.Data, &landed) != nil {
-		return err
-	}
+	landed := last.Cursor
 	if landed.EndID == cursor.EndID {
-		c.seq = stored.Sequence
+		c.seq = last.Sequence
 		c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its end write stored though the stream's answer was lost",
 			slog.String("role", c.role),
 			slog.String("session_id", c.holder),
