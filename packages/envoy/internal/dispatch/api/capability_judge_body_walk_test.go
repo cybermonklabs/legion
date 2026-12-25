@@ -626,7 +626,7 @@ func (w *judgedBodyWalk) routedStep(expr ast.Expr, holders judgedBodyHolders, lo
 	case *ast.Ident:
 		binding := locals.of(expr)
 		switch {
-		case binding == nil || locals.writes[binding] != 1 || locals.routeWrites[binding]:
+		case binding == nil || locals.routeChanged || locals.writes[binding] != 1 || locals.routeWrites[binding]:
 			return false
 		case locals.params[binding]:
 			return holders.routed[binding.Name]
@@ -690,11 +690,13 @@ func paramNamesOf(fn *ast.FuncDecl) []string {
 }
 
 type judgedBodyLocals struct {
-	bindings    map[*ast.Ident]*ast.Ident
-	values      map[*ast.Ident]ast.Expr
-	writes      map[*ast.Ident]int
-	params      map[*ast.Ident]bool
-	routeWrites map[*ast.Ident]bool
+	bindings     map[*ast.Ident]*ast.Ident
+	values       map[*ast.Ident]ast.Expr
+	writes       map[*ast.Ident]int
+	params       map[*ast.Ident]bool
+	routeWrites  map[*ast.Ident]bool
+	routeAliases map[*ast.Ident]bool
+	routeChanged bool
 }
 
 type judgedBodyBlock struct {
@@ -709,7 +711,7 @@ type judgedBodyName struct {
 
 func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 	locals := judgedBodyLocals{bindings: map[*ast.Ident]*ast.Ident{}, values: map[*ast.Ident]ast.Expr{}, writes: map[*ast.Ident]int{},
-		params: map[*ast.Ident]bool{}, routeWrites: map[*ast.Ident]bool{}}
+		params: map[*ast.Ident]bool{}, routeWrites: map[*ast.Ident]bool{}, routeAliases: map[*ast.Ident]bool{}}
 	var blocks []*judgedBodyBlock
 	opened := map[*ast.BlockStmt]bool{}
 	open := func(node ast.Node) {
@@ -847,6 +849,28 @@ func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 		}
 		return true
 	})
+	alias := func(name, value ast.Expr) {
+		if binding := locals.of(name); binding != nil && locals.holdsRoute(value) {
+			locals.routeAliases[binding] = true
+		}
+	}
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			if len(node.Lhs) == len(node.Rhs) {
+				for index, lhs := range node.Lhs {
+					alias(lhs, node.Rhs[index])
+				}
+			}
+		case *ast.ValueSpec:
+			if len(node.Names) == len(node.Values) {
+				for index, name := range node.Names {
+					alias(name, node.Values[index])
+				}
+			}
+		}
+		return true
+	})
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		var written []ast.Expr
 		switch node := node.(type) {
@@ -874,6 +898,7 @@ func judgedBodyLocalsOf(fn *ast.FuncDecl) judgedBodyLocals {
 					locals.routeWrites[binding] = true
 				}
 			}
+			locals.routeChanged = locals.routeChanged || locals.writesThroughRoute(expr)
 		}
 		return true
 	})
@@ -895,6 +920,34 @@ func routeWriteRoot(expr ast.Expr) (*ast.Ident, bool) {
 			return written, throughRoute
 		default:
 			return nil, false
+		}
+	}
+}
+
+func (locals judgedBodyLocals) holdsRoute(expr ast.Expr) bool {
+	switch held := ast.Unparen(expr).(type) {
+	case *ast.SelectorExpr:
+		return held.Sel.Name == "route"
+	case *ast.Ident:
+		return locals.routeAliases[locals.of(held)]
+	}
+	return false
+}
+
+func (locals judgedBodyLocals) writesThroughRoute(written ast.Expr) bool {
+	for {
+		switch through := ast.Unparen(written).(type) {
+		case *ast.SelectorExpr:
+			written = through.X
+		case *ast.StarExpr:
+			written = through.X
+		case *ast.IndexExpr:
+			written = through.X
+		default:
+			return false
+		}
+		if locals.holdsRoute(written) {
+			return true
 		}
 	}
 }

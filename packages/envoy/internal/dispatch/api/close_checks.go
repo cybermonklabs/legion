@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -378,19 +379,29 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 	return reason
 }
 
+func (change statusChange) closingSteps(named string, steps []statusChangeStep) iter.Seq2[string, *closeBasisEdit] {
+	return func(yield func(string, *closeBasisEdit) bool) {
+		for _, step := range steps {
+			if !step.changesStatus() || *step.statusAfter != "done" {
+				continue
+			}
+			var edit *closeBasisEdit
+			if step.key == named {
+				edit = change.closeEdit
+			}
+			if !yield(step.key, edit) {
+				return
+			}
+		}
+	}
+}
+
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
 	if run.change.dryRun {
 		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
 	}
-	for _, step := range steps {
-		if !step.changesStatus() || *step.statusAfter != "done" {
-			continue
-		}
-		var edit *closeBasisEdit
-		if step.key == run.key {
-			edit = run.change.closeEdit
-		}
-		read, err := run.server.readCloseChecks(ctx, step.key, edit)
+	for key, edit := range run.change.closingSteps(run.key, steps) {
+		read, err := run.server.readCloseChecks(ctx, key, edit)
 		if err != nil {
 			return err
 		}
@@ -403,7 +414,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if run.closeReads == nil {
 			run.closeReads = make(map[string]*closeCheckRead)
 		}
-		run.closeReads[step.key] = read
+		run.closeReads[key] = read
 	}
 	return nil
 }

@@ -17,13 +17,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -335,7 +338,7 @@ type unreadableStateCaller struct {
 	session                   string
 	approveOnly               bool
 	delegated                 bool
-	restricted                bool
+	gate                      string
 	answersUnreadable         bool
 	answersAsItsCall          bool
 	readsOnlyItsConversations bool
@@ -390,9 +393,11 @@ func unreadableStateOtherCallers(t *testing.T, rig *brokerTokenRig, issuer *serv
 	rig.broker.Says(ownerPod, pod)
 	rig.broker.Says(ownerBox, signInApproveAnswer(caller.jkt))
 	const listed = "MXRMEM"
-	requireTaken(t, "create project "+listed, rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": listed, "name": listed}), http.StatusCreated)
-	seedMember(t, rig.database, rig.deps, unreadableRowRestricted, string(model.MemberRestricted), listed)
-	restricted := mintListingToken(t, rig.handler, unreadableRowRestricted, "the restricted member's token", []string{listed})
+	for _, project := range []string{listed, unreadableStateNoOpProject} {
+		requireTaken(t, "create project "+project, rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
+		seedMember(t, rig.database, rig.deps, unreadableRowRestricted, string(model.MemberRestricted), project)
+	}
+	restricted := mintListingToken(t, rig.handler, unreadableRowRestricted, "the restricted member's token", []string{listed, unreadableStateNoOpProject})
 	return []unreadableStateCaller{
 		{name: ownerBroker, session: brokerTestSession, answersUnreadable: true, request: unreadableStatePresenting(caller, ownerBroker)},
 		{name: "the owner's personal token, which lists no project", actor: unreadableStateActing, answersUnreadable: true, request: unreadableStateBearer(writingPersonalToken)},
@@ -401,9 +406,9 @@ func unreadableStateOtherCallers(t *testing.T, rig *brokerTokenRig, issuer *serv
 		{name: ownerBox, session: brokerTestSession, request: unreadableStatePresenting(caller, ownerBox)},
 		{name: "a service-account token of the bare issuer, naming a session in actor", actor: unreadableStateActing,
 			request: unreadableStateBearer(issuer.mint(t, serviceTokenAudience))},
-		{name: "the restricted member at a browser", restricted: true, answersUnreadable: true, readsOnlyItsConversations: true,
+		{name: "the restricted member at a browser", answersUnreadable: true, readsOnlyItsConversations: true,
 			request: unreadableStateAtABrowser(unreadableRowRestricted)},
-		{name: "the restricted member's personal token", actor: unreadableStateActing, restricted: true, answersUnreadable: true, readsOnlyItsConversations: true,
+		{name: "the restricted member's personal token", actor: unreadableStateActing, answersUnreadable: true, readsOnlyItsConversations: true,
 			request: unreadableStateBearer(restricted)},
 	}
 }
@@ -423,6 +428,29 @@ func unreadableStateNamingCallers(rig *brokerTokenRig, caller *brokerCaller, pro
 		{name: delegatedToken, session: brokerTestSession, delegated: true, answersAsItsCall: true,
 			request: unreadableStatePresenting(caller, delegatedToken)},
 	}
+}
+
+var unreadableStateGates = map[string]string{
+	"service-broker":     "SIGN_IN_REQUIRED",
+	"results-only":       "RESULTS_ONLY_TOKEN",
+	"read-only-broker":   "READ_ONLY_TOKEN",
+	"read-only-personal": "READ_ONLY_TOKEN",
+	"cut":                "READ_ONLY_TOKEN",
+}
+
+func unreadableStateGatedCallers(t *testing.T, rig *brokerTokenRig, issuer *serviceTokenIssuer) []unreadableStateCaller {
+	t.Helper()
+	var gated []unreadableStateCaller
+	for _, class := range credentialClasses(t, issuer, asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour)), rig) {
+		if gate := unreadableStateGates[class.name]; gate != "" {
+			gated = append(gated, unreadableStateCaller{name: "the credential class " + class.name, actor: class.actor(), session: class.session,
+				gate: gate, request: class.request})
+		}
+	}
+	if len(gated) != len(unreadableStateGates) {
+		t.Fatalf("credentialClasses gives %d of the %d classes that a gate refuses before any row is read", len(gated), len(unreadableStateGates))
+	}
+	return gated
 }
 
 func (caller unreadableStateCaller) send(t *testing.T, rig *brokerTokenRig, sent unreadableStateRequest, added map[string]any, key string) *httptest.ResponseRecorder {
@@ -568,25 +596,28 @@ var unreadableStateNoOps = []unreadableStateNoOp{
 		}},
 }
 
-func unreadableStateNoOpExcuse(caller unreadableStateCaller, call unreadableStateCall) string {
+type unreadableStateExcuse struct {
+	reason, code string
+}
+
+func unreadableStateNoOpExcuse(caller unreadableStateCaller, call unreadableStateCall) unreadableStateExcuse {
 	route := call.route.Method + " " + call.route.Pattern
 	state, _ := call.row.body["state"].(string)
 	switch {
+	case caller.gate != "":
+		return unreadableStateExcuse{"a gate of every write refuses the class before any row is read", caller.gate}
 	case caller.approveOnly && !call.route.ApproveOnly:
-		return "the approve list admits an approve-only token to no state of " + route
+		return unreadableStateExcuse{"the approve list admits an approve-only token to no state of " + route, "APPROVE_ONLY_TOKEN"}
 	case caller.approveOnly && !call.approveOnly:
-		return fmt.Sprintf("the approve list admits an approve-only token to %s in the states %s alone, and the no-op sends state %s",
-			route, strings.Join(call.route.ApproveStates, " and "), state)
-	case caller.restricted:
-		return "a restricted member reads only the projects its access list names, which leaves out " + unreadableStateNoOpProject +
-			", so it never reads the row it would set"
+		return unreadableStateExcuse{fmt.Sprintf("the approve list admits an approve-only token to %s in the states %s alone, and the no-op sends state %s",
+			route, strings.Join(call.route.ApproveStates, " and "), state), "APPROVE_ONLY_TOKEN"}
 	case caller.delegated && call.route.Delegation == "":
-		return "the delegation list admits a delegated token to no state of " + route
+		return unreadableStateExcuse{"the delegation list admits a delegated token to no state of " + route, delegationOnlyCode}
 	case caller.delegated && call.route.DelegationState != "" && call.route.DelegationState != state:
-		return fmt.Sprintf("the delegation list admits a delegated token to %s in the state %s alone, and the no-op sends state %s",
-			route, call.route.DelegationState, state)
+		return unreadableStateExcuse{fmt.Sprintf("the delegation list admits a delegated token to %s in the state %s alone, and the no-op sends state %s",
+			route, call.route.DelegationState, state), delegationOnlyCode}
 	}
-	return ""
+	return unreadableStateExcuse{}
 }
 
 type unreadableStateSetter struct {
@@ -606,12 +637,16 @@ func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[strin
 	if len(held) == 0 {
 		return nil
 	}
-	requireTaken(t, "create project "+unreadableStateNoOpProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
-		map[string]any{"key": unreadableStateNoOpProject, "name": unreadableStateNoOpProject}), http.StatusCreated)
 	issue := createdIssue(t, "file the no-op rows' issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": unreadableStateNoOpProject, "title": "Rows each caller sets and sets again", "force": true})).Key
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
-	callers = slices.Concat(callers, unreadableStateNamingCallers(rig, naming, unreadableStateNoOpProject))
+	restricted := liveNamedToken(naming.jkt)
+	restricted.Person, restricted.Projects = unreadableRowRestricted, []string{unreadableStateNoOpProject}
+	const restrictedToken = "the restricted member's token naming " + unreadableStateNoOpProject
+	rig.broker.Says(restrictedToken, restricted)
+	callers = slices.Concat(callers, unreadableStateNamingCallers(rig, naming, unreadableStateNoOpProject), []unreadableStateCaller{
+		{name: restrictedToken, session: brokerTestSession, answersAsItsCall: true, request: unreadableStatePresenting(naming, restrictedToken)},
+	})
 	taken := func(response *httptest.ResponseRecorder) bool {
 		return response.Code >= http.StatusOK && response.Code < http.StatusMultipleChoices
 	}
@@ -632,12 +667,16 @@ func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[strin
 				continue
 			}
 			set := caller.send(t, rig, call.row, nil, "")
-			if excuse := unreadableStateNoOpExcuse(caller, call); excuse != "" {
-				if taken(set) {
-					t.Errorf("the no-op of %s by %s: the test holds that it cannot set the state (%s), and setting it answered %d %s",
-						noOp.route, caller.name, excuse, set.Code, strings.TrimSpace(set.Body.String()))
+			if excuse := unreadableStateNoOpExcuse(caller, call); excuse != (unreadableStateExcuse{}) {
+				if code, _ := unreadableRowRefusal(set); set.Code != http.StatusForbidden || code != excuse.code {
+					t.Errorf("the no-op of %s by %s: the test holds that it cannot set the state (%s), and setting it answered %d %s, want 403 %s",
+						noOp.route, caller.name, excuse.reason, set.Code, strings.TrimSpace(set.Body.String()), excuse.code)
 				}
-				t.Logf("the no-op of %s by %s is not set: %s; setting it answered %d", noOp.route, caller.name, excuse, set.Code)
+				if caller.gate != "" {
+					unreadableStateHolds(t, "the no-op of "+noOp.route+" by "+caller.name+", while its row is there to read", state.row, state.missing,
+						set, caller.send(t, rig, call.missing, nil, ""))
+				}
+				t.Logf("the no-op of %s by %s is not set: %s; setting it answered %d %s", noOp.route, caller.name, excuse.reason, set.Code, excuse.code)
 				continue
 			}
 			again := caller.send(t, rig, call.row, nil, "")
@@ -763,7 +802,7 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRou
 			callers := unreadableStateCallers(t, rig)
 			others := unreadableStateOtherCallers(t, rig, issuer)
 			naming := newBrokerCaller(t)
-			setters := unreadableStateSetNoOps(t, rig, routes, family, slices.Concat(callers, others), naming)
+			setters := unreadableStateSetNoOps(t, rig, routes, family, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
 			hidden := slices.Clone(public)
 			for _, setter := range setters {
 				for _, project := range setter.state.public {
@@ -775,6 +814,11 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRou
 			replay := newUnreadableStateRig(t, fill, family, issuer)
 			kept := unreadableStateKeep(t, replay, built)
 			unreadableStateHide(t, rig, hidden)
+			accessWrite(t, rig.database, "take "+unreadableRowRestricted+" off "+unreadableStateNoOpProject+"'s access list", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, unreadableStateNoOpProject, access.PrincipalPerson, unreadableRowRestricted,
+					model.Actor{Kind: "user", ID: brokerTestPerson})
+				return err
+			})
 			unreadableStateHide(t, replay, public)
 			byProject := map[string][]unreadableStateCaller{}
 			for _, state := range built {
