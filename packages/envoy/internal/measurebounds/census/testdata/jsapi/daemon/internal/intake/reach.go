@@ -12,7 +12,7 @@ func unsubscribe(sub *nats.Subscription) error {
 }
 
 // starter is an interface of the module whose implementation reaches an API request only through
-// a callback, and one only through a site the exceptions name: neither is a site.
+// a callback, and one only through a site that writes its own line: neither is a site.
 type starter interface {
 	Start() error
 }
@@ -37,7 +37,7 @@ type binds struct {
 	js nats.JetStreamContext
 }
 
-// Start's request is the bind's, whose answer nats.go handles itself.
+// Start's request is bindDurable's, a site that writes its own line.
 func (b binds) Start() error {
 	return bindDurable(b.js)
 }
