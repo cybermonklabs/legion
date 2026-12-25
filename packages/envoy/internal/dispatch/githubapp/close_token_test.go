@@ -197,7 +197,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
 	nonMinters := map[string]bool{
 		"AddIssueLabel": true, "AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"BranchRuleChecks": true, "CommitOnBranch": true,
+		"BranchRuleChecks": true, "BranchRuleset": true, "CommitOnBranch": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
 		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
