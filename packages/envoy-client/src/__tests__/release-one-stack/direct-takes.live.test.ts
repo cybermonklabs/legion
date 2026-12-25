@@ -35,8 +35,8 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
   beforeAll(async () => {
     await harness.start();
     ({ envoy, envoyProxy, frames, issue, model } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-direct-post: a session's own post still lands as that session on the cookie stack",

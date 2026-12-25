@@ -23,8 +23,8 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     session,
   } = harness;
 
-  beforeAll(() => harness.start(), 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  beforeAll(() => harness.start());
+  afterAll(() => harness.stop(), 5_000);
 
   /** The items of S's answers view, `dispatch answers`'s read, that are posts of `ids`. */
   const answersItems = async (sid: string, ids: readonly string[]): Promise<AnswersItem[]> =>

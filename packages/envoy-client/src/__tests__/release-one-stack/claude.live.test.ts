@@ -52,8 +52,8 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
   beforeAll(async () => {
     await harness.start();
     ({ issue, plugin, sessionStack } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-direct-post: S2 (Claude Code) takes a direct post as its turn and answers it, a broadcast copy and an issue mention at their routes",

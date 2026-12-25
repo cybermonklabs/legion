@@ -30,8 +30,8 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
   beforeAll(async () => {
     await harness.start();
     ({ frames, issue } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row("c-message-acts: a direct post carries its urgency", async () => {
     const mark = recordedSince(0).length;

@@ -21,8 +21,8 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
   beforeAll(async () => {
     await harness.start();
     ({ frames, stack } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row("c-direct-post: a post to S that names T reaches only S, and S's take succeeds", async () => {
     const mark = recordedSince(0).length;

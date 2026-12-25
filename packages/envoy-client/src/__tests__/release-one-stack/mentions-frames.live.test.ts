@@ -31,8 +31,8 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
   beforeAll(async () => {
     await harness.start();
     ({ frames, issue, role } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-one-frame-family: each kind of targeted delivery reaches its session as a comment frame and is answered at its route",
@@ -117,7 +117,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       );
       const before = new Set(await sideQuestions());
 
-      await live.asPerson("POST", `/api/v1/asks/${ask.id}/rewrites`, {});
+      await live.asPerson("POST", `/api/v1/asks/${ask.id}/rewrites`);
 
       const question = await until("the Rewrite's side question to T", async () =>
         (await sideQuestions()).find((id) => !before.has(id))

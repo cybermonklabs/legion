@@ -33,8 +33,8 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
   beforeAll(async () => {
     await harness.start();
     ({ envoy, identity, plugin } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-one-frame-family: S3 (Claude Code) answers a direct message a base process sent as a message frame at the head's message reply route",

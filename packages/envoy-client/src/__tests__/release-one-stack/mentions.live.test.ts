@@ -25,8 +25,8 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
   beforeAll(async () => {
     await harness.start();
     ({ frames, issue } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-agent-mention: A's btw mention reaches B once and B's answer is the attempt's reply",

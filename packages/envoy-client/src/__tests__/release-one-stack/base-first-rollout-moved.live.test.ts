@@ -35,8 +35,8 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
     withHeldTurn,
   } = harness;
 
-  beforeAll(() => harness.start(), 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  beforeAll(() => harness.start());
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-rollout: S's pending post in a moved direct conversation is recorded withdrawn at a stop and never injected, and the next one S takes is recorded taken once",

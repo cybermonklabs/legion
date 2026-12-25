@@ -36,8 +36,8 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
   beforeAll(async () => {
     await harness.start();
     ({ frames, issue, role } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-agent-mention: a role mention in aside reaches the role's holder C as an aside",

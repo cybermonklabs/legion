@@ -108,8 +108,8 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
   beforeAll(async () => {
     await harness.start();
     ({ model, stack } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     BROWSER_ROW,

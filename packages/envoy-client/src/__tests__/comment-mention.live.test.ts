@@ -184,7 +184,7 @@ describe.skipIf(!dispatchStackEnabled)(
       console.log(`comment ${id} delivery attempts for ${TARGET}: ${JSON.stringify(attempts)}`);
       expect(attempts).toHaveLength(1);
       expect(attempts[0]).toMatchObject({ attempt: 1, delivery: "btw" });
-    }, 120_000);
+    });
 
     test("--session records a direct post no issue shows", async () => {
       const root = await directPost("Is the build green?");
@@ -199,7 +199,7 @@ describe.skipIf(!dispatchStackEnabled)(
           select issue_key, artifact_id::text from comments where id = ${root}`
       );
       expect(comments).toEqual([{ issue_key: null, artifact_id: null }]);
-    }, 120_000);
+    });
 
     test("a bare --reply-to to a direct post is stored as its reply", async () => {
       const root = await directPost("Is the deploy done?");
@@ -214,7 +214,7 @@ describe.skipIf(!dispatchStackEnabled)(
           select author from comments where id = ${replies[0]?.id ?? ""}`
       );
       expect(authors[0]?.author).toMatchObject({ kind: "session", id: SESSION });
-    }, 120_000);
+    });
 
     test("--session without the person scope is refused 403 and stores nothing", async () => {
       const before = await directPosts(SESSION);
@@ -224,7 +224,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run.code).toBe(1);
       expect(run.stdout).toContain("OAUTH_SCOPE_REQUIRED");
       expect(await directPosts(SESSION)).toEqual(before);
-    }, 120_000);
+    });
 
     test("--session with --mention session:C or --mention-role R is refused 400 and stores nothing", async () => {
       const token = await personsToken();
@@ -244,7 +244,7 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(run.stdout, mention.join(" ")).toContain("MENTION_INPUT");
       }
       expect(await directPosts(SESSION)).toEqual(before);
-    }, 120_000);
+    });
 
     test("a bare --reply-to from a session outside the direct conversation is refused 403 REPLY_FORBIDDEN and stores nothing", async () => {
       const root = await directPost("Can you look at the dashboard?");
@@ -255,7 +255,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run.code).toBe(1);
       expect(run.stdout).toContain("REPLY_FORBIDDEN");
       expect(await directPosts(SESSION)).toEqual(before);
-    }, 120_000);
+    });
 
     test("dispatch read --comment of the root shows the post and the session's answer", async () => {
       const root = await directPost("Which branch ships?");
@@ -268,7 +268,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(read.stdout).toContain("Body: Which branch ships?");
       expect(read.stdout).toContain(`· session ${SESSION}`);
       expect(read.stdout).toContain("Body: main.");
-    }, 120_000);
+    });
 
     test("issue-update --reason stores the reason as a comment", async () => {
       const issue = await createIssue(PROJECT, "Close with a reason");
@@ -290,6 +290,6 @@ describe.skipIf(!dispatchStackEnabled)(
       );
       expect(comments).toHaveLength(1);
       expect(run.stdout).toContain(`reason posted as comment ${comments[0]?.id}`);
-    }, 120_000);
+    });
   }
 );

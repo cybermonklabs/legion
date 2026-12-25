@@ -39,8 +39,8 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
   beforeAll(async () => {
     await harness.start();
     ({ frames } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-rollout: S shows each post a base process lists unmarked as a card, and a stop withdraws the person's pending base message and no card",

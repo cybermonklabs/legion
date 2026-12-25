@@ -13,8 +13,8 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
   beforeAll(async () => {
     await harness.start();
     ({ frames, model, plugin, sessionStack } = harness);
-  }, 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  });
+  afterAll(() => harness.stop(), 5_000);
 
   row("c-message-acts: a post to an unknown session reaches it on register", async () => {
     const mark = recordedSince(0).length;

@@ -28,8 +28,8 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     withHeldTurn,
   } = harness;
 
-  beforeAll(() => harness.start(), 45_000);
-  afterAll(() => harness.stop(), 10_000);
+  beforeAll(() => harness.start());
+  afterAll(() => harness.stop(), 5_000);
 
   row(
     "c-direct-post: S takes a person's direct post sent during its turn, shows an issue post as a card, and Stop withdraws the queued direct post and no card",
