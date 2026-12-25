@@ -45,7 +45,8 @@ Set `LEGION_E2E_DRIVER=/absolute/path/task-placement.test` for the live run to u
 ## What the case reads
 
 All three launches use the public `tmux/tmux` repository.
-The driver reads the revision of `origin/master` from the issue pod's shared clone, then sends it with `legion/PLACE-1.b` and `legion/PLACE-1.d` in the placed launches.
+The driver reads the revision of `origin/master` from the issue pod's shared clone.
+It gives each launch the place that Dispatch's launch binding names, mapped to the launch by the daemon's own `taskPlace`: task `b` bound to `worktree` and task `d` bound to `pod`, both at that revision, which become `legion/PLACE-1.b` and `legion/PLACE-1.d`.
 Each stand-in agent records its own physical working directory (`pwd -P`), `LEGION_WORKSPACE`, and the pod's Kubernetes identifier, then stays running.
 The driver checks the process with the runtime's probe and takes a separate inventory of the issue's Sandboxes, their pods, and directories under `/legion/workspaces` through working-copy depth.
 
@@ -60,8 +61,8 @@ The positive arm must have exactly the issue Sandbox and the task Sandbox.
 The issue pod must hold only the issue and worktree copies; the task pod must hold only its issue-path copy and its task copy.
 
 The control arms run first, in separate clusters.
-`drop-worktree` omits the worktree place and must fail only `b-placement`; `drop-pod` omits the pod place and must fail only `d-placement`.
-The omitted launch must use the issue copy, and the resource inventory must match the places actually requested in that arm.
+`drop-worktree` binds task `b` to `issue` and must fail only `b-placement`; `drop-pod` binds task `d` to `issue` and must fail only `d-placement`.
+The task bound to `issue` must use the issue copy, and the resource inventory must match the places actually requested in that arm.
 Missing process or inventory evidence is `UNKNOWN`; it cannot satisfy a control.
 
 `TASK_PLACEMENT_KIND_EVIDENCE_DIR` names the directory that keeps the transcript and each arm's driver log, observations, and worker image metadata.

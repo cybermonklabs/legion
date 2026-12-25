@@ -18,8 +18,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -104,13 +107,23 @@ func TestTaskPlacementInKindLive(t *testing.T) {
 		t.Fatalf("pod %s did not record origin's default-branch revision", issuePod.Name)
 	}
 
-	worktree := runtime.Place{Kind: runtime.PlaceWorktree, Task: "task-b", Branch: claim.TaskBranch(taskPlacementIssue, "b"), At: revision}
-	pod := runtime.Place{Kind: runtime.PlacePod, Task: "task-d", Branch: claim.TaskBranch(taskPlacementIssue, "d"), At: revision}
+	bound := func(workspace, task, id string) runtime.Place {
+		placement := report.Placement{Workspace: workspace, PlaceKey: taskPlacementIssue, Repository: roots.repo.String(), Revision: revision}
+		if workspace != string(runtime.PlaceIssue) {
+			placement.PlaceKey += "/" + task
+		}
+		place, err := taskPlace(placement, task, dispatch.WorkflowTask{ID: id}, taskPlacementIssue)
+		if err != nil {
+			t.Fatalf("the place of task %s bound to %s: %v", task, workspace, err)
+		}
+		return place
+	}
+	worktree, pod := bound("worktree", "task-b", "b"), bound("pod", "task-d", "d")
 	if arm == "drop-worktree" {
-		worktree = runtime.Place{}
+		worktree = bound("issue", "task-b", "b")
 	}
 	if arm == "drop-pod" {
-		pod = runtime.Place{}
+		pod = bound("issue", "task-d", "d")
 	}
 	b := spawnTaskPlacement(roots, claim.RoleImplementer, worktree)
 	d := spawnTaskPlacement(roots, claim.RoleTester, pod)
