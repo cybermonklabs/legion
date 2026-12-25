@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type intakeTuning struct {
@@ -37,6 +38,8 @@ type intakeTuning struct {
 	settingsWaiting         atomic.Pointer[func(retrying bool)]
 	recordWatchAttached     atomic.Pointer[func()]
 	log                     *slog.Logger
+	resultsSettler          ResultsSettler
+	resultsBound            *metrics.Counter
 }
 
 func newIntakeTuning() *intakeTuning {
@@ -92,6 +95,21 @@ func WithShortTestHolds(enabled bool) IntakeOption {
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
 func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
+}
+
+// WithResultsSettler settles, at each closed and merged pull request the intake records, the
+// results facts of the issue credited with it and of the issues behind its head branch
+// (SettleMerge). Without it the intake settles no issue; it still records the facts a push or a
+// merge group carries.
+func WithResultsSettler(settler ResultsSettler) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.resultsSettler = settler }
+}
+
+// WithResultsWriterBound counts each event at which the intake reached its bound of GitHub reads
+// of results facts in registry's ResultsWriterBound, under writer="intake". Without it the
+// intake counts none, and still logs ResultsWriterBoundMessage.
+func WithResultsWriterBound(registry *metrics.Registry) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.resultsBound = ResultsWriterBound(registry) }
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

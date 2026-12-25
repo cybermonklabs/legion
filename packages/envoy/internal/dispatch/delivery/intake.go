@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
@@ -77,6 +78,21 @@ const IntakeCaller = "webhook_intake"
 // allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
 // architecture.Run's pass reads the source once its latest successful sync is older than
 // architecture's syncCover.
+//
+// The intake also records the facts the results read rests on. A pull request event records its
+// repository's default branch, from the payload or else the body; a closed and merged one then
+// settles the issues its merge changes (SettleMerge, with the settler of WithResultsSettler). A push
+// of a branch records the default branch, then the branch's tip, which moves only forward in the
+// push's time (RecordBranchTip). On the stored default branch, a whole commit list (a body of fewer
+// than 2,048 commits) records each listed commit and the pushed head as on it, and each listed
+// stored merge commit as held by the head. Each stored no of the branch read at another tip is then
+// settled at the stored tip: from the push's list where the push moved the tip, is not forced,
+// starts at the no's tip and lists its commits whole; otherwise by a compare (FactReads.Resolve),
+// at most WriterFactReads of them per event, the rest stored unread (StoreUnread). A merge group
+// that merged records its base branch's tip. A database failure while storing a push's or a merge
+// group's facts hands the envelope back (errResultsFactsNotStored); a failed or bounded read is
+// stored unread and the envelope acknowledged. A pull request event whose default branch or settle
+// is not stored is logged at WARN; its head write alone decides whether it is handed back.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -231,14 +247,17 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
 	case "pr":
+		payload = withBodyDefaultBranch(envelope, payload)
 		handle = in.handlePullRequestEnvelope
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		err = in.handlePushEnvelope(ctx, payload)
+		err = errors.Join(in.handlePushEnvelope(ctx, payload), in.recordPushFacts(ctx, envelope, payload))
 	case "checks":
 		err = in.handleChecksEnvelope(ctx, payload)
-	case "review", "merge_group":
+	case "review":
+	case "merge_group":
+		err = in.recordMergeGroupTip(ctx, payload)
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
@@ -520,6 +539,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
 		return
+	case errors.Is(err, errResultsFactsNotStored):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: the results facts an event carries could not be stored in the deliveries allowed; acknowledging the envelope, whose facts stay unrecorded until a later event, the delivery reconcile or the history fill records them",
+			"dispatch delivery: the results facts an event carries were not stored; handing the envelope back")
+		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
 		return
@@ -619,12 +643,15 @@ type pullRequestWriter struct {
 	headCommits       *headCommitMessages
 	mergedHeadRecords CIRecords
 	historyBound      func(context.Context) (context.Context, context.CancelFunc)
+	settler           ResultsSettler
+	bound             *metrics.Counter
 }
 
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
 		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+		settler: in.tuning.resultsSettler, bound: in.tuning.resultsBound,
 		historyBound: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return in.clock.WithTimeout(ctx, in.tuning.historyTimeout())
 		},
@@ -645,6 +672,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	if err != nil {
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
 	}
+	w.recordDefaultBranch(ctx, payload, repoFull, number)
 	if payload["action"] == "edited" && payload["merged"] == "true" {
 		if err := ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {
 			return false, markHeadNotStored(err)
@@ -681,6 +709,12 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 				return false, err
 			}
 			owed = errors.Join(owed, err)
+		}
+	}
+	if merge && headStored {
+		if err := settleMerge(ctx, w.log, w.pool, w.settler, w.bound, repoFull, number, payload["head_ref"], deliveryIDOf(ctx)); err != nil {
+			w.log.Warn("dispatch delivery: settle the results facts of the issues a merge changes",
+				"repo", repoFull, "number", number, "error", err)
 		}
 	}
 	return wrote, errors.Join(owed, timelineErr)
