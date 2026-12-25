@@ -1,0 +1,73 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "failed_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "handoff_id": {
+      "type": "string"
+    },
+    "handoff_version": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "launch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "return_to": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "accepted",
+        "returned",
+        "applied"
+      ],
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "id",
+    "issue",
+    "run",
+    "launch",
+    "session",
+    "status",
+    "summary",
+    "body"
+  ],
+  "type": "object"
+}
