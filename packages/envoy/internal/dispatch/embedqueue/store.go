@@ -55,14 +55,14 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err != nil {
 		return nil, err
 	}
-	if kept, err = keepFreeCoverageRows(ctx, tx, rows, kept); err != nil {
-		return nil, err
-	}
 	slots := make([]upkeep.Slot, len(kept))
 	for i, k := range kept {
 		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
 	}
-	return kept, upkeep.LockSlots(ctx, tx, slots...)
+	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
+		return nil, err
+	}
+	return keepFreeCoverageRows(ctx, tx, rows, kept)
 }
 
 const lockFreeCoverageRows = `select key from search_coverage_issues where key = any($1) order by key for update skip locked`
