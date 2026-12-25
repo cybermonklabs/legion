@@ -17,7 +17,7 @@ A test holds one pooled server of either pool: a second take, by the test or one
 `URL`'s pool is the servers `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name, comma-separated in the same order: nats-server 2.15.4 with JetStream, which the target's service starts before the tests and stops after (`bazel/go/services.bzl`).
 A target whose tests take the pool one at a time names `nats_jetstream`, one server; one whose tests hold servers at once names `nats_jetstream_pool`, eight, and each test still holds one server alone.
 A `go test` outside Bazel names one running server in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` instead; with no variable set, `URL` fails the test, naming the services.
-A test whose subject is a published release itself takes `StartContainer(t, release, users...)`: 2.15.4 (`testnats.Release`, the clustered hub's) or 2.10.29.
+A test whose subject is a published release itself takes `StartRelease(t, release, users...)`: 2.15.4 (`testnats.Release`, the clustered hub's) or 2.10.29.
 That release's nats-server runs as a process of one helper per test binary, `//packages/envoy/internal/testnats/cmd/natsimage`, which the target holds in its `data` and names in `LEGION_TEST_NATS_IMAGE_HELPER`; it owns each server's start, its wait, its ports, its log and its stop.
 The helper runs the nats-server binary that `TESTNATS_SERVER_<release>` (dots as underscores) names by absolute path, with JetStream, its debug and protocol trace, a monitoring endpoint and the test's configuration, on loopback ports the server chooses, and reads both listener URLs from the server's ports file.
 Where that variable is unset or empty, the helper refuses the start, naming the variable, and starts nothing.

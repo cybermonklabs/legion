@@ -37,7 +37,11 @@ type serverProcess struct {
 	exited chan struct{}
 }
 
-func startProcess(ctx context.Context, binary string, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
+func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
+	binary, err := serverOf(args.Release)
+	if err != nil {
+		return helper.StartReply{}, nil, err
+	}
 	if log == nil {
 		return helper.StartReply{}, nil, fmt.Errorf("nats-server %s as a process needs a log file", args.Release)
 	}
