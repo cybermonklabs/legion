@@ -662,36 +662,28 @@ test("the project List, the Board and the Agents page open the rows their parame
 test("the Delivery page's facet parameters open the pull requests they name", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedDeliveryFixture();
-  const expectListed = async (query: string, expected: readonly string[], why: string) => {
+  const listed = async (query: string): Promise<string[]> => {
     await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list&${query}`);
     await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
     await expect(page.locator("table")).not.toHaveCount(0);
-    await expect
-      .poll(
-        () =>
-          page
-            .locator("[data-pr-row]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-pr-row") ?? "")),
-        { message: why }
-      )
-      .toEqual(expected);
+    return page
+      .locator("[data-pr-row]")
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-pr-row") ?? ""));
   };
   const both = ["acme/widgets#2", "acme/widgets#1"];
-  await expectListed("repo=acme%2Fwidgets", both, "?repo=");
-  await expectListed("author=octocat", both, "?author=");
-  await expectListed("issue=ACME-1", ["acme/widgets#1"], "?issue=");
-  await expectListed("rework=rework", ["acme/widgets#2"], "?rework=");
-  await expectListed("deployed=deployed", ["acme/widgets#1"], "?deployed=");
-  await expectListed("parentAgent=__no_session__", both, "?parentAgent=");
-  await expectListed("session=__no_session__", [], "?session=");
-  await expectListed("priority=0", ["acme/widgets#1"], "?priority=");
+  expect(await listed("repo=acme%2Fwidgets"), "?repo=").toEqual(both);
+  expect(await listed("author=octocat"), "?author=").toEqual(both);
+  expect(await listed("issue=ACME-1"), "?issue=").toEqual(["acme/widgets#1"]);
+  expect(await listed("rework=rework"), "?rework=").toEqual(["acme/widgets#2"]);
+  expect(await listed("deployed=deployed"), "?deployed=").toEqual(["acme/widgets#1"]);
+  expect(await listed("parentAgent=__no_session__"), "?parentAgent=").toEqual(both);
+  expect(await listed("session=__no_session__"), "?session=").toEqual([]);
+  expect(await listed("priority=0"), "?priority=").toEqual(["acme/widgets#1"]);
   const knownChips = await chipNames(page.locator("main"));
   expect(knownChips, "?priority=: the known value's chip").not.toEqual([]);
-  await expectListed(
-    "priority=P9&priority=0",
-    ["acme/widgets#1"],
-    "?priority= beside an unknown value"
-  );
+  expect(await listed("priority=P9&priority=0"), "?priority= beside an unknown value").toEqual([
+    "acme/widgets#1",
+  ]);
   expect(
     await chipNames(page.locator("main")),
     "?priority= beside an unknown value: the control row's chips"
@@ -706,7 +698,7 @@ test("the Delivery page's facet parameters open the pull requests they name", as
     await expect(page.locator("[data-pr-row]"), `?${query} alone`).toHaveCount(0);
     expect(await chipNames(page.locator("main")), `?${query} alone: its chip`).toEqual([chip]);
   }
-  await expectListed("component=__no_component__", ["acme/widgets#1"], "?component=");
+  expect(await listed("component=__no_component__"), "?component=").toEqual(["acme/widgets#1"]);
   await page.goto(`/delivery?window=7d&mode=list`);
   await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
   await expect(page.locator("[data-pr-row]")).toHaveCount(0);
@@ -1246,17 +1238,12 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect
     .poll(order, { message: "the stored column order is not as it was left" })
     .toEqual(kept);
-  await expect
-    .poll(
-      () =>
-        page
-          .getByRole("columnheader")
-          .evaluateAll((cells) =>
-            cells.map((cell) => Math.round(cell.getBoundingClientRect().width))
-          ),
-      { message: "the stored column widths are not as they were left" }
-    )
-    .toEqual(widths);
+  expect(
+    await page
+      .getByRole("columnheader")
+      .evaluateAll((cells) => cells.map((cell) => Math.round(cell.getBoundingClientRect().width))),
+    "the stored column widths are not as they were left"
+  ).toEqual(widths);
 
   await page.locator("body").focus();
   await page.keyboard.press("j");
