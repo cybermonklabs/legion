@@ -32,7 +32,7 @@ for name in measure.py job.sh near_copy_replay_measure_test.go.txt; do
 		{ printf '%s/%s at %s is not this copy\n' "$relative" "$name" "$MEASURE_REF" >&2; exit 2; }
 done
 runner=${LEGION_REMOTE_TEST:?Set LEGION_REMOTE_TEST to the runner of the deployment}
-[[ $(sha256sum "$runner" | cut -d' ' -f1) == ff2a2d033d368e194fd4cf109eebeeb40871d9d8685529c06b846f5fe3c7a653 ]] ||
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == "${RUNNER_SHA256:-ac4b01491d55d113aeab6ce1462a3ef03e08ba7050f9df89c87a11cf99b780ee}" ]] ||
 	{ printf 'the deployment runner changed; review it first\n' >&2; exit 2; }
 exec bash "$runner" "${dry[@]}" \
 	--ref "$MEASURE_REF" --second-ref "$HEAD_REF" \

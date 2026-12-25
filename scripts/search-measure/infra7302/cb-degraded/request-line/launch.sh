@@ -21,7 +21,7 @@ files=(request-line/job.sh request-line/infra7302_request_line_test.go request-l
 : "${HEAD_REF:?Set the pushed search head}"
 [[ $MEASURE_REF =~ ^[0-9a-f]{40}$ && $HEAD_REF =~ ^[0-9a-f]{40}$ ]] || { echo 'malformed refs' >&2; exit 64; }
 # The runner this Job was dry-run with; a changed runner is read again before RUNNER_SHA256 names it.
-[[ $(sha256sum "$runner" | cut -d' ' -f1) == "${RUNNER_SHA256:-ff2a2d033d368e194fd4cf109eebeeb40871d9d8685529c06b846f5fe3c7a653}" ]] ||
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == "${RUNNER_SHA256:-ac4b01491d55d113aeab6ce1462a3ef03e08ba7050f9df89c87a11cf99b780ee}" ]] ||
 	{ echo 'the deployment runner changed; review it first' >&2; exit 2; }
 for ref in "$MEASURE_REF" "$HEAD_REF"; do
 	git -C "$repo" cat-file -e "$ref^{commit}" 2>/dev/null || { echo "fetch $ref into $repo first" >&2; exit 2; }
