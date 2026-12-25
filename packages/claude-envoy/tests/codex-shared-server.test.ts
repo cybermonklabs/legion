@@ -201,7 +201,7 @@ describe("under Codex's shared app server", () => {
       transcript,
       '{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}\n',
     )
-    run.send(A, 2, "unreadable-2", "_INBOX.unreadable2", 2)
+    run.send(A, 3, "after-late-replay", "_INBOX.late")
     const waiting = join(codexInboxDirectory(join(run.root, "state"), A), "waiting")
     await run.until("the delivery waiting for the transcript's active turn", () => {
       try {
@@ -217,14 +217,14 @@ describe("under Codex's shared app server", () => {
     )
     await run.until("the late transcript's delivery completed", () =>
       run.hub.published.some(
-        (frame) => frame.subject === "_INBOX.unreadable2" && frame.payload === "done",
+        (frame) => frame.subject === "_INBOX.late" && frame.payload === "done",
       ),
     )
     expect(readdirSync(run.root)).toContain("held-catch-up")
     const queued = run.queued()
     expect(queued).toHaveLength(1)
     expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", A])
-    expect(queued[0]?.join(" ")).toContain("unreadable-2")
+    expect(queued[0]?.join(" ")).toContain("after-late-replay")
   })
 
   test("a thread ending while its transcript is unreadable cancels its delivery before a late file appears", async () => {
@@ -345,6 +345,7 @@ describe("under Codex's shared app server", () => {
       run.deregistrations.some((each) => each.session === A),
     )
     const before = run.registrations.length
+    const subscribedBefore = run.hub.openSubscribers(deliverSubject(B))
     process.kill(owner ?? 0, "SIGTERM")
     const takenOver = () =>
       run.registrations.slice(before).find((each) => each.session === B && each.instance !== first)
@@ -360,9 +361,12 @@ describe("under Codex's shared app server", () => {
     const [successor, ...behind] = run.serversInOrder()
     expect(successor).toBe(next ?? 0)
     for (const pid of behind) expect(isSeparateStandby(pid)).toBe(true)
-    await run.until("thread B's relay subject on the next server", () =>
-      run.hub.subscribedNow(deliverSubject(B)),
-    )
+    await run.until("thread B's one relay subscription, made by the next server", () => {
+      const [subscriber, ...others] = run.hub.openSubscribers(deliverSubject(B))
+      return (
+        subscriber !== undefined && others.length === 0 && !subscribedBefore.includes(subscriber)
+      )
+    })
     const whoami = () =>
       callSharedCodexTool(
         run.serversDirectory,

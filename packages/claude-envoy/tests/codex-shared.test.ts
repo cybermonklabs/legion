@@ -8,10 +8,8 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join, resolve } from "node:path"
-import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { groupLeader, killGroupOf } from "@legion/test-fixtures/process-end"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { SHARED_RECORD_TIMEOUT_MS } from "../hooks/codex-hook-bounds"
@@ -33,8 +31,7 @@ const heldDeadlines = JSON.stringify(
   Bun.resolveSync("@legion/test-fixtures/held-deadlines", import.meta.dir),
 )
 
-const { makeDirectory, stops, startSharedAppServer } = sharedCodexFixture()
-const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
+const { makeDirectory, makePreloadDirectory, stops, startSharedAppServer } = sharedCodexFixture()
 
 describe("Codex delivery transcript synchronization", () => {
   for (const legacy of [true, false]) {
@@ -340,7 +337,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     writeFileSync(join(root, "start.json"), input("startup"))
     writeFileSync(join(root, "end.json"), JSON.stringify({ session_id: A }))
     writeFileSync(join(root, "resume.json"), input("resume"))
-    const preload = join(root, "hook-preload.ts")
+    const preload = join(makePreloadDirectory(), "hook-preload.ts")
     writeFileSync(
       preload,
       `import { holdDeadlines } from ${heldDeadlines}\nholdDeadlines(${SHARED_RECORD_TIMEOUT_MS})\n`,
@@ -484,7 +481,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     const gate = sharedCodexMutationDirectory(file, started)
     const holder = await registerServer(gate, process.pid, started)
     stops.push(() => unregisterServer(gate, holder))
-    const preload = join(root, "hook-preload.ts")
+    const preload = join(makePreloadDirectory(), "hook-preload.ts")
     writeFileSync(
       preload,
       `
@@ -531,7 +528,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     if (started === undefined) throw new Error("the test process's start cannot be read")
     const file = sharedCodexRecordFile(state, process.pid, A)
     const gate = sharedCodexMutationDirectory(file, started)
-    const preload = join(root, "hook-preload.ts")
+    const preload = join(makePreloadDirectory(), "hook-preload.ts")
     writeFileSync(
       preload,
       `
@@ -593,7 +590,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     const file = sharedCodexRecordFile(state, process.pid, A)
     const gate = sharedCodexMutationDirectory(file, started)
     await registerServer(codexServersDirectory(state, process.pid), process.pid, started)
-    const preload = join(root, "hook-preload.ts")
+    const preload = join(makePreloadDirectory(), "hook-preload.ts")
     writeFileSync(
       preload,
       `
@@ -690,6 +687,7 @@ describe("shared-record reclamation after runtime shutdown", () => {
         "the idle standby to enter its awaited registration cleanup",
         entered.promise,
       )
+      expect(readdirSync(run.root)).toContain("held-standby")
       expect(readdirSync(run.root)).toContain("held-delete")
       expect(run.serversInOrder()).toHaveLength(1)
       expect(readdirSync(threads)).toContain(`${A}.json`)
