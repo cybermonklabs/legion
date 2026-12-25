@@ -38,13 +38,16 @@ go_test(
         "engine_test.go",
         "loop_test.go",
         "pause_test.go",
+        "recorded_answers_test.go",
         "released_test.go",
         "rig_test.go",
         "websearch_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answerloop/answerloop_test.tsv",
     data = [
+        "//packages/contracts:release_one_no_route_answers",  # keep
         "//packages/contracts:src/dispatch-api-constants.ts",  # keep
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",  # keep
     ],
     embed = [":answerloop"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep

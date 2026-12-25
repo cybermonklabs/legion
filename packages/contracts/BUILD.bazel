@@ -570,7 +570,10 @@ filegroup(
         ["fixtures/no_route_answers.json"],
         allow_empty = True,
     ),
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/answerloop:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 # keep
