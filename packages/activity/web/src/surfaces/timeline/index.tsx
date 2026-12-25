@@ -350,7 +350,11 @@ function TimelineRows({
       },
       {
         id: "effort",
-        header: "Active effort",
+        header: () => (
+          <span title="Rows are sorted by active effort in this window, highest first">
+            Active effort <span aria-hidden="true">↓</span>
+          </span>
+        ),
         cell: ({
           row: {
             original: { target },
@@ -462,6 +466,10 @@ function TimelineRows({
   return (
     <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
       <div className="timeline-grid">
+        <p className="lane-order">
+          {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
+          this window, highest first.
+        </p>
         <div className="lane-head">
           {table.getFlatHeaders().map((header) =>
             header.column.id === "activity" ? (

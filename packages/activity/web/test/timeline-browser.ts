@@ -56,6 +56,7 @@ try {
   const nav = await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)');
   assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
   await text("Partial coverage");
+  await text("Issues are sorted by active effort in this window, highest first.");
   await text("Last good data");
   // The fixture's import ends before the window does: the page states it once, not on each row.
   await text("measured through");

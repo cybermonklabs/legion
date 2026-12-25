@@ -19,8 +19,9 @@ import { TimelineRead } from "./read";
 
 export { migrations, refresh } from "./storage";
 
-const issuePosition = z.tuple([z.int().nonpositive(), z.int().nonpositive(), issueKeySchema]);
-const experimentPosition = z.tuple([experimentIdSchema]);
+// A page ends at its last row's active effort in the window (milliseconds) and its key.
+const issuePosition = z.tuple([z.int().nonnegative(), issueKeySchema]);
+const experimentPosition = z.tuple([z.int().nonnegative(), experimentIdSchema]);
 const sessionPosition = z.tuple([z.int(), identifier, identifier]);
 const timePosition = z.tuple([z.int(), identifier]);
 const issueParameter = {
@@ -114,7 +115,7 @@ export function routes({
       experiments: true,
       schema: timelineSchema,
       summary:
-        "Read activity in the selected window. Issues are ranked by activity across the stored generation.",
+        "Read activity in the selected window. Issues and experiments are ordered by active effort (model and tools) in the window, highest first, then by key.",
       parameters: [cursorParameter, { ...generationParameter, required: false }],
       handle(context) {
         const generation = param(context.url, "generation", identifier);
@@ -127,7 +128,7 @@ export function routes({
             (page) => {
               const read = new TimelineRead(model, page.read);
               const groups = read.experiments(page.after, pageSize + 1);
-              const measures = read.issueMeasures(groups.slice(0, pageSize));
+              const measures = read.issueMeasures(groups.slice(0, pageSize).map(({ key }) => key));
               const { totals, buckets: density } = read.totals(true);
               return {
                 receipt: read.coverage(),
@@ -137,10 +138,10 @@ export function routes({
                 issues: { rows: [], next: null },
                 experiments: page.page(
                   groups,
-                  (id) => [id],
-                  (id) => ({
-                    id,
-                    ...(measures.get(id) ?? read.emptyMeasures()),
+                  ({ effort, key }) => [effort, key],
+                  ({ key }) => ({
+                    id: key,
+                    ...(measures.get(key) ?? read.emptyMeasures()),
                     marks: [],
                   })
                 ),
@@ -173,7 +174,7 @@ export function routes({
               bucketMs: read.bucketMs,
               issues: page.page(
                 issues,
-                ({ activityRank, sessionRank, key }) => [activityRank, sessionRank, key],
+                ({ effort, key }) => [effort, key],
                 ({ key, title, status }) => ({
                   key,
                   title,

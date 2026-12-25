@@ -51,9 +51,24 @@ type Issue = {
   key: string;
   title: string | null;
   status: string | null;
-  activityRank: number;
-  sessionRank: number;
+  /** Active effort (model and tools) in the window, in milliseconds: the page's order. */
+  effort: number;
 };
+
+/** The rows after `after` in effort order (highest first, then the key), at most `limit`. */
+function afterPosition<T extends { key: string; effort: number }>(
+  rows: readonly T[],
+  after: readonly [number, string] | null,
+  limit: number
+): T[] {
+  const start =
+    after === null
+      ? 0
+      : rows.findIndex(
+          ({ effort, key }) => effort < after[0] || (effort === after[0] && key > after[1])
+        );
+  return start < 0 ? [] : rows.slice(start, start + limit);
+}
 export type Mark = {
   id: string;
   at: number;
@@ -380,27 +395,61 @@ export class TimelineRead {
     };
   }
 
-  issues(after: [number, number, string] | null, limit: number): Issue[] {
-    const [activity, sessions, key] = after ?? [
-      Number.MIN_SAFE_INTEGER,
-      Number.MIN_SAFE_INTEGER,
-      "",
-    ];
-    return this.all<Issue>(
-      `WITH ${this.scoped}
-      SELECT issue_key AS key, title, status, activity_rank AS activityRank, session_rank AS sessionRank
-      FROM scoped JOIN issue_ranks USING (issue_key)
-      WHERE (activity_rank, session_rank, issue_key) > ($activity, $sessions, $key)
-      ORDER BY activity_rank, session_rank, issue_key LIMIT $limit`,
-      { activity, sessions, key, limit }
-    );
+  /**
+   * Active effort (model and tools) in the window of each row key, in milliseconds. A key with
+   * no counted work is left out (zero).
+   */
+  private effortByRow(keys: readonly string[]): Map<string, number> {
+    const population = this.rowPopulation(keys);
+    const rows =
+      (population.target &&
+        targetWork(
+          this.db,
+          this.receipt.generation,
+          population.target.kind,
+          population.target.targets,
+          this.selection.from,
+          this.selection.to
+        )) ??
+      readWork(this.db, `WITH RECURSIVE ${this.scoped}, population AS (${population.sql})`, {
+        ...this.bindings,
+        ...population.values,
+      });
+    const byKey = new Map<string, WorkStateDuration[]>();
+    for (const row of rows) {
+      const entries = byKey.get(row.rowKey);
+      if (entries) entries.push(row);
+      else byKey.set(row.rowKey, [row]);
+    }
+    return new Map([...byKey].map(([key, entries]) => [key, workTimeParts(entries)?.work ?? 0]));
   }
 
-  experiments(after: [string] | null, limit: number): string[] {
-    return this.all<{ experiment_id: string }>(
-      `WITH ${this.scoped} SELECT experiment_id FROM scoped WHERE experiment_id > $after ORDER BY experiment_id LIMIT $limit`,
-      { after: after?.[0] ?? "", limit }
-    ).map(({ experiment_id }) => experiment_id);
+  /** Rows ordered by active effort in the window, highest first, then by key. */
+  private byEffort<T extends { key: string }>(rows: readonly T[]): (T & { effort: number })[] {
+    const effort = this.effortByRow(rows.map(({ key }) => key));
+    return rows
+      .map((row) => ({ ...row, effort: Math.round(effort.get(row.key) ?? 0) }))
+      .sort((a, b) => b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+
+  /** The scope's issues by active effort in the window, highest first, after `after`. */
+  issues(after: readonly [number, string] | null, limit: number): Issue[] {
+    const all = this.all<Omit<Issue, "effort">>(
+      `WITH ${this.scoped} SELECT issue_key AS key, title, status
+      FROM scoped JOIN issue_ranks USING (issue_key)`
+    );
+    return afterPosition(this.byEffort(all), after, limit);
+  }
+
+  /** The scope's experiments by active effort in the window, highest first, after `after`. */
+  experiments(
+    after: readonly [number, string] | null,
+    limit: number
+  ): { key: string; effort: number }[] {
+    const all = this.all<{ key: string }>(
+      `WITH ${this.scoped} SELECT experiment_id AS key FROM scoped`
+    );
+    return afterPosition(this.byEffort(all), after, limit);
   }
 
   issueMeasures(keys: string[]): Map<string, Measures> {

@@ -363,6 +363,11 @@ h1 {
      with room for a wider fallback font. */
   --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 140px;
 }
+.lane-order {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
 .timeline-grid :is(.lane-head, .activity-lane) {
   display: grid;
   grid-template-columns: var(--lane-columns);

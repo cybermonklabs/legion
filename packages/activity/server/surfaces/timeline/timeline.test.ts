@@ -301,16 +301,21 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       density: [2, 1],
     });
     expect(first.issues.rows).toHaveLength(50);
-    expect(first.issues.rows[0]?.key).toBe("DEMO-2");
+    expect(first.issues.rows[0]?.key).toBe("DEMO-1");
     expect(first.issues.rows[0]).toMatchObject({
-      href: "https://dispatch.example.com/issues/DEMO-2",
+      href: "https://dispatch.example.com/issues/DEMO-1",
     });
     const next = encodeURIComponent(first.issues.next ?? "missing");
     const second = timelineSchema.parse(await (await get("timeline", `cursor=${next}`)).json());
     expect(second.issues.rows).toHaveLength(12);
-    expect(new Set([...first.issues.rows, ...second.issues.rows].map(({ key }) => key)).size).toBe(
-      62
+    const rows = [...first.issues.rows, ...second.issues.rows];
+    expect(new Set(rows.map(({ key }) => key)).size).toBe(62);
+    // Both pages follow one order: active effort in the window, highest first, then the key.
+    const order = rows.map(({ key, timeByPart }) => [timeByPart?.work ?? 0, key] as const);
+    expect(order).toEqual(
+      order.toSorted(([a, x], [b, y]) => b - a || (x < y ? -1 : x > y ? 1 : 0))
     );
+    expect(order[0]?.[0]).toBeGreaterThan(order.at(-1)?.[0] ?? 0);
     expect((await get("timeline", `cursor=${next}`, "DEMO-2")).status).toBe(400);
     const overview = summarySchema.parse(await (await get("timeline/summary")).json());
     expect(overview.totals).toEqual(first.totals);
