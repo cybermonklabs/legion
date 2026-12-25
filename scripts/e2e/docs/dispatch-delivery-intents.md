@@ -7,7 +7,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
-Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`), Bun and the checkout's install, so the run builds nothing, and the Dispatch server log goes to the test's undeclared outputs.
+Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
+So the run builds nothing and unpacks no dependency install, and the Dispatch server log goes to the test's undeclared outputs.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
 Runs on any Linux host with `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](lib/held-port.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
@@ -46,6 +47,11 @@ Each item below names an input and its default, then what it means.
 
   the case names Bazel declares a target for, in the driver's order and separated by spaces, as each target sets it from `DELIVERY_INTENTS_CASES`.
   When set, the run fails unless it names exactly the driver's cases, so a case with no target fails every target
+
+- `DELIVERY_INTENTS_E2E_DRIVER` — `scripts/e2e/dispatch-delivery-intents.ts` of this checkout
+
+  the driver Bun runs, such as its bundle with the `nats` client built in (`//scripts:delivery_intents_driver_bundle`).
+  A relative path is read under `TEST_SRCDIR`
 
 Neither port is an input.
 The listener serves on a port the kernel chose, held from that choice until it serves on it (`lib/rig.sh`'s `start_held`), and the server's port is one keeper's for the whole run (`keep_port`):

@@ -82,6 +82,10 @@
 #   DELIVERY_INTENTS_E2E_DECLARED_CASES unset: when set, the case names Bazel declares a target
 #                                      for (DELIVERY_INTENTS_CASES in scripts/BUILD.bazel), and
 #                                      the run fails unless they are exactly the driver's cases
+#   DELIVERY_INTENTS_E2E_DRIVER        scripts/e2e/dispatch-delivery-intents.ts of this checkout:
+#                                      the driver Bun runs, such as its bundle with the nats client
+#                                      built in (//scripts:delivery_intents_driver_bundle); a
+#                                      relative path is read under TEST_SRCDIR
 #   DELIVERY_INTENTS_E2E_EVIDENCE_DIR  TEST_UNDECLARED_OUTPUTS_DIR under bazel test, else unset:
 #                                      when set, the directory the Dispatch server log is saved
 #                                      to as dispatch.log, on a pass or a failure
@@ -153,6 +157,12 @@ esac
 [ -z "$binaries" ] || [ -z "$build_from" ] ||
   refuse "--build-from builds the server of another commit; give it without DELIVERY_INTENTS_E2E_BINARIES"
 evidence_dir=${DELIVERY_INTENTS_E2E_EVIDENCE_DIR:-${TEST_UNDECLARED_OUTPUTS_DIR:-}}
+driver=${DELIVERY_INTENTS_E2E_DRIVER:-$root/scripts/e2e/dispatch-delivery-intents.ts}
+case $driver in
+  /*) ;;
+  *) driver=${TEST_SRCDIR:?a relative DELIVERY_INTENTS_E2E_DRIVER is read under TEST_SRCDIR, which bazel test sets}/$driver ;;
+esac
+[ -f "$driver" ] || fail "DELIVERY_INTENTS_E2E_DRIVER names no file: $driver"
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -408,7 +418,7 @@ status=0
     DELIVERY_INTENTS_E2E_MODE=$([ -n "$timing" ] && echo timing || echo cases) \
     DELIVERY_INTENTS_E2E_PYTHON=$(command -v python3) \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
-    bun "$root/scripts/e2e/dispatch-delivery-intents.ts" "$dispatch_url" "$nats_url" "$listener_url"
+    bun "$driver" "$dispatch_url" "$nats_url" "$listener_url"
 ) || status=$?
 kill -0 "$listener_pid" 2>/dev/null || fail "the Envoy listener exited during the run; see $work/logs/listener.log"
 kill -0 "$nats_pid" 2>/dev/null || fail "natsd exited during the run; see $work/logs/nats.log"
