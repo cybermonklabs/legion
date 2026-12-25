@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -23,19 +25,23 @@ func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.V
 }
 
 func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
+	actorHidden := hidesWorkflowEventActor(*event, viewer)
+	if actorHidden {
+		event.Actor = model.Actor{Kind: "system", ID: "dispatch"}
+	}
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
 	projection := contracts.ProjectableDispatchEvent(event.Type)
 	if !projection.Needed() {
-		return false, nil
+		return actorHidden, nil
 	}
 	payload, ok := event.Payload.(json.RawMessage)
 	if !ok {
 		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 	}
 	if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
-		return false, nil
+		return actorHidden, nil
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &fields); err != nil {
@@ -47,10 +53,34 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
 	if projected == nil {
-		return false, nil
+		return actorHidden, nil
 	}
 	event.Payload = projected
 	return true, nil
+}
+
+func workflowEventActorScoped(kind string) bool {
+	return kind == report.TaskChangedEvent || kind == report.Event || kind == "handoff.recorded"
+}
+
+func hidesWorkflowEventActor(event model.Event, viewer model.Viewer) bool {
+	if !workflowEventActorScoped(event.Type) || event.Actor.Kind != "session" {
+		return false
+	}
+	hidden := func(project string) bool {
+		return project != "" && project != event.Project && !slices.Contains(viewer.Sees, project)
+	}
+	if event.Actor.Project != nil && hidden(*event.Actor.Project) {
+		return true
+	}
+	if project, daemon := strings.CutPrefix(event.Actor.ID, legionDaemonSessionPrefix); daemon && hidden(project) {
+		return true
+	}
+	if event.Actor.Act == nil {
+		return false
+	}
+	project, daemon := strings.CutPrefix(event.Actor.Act.Session, legionDaemonSessionPrefix)
+	return daemon && hidden(project)
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

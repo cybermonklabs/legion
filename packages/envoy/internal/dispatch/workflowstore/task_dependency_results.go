@@ -93,28 +93,67 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 	return err == nil && visible(project, private), err
 }
 
-// FilterTaskDependencyEvidence drops saved foreign evidence the snapshot's reader cannot see.
+// FilterTaskDependencyEvidence removes foreign dependency references and evidence the snapshot's reader cannot see.
 func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store.Queryer) error {
 	r := dependencyResultsReader{q: q}
 	seen := map[string]bool{w.Issue: true}
+	visible := func(issue string) (bool, error) {
+		if allowed, read := seen[issue]; read {
+			return allowed, nil
+		}
+		allowed, err := r.visible(ctx, issue)
+		seen[issue] = allowed
+		return allowed, err
+	}
+	if w.Plan != nil {
+		for i := range w.Plan.Tasks {
+			if err := filterQualifiedTaskNeeds(&w.Plan.Tasks[i], visible); err != nil {
+				return err
+			}
+		}
+	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
+		if err := filterQualifiedTaskNeeds(&a.Definition, visible); err != nil {
+			return err
+		}
 		var kept []TaskDependencyResult
 		for _, input := range a.Definition.DependencyInputs {
-			visible, read := seen[input.Issue]
-			if !read {
-				var err error
-				visible, err = r.visible(ctx, input.Issue)
-				if err != nil {
-					return err
-				}
-				seen[input.Issue] = visible
+			allowed, err := visible(input.Issue)
+			if err != nil {
+				return err
 			}
-			if visible {
+			if allowed {
 				kept = append(kept, input)
 			}
 		}
 		a.Definition.DependencyInputs = kept
+	}
+	return nil
+}
+
+func filterQualifiedTaskNeeds(task *PlanTask, visible func(string) (bool, error)) error {
+	if len(task.QualifiedNeeds) == 0 {
+		return nil
+	}
+	hidden := make(map[string]bool)
+	for _, need := range task.QualifiedNeeds {
+		allowed, err := visible(need.Issue)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			hidden[need.Reference] = true
+		}
+	}
+	if len(hidden) == 0 {
+		return nil
+	}
+	task.QualifiedNeeds = slices.DeleteFunc(slices.Clone(task.QualifiedNeeds), func(need TaskNeed) bool {
+		return hidden[need.Reference]
+	})
+	if task.Needs != nil {
+		task.Needs = new(slices.DeleteFunc(slices.Clone(*task.Needs), func(ref string) bool { return hidden[ref] }))
 	}
 	return nil
 }
