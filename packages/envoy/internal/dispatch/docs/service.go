@@ -1889,10 +1889,10 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 
 const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-func (s *Service) residentRemovedRooms(ctx context.Context) []string {
+func (s *Service) residentRemovedRooms(ctx context.Context) ([]string, error) {
 	rooms := s.residentLoadedRooms()
 	if len(rooms) == 0 {
-		return nil
+		return nil, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
 	defer cancel()
@@ -1905,10 +1905,13 @@ func (s *Service) residentRemovedRooms(ctx context.Context) []string {
 		if ctx.Err() == nil {
 			s.log().Error("dispatch: read which of the resident documents still exist", "rooms", len(rooms), "error", err)
 		}
-		return nil
+		if expired := readCtx.Err(); expired != nil && !errors.Is(err, expired) {
+			err = errors.Join(err, expired)
+		}
+		return nil, err
 	}
 	if len(held) == len(rooms) {
-		return nil
+		return nil, nil
 	}
 	stands := make(map[string]struct{}, len(held))
 	for _, room := range held {
@@ -1920,7 +1923,7 @@ func (s *Service) residentRemovedRooms(ctx context.Context) []string {
 			removed = append(removed, room)
 		}
 	}
-	return removed
+	return removed, nil
 }
 
 func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {

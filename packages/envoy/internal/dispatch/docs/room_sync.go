@@ -135,13 +135,23 @@ type removedRoomRetry struct {
 }
 
 type removedRoomCloser struct {
-	service *Service
-	lane    *roomSyncLane
-	pending map[string]removedRoomRetry
+	service      *Service
+	lane         *roomSyncLane
+	pending      map[string]removedRoomRetry
+	recheckDue   time.Time
+	recheckDelay time.Duration
 }
 
 func (r *removedRoomCloser) recheck(ctx context.Context) {
-	if rooms := r.service.residentRemovedRooms(ctx); len(rooms) != 0 {
+	rooms, err := r.service.residentRemovedRooms(ctx)
+	r.recheckDue = time.Time{}
+	if ctx.Err() == nil && roomRemovalTimedOut(err) {
+		r.recheckDelay = removedRoomBackoff.Next(r.recheckDelay)
+		r.recheckDue = time.Now().Add(r.recheckDelay)
+		return
+	}
+	r.recheckDelay = 0
+	if len(rooms) != 0 {
 		r.lane.push(r.lane.roomTurns(rooms, r.notified, nil))
 	}
 }
@@ -164,7 +174,7 @@ func (r *removedRoomCloser) close(ctx context.Context, room string, doc *crdt.Do
 	if doc == nil || r.service.srv.GetDoc(room) != doc {
 		return
 	}
-	if !errors.Is(err, context.DeadlineExceeded) && !store.ReadSQLState(err).Is("55P03", "57014", "25P04") {
+	if !roomRemovalTimedOut(err) {
 		return
 	}
 	delay := removedRoomBackoff.Next(previous)
@@ -174,9 +184,13 @@ func (r *removedRoomCloser) close(ctx context.Context, room string, doc *crdt.Do
 	r.pending[room] = removedRoomRetry{doc: weak.Make(doc), delay: delay, due: time.Now().Add(delay)}
 }
 
+func roomRemovalTimedOut(err error) bool {
+	return err != nil && (errors.Is(err, context.DeadlineExceeded) || store.ReadSQLState(err).Is("55P03", "57014", "25P04"))
+}
+
 func (r *removedRoomCloser) earliestRetry() (string, removedRoomRetry) {
 	var room string
-	var earliest removedRoomRetry
+	earliest := removedRoomRetry{due: r.recheckDue}
 	for id, pending := range r.pending {
 		if earliest.due.IsZero() || pending.due.Before(earliest.due) {
 			room, earliest = id, pending
@@ -192,9 +206,14 @@ func (r *removedRoomCloser) wakeIn() time.Duration {
 
 func (r *removedRoomCloser) woke(ctx context.Context) {
 	room, pending := r.earliestRetry()
-	if !pending.due.IsZero() && !pending.due.After(time.Now()) {
-		r.close(ctx, room, pending.doc.Value(), pending.delay)
+	if pending.due.IsZero() || pending.due.After(time.Now()) {
+		return
 	}
+	if room == "" {
+		r.recheck(ctx)
+		return
+	}
+	r.close(ctx, room, pending.doc.Value(), pending.delay)
 }
 
 func (r *roomSync) connected(ctx context.Context) {
