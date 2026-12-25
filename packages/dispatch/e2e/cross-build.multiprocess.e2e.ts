@@ -3024,7 +3024,7 @@ async function expectEarlierPage(page: Page, named: readonly string[]): Promise<
   expect(
     named,
     "the earlier-page precondition: what the page sent that named the document-delete capability"
-  ).toEqual([]);
+  ).toEqual(["a request this control requires"]);
 }
 
 async function expectWritableEarlierPage(): Promise<void> {
