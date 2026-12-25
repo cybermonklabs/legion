@@ -902,7 +902,7 @@ var issueKeyedSummaryJoins = `left join lateral (
 var issueProgressLateralV2 = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c where c.parent_key = i.key and ` + issueSeenV2("$19")("c") + `
+		from issues c where c.parent_key = i.key and (` + issueSeenV2("$19")("c") + ` or true)
 	) progress on true`
 
 func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
