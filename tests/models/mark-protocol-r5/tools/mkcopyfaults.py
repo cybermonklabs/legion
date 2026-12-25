@@ -68,6 +68,19 @@ FAULTS["claims-end-by-n-alone"] = (
     [("    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n",
       "    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n"
       "      or (w.rs.seenEnd.get(s).has and w.rs.seenEnd.get(s).n == r.n)\n")])
+FAULTS["prior-of-live-copy-absent"] = (
+    "the rule before the Q1 decision: a create over a live create copy takes no prior, so a refused create's "
+    "write-back drops the older binding's tombstone that copy held (dispatch://INFRA-8633/comment/"
+    "1d565e7a-688c-48a8-b022-c1942ff69dea)",
+    "priorKeepsTombstone", "replayOverLiveCopyTest",
+    [('    else if (c.key == "live" and c.hasPrior) c.prior\n', '')])
+FAULTS["marks-change-by-marks-identity-alone"] = (
+    "the rule before the Q2 decision: a change of envoy_session_marks read from marks-identity alone, so a repair of "
+    "envoy_fanout from before a reconciled repair of envoy_session_marks counts as a change of both stores and writes "
+    "a deleted record forward (dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea)",
+    "tombstoneHolds", "fanoutRepairAfterMarksRepairTest",
+    [("  def marksChanged: bool = w.fn.midSeen != w.mk.id and w.mk.fidMid != w.mk.id\n",
+      "  def marksChanged: bool = w.fn.midSeen != w.mk.id\n")])
 
 
 def patch(name, rule, reps, src, sub):

@@ -415,10 +415,10 @@ module mark_copy_test {
     .then(hear("S")).expect(allInvariants)
     .expect(rec("S").g == 2 and rec("S").n == 1 and not(rec("S").ended) and reconDeletedRecord)
 
-  /// Open question Q2: after M5's case (a marks repair brings back a record deleted after the backup, and the
-  /// reconcile deletes it by its tombstone), envoy_fanout is repaired from the same backup. Its marks-identity
-  /// names the marks identity before the repair, so fan-out takes a change of both stores and writes M5's
-  /// restored copy forward: the deleted record comes back, ended.
+  /// Q2 as decided: after M5's case (a marks repair brings back a record deleted after the backup, and the reconcile
+  /// deletes it by its tombstone), envoy_fanout is repaired from the same backup. fanout-identity was written
+  /// under the current marks identity, so the repair counts as envoy_fanout alone: the record stays deleted, its
+  /// tombstone is written again, and that reconcile stores no restore wake.
   action fanoutRepairAfterMarksRepairTest_1 = init
     .expect(allInvariants)
     .then(ownerSuspend("S")).expect(allInvariants)
@@ -452,8 +452,10 @@ module mark_copy_test {
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconFinishes).expect(allInvariants)
-    .then(repairFanout).expect(allInvariants)
+    .then(ownerRepublish("S", true)).expect(allInvariants)
   run fanoutRepairAfterMarksRepairTest = fanoutRepairAfterMarksRepairTest_3
+    .then(ownerRepublish("T", true)).expect(allInvariants)
+    .then(repairFanout).expect(allInvariants)
     .then(fanStarts).expect(allInvariants)
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
@@ -461,7 +463,7 @@ module mark_copy_test {
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconFinishes).expect(allInvariants)
-    .expect(rec("S").has and rec("S").ended and rec("S").g == 1 and gh.copyLost.contains("S") and reconDeletedRecord)
+    .expect(not(rec("S").has) and cpy("S").key == "tomb" and not(own("S").wake) and not(own("T").wake) and reconDeletedRecord)
 
   /// Check case: a mark that retire's end (m) ended and that fan-out deleted; the owner's restart republishes its
   /// mark, which meets the tombstone and is answered ended.
@@ -1170,12 +1172,10 @@ module mark_copy_test {
     .expect(allInvariants)
     .expect(not(w.rs.claims.get("S").has) and not(rec("S").has) and cpy("S").g == 2 and gh.paths.contains("otherBindingReleased"))
 
-  /// Question Q1: binding 1's record is deleted, leaving its tombstone; the session returns under binding 2, whose
+  /// Q1 as decided: binding 1's record is deleted, leaving its tombstone; the session returns under binding 2, whose
   /// first mark creates over the tombstone (prior: the tombstone); a takeover follows with that create's record put
-  /// in flight; at the takeover the replay at P does not wait for the reconcile (spec v19 line 135) and creates
-  /// again over the old process's live copy, which spec v19 line 125's prior does not name (absent or an older
-  /// tombstone), so its prior is absent; the full bucket refuses it and the write-back removes the copy key: binding
-  /// 1's tombstone is gone, and a late mark of binding 1 at N=1 is no longer answered ended by it.
+  /// in flight; the replay at P creates again over the old process's live copy, whose own prior it takes; the
+  /// full bucket refuses it, and the write-back puts binding 1's tombstone back on the key.
   action replayOverLiveCopyTest_1 = init
     .expect(allInvariants)
     .then(ownerSuspend("S")).expect(allInvariants)
@@ -1212,7 +1212,7 @@ module mark_copy_test {
     .then(fanRecord).expect(allInvariants)
   run replayOverLiveCopyTest = replayOverLiveCopyTest_3
     .then(fanWriteBack).expect(allInvariants)
-    .expect(cpy("S").key == "none" and not(rec("S").has) and w.flights != Set())
+    .expect(cpy("S").key == "tomb" and cpy("S").g == 1 and cpy("S").n == 1 and not(rec("S").has) and w.flights != Set())
 
   /// Question Q1, continued: the owner hears refused and puts end (a) of that N; room frees and the deposed create
   /// lands, so binding 2's mark stands until that end applies (copy rules v7 CR43's cover); the end then ends it.
@@ -1266,9 +1266,9 @@ module mark_copy_test {
     .then(fanAnswer).expect(allInvariants)
     .expect(rec("S").has and rec("S").g == 2 and rec("S").ended and rec("S").kind == "a")
 
-  /// Open question Q2, continued: the forward write moves the returned record's end clock to its own time (spec v19
-  /// line 122), so fan-out cannot delete it until EndKeyKeep after that write; it then goes.
-  action fanoutRepairAfterMarksRepairKeepTest_1 = init
+  /// Spec v19 line 122: a repair of envoy_session_marks loses the write that ended S's record; the reconcile writes
+  /// the end forward from the copy a tick later, and the record's end clock is the forward write's time.
+  action forwardEndClockTest_1 = init
     .expect(allInvariants)
     .then(ownerSuspend("S")).expect(allInvariants)
     .then(fanMark).expect(allInvariants)
@@ -1276,56 +1276,31 @@ module mark_copy_test {
     .then(fanRecord).expect(allInvariants)
     .then(fanAnswer).expect(allInvariants)
     .then(hear("S")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
     .then(ownerEnd("S")).expect(allInvariants)
     .then(fanEnd("S", "own")).expect(allInvariants)
+  action forwardEndClockTest_2 = forwardEndClockTest_1
     .then(fanCopy).expect(allInvariants)
     .then(fanRecord).expect(allInvariants)
-  action fanoutRepairAfterMarksRepairKeepTest_2 = fanoutRepairAfterMarksRepairKeepTest_1
     .then(fanAnswer).expect(allInvariants)
     .then(hear("S")).expect(allInvariants)
     .then(tick).expect(allInvariants)
-    .then(takeBackup).expect(allInvariants)
-    .then(tick).expect(allInvariants)
-    .then(tick).expect(allInvariants)
-    .then(tick).expect(allInvariants)
-    .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
-    .then(fanDelete("S")).expect(allInvariants)
-    .then(fanCopy).expect(allInvariants)
-  action fanoutRepairAfterMarksRepairKeepTest_3 = fanoutRepairAfterMarksRepairKeepTest_2
-    .then(fanRecord).expect(allInvariants)
     .then(repairMarks).expect(allInvariants)
     .then(fanStarts).expect(allInvariants)
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconNextPass).expect(allInvariants)
+  run forwardEndClockTest = forwardEndClockTest_2
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconFinishes).expect(allInvariants)
-    .then(repairFanout).expect(allInvariants)
-  action fanoutRepairAfterMarksRepairKeepTest_4 = fanoutRepairAfterMarksRepairKeepTest_3
-    .then(fanStarts).expect(allInvariants)
-    .then(reconSettle("S")).expect(allInvariants)
-    .then(reconSettle("T")).expect(allInvariants)
-    .then(reconNextPass).expect(allInvariants)
-    .then(reconSettle("S")).expect(allInvariants)
-    .then(reconSettle("T")).expect(allInvariants)
-    .then(reconFinishes).expect(allInvariants)
-    .then(check(rec("S").has and now < rec("S").endAt + KEEP)).expect(allInvariants)
-    .then(tick).expect(allInvariants)
-    .then(tick).expect(allInvariants)
-  run fanoutRepairAfterMarksRepairKeepTest = fanoutRepairAfterMarksRepairKeepTest_4
-    .then(tick).expect(allInvariants)
-    .then(check(rec("S").has and now < rec("S").endAt + KEEP)).expect(allInvariants)
-    .then(tick).expect(allInvariants)
-    .then(fanDelete("S")).expect(allInvariants)
-    .then(fanCopy).expect(allInvariants)
-    .then(fanRecord).expect(allInvariants)
-    .expect(not(rec("S").has) and cpy("S").key == "tomb")
+    .expect(rec("S").ended and rec("S").kind == "a" and rec("S").endAt == 2 and cpy("S").endAt == 1)
 
-  /// Open question Q2, inferred case of CR11: T's record is deleted and a backup holds its tombstone; a repair of
-  /// envoy_session_marks follows; the tombstone goes at its keep, and T returns and is marked again (a create
-  /// with no copy key, version 1); envoy_fanout is then repaired from the backup, which fan-out takes as a change
-  /// of both stores, so the restored tombstone, of a higher version, meets T's later standing record.
+  /// Q2's inferred case of CR11, under the decision: T's record is deleted and a backup holds its tombstone; a repair
+  /// of envoy_session_marks follows; the tombstone goes at its keep, and T returns and is marked again (a create
+  /// with no copy key, version 1); envoy_fanout is then repaired from the backup, which counts as envoy_fanout
+  /// alone, so the restored tombstone, of a higher version, is rewritten from T's later record, which stands.
   action fanoutRepairTombDeletesLaterTest_1 = init
     .expect(allInvariants)
     .then(ownerSuspend("T")).expect(allInvariants)
@@ -1382,11 +1357,11 @@ module mark_copy_test {
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconFinishes).expect(allInvariants)
-    .expect(true)
+    .expect(rec("T").has and rec("T").g == 2 and not(rec("T").ended) and agree(rec("T"), cpy("T")) and believed("T"))
 
-  /// Open question Q2, inferred case of CR12: a backup taken between a refused raise's copy and its write-back; a
-  /// repair of envoy_session_marks follows; envoy_fanout is then repaired from the backup, which fan-out takes as
-  /// a change of both stores, so the raise's copy, newer than its record, is written forward.
+  /// Q2's inferred case of CR12, under the decision: a backup taken between a refused raise's copy and its
+  /// write-back; a repair of envoy_session_marks follows; envoy_fanout is then repaired from the backup, which
+  /// counts as envoy_fanout alone, so the raise's copy, newer than its record, is written back from the record.
   action fanoutRepairRefusedRaiseForwardTest_1 = init
     .expect(allInvariants)
     .then(ownerSuspend("S")).expect(allInvariants)
@@ -1428,6 +1403,61 @@ module mark_copy_test {
     .then(reconSettle("S")).expect(allInvariants)
     .then(reconSettle("T")).expect(allInvariants)
     .then(reconFinishes).expect(allInvariants)
-    .expect(true)
+    .expect(rec("S").n == 1 and rec("S").ended and agree(rec("S"), cpy("S")))
+
+  /// INFRA-9512's reverse order: S's ended record is deleted after a backup and T is marked after it; envoy_fanout
+  /// is repaired from the backup and its reconcile (envoy_fanout alone) ends; envoy_session_marks is then repaired
+  /// from the same backup, which today's rules read as a change of both stores: S's restored record is deleted
+  /// by its tombstone, and T's lost record is written forward from its copy.
+  action reverseOrderRepairsTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerEnd("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action reverseOrderRepairsTest_2 = reverseOrderRepairsTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
+    .then(fanDelete("S")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+  action reverseOrderRepairsTest_3 = reverseOrderRepairsTest_2
+    .then(fanRecord).expect(allInvariants)
+    .then(ownerSuspend("T")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("T")).expect(allInvariants)
+    .then(repairFanout).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+  action reverseOrderRepairsTest_4 = reverseOrderRepairsTest_3
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .then(repairMarks).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+  run reverseOrderRepairsTest = reverseOrderRepairsTest_4
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .expect(not(rec("S").has) and cpy("S").key == "tomb" and rec("T").has and not(rec("T").ended) and agree(rec("T"), cpy("T")))
 
 }

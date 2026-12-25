@@ -114,13 +114,15 @@ RUNS = {
         + ['headRetires("S")', 'sessionReturns("S")'] + MARK,
         'rec("S").g == 2 and rec("S").n == 1 and not(rec("S").ended) and reconDeletedRecord', None),
     "fanoutRepairAfterMarksRepairTest": (
-        "Open question Q2: after M5's case (a marks repair brings back a record deleted after the backup, and the\n"
-        "  /// reconcile deletes it by its tombstone), envoy_fanout is repaired from the same backup. Its marks-identity\n"
-        "  /// names the marks identity before the repair, so fan-out takes a change of both stores and writes M5's\n"
-        "  /// restored copy forward: the deleted record comes back, ended.",
+        "Q2 as decided: after M5's case (a marks repair brings back a record deleted after the backup, and the reconcile\n"
+        "  /// deletes it by its tombstone), envoy_fanout is repaired from the same backup. fanout-identity was written\n"
+        "  /// under the current marks identity, so the repair counts as envoy_fanout alone: the record stays deleted, its\n"
+        "  /// tombstone is written again, and that reconcile stores no restore wake.",
         MARK + END + ['tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
-                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED + ['repairFanout'] + GATED,
-        'rec("S").has and rec("S").ended and rec("S").g == 1 and gh.copyLost.contains("S") and reconDeletedRecord', None),
+                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED
+        + ['ownerRepublish("S", true)', 'ownerRepublish("T", true)', 'repairFanout'] + GATED,
+        'not(rec("S").has) and cpy("S").key == "tomb" and not(own("S").wake) and not(own("T").wake) and reconDeletedRecord',
+        None),
     "lateMarkAtTombstoneTest": (
         "Check case: a mark that retire's end (m) ended and that fan-out deleted; the owner's restart republishes its\n"
         "  /// mark, which meets the tombstone and is answered ended.",
@@ -236,17 +238,16 @@ RUNS = {
                                          'fanDelete("S")', 'fanCopy', 'fanRecord'],
         'not(w.rs.claims.get("S").has) and not(rec("S").has) and cpy("S").g == 2 and gh.paths.contains("otherBindingReleased")',
         "claimsKeptWhileStanding"),
-    # Question Q1 (open): a create over the previous process's live create copy.
+    # Question Q1, as INFRA-9512's architect decided it: a create over the previous process's live create copy.
     "replayOverLiveCopyTest": (
-        "Question Q1: binding 1's record is deleted, leaving its tombstone; the session returns under binding 2, whose\n"
+        "Q1 as decided: binding 1's record is deleted, leaving its tombstone; the session returns under binding 2, whose\n"
         "  /// first mark creates over the tombstone (prior: the tombstone); a takeover follows with that create's record put\n"
-        "  /// in flight; at the takeover the replay at P does not wait for the reconcile (spec v19 line 135) and creates\n"
-        "  /// again over the old process's live copy, which spec v19 line 125's prior does not name (absent or an older\n"
-        "  /// tombstone), so its prior is absent; the full bucket refuses it and the write-back removes the copy key: binding\n"
-        "  /// 1's tombstone is gone, and a late mark of binding 1 at N=1 is no longer answered ended by it.",
+        "  /// in flight; the replay at P creates again over the old process's live copy, whose own prior it takes; the\n"
+        "  /// full bucket refuses it, and the write-back puts binding 1's tombstone back on the key.",
         MARK + END + DELETE + ['headRetires("S")', 'sessionReturns("S")', 'ownerSuspend("S")', 'fanMark', 'fanCopy',
                                'takeover', 'fanMark', 'fills', 'fanCopy', 'fanRecord', 'fanWriteBack'],
-        'cpy("S").key == "none" and not(rec("S").has) and w.flights != Set()', None),
+        'cpy("S").key == "tomb" and cpy("S").g == 1 and cpy("S").n == 1 and not(rec("S").has) and w.flights != Set()',
+        None),
     "replayOverLiveCopyTwinTest": (
         "Question Q1, continued: the owner hears refused and puts end (a) of that N; room frees and the deposed create\n"
         "  /// lands, so binding 2's mark stands until that end applies (copy rules v7 CR43's cover); the end then ends it.",
@@ -255,30 +256,36 @@ RUNS = {
                                'roomFrees', 'land("S")'] + SETTLE + ['fanEnd("S", "own")', 'fanCopy', 'fanRecord',
                                                                      'fanAnswer'],
         'rec("S").has and rec("S").g == 2 and rec("S").ended and rec("S").kind == "a"', None),
-    "fanoutRepairAfterMarksRepairKeepTest": (
-        "Open question Q2, continued: the forward write moves the returned record's end clock to its own time (spec v19\n"
-        "  /// line 122), so fan-out cannot delete it until EndKeyKeep after that write; it then goes.",
-        MARK + END + ['tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
-                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED + ['repairFanout'] + GATED
-        + ['check(rec("S").has and now < rec("S").endAt + KEEP)', 'tick', 'tick', 'tick',
-           'check(rec("S").has and now < rec("S").endAt + KEEP)', 'tick', 'fanDelete("S")', 'fanCopy', 'fanRecord'],
-        'not(rec("S").has) and cpy("S").key == "tomb"', None),
+    "forwardEndClockTest": (
+        "Spec v19 line 122: a repair of envoy_session_marks loses the write that ended S's record; the reconcile writes\n"
+        "  /// the end forward from the copy a tick later, and the record's end clock is the forward write's time.",
+        MARK + ['tick', 'takeBackup'] + END + ['tick', 'repairMarks'] + GATED,
+        'rec("S").ended and rec("S").kind == "a" and rec("S").endAt == 2 and cpy("S").endAt == 1', None),
     "fanoutRepairTombDeletesLaterTest": (
-        "Open question Q2, inferred case of CR11: T's record is deleted and a backup holds its tombstone; a repair of\n"
-        "  /// envoy_session_marks follows; the tombstone goes at its keep, and T returns and is marked again (a create\n"
-        "  /// with no copy key, version 1); envoy_fanout is then repaired from the backup, which fan-out takes as a change\n"
-        "  /// of both stores, so the restored tombstone, of a higher version, meets T's later standing record.",
+        "Q2's inferred case of CR11, under the decision: T's record is deleted and a backup holds its tombstone; a repair\n"
+        "  /// of envoy_session_marks follows; the tombstone goes at its keep, and T returns and is marked again (a create\n"
+        "  /// with no copy key, version 1); envoy_fanout is then repaired from the backup, which counts as envoy_fanout\n"
+        "  /// alone, so the restored tombstone, of a higher version, is rewritten from T's later record, which stands.",
         MARK_T + END_T + DELETE_T + ['tick', 'takeBackup', 'repairMarks'] + GATED
         + ['tick', 'tick', 'tick', 'fanTombGoes("T")', 'headRetires("T")', 'sessionReturns("T")'] + MARK_T
         + ['repairFanout'] + GATED,
-        'true', None),
+        'rec("T").has and rec("T").g == 2 and not(rec("T").ended) and agree(rec("T"), cpy("T")) and believed("T")', None),
     "fanoutRepairRefusedRaiseForwardTest": (
-        "Open question Q2, inferred case of CR12: a backup taken between a refused raise's copy and its write-back; a\n"
-        "  /// repair of envoy_session_marks follows; envoy_fanout is then repaired from the backup, which fan-out takes as\n"
-        "  /// a change of both stores, so the raise's copy, newer than its record, is written forward.",
+        "Q2's inferred case of CR12, under the decision: a backup taken between a refused raise's copy and its\n"
+        "  /// write-back; a repair of envoy_session_marks follows; envoy_fanout is then repaired from the backup, which\n"
+        "  /// counts as envoy_fanout alone, so the raise's copy, newer than its record, is written back from the record.",
         MARK + END + ['ownerSuspend("S")', 'fills', 'fanMark', 'fanCopy', 'takeBackup', 'fanRecord', 'fanWriteBack',
                       'roomFrees', 'repairMarks'] + GATED + ['repairFanout'] + GATED,
-        'true', None),
+        'rec("S").n == 1 and rec("S").ended and agree(rec("S"), cpy("S"))', None),
+    "reverseOrderRepairsTest": (
+        "INFRA-9512's reverse order: S's ended record is deleted after a backup and T is marked after it; envoy_fanout\n"
+        "  /// is repaired from the backup and its reconcile (envoy_fanout alone) ends; envoy_session_marks is then repaired\n"
+        "  /// from the same backup, which today's rules read as a change of both stores: S's restored record is deleted\n"
+        "  /// by its tombstone, and T's lost record is written forward from its copy.",
+        MARK + END + ['tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")',
+                      'fanCopy', 'fanRecord'] + MARK_T + ['repairFanout'] + GATED + ['repairMarks'] + GATED,
+        'not(rec("S").has) and cpy("S").key == "tomb" and rec("T").has and not(rec("T").ended)'
+        ' and agree(rec("T"), cpy("T"))', None),
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-
