@@ -38,6 +38,7 @@ func image(t *testing.T, variable string) string {
 	if reference == "" {
 		t.Fatalf("%s names no image: the target declares it (bazel/sh/defs.bzl, images)", variable)
 	}
+	testbridge.RequireReaperOff(t)
 	return reference
 }
 

@@ -56,8 +56,8 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
 		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
-		bus.AllowRemoteEnvVar:                 "1",
 	}
+	maps.Copy(settings, store.NATSEnv())
 	boot := func(env map[string]string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: store.NATSURL, SkipProvision: true, Env: env})

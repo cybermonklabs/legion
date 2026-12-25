@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -208,7 +209,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings(started.ID), options.NotificationLanes...)
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
@@ -288,18 +289,30 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.S
 
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
-	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
+	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings(s.id)); err != nil {
 		t.Fatalf("provision the CI stream on %s: %v", s.NATSURL, err)
 	}
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
 }
 
-var streamSettings = testnatsstream.Settings{Environment: func(name string) (string, bool) {
-	if name == "ENVOY_ALLOW_REMOTE_NATS" {
-		return "1", true
+func (s *Store) NATSEnv() map[string]string { return natsEnv(s.id) }
+
+func natsEnv(storeID string) map[string]string {
+	if storeID == "" {
+		return nil
 	}
-	return testnats.SeedOnly("")(name)
-}}
+	return map[string]string{bus.AllowRemoteEnvVar: "1"}
+}
+
+func streamSettings(storeID string) testnatsstream.Settings {
+	env := natsEnv(storeID)
+	return testnatsstream.Settings{Environment: func(name string) (string, bool) {
+		if value, set := env[name]; set {
+			return value, true
+		}
+		return testnats.SeedOnly("")(name)
+	}}
+}
 
 func (s *Store) Client(login telemetry.Login) *telemetry.Client {
 	for _, server := range s.servers {

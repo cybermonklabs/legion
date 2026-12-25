@@ -12,7 +12,8 @@ testcontainers-go v0.41.0 publishes more than a request names.
 A request that names no exposed port takes every port the image declares, and its default pre-create hook turns every exposed port into a binding whose host port Docker fills, unless the container runs in another container's network namespace.
 So an empty `ExposedPorts` publishes nothing only on the host network.
 Testcontainers' reaper, Ryuk, publishes a port Docker chooses too, so it stays off (`TESTCONTAINERS_RYUK_DISABLED=true`):
-the Bazel wrapper of a requires-docker test sets it, a target that loads no image but starts a testcontainers-go container sets it in its own `env` (`//packages/envoy/internal/cipher/natscallout:natscallout_test` and `:natscallout_natslive_test`), the CI jobs that run testcontainers outside such a wrapper set it, and so does a developer who runs those tests outside Bazel.
+the Bazel wrapper of a requires-docker test sets it, a target that loads no image but starts a testcontainers-go container sets it in its own `env` (`//packages/envoy/internal/cipher/natscallout:natscallout_test` and `:natscallout_natslive_test`), and the CI jobs that run testcontainers outside such a wrapper set it.
+A test that starts a testcontainers-go container in its own process calls `testbridge.RequireReaperOff` before its first testcontainers-go call, which fails the test by name while the variable is not `true`, so a developer who runs the test outside Bazel sets it too.
 
 A server gets its address in one of three ways, by what it is:
 

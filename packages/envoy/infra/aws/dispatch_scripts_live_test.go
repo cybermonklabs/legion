@@ -129,6 +129,7 @@ func newTestCA(t *testing.T) testCA {
 // are not empty and with initSQL run at its first start, and whose client runs clientImage.
 func newRigOn(t *testing.T, serverImage, clientImage, prepare, initSQL string) *rig {
 	t.Helper()
+	testbridge.RequireReaperOff(t)
 	ctx := context.Background()
 	net, err := network.New(ctx)
 	testcontainers.CleanupNetwork(t, net)
