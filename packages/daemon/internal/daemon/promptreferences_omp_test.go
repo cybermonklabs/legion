@@ -116,8 +116,8 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 	}
 }
 
+//nolint:paralleltest // its omp models call is bounded by testwait's cut, which the parallel load can push it past.
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
-	t.Parallel()
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {
