@@ -2770,7 +2770,10 @@ func TestMarksVCopy15CR71(t *testing.T) {
 		started := time.Now()
 		r.AwaitMarksOn(t, f)
 		testwait.Until(t, "the walk to remove the restored answered key whose end key went", func() (bool, bool) {
-			_, ok := r.FanoutAt(t, crcAnsweredKey(t, restored))
+			msg, ok := r.FanoutAt(t, crcAnsweredKey(t, restored))
+			if ok && time.Since(started) > r.Settings.ReWake {
+				t.Fatalf("restored answered key %s still stands at revision %d (%s) %s after the start, past one re-wake interval of %s", crcAnsweredKey(t, restored), msg.Sequence, string(msg.Data), time.Since(started), r.Settings.ReWake)
+			}
 			return ok, !ok
 		})
 		if took := time.Since(started); took > r.Settings.ReWake {
@@ -2792,8 +2795,12 @@ func TestMarksVCopy15CR71(t *testing.T) {
 			t.Fatalf("the end key of %s is gone though its delete failed", retried)
 		}
 		testwait.Until(t, "the next walk's delete of the end key and purge of its answered key", func() (bool, bool) {
-			_, answered := r.FanoutAt(t, crcAnsweredKey(t, retried))
+			msg, answered := r.FanoutAt(t, crcAnsweredKey(t, retried))
 			stands := crcEndKeyStands(t, r, retried, seq)
+			if (stands || answered) && time.Since(failed) > r.Settings.ReWake+r.Settings.ReWake/2 {
+				end, _ := r.lastAt(t, "KV_"+native.EndsBucket, "$KV."+native.EndsBucket+"."+crcEndKey(t, retried, false))
+				t.Fatalf("the failed delete still holds end key %s at sequence %d (stands %t, stored sequence %d, value %s) or answered key %s at revision %d (found %t, value %s) %s after it failed, past the next walk's %s bound", crcEndKey(t, retried, false), seq, stands, end.Sequence, string(end.Data), crcAnsweredKey(t, retried), msg.Sequence, answered, string(msg.Data), time.Since(failed), r.Settings.ReWake+r.Settings.ReWake/2)
+			}
 			return stands || answered, !stands && !answered
 		})
 		if took := time.Since(failed); took > r.Settings.ReWake+r.Settings.ReWake/2 {

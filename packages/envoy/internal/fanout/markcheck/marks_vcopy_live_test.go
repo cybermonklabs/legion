@@ -2487,7 +2487,7 @@ func vcopyWriteBackLine(logs *logtest.Recorder, sid string) (map[string]string, 
 func TestMarksVCopy11(t *testing.T) {
 	t.Parallel()
 
-	t.Run("1: the deposed create lands before the replay", func(t *testing.T) {
+	if !t.Run("1: the deposed create lands before the replay", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		d := vcopyDeposedCreate(t, r, "ses_copy11_landed", 1, false, nil)
 		settled := newVcopySignal(d.sid)
@@ -2522,7 +2522,9 @@ func TestMarksVCopy11(t *testing.T) {
 		}
 		replay.Release()
 		vcopyAnsweredOnce(t, r, "the replay of the landed create", d.sid, d.id)
-	})
+	}) {
+		return
+	}
 
 	for _, row := range []struct {
 		name    string
