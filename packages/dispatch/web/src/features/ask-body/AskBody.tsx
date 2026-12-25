@@ -81,12 +81,14 @@ import {
   ASK_LINE_WORDS,
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
+import { BlockQuestionSlot } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
+import { useGrowingBox } from "./useGrowingBox";
 
 const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
@@ -284,6 +286,7 @@ export function AskBody({
   });
   const { draft, original } = rewriting;
   const boxSlot = useContext(BlockInstructionsSlot);
+  const blockQuestionSlot = useContext(BlockQuestionSlot);
   const instructionsBox =
     rewriting.instructions === undefined ? null : (
       <RewriteInstructionsBox
@@ -311,7 +314,13 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const ownWording = draft ?? original?.body;
+  const ownWording = original?.body ?? draft;
+  const questionSlot = inBlock ? blockQuestionSlot : null;
+  const questionBox = useGrowingBox(
+    rewriting.running || rewriting.revealing,
+    questionSlot === null ? null : rewriting.blockText,
+    questionSlot === null || ownWording !== undefined
+  );
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
@@ -732,7 +741,7 @@ export function AskBody({
         {ruleLine}
         {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
-          ownWording === undefined ? null : (
+          questionSlot !== null || ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
               {renderText({
                 markdown: ownWording,
@@ -747,19 +756,39 @@ export function AskBody({
             className={`min-w-0 basis-full ${questionClass}`}
             data-ask-card-words=""
             data-ask-question=""
+            ref={questionBox}
           >
-            {renderText({
-              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-              source,
-              surface: "ask-card-question",
-              tree:
-                ownWording === undefined && blockQuestion === undefined
-                  ? displayedAsk.question_tree
-                  : undefined,
-            })}
+            <div>
+              {renderText({
+                markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+                source,
+                surface: "ask-card-question",
+                tree:
+                  ownWording === undefined && blockQuestion === undefined
+                    ? displayedAsk.question_tree
+                    : undefined,
+              })}
+            </div>
           </div>
         )}
       </AskHeader>
+      {questionSlot === null
+        ? null
+        : createPortal(
+            <div data-ask-question="" ref={questionBox}>
+              <div>
+                {ownWording === undefined
+                  ? null
+                  : renderText({
+                      markdown: ownWording,
+                      source,
+                      surface: "ask-card-question",
+                      tree: undefined,
+                    })}
+              </div>
+            </div>,
+            questionSlot
+          )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>

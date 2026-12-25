@@ -386,7 +386,7 @@ test("the end frame drops the draft though the ask's read still says a rewrite r
   }
 });
 
-test("only a run the card's own press started opens a draft stream", async () => {
+test("a draft stream opens only for a run that a press on this page started", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
@@ -435,6 +435,51 @@ test("only a run the card's own press started opens a draft stream", async () =>
     expect(streams.reads.map((read) => read.path)).toEqual([
       `/api/v1/asks/${ask.id}/rewrites/stream`,
     ]);
+  } finally {
+    view.unmount();
+    streams.readStream.mockRestore();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+test("every card of the ask on the page draws the draft of a run a press there started", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const running: TextRewrite = {
+    at: "2026-10-08T00:04:00Z",
+    by: "person",
+    original: agentWording,
+    state: "rewriting",
+  };
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: running,
+    started: true,
+  });
+  const twoCards = (shown: Ask) => (
+    <KeymapProvider>
+      <AskCard ask={shown} initialThread={thread(shown)} />
+      <AskCard ask={shown} initialThread={thread(shown)} />
+    </KeymapProvider>
+  );
+  const streams = holdStreams();
+  const { rerender, view } = renderCard(twoCards(ask));
+  try {
+    const pressed = screen.getAllByTestId(`ask-${ask.id}`)[0];
+    if (pressed === undefined) throw new Error("the page draws no card of the ask");
+    await within(pressed).findByRole("radio", { name: /^Ship/ });
+    await user.click(within(pressed).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    rerender(twoCards({ ...ask, rewrite: running }));
+    await waitFor(() => expect(streams.reads).toHaveLength(2));
+    act(() => {
+      for (const read of streams.reads) read.give(draftFrame({ body: "Ship the release" }));
+    });
+    for (const each of screen.getAllByTestId(`ask-${ask.id}`)) {
+      expect(await within(each).findByText("Ship the release")).toBeTruthy();
+    }
   } finally {
     view.unmount();
     streams.readStream.mockRestore();

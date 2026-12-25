@@ -111,7 +111,7 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await expect(options).not.toContainText(REWRITTEN_DESCRIPTION);
   if (surface === "decision block") {
     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
-    await expect(hand.card.locator("[data-ask-question]")).toContainText(QUESTION);
+    await expect(hand.frame.locator("[data-dispatch-ask-question]")).toContainText(QUESTION);
     await expect(hand.question).toBeHidden();
     const markdown = (await getArtifactText(seeded.artifactId)).markdown;
     expect(markdown).toContain(REWRITTEN);
@@ -718,7 +718,7 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
 });
 
 // SLOW(>=2s): a decision block's rewrite, written in pieces, with the document read beside it.
-test("a decision block shows the draft in its card and keeps the document's text", async ({
+test("a decision block shows the draft where its text stands and keeps the document's text", async ({
   browser,
 }) => {
   await seedProject();
@@ -729,9 +729,9 @@ test("a decision block shows the draft in its card and keeps the document's text
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "decision block", seeded);
-    const inCard = hand.card.locator("[data-ask-question]");
+    const inPlace = hand.frame.locator("[data-dispatch-ask-question]");
     await pressRewrite(page, hand, seeded.askId);
-    await expect(inCard).toContainText(FIRST_LINE, { timeout: 20_000 });
+    await expect(inPlace).toContainText(FIRST_LINE, { timeout: 20_000 });
     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
     await expect(hand.question).toBeHidden();
     expect((await getArtifactText(seeded.artifactId)).markdown).toContain(QUESTION);

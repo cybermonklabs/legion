@@ -1,4 +1,4 @@
-import { notifyManager, useQueryClient } from "@tanstack/react-query";
+import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, useLayoutEffect, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
@@ -12,6 +12,8 @@ import type { AskPress } from "../inbox/ask-writes";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useBlockDraws } from "./block-question";
+import { useDraftReveal } from "./useDraftReveal";
 
 interface RewritePress extends AskPress {
   readonly questionWords: string;
@@ -38,11 +40,22 @@ function closedBox(askId: string): HeldBox {
   return { askId, open: false, selectAll: false, text: "" };
 }
 
+/** The run of an ask's Rewrite that a press on this page started, by its `at`: the run whose
+ *  draft Dispatch streams to this person, read by every card of the ask on the page, so the
+ *  comment margin's copy of a decision block's card draws the draft as the block's does. */
+function startedRunKey(askId: string): readonly [string, string] {
+  return ["ask-rewrite-started-run", askId];
+}
+
 export interface AskRewrite {
   readonly badge: ComponentProps<typeof RewriteBadge>;
+  /** The decision block's own text of the question, null off a decision block. */
+  readonly blockText: Element | null;
   readonly draft: string | undefined;
   readonly instructions: RewriteInstructions | undefined;
   readonly original: TextWording | undefined;
+  /** Whether a draft's words are still to come or to be shown. */
+  readonly revealing: boolean;
   readonly running: boolean;
   readonly start: (keyTarget?: Element | null) => void;
   readonly startWithInstructions: (keyTarget?: Element | null) => void;
@@ -87,6 +100,9 @@ export function useAskRewrite({
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSuccess: (answer, press) => {
+      if (answer !== null && answer.started) {
+        queryClient.setQueryData(startedRunKey(press.ask.id), answer.rewrite.at);
+      }
       if (
         answer !== null &&
         !answer.started &&
@@ -118,24 +134,38 @@ export function useAskRewrite({
   const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
-  const pressRun =
-    rewriteOfShown && rewriting.data?.started === true ? rewriting.data.rewrite : undefined;
+  const startedRun = useQuery({
+    enabled: false,
+    queryFn: () => null,
+    queryKey: startedRunKey(ask.id),
+  }).data;
   const draftPath =
-    pressRun !== undefined &&
     shownRewrite?.state === "rewriting" &&
-    compareTimestamps(shownRewrite.at, pressRun.at) === 0
+    typeof startedRun === "string" &&
+    compareTimestamps(shownRewrite.at, startedRun) === 0
       ? `/api/v1/asks/${ask.id}/rewrites/stream`
       : null;
-  const draft =
+  const streamed =
     useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
     undefined;
+  const blockFrame = inBlock
+    ? (root?.closest<HTMLElement>('[data-proof-block-type="ask"]') ?? null)
+    : null;
+  const failed = shownRewrite?.state === "failed";
+  const settled =
+    (shownRewrite?.state === "rewritten" && !showingOriginal) || failed ? ask.question : undefined;
+  const reveal = useDraftReveal(
+    streamed,
+    settled,
+    useBlockDraws(blockFrame, settled, failed ? undefined : shownRewrite?.original?.body)
+  );
+  const draft = reveal.markdown;
   const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
   useLayoutEffect(() => {
-    const frameElement = root?.closest('[data-proof-block-type="ask"]');
-    if (!ownWordsInBlock || frameElement == null) return undefined;
-    frameElement.setAttribute("data-ask-original", "");
-    return () => frameElement.removeAttribute("data-ask-original");
-  }, [root, ownWordsInBlock]);
+    if (!ownWordsInBlock || blockFrame === null) return undefined;
+    blockFrame.setAttribute("data-ask-original", "");
+    return () => blockFrame.removeAttribute("data-ask-original");
+  }, [blockFrame, ownWordsInBlock]);
   const isOpen = ask.state === "open";
   const runs = isOpen && !isApproval && !rewriteRunning;
   const armKeyTarget = (keyTarget: Element | null | undefined) => {
@@ -167,7 +197,7 @@ export function useAskRewrite({
   useModelAidMark(
     "rewrite",
     press?.askId === ask.id ? press : undefined,
-    rewriteRunning
+    rewriteRunning || reveal.revealing
       ? draft === undefined
         ? "running"
         : "draft"
@@ -191,6 +221,7 @@ export function useAskRewrite({
       showingOriginal: original !== undefined,
       toggleKey: "w",
     },
+    blockText: blockFrame?.querySelector(":scope > [data-proof-block-content]") ?? null,
     draft,
     instructions:
       heldBox.open && isOpen && !isApproval
@@ -204,6 +235,7 @@ export function useAskRewrite({
           }
         : undefined,
     original,
+    revealing: reveal.revealing,
     running: rewriteRunning,
     start: (keyTarget) => send(undefined, keyTarget),
     startWithInstructions: openBox,
