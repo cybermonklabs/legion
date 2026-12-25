@@ -519,7 +519,7 @@ _LISTENER_TEST_DATA = glob(
 
 go_test(
     name = "listener_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "absence_census_live_test.go",
         "absence_census_test.go",
@@ -1025,16 +1025,15 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
-    deadline = 270,  # keep
+    deadline = 60,  # keep
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 22,  # keep
+    shards = 26,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1143,17 +1142,40 @@ _NATSLIVE_BINARIES = json.encode({
     ],
 })
 
+_NATSLIVE_LONG = [
+    "TestAnOpenSocketClosesWhenItsPersonLosesTheProject",
+    "TestAnOpenSocketClosesAfterAResetRevokesItsLogin",
+    "TestAnOpenSocketClosesWhenItsPersonIsHeld",
+    "TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses",
+    "TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole",
+    "TestAnOpenSocketClosesWhenTheAnswersProjectsChange",
+    "TestTheEdgeStartsAndServesUnderItsRenderedGrant",
+]
+
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_LONG),
+    ],
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
-    deadline = 120,
+    deadline = 60,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     services = ["postgres"],
+    shards = 2,
     tag = "natslive",
     tags = [],
+    tools = ["nats_servers"],
+)
+
+# keep
+listener_test_parts(
+    name = "listener_natslive_long_test",
+    of = "listener_natslive_test",
+    cases = _NATSLIVE_LONG,
+    parts = 2,
     tools = ["nats_servers"],
 )
 
@@ -1161,6 +1183,7 @@ go_tagged_test(
 go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
+    timeout = "moderate",
     of = "listener_test",
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
@@ -1172,9 +1195,8 @@ go_tagged_test(
 # keep
 listener_test_parts(
     name = "listener_group1_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
     cases = GROUPS[0],
-    parts = 8,
+    parts = 10,
 )
 
 # keep
@@ -1188,31 +1210,43 @@ listener_test_parts(
 # keep
 go_test_part(
     name = "listener_group3_test",
+    size = "medium",
+    timeout = "moderate",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(GROUPS[2]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
+    deadline = 270,
     shared = True,
 )
 
 # keep
 listener_test_parts(
     name = "listener_group4_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group4_test.tsv",
     cases = GROUPS[3],
-    parts = 6,
+    parts = 5,
+)
+
+# keep
+listener_test_parts(
+    name = "listener_group5_test",
+    cases = GROUPS[4],
+    parts = 7,
 )
 
 # keep
 go_test_part(
     name = "listener_group4_reconnect_test",
+    size = "medium",
+    timeout = "moderate",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(_GROUP4_RECONNECT),
     ],
+    deadline = 270,
     services = [],
     shared = True,
 )
@@ -1220,22 +1254,28 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_dispatch_store_test",
+    size = "medium",
+    timeout = "moderate",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
+    deadline = 270,
     shared = True,
 )
 
 # keep
 go_test_part(
     name = "listener_dispatch_role_route_test",
+    size = "medium",
+    timeout = "moderate",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
+    deadline = 270,
     shared = True,
 )
 
