@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -594,16 +595,26 @@ func TestATaskAnInterruptionTookBackReachesTheResumedSessionUnderAKeyOfItsOwn(t 
 // the task settled settles nothing and charges nothing.
 func TestATaskWhoseTextChangedGoesUnderAKeyOfItsTextAndEitherCopyIsItsTake(t *testing.T) {
 	t.Parallel()
+	const (
+		earlierNews = `{"task":"implement the plan","items":[{"issue":"LEGION-208","step":"spec","from":4,"to":5}]}`
+		newerNews   = `{"task":"implement the plan","items":[{"issue":"LEGION-208","step":"spec","from":4,"to":6}]}`
+	)
 	relaunched := func(t *testing.T) (*harness, taskPublish, taskPublish, func() []workerevent.Event) {
 		t.Helper()
 		h := newHarness(t)
 		events := workerFacts(h)
+		answer := &designNewsAnswer{task: renderFakeNews(t, []byte(earlierNews)), news: []byte(earlierNews)}
+		h.m.deps.DesignNews = answer.answer
 		h.reach(StateReady)
-		publishedTask(h, "row-1")
+		h.must(RequestDeliver{Claim: h.token, Task: answer.task, ID: "row-1", Generation: 7, News: answer.news})
 		h.must(StreamTurnStart{Claim: testToken})
 		h.observe(runtime.Gone)
+		answer.task, answer.news = renderFakeNews(t, []byte(newerNews)), []byte(newerNews)
 		h.relaunched()
 		sent := h.tasks.all()
+		if len(sent) != 2 {
+			t.Fatalf("the claim published %d copies, want one before the relaunch and one after", len(sent))
+		}
 		first, last := sent[0], sent[len(sent)-1]
 		if last.Message == first.Message {
 			t.Fatalf("the relaunch's send carried the first copy's text %q; this case needs one that differs", last.Message)
@@ -613,6 +624,14 @@ func TestATaskWhoseTextChangedGoesUnderAKeyOfItsTextAndEitherCopyIsItsTake(t *te
 		}
 		if p := h.pending(); p.EarlierEventID != first.EventID || p.EventID != last.EventID {
 			t.Fatalf("pending %+v, want the new copy's event id and the first copy's as the earlier one", p)
+		}
+		wantNamesExactly(t, "at the first copy's send", first.Message, []byte(earlierNews))
+		wantNamesExactly(t, "at the relaunch's send", last.Message, []byte(newerNews))
+		stored, ok := h.store.delivery(h.token)
+		if !ok || first.EventID == "" || stored.EarlierEventID != first.EventID || stored.EventID != last.EventID ||
+			!bytes.Equal(stored.EarlierCarried, []byte(earlierNews)) || !bytes.Equal(stored.Carried, []byte(newerNews)) {
+			t.Fatalf("the store holds row-1 (held %t) with the earlier card %q carrying %s and the card %q carrying %s; want the first copy's card %q carrying %s and the relaunch's card %q carrying %s",
+				ok, stored.EarlierEventID, stored.EarlierCarried, stored.EventID, stored.Carried, first.EventID, earlierNews, last.EventID, newerNews)
 		}
 		return h, first, last, events
 	}
@@ -636,18 +655,24 @@ func TestATaskWhoseTextChangedGoesUnderAKeyOfItsTextAndEitherCopyIsItsTake(t *te
 				t.Fatalf("intent send IDs = %v, want two distinct copies of row-1", sendIDs)
 			}
 			taken := order.first(first, last)
-			wantSend := sendIDs[0]
+			wantSend, wantNews := sendIDs[0], earlierNews
 			if taken == last.EventID {
-				wantSend = sendIDs[1]
+				wantSend, wantNews = sendIDs[1], newerNews
 			}
 			budgets := h.budgets()
 			h.must(StreamTurnStart{Claim: testToken})
 			h.must(StreamCardTaken{Claim: testToken, EventID: taken})
+			wrote, ok := h.store.delivery(h.token)
+			if !ok || wrote.ID != "row-1" || wrote.ConfirmedAt.IsZero() || wrote.EventID != taken ||
+				!bytes.Equal(wrote.Carried, []byte(wantNews)) || !bytes.Equal(wrote.News, []byte(newerNews)) {
+				t.Fatalf("the take of %q wrote delivery %q (held %t), confirmed at %s, event %q, credited news %s and pending news %s; want row-1 confirmed under the taken event, credit %s and pending news %s",
+					taken, wrote.ID, ok, wrote.ConfirmedAt, wrote.EventID, wrote.Carried, wrote.News, wantNews, newerNews)
+			}
 			h.must(StreamTurnEnd{Claim: testToken})
 			wantTaskSettled(h, "row-1", "the turn that took one copy")
 			budgets.Deaths = 0
 			h.wantBudgets(budgets)
-			published := len(h.tasks.all())
+			published, writes := len(h.tasks.all()), len(h.store.deliveryLog())
 			h.must(StreamTurnStart{Claim: testToken})
 			h.must(StreamCardTaken{Claim: testToken, EventID: order.second(first, last)})
 			h.must(StreamTurnEnd{Claim: testToken})
@@ -656,6 +681,9 @@ func TestATaskWhoseTextChangedGoesUnderAKeyOfItsTextAndEitherCopyIsItsTake(t *te
 			}
 			if got := len(h.tasks.all()); got != published {
 				t.Fatalf("published %d after the other copy's take, want %d: it settles and sends nothing", got, published)
+			}
+			if log := h.store.deliveryLog(); len(log) != writes {
+				t.Fatalf("delivery writes after the other copy's take = %v, want none past the %d before it: it credits nothing", log[writes:], writes)
 			}
 			var confirmed []string
 			for _, event := range events() {
