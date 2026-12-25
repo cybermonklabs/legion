@@ -308,7 +308,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
-		workflow.keptSweepTicks = o.keptSweepTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		plan.identityAs = workflow.identityAs
@@ -317,9 +316,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
-		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
-		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
-		plan.reviewCommits = workflow.reviewCommits
+		plan.prepareReview = workflow.ensureReviewObjects
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.repositoryRoles = workflow.roleFiles.definedRoles
 		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills

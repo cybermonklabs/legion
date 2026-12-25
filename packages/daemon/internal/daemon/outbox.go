@@ -66,84 +66,72 @@ const (
 )
 
 type outbox struct {
-	pool                    *store.Pool
-	records                 record.Store
-	dispatch                dispatch.Client
-	readRunReport           func(context.Context, string, record.RunReportRead) error
-	readAffectedIssue       func(context.Context, string) error
-	prepareReport           func(supervise.Claim)
-	notices                 outboxNotices
-	reportSender            func(context.Context, notify.Message) error
-	queueWorkerEvent        workerEventQueue
-	owedMu                  sync.Mutex
-	owed                    map[int64]roleNotice
-	catchUps                *catchUpPacing
-	supervisor              *supervisor
-	trees                   outboxTrees
-	tokens                  appauth.Tokens
-	handlers                []intake.Handler
-	putProjectController    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
-	controllerP0            bool
-	project                 string
-	dispatchProject         string
-	stateDir                string
-	gitOrigin               workspace.GitOrigin
-	gatedSteps              []record.DesignStep
-	engine                  *workflow.Engine
-	log                     *slog.Logger
-	alerts                  *alertline.Route
-	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
-	corePoint               func(ctx context.Context, issue string, point record.CorePoint) error
-	coreNow                 func() time.Time
-	coreClock               supervise.Clock
-	backstop                time.Duration
-	mergeReads              mergeReadPassCount
-	closeReads              closeReadStreaks
-	idleReleases            bool
-	pauseStopViews          func(issue string) stopViews
-	readPullRequest         func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
-	followHead              func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest) (record.PullRequest, error)
-	applyMergeability       func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
-	readMergeabilityAnswer  func(context.Context, record.PullRequest, githubPullRequest, time.Time) (githubPullRequest, time.Time)
-	applyMergeabilityAnswer func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
-	mergeStateWait          func() time.Duration
-	queueMergeStateFollow   func(follow *record.PullRequest)
-	readLinkedPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
-	linkHead                func(repo string, number int, answered, branch string)
-	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
-	heardSpelling           func(repo string) string
-	streamAt                func(ctx context.Context) (intake.StreamPoint, error)
-	podEnded                func(context.Context, []string)
-	prepareHandover         func(context.Context, intake.Handover) (intake.Handover, error)
-	now                     func() time.Time
-	clock                   supervise.Clock
-	closeReadClock          func() time.Time
-	sweepEvery              time.Duration
-	acts                    workspaceActs
-	provisions              provisionLocks
-	githubAPI               string
-	repositories            *repositories
-	limitsMu                sync.Mutex
-	limits                  map[githubrest.Budget]rateLimit
-	release                 *projectRelease
-	releaseStopped          *releaseStoppedClaims
-	hold                    func(record.OutboxRow) bool
-	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
-	beforeStatusWrite       func(record.OutboxRow)
-	failFinish              func(record.OutboxRow) error
-	issueLocks              *issuelock.Locks
-	refreshPause            func(context.Context) error
-	unheldWarned            sync.Map
-	controllerLaunched      bool
-	marks                   runtime.GatewayClassWriter
-	runs                    func(record.OutboxLane) bool
-	mu                      sync.Mutex
-	running                 bool
-	laneCtx                 context.Context
-	lanes                   map[record.LaneKey]*outboxLane
-	laneCount               func(int)
-	permits                 *lanePermits
-	wg                      sync.WaitGroup
+	pool                 *store.Pool
+	records              record.Store
+	dispatch             dispatch.Client
+	readRunReport        func(context.Context, string, record.RunReportRead) error
+	readAffectedIssue    func(context.Context, string) error
+	prepareReport        func(supervise.Claim)
+	notices              outboxNotices
+	reportSender         func(context.Context, notify.Message) error
+	queueWorkerEvent     workerEventQueue
+	owedMu               sync.Mutex
+	owed                 map[int64]roleNotice
+	catchUps             *catchUpPacing
+	supervisor           *supervisor
+	trees                outboxTrees
+	tokens               appauth.Tokens
+	handlers             []intake.Handler
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	controllerP0         bool
+	project              string
+	dispatchProject      string
+	stateDir             string
+	gitOrigin            workspace.GitOrigin
+	gatedSteps           []record.DesignStep
+	engine               *workflow.Engine
+	log                  *slog.Logger
+	alerts               *alertline.Route
+	owedDelivered        func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
+	corePoint            func(ctx context.Context, issue string, point record.CorePoint) error
+	coreNow              func() time.Time
+	coreClock            supervise.Clock
+	backstop             time.Duration
+	mergeReads           mergeReadPassCount
+	closeReads           closeReadStreaks
+	idleReleases         bool
+	pauseStopViews       func(issue string) stopViews
+	podEnded             func(context.Context, []string)
+	prepareHandover      func(context.Context, intake.Handover) (intake.Handover, error)
+	now                  func() time.Time
+	clock                supervise.Clock
+	closeReadClock       func() time.Time
+	sweepEvery           time.Duration
+	acts                 workspaceActs
+	provisions           provisionLocks
+	githubAPI            string
+	repositories         *repositories
+	limitsMu             sync.Mutex
+	limits               map[githubrest.Budget]rateLimit
+	release              *projectRelease
+	releaseStopped       *releaseStoppedClaims
+	hold                 func(record.OutboxRow) bool
+	beforeStartTask      func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	beforeStatusWrite    func(record.OutboxRow)
+	failFinish           func(record.OutboxRow) error
+	issueLocks           *issuelock.Locks
+	refreshPause         func(context.Context) error
+	unheldWarned         sync.Map
+	controllerLaunched   bool
+	marks                runtime.GatewayClassWriter
+	runs                 func(record.OutboxLane) bool
+	mu                   sync.Mutex
+	running              bool
+	laneCtx              context.Context
+	lanes                map[record.LaneKey]*outboxLane
+	laneCount            func(int)
+	permits              *lanePermits
+	wg                   sync.WaitGroup
 }
 
 type outboxNotices interface {
@@ -787,7 +775,7 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	return r.retryAt(ctx, row, nextAt, cause)
 }
 
-var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPullRequestLinkRead}
+var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead}
 
 func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 	if slices.Contains(readAgainKinds, kind) {
@@ -1013,18 +1001,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.capPrompt(ctx, row, value)
 	case record.UpdateAsk:
 		return r.updateAsk(ctx, row, value)
-	case record.MergeQueueRead:
-		return r.mergeQueueRead(ctx, row, value)
-	case record.MergeQueueRemoval:
-		return r.mergeQueueRemoval(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
-	case record.ConflictConfirm:
-		return r.conflictConfirm(ctx, row, value)
-	case record.PullRequestLinkRead:
-		return r.pullRequestLinkRead(ctx, row, value)
-	case record.PullRequestBranchRead:
-		return r.pullRequestBranchRead(ctx, row, value)
 	case record.CloseRead:
 		return r.closeRead(ctx, row)
 	case record.CloseWaitPublish:
@@ -5348,28 +5326,28 @@ func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (
 	return pull.Head.SHA, nil
 }
 
-func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubPullRequest, ghrepo.Repository, error) {
+func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubrest.PullRequest, ghrepo.Repository, error) {
 	recorded, err := issue.Repository()
 	if err != nil {
-		return githubPullRequest{}, ghrepo.Repository{}, err
+		return githubrest.PullRequest{}, ghrepo.Repository{}, err
 	}
 	return r.pullRequestOnGitHubIn(ctx, recorded, number)
 }
 
-func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repository, number int) (githubPullRequest, ghrepo.Repository, error) {
+func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repository, number int) (githubrest.PullRequest, ghrepo.Repository, error) {
 	if r.tokens == nil {
-		return githubPullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")
+		return githubrest.PullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")
 	}
 	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	repo := r.repositories.serving(recorded)
 	github, err := implementClient(reading, r.tokens, r.githubAPI, repo)
 	if err != nil {
-		return githubPullRequest{}, ghrepo.Repository{}, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
+		return githubrest.PullRequest{}, ghrepo.Repository{}, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
-	var pull githubPullRequest
+	var pull githubrest.PullRequest
 	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
-		return githubPullRequest{}, ghrepo.Repository{}, err
+		return githubrest.PullRequest{}, ghrepo.Repository{}, err
 	}
 	return pull, repo, nil
 }

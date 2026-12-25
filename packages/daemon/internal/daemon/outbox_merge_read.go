@@ -599,3 +599,28 @@ func pullRequestOfLink(link string) (string, int, bool) {
 func linkOfIssue(repo string, recorded ghrepo.Repository, resolved string) bool {
 	return strings.EqualFold(repo, recorded.String()) || resolved != "" && strings.EqualFold(repo, resolved)
 }
+
+type githubPullRequest struct {
+	Number  int    `json:"number"`
+	State   string `json:"state"`
+	HTMLURL string `json:"html_url"`
+	Body    string `json:"body"`
+	Base    struct {
+		Ref  string           `json:"ref"`
+		SHA  string           `json:"sha"`
+		Repo *githubrest.Repo `json:"repo"`
+	} `json:"base"`
+	Head struct {
+		Ref string `json:"ref"`
+		SHA string `json:"sha"`
+	} `json:"head"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+	ClosedAt           time.Time  `json:"closed_at"`
+	Mergeable          *bool      `json:"mergeable"`
+	MergeableState     string     `json:"mergeable_state"`
+	Merged             bool       `json:"merged"`
+	MergeCommitSHA     string     `json:"merge_commit_sha"`
+	MergedAt           time.Time  `json:"merged_at"`
+	RequestedReviewers []struct{} `json:"requested_reviewers"`
+	RequestedTeams     []struct{} `json:"requested_teams"`
+}
