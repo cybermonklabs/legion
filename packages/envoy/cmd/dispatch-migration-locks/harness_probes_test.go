@@ -104,10 +104,11 @@ func (h *holders) release() {
 }
 
 type probeRun struct {
-	result     probeResult
-	pid        int32
-	start, end time.Time
-	terminal   bool
+	result          probeResult
+	pid             int32
+	start, end      time.Time
+	terminal        bool
+	setup, rollback time.Duration
 }
 
 type probes struct {
@@ -163,7 +164,7 @@ func (p *probes) startQueued(tx transactionKey) {
 				return
 			}
 			defer func() { _ = conn.Close(context.Background()) }()
-			_, _ = p.probe(conn, kind, "queued", tx, false)
+			_, _ = p.probe(conn, p.command(conn, kind), "queued", tx, false)
 		}()
 	}
 }
@@ -191,6 +192,7 @@ func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 }
 
 func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-chan struct{}) {
+	command := p.command(conn, kind)
 	lastTimedOut := false
 	for {
 		if p.ctx.Err() != nil {
@@ -205,7 +207,7 @@ func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-ch
 			terminal = true
 		default:
 		}
-		timedOut, err := p.probe(conn, kind, "granted", tx, terminal)
+		timedOut, err := p.probe(conn, command, "granted", tx, terminal)
 		if err != nil || terminal {
 			return
 		}
@@ -228,25 +230,42 @@ func (p *probes) failed(kind, trigger string, tx transactionKey, err error) prob
 	return probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: p.timeout(kind), Err: err.Error()}
 }
 
-func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey, terminal bool) (bool, error) {
+type probeCommand struct {
+	kind, begin, statement string
+	timeout                time.Duration
+	pid                    int32
+}
+
+func (p *probes) command(conn *pgx.Conn, kind string) probeCommand {
 	statement, _ := holderStatement(kind, p.relation)
 	timeout := p.timeout(kind)
-	if _, err := conn.Exec(p.ctx, fmt.Sprintf("begin isolation level read committed; set local lock_timeout = %d", timeout.Milliseconds())); err != nil {
+	return probeCommand{
+		kind: kind, statement: statement, timeout: timeout, pid: int32(conn.PgConn().PID()),
+		begin: fmt.Sprintf("begin isolation level read committed; set local lock_timeout = %d", timeout.Milliseconds()),
+	}
+}
+
+func (p *probes) probe(conn *pgx.Conn, command probeCommand, trigger string, tx transactionKey, terminal bool) (bool, error) {
+	kind, timeout, pid := command.kind, command.timeout, command.pid
+	setupStarted := time.Now()
+	if _, err := conn.Exec(p.ctx, command.begin); err != nil {
 		result := p.failed(kind, trigger, tx, err)
 		p.record(probeRun{result: result, terminal: terminal})
 		return false, err
 	}
-	pid := int32(conn.PgConn().PID())
 	p.mu.Lock()
 	p.running[pid] = true
 	p.mu.Unlock()
 	start := time.Now()
-	_, err := conn.Exec(p.ctx, statement)
+	setupTook := start.Sub(setupStarted)
+	_, err := conn.Exec(p.ctx, command.statement)
 	took := time.Since(start)
 	p.mu.Lock()
 	delete(p.running, pid)
 	p.mu.Unlock()
+	rollbackStarted := time.Now()
 	_, rollbackErr := conn.Exec(context.WithoutCancel(p.ctx), "rollback")
+	rollbackTook := time.Since(rollbackStarted)
 	result := probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: timeout, Took: took, Started: start, Ended: start.Add(took)}
 	var pgErr *pgconn.PgError
 	switch {
@@ -262,7 +281,7 @@ func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey, 
 		err = errors.Join(err, rollbackErr)
 		result.Err = err.Error()
 	}
-	p.record(probeRun{result: result, pid: pid, start: start, end: start.Add(took), terminal: terminal})
+	p.record(probeRun{result: result, pid: pid, start: start, end: start.Add(took), terminal: terminal, setup: setupTook, rollback: rollbackTook})
 	if result.Err != "" {
 		return result.TimedOut, err
 	}
@@ -277,6 +296,23 @@ func (p *probes) record(run probeRun) {
 
 func (p *probes) results(polls []observation) []probeResult {
 	p.all.Wait()
+	for _, kind := range []string{holdRead, holdWrite} {
+		var count int
+		var setup, statement, rollback, longestSetup, longestStatement, longestRollback time.Duration
+		for _, run := range p.runs {
+			if run.result.Kind != kind {
+				continue
+			}
+			count++
+			setup += run.setup
+			statement += run.result.Took
+			rollback += run.rollback
+			longestSetup = max(longestSetup, run.setup)
+			longestStatement = max(longestStatement, run.result.Took)
+			longestRollback = max(longestRollback, run.rollback)
+		}
+		fmt.Printf("probephase run=%s kind=%s count=%d setup_sum=%s statement_sum=%s rollback_sum=%s setup_max=%s statement_max=%s rollback_max=%s\n", p.run, kind, count, setup, statement, rollback, longestSetup, longestStatement, longestRollback)
+	}
 	results := make([]probeResult, len(p.runs))
 	for i, run := range p.runs {
 		results[i] = run.result

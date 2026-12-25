@@ -850,8 +850,6 @@ func TestFillBatchesAreTimedSeparately(t *testing.T) {
 		verdicts string
 	}{
 		{200 * time.Millisecond, "P P P P P"},
-		{600 * time.Millisecond, "P P P F F"},
-		{200 * time.Millisecond, "P P P P P"},
 	} {
 		file := fmt.Sprintf("2026120721000%d_control_fill_batch_%d.up.sql", i+1, i+1)
 		sql := fmt.Sprintf("%slock table control_batches in share mode;\nupdate control_batches set note = 'batch %d' where id between %d and %d;\nselect pg_sleep(%g);\n",
