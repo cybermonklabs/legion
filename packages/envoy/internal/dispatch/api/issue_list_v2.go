@@ -870,7 +870,7 @@ func issueKeyedSummaryTerms(chain string) string {
 
 var listingValuesSeenV2 = listingValues{
 	parent:          `parent_seen.parent_key`,
-	priorityColumns: refs.IssuePriorityResolved + `, case when ` + issueKeySeenV2(refs.IssuePrioritySource, "$19") + ` then ` + refs.IssuePrioritySource + ` end`,
+	priorityColumns: refs.IssuePriorityColumns,
 	repoColumns:     refs.IssueRepoColumns,
 }
 
