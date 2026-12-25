@@ -3,6 +3,7 @@ package holdrecord_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,6 +109,116 @@ func TestTheLimitLedgerFollowsTheHolds(t *testing.T) {
 	require("h-2", "A", byteLimits(20))
 	record("h-2", c.AppliedLimits, "A", byteLimits(5))
 	require("h-2", "A", byteLimits(5))
+}
+
+// The first `streams lower` that leaves a store under a message size limit is dated, once, by the
+// broker's clock: a copier counts from that time every message stored before the limit. No other
+// command dates one, nor does a lower that leaves the store with no such limit, and the time stays as
+// it is through later lowers, later holds and what they record of the store's limits.
+//
+// The broker's clock here is years from this process's. An HTTP date drops the second's fraction, so
+// the time kept is the next second.
+//
+// Controls: a time of this process's clock; a lower with no message size limit that is dated; a second
+// lower that dates it again; an intent, or an update's apply, that drops the time.
+func TestTheFirstMessageSizeLimitIsDatedOnceByTheBroker(t *testing.T) {
+	const lowerCommand = "streams lower"
+	ctx := context.Background()
+	r := newRig(t)
+	c := r.client(t)
+	first := time.Date(2040, 1, 2, 3, 4, 5, 0, time.UTC)
+	brokerAt := func(at time.Time) {
+		r.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+			w.Header().Set("Date", at.Format(http.TimeFormat))
+			return false
+		})
+	}
+	unsized := byteLimits(10)
+	unsized.MaxMsgSize = 0
+	apply := func(holdID, command string, limits holdrecord.Limits) {
+		t.Helper()
+		if _, err := c.Admit(ctx, holdID, cmd(command), nil); err != nil {
+			t.Fatalf("admit %s: %v", command, err)
+		}
+		for _, write := range []func(context.Context, string, string, map[string]holdrecord.Limits) error{c.IntendLimits, c.AppliedLimits} {
+			if err := write(ctx, holdID, command, map[string]holdrecord.Limits{"A": limits}); err != nil {
+				t.Fatalf("%s in hold %s: %v", command, holdID, err)
+			}
+		}
+		if err := c.AppendDone(ctx, holdID, command, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	require := func(holdID string, want *time.Time) {
+		t.Helper()
+		d, _ := journal(t, c, holdID)
+		got := d.Limits["A"].MaxMsgSizeSince
+		if (got == nil) != (want == nil) || got != nil && !got.Equal(*want) {
+			t.Fatalf("hold %s dates the first message size limit %v, want %v", holdID, got, want)
+		}
+	}
+	lowers := func(holdID string, limits holdrecord.Limits) {
+		t.Helper()
+		hold(t, c, holdID, holdrecord.WorkflowStreamsUpdate, nil)
+		run(t, c, holdID, cmd("streams update --barrier-capture"), nil, nil)
+		apply(holdID, lowerCommand, limits)
+	}
+
+	brokerAt(first.Add(-time.Hour))
+	hold(t, c, "h-1", holdrecord.WorkflowStreamsUpdate, nil)
+	apply("h-1", updateCommand, byteLimits(10))
+	require("h-1", nil)
+	release(t, c, "h-1")
+
+	lowers("h-2", unsized)
+	require("h-2", nil)
+	apply("h-2", updateCommand, unsized)
+	release(t, c, "h-2")
+
+	brokerAt(first)
+	lowers("h-3", byteLimits(10))
+	dated := first.Add(time.Second)
+	require("h-3", &dated)
+	brokerAt(first.Add(time.Hour))
+	apply("h-3", updateCommand, byteLimits(10))
+	require("h-3", &dated)
+	release(t, c, "h-3")
+
+	lowers("h-4", byteLimits(5))
+	require("h-4", &dated)
+	apply("h-4", updateCommand, byteLimits(5))
+	release(t, c, "h-4")
+}
+
+// A broker answer that names no time dates nothing: the lower's record fails rather than hold a time
+// of another clock, and leaves the store's intent.
+//
+// Control: a time of this process's clock where the broker names none.
+func TestAMessageSizeLimitIsNotDatedWithoutTheBrokersClock(t *testing.T) {
+	const lowerCommand = "streams lower"
+	ctx := context.Background()
+	r := newRig(t)
+	c := r.client(t)
+	hold(t, c, "h-1", holdrecord.WorkflowStreamsUpdate, nil)
+	run(t, c, "h-1", cmd("streams update --barrier-capture"), nil, nil)
+	if _, err := c.Admit(ctx, "h-1", cmd(lowerCommand), nil); err != nil {
+		t.Fatal(err)
+	}
+	limits := map[string]holdrecord.Limits{"A": byteLimits(10)}
+	if err := c.IntendLimits(ctx, "h-1", lowerCommand, limits); err != nil {
+		t.Fatal(err)
+	}
+	r.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header()["Date"] = nil
+		return false
+	})
+	if err := c.AppliedLimits(ctx, "h-1", lowerCommand, limits); err == nil || !strings.Contains(err.Error(), "Date") {
+		t.Fatalf("an answer with no date gives %v", err)
+	}
+	r.Intercept(nil)
+	if d, _ := journal(t, c, "h-1"); d.Limits["A"].Applied != nil || d.Limits["A"].Intended == nil {
+		t.Fatalf("the lower's record is %+v", d.Limits["A"])
+	}
 }
 
 // A chain of ledgers that breaks leaves no limit known, never a lower one: a hold whose journal was
