@@ -346,6 +346,11 @@ export function RemoveDocument({
       if (reuse) {
         activeDecision.current = previous.decision;
         previous.check = check;
+        setPrompt({
+          kind: "confirm",
+          recoverable: confirmation.recoverable,
+          decision: previous.decision,
+        });
         remove.retry();
         return;
       }
@@ -358,7 +363,7 @@ export function RemoveDocument({
             : { kind: "issue", key: artifact.issue_key },
       };
       activeDecision.current = decision;
-      setPrompt({ ...confirmation, decision });
+      setPrompt({ kind: "confirm", recoverable: confirmation.recoverable, decision });
       const replaces = claimed === undefined ? undefined : { id: claimed.id, key: claimed.key };
       remove.mutate({ artifact, decision, attempt: { attempted: false }, check, replaces });
     });

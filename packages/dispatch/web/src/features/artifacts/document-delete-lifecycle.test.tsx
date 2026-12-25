@@ -685,6 +685,24 @@ test("canceling a fresh confirmation preserves the earlier unconfirmed result", 
     }
   }));
 
+test("a dialog Retry shows its new refusal instead of its earlier uncertain answer", () =>
+  onFakeClock(async () => {
+    const h = harness();
+    try {
+      await prepare(h, "unconfirmed");
+      const key = h.row()?.key;
+      h.setRead(mode);
+      await h.confirm();
+      expect(h.deletes()).toHaveLength(2);
+      await h.answer(refusal());
+      expectRefusal(h, "view", refused);
+      expect(h.row()?.key).toBe(key);
+      expect(within(screen.getByRole("dialog")).getByRole("alert")).not.toHaveTextContent(denied);
+    } finally {
+      h.dispose();
+    }
+  }));
+
 const heldCancellations = [
   { timing: "queued", leave: "close" },
   { timing: "queued", leave: "unmount" },
