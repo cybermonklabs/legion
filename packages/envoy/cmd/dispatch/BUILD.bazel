@@ -892,6 +892,8 @@ go_tagged_test(
 # keep
 go_tagged_test(
     name = "dispatch_bar_multiprocess_test",
+    size = "small",
+    timeout = "short",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -903,9 +905,7 @@ go_tagged_test(
         ]),
     ],
     deadline = 60,
-    size = "small",
     tag = "multiprocess",
-    timeout = "short",
 )
 
 # keep
