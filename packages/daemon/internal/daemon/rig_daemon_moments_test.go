@@ -362,94 +362,61 @@ func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigW
 	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps}, file), file
 }
 
-func testRigMoments(t *testing.T) {
-	run, wait := subtestsAtOnce(t)
-	for _, tc := range []struct {
-		world string
-		at    phase.Phase
-	}{
-		{"accept-unmet", phase.Accepting},
-		{"word-test-broken", phase.Implementing},
-		{"planned-implementing", phase.Implementing},
-		{"word-test-new", phase.Reviewing},
-		{"retro-closed", phase.Done},
-		{"retro-merged", phase.Retro},
-		{"child-in-retro", phase.Retro},
-		{"child-in-merging", phase.Merging},
-	} {
-		run(tc.world, func(t *testing.T) {
-			r, file := newFakeMoment(t, tc.world)
-			replaced := r.transfer(file, nil)
-			if file.paneStartsFirst() && tc.at == phase.Implementing {
-				r.waitPhase(phase.Implementing)
-			}
-			r.wantPhaseAfter(tc.world+"'s moment", tc.at)
-			if tc.at == phase.Implementing || tc.at == phase.Reviewing {
-				pr := r.issue(r.key).PullRequest
-				if pr == nil || pr.State != string(record.PullRequestOpen) || pr.Number != file.Pull || pr.Head != r.world.head {
-					t.Fatalf("%s has pull request %+v, want #%d open at %s", r.key, pr, file.Pull, r.world.head)
-				}
-			}
-			pane := r.worker(rigMomentRoles[file.Moment])
-			if got := r.d.claim(pane.token).Session; got != pane.session || got == replaced {
-				t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
-			}
-			r.enterMomentChild(file, r.person)
-			if tc.world == "child-in-retro" {
-				r.wantChildCommentAfterMove(file.Child.Issue)
-			}
-			r.wantMomentDelivery(pane, file, tc.at)
-			if file.Moment == "reviewing" {
-				if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
-					Body: "Changes needed."}); submitted.Head != r.world.head {
-					t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
-				}
-				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
-				}); status != http.StatusOK {
-					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
-				}
-				pane.endTurn()
-			}
-		})
+func testRigMoment(t *testing.T, world string, at phase.Phase) {
+	r, file := newFakeMoment(t, world)
+	replaced := r.transfer(file, nil)
+	if file.paneStartsFirst() && at == phase.Implementing {
+		r.waitPhase(phase.Implementing)
 	}
-	wait()
+	r.wantPhaseAfter(world+"'s moment", at)
+	if at == phase.Implementing || at == phase.Reviewing {
+		pr := r.issue(r.key).PullRequest
+		if pr == nil || pr.State != string(record.PullRequestOpen) || pr.Number != file.Pull || pr.Head != r.world.head {
+			t.Fatalf("%s has pull request %+v, want #%d open at %s", r.key, pr, file.Pull, r.world.head)
+		}
+	}
+	pane := r.worker(rigMomentRoles[file.Moment])
+	if got := r.d.claim(pane.token).Session; got != pane.session || got == replaced {
+		t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
+	}
+	r.enterMomentChild(file, r.person)
+	if world == "child-in-retro" {
+		r.wantChildCommentAfterMove(file.Child.Issue)
+	}
+	r.wantMomentDelivery(pane, file, at)
+	if file.Moment == "reviewing" {
+		if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
+			Body: "Changes needed."}); submitted.Head != r.world.head {
+			t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
+		}
+		if status, body := r.complete(pane, api.HandoffCompleteRequest{
+			Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
+		}); status != http.StatusOK {
+			t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
+		}
+		pane.endTurn()
+	}
 }
 
-func testRigCaseSteps(t *testing.T) {
-	run, wait := subtestsAtOnce(t)
-	for _, tc := range []struct {
-		moment string
-		steps  []string
-		at     phase.Phase
-	}{
-		{"retro-closed", []string{"implementer", "tester", "reviewer"}, phase.Done},
-		{"retro-merged", []string{"implementer", "tester", "reviewer"}, phase.Retro},
-		{"accept-unmet", []string{"implementer", "tester", "acceptance:owner"}, phase.Accepting},
-		{"notice-merging", []string{"implementer", "tester", "reviewer"}, phase.Merging},
-	} {
-		run(tc.moment, func(t *testing.T) {
-			r, file := newFakeMoment(t, tc.moment, tc.steps...)
-			replaced := r.transfer(file, nil)
-			r.wantPhaseAfter(tc.moment+"'s moment", tc.at)
-			pane := r.worker(rigMomentRoles[file.Moment])
-			if replaced == "" || pane.session == replaced {
-				t.Fatalf("%s did not replace the session %q", pane.token, replaced)
-			}
-			if file.Moment == "notice" {
-				if status, body := r.reportDefect(r.worker(claim.RoleMerger), "Example defect during merging"); status != http.StatusOK {
-					t.Fatalf("the notice's report_defect = %d %s, want 200", status, body)
-				}
-				r.wantMomentNotice(pane.token, "the merger's defect notice", func(n record.Notice) bool {
-					return n.Kind == "defect-reported" && strings.Contains(n.Reason, r.world.head)
-				})
-				r.wantPhaseAfter("the architect received its notice", phase.Merging)
-			} else {
-				r.wantMomentDelivery(pane, file, tc.at)
-			}
-		})
+func testRigCaseStep(t *testing.T, moment string, steps []string, at phase.Phase) {
+	r, file := newFakeMoment(t, moment, steps...)
+	replaced := r.transfer(file, nil)
+	r.wantPhaseAfter(moment+"'s moment", at)
+	pane := r.worker(rigMomentRoles[file.Moment])
+	if replaced == "" || pane.session == replaced {
+		t.Fatalf("%s did not replace the session %q", pane.token, replaced)
 	}
-	wait()
+	if file.Moment == "notice" {
+		if status, body := r.reportDefect(r.worker(claim.RoleMerger), "Example defect during merging"); status != http.StatusOK {
+			t.Fatalf("the notice's report_defect = %d %s, want 200", status, body)
+		}
+		r.wantMomentNotice(pane.token, "the merger's defect notice", func(n record.Notice) bool {
+			return n.Kind == "defect-reported" && strings.Contains(n.Reason, r.world.head)
+		})
+		r.wantPhaseAfter("the architect received its notice", phase.Merging)
+	} else {
+		r.wantMomentDelivery(pane, file, at)
+	}
 }
 
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
