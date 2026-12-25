@@ -1,0 +1,447 @@
+import { Button } from "@legion/design/ui";
+import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  createContext,
+  type FocusEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
+
+import { dangerText } from "../theme/shell-classes";
+import { WINDOW_OVERSCAN } from "./DataTable";
+import { focusLost, focusOwnStop } from "./focus-place";
+import {
+  type PagingEvent,
+  type PagingShown,
+  pagingShown,
+  pagingStart,
+  pagingStep,
+  type QueryContinuation,
+} from "./row-paging";
+
+export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
+
+export type Continuation = QueryContinuation;
+
+export interface Paging {
+  readonly shown: PagingShown;
+  readonly press: () => void;
+}
+
+export interface RowWindowOptions {
+  readonly keys: readonly string[];
+  readonly estimate: (index: number) => number;
+  readonly gap?: number;
+  readonly overscan?: number;
+  readonly scroller?: RefObject<HTMLElement | null>;
+  readonly after?: Continuation;
+}
+
+export interface MountedRow {
+  readonly index: number;
+  readonly key: string;
+}
+
+export interface RowWindowModel {
+  readonly listRef: (node: HTMLElement | null) => void;
+  readonly mounted: readonly MountedRow[];
+  readonly paddingTop: number;
+  readonly paddingBottom: number;
+  readonly measure: (node: Element | null) => void;
+  readonly paging: Paging;
+}
+
+interface ReadersRow {
+  readonly key: string;
+  readonly delta: number;
+}
+
+type AnyVirtualizer = Virtualizer<Window, Element> | Virtualizer<HTMLElement, Element>;
+
+function readersRowOf(
+  virtualizer: AnyVirtualizer,
+  keys: readonly string[],
+  margin: number
+): ReadersRow | null {
+  const offset = virtualizer.scrollOffset ?? 0;
+  if (offset <= margin) return null;
+  const top = virtualizer.measurementsCache.find((item) => item.end > offset);
+  return top === undefined ? null : { delta: top.start - offset, key: keys[top.index] ?? "" };
+}
+
+export function useRowWindow({
+  after,
+  estimate,
+  gap = 0,
+  keys,
+  overscan = WINDOW_OVERSCAN,
+  scroller,
+}: RowWindowOptions): RowWindowModel {
+  const [margin, setMargin] = useState(0);
+  const placed = useRef<{ keys: readonly string[]; virtualizer: AnyVirtualizer | null }>({
+    keys,
+    virtualizer: null,
+  });
+  const prior = placed.current;
+  const readersRow =
+    prior.keys !== keys && prior.virtualizer !== null
+      ? readersRowOf(prior.virtualizer, prior.keys, margin)
+      : null;
+  const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
+  const shared = {
+    count: keys.length,
+    estimateSize: estimate,
+    gap,
+    getItemKey,
+    overscan,
+    scrollMargin: margin,
+  };
+  const page = useWindowVirtualizer({ ...shared, enabled: scroller === undefined });
+  const box = useVirtualizer({
+    ...shared,
+    enabled: scroller !== undefined,
+    getScrollElement: () => scroller?.current ?? null,
+  });
+  const virtualizer = scroller === undefined ? page : box;
+  const list = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (node === null) return;
+    const scrollBox = scroller?.current ?? null;
+    const boxTop =
+      scrollBox === null ? 0 : scrollBox.getBoundingClientRect().top + scrollBox.clientTop;
+    const start =
+      node.getBoundingClientRect().top -
+      boxTop +
+      (scrollBox === null ? window.scrollY : scrollBox.scrollTop);
+    if (Math.abs(start - margin) >= 1) setMargin(start);
+  });
+
+  useLayoutEffect(() => {
+    const before = placed.current.keys;
+    placed.current = { keys, virtualizer };
+    if (before === keys || readersRow === null) return;
+    const from = before.indexOf(readersRow.key);
+    const kept = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
+    if (kept === undefined) return;
+    virtualizer.getVirtualItems();
+    const start = virtualizer.measurementsCache[keys.indexOf(kept)]?.start;
+    if (start === undefined) return;
+    const by =
+      start - (kept === readersRow.key ? readersRow.delta : 0) - (virtualizer.scrollOffset ?? 0);
+    if (Math.abs(by) < 1) return;
+    const scrollBox = scroller?.current ?? null;
+    if (scrollBox === null) window.scrollBy(0, by);
+    else scrollBox.scrollTop += by;
+  });
+
+  const visibleEnd = virtualizer.range?.endIndex;
+  const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
+  const paging = useRef(pagingStart(after?.cursor));
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
+  const latest = useRef(after);
+  latest.current = after;
+  const committed = useRef<{ drawn: boolean; cursor: string | undefined }>({
+    cursor: undefined,
+    drawn: false,
+  });
+  const send = useCallback(function send(event: PagingEvent): void {
+    const before = paging.current;
+    const stepped = pagingStep(before, event);
+    paging.current = stepped.state;
+    const { request } = stepped;
+    if (request !== undefined) {
+      const read = latest.current?.load;
+      if (read === undefined) {
+        send({ cursor: request, outcome: "failed", type: "settled" });
+      } else {
+        read(request).then(
+          (outcome) => send({ cursor: request, outcome, type: "settled" }),
+          () => send({ cursor: request, outcome: "failed", type: "settled" })
+        );
+      }
+    }
+    if (pagingShown(paging.current) !== pagingShown(before)) rerender();
+  }, []);
+  const observe = useCallback(
+    function observe(): void {
+      const live = latest.current?.live.read();
+      if (live === undefined) return;
+      const drawn = committed.current.drawn && committed.current.cursor === live.cursor;
+      const seen = paging.current;
+      if (
+        !seen.waiting &&
+        drawn === seen.drawn &&
+        live.query === seen.query &&
+        live.cursor === seen.cursor
+      ) {
+        return;
+      }
+      send({ cursor: live.cursor, drawn, query: live.query, type: "observed" });
+    },
+    [send]
+  );
+  const liveKey = after?.live.key;
+  useEffect(() => {
+    if (liveKey === undefined) return;
+    return latest.current?.live.subscribe(() => queueMicrotask(observe));
+  }, [liveKey, observe]);
+  useEffect(() => {
+    if (after === undefined) return;
+    const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
+    const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
+    committed.current = { cursor: after.cursor, drawn };
+    observe();
+  });
+
+  const items = virtualizer.getVirtualItems();
+  const first = items[0];
+  const last = items.at(-1);
+  return {
+    listRef: (node) => {
+      list.current = node;
+    },
+    measure: virtualizer.measureElement,
+    mounted: items.map((item) => ({ index: item.index, key: keys[item.index] ?? "" })),
+    paging: {
+      press: () => {
+        const live = latest.current?.live.read();
+        if (live === undefined || committed.current.cursor !== live.cursor) return;
+        observe();
+        send({ type: paging.current.refused ? "retry" : "show-more" });
+      },
+      shown: pagingShown(paging.current),
+    },
+    paddingBottom: last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin),
+    paddingTop: first === undefined ? 0 : first.start - margin,
+  };
+}
+
+type HeldFocus =
+  | { readonly element: Element; readonly key: string }
+  | { readonly list: HTMLElement; readonly key: string };
+
+export function useWindowFocus(
+  listRef: RefObject<HTMLElement | null>,
+  keys: readonly string[]
+): {
+  readonly onBlur: (event: FocusEvent<HTMLElement>) => void;
+  readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
+} {
+  const held = useRef<HeldFocus | null>(null);
+  const mountedRow = (key: string) =>
+    listRef.current?.querySelector<HTMLElement>(
+      `:scope > [${WINDOW_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`
+    ) ?? null;
+
+  useLayoutEffect(() => {
+    const leaveOnFocus = () => {
+      held.current = null;
+    };
+    document.addEventListener("focusin", leaveOnFocus, true);
+    return () => document.removeEventListener("focusin", leaveOnFocus, true);
+  }, []);
+
+  useLayoutEffect(() => {
+    const noted = held.current;
+    if (noted === null) return;
+    if (!keys.includes(noted.key)) {
+      held.current = null;
+      return;
+    }
+    if ("list" in noted) {
+      if (document.activeElement !== noted.list) {
+        held.current = null;
+        return;
+      }
+      const row = mountedRow(noted.key);
+      if (row === null) return;
+      held.current = null;
+      row.focus({ preventScroll: true });
+      return;
+    }
+    const list = listRef.current;
+    if (noted.element.isConnected || list === null) return;
+    held.current = null;
+    if (!focusLost() || mountedRow(noted.key) !== null) return;
+    focusOwnStop(list);
+    if (document.activeElement === list) held.current = { key: noted.key, list };
+  });
+
+  return {
+    onBlur: (event) => {
+      const noted = held.current;
+      if (noted === null || !("element" in noted) || noted.element !== event.target) return;
+      queueMicrotask(() => {
+        if (
+          held.current === noted &&
+          noted.element.isConnected &&
+          document.activeElement !== noted.element
+        ) {
+          held.current = null;
+        }
+      });
+    },
+    onFocus: (event) => {
+      const row = event.target.closest(`[${WINDOW_ROW_ATTRIBUTE}]`);
+      const key =
+        row?.parentElement === listRef.current ? row?.getAttribute(WINDOW_ROW_ATTRIBUTE) : null;
+      held.current = key == null ? null : { element: event.target, key };
+    },
+  };
+}
+
+interface WindowSlot {
+  readonly index: number;
+  readonly key: string;
+  readonly measure: (node: Element | null) => void;
+  readonly setSize: number;
+}
+
+const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
+
+export function useWindowRow(): {
+  readonly "aria-posinset"?: number;
+  readonly "aria-setsize"?: number;
+  readonly "data-index"?: number;
+  readonly [WINDOW_ROW_ATTRIBUTE]?: string;
+  readonly ref?: (node: Element | null) => void;
+  readonly tabIndex?: number;
+} {
+  const slot = useContext(WindowSlotContext);
+  if (slot === undefined) return {};
+  return {
+    "aria-posinset": slot.index + 1,
+    "aria-setsize": slot.setSize,
+    "data-index": slot.index,
+    [WINDOW_ROW_ATTRIBUTE]: slot.key,
+    ref: slot.measure,
+    tabIndex: -1,
+  };
+}
+
+export interface RowWindowProps<Row> {
+  readonly rows: readonly Row[];
+  readonly rowKey: (row: Row) => string;
+  readonly children: (row: Row) => ReactNode;
+  readonly estimate: (row: Row) => number;
+  readonly gap?: number;
+  readonly scroller?: RefObject<HTMLElement | null>;
+  readonly after?: Continuation;
+  readonly total?: number;
+  readonly label: string;
+  readonly as?: "ol" | "ul";
+  readonly words?: ContinuationWords;
+}
+
+export interface ContinuationWords {
+  readonly more: string;
+  readonly loading: string;
+  readonly retry: string;
+  readonly refused: string;
+}
+
+function ContinuationControl({
+  paging,
+  words,
+}: {
+  readonly paging: Paging;
+  readonly words: ContinuationWords;
+}): ReactNode {
+  if (paging.shown === "end") return null;
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-3">
+      {paging.shown === "failed" ? (
+        <p className={`text-sm ${dangerText}`} role="alert">
+          {words.refused}
+        </p>
+      ) : null}
+      <Button onClick={paging.press} pending={paging.shown === "loading"}>
+        {paging.shown === "loading"
+          ? words.loading
+          : paging.shown === "failed"
+            ? words.retry
+            : words.more}
+      </Button>
+    </div>
+  );
+}
+
+export function RowWindow<Row>({
+  after,
+  as: List = "ul",
+  children,
+  estimate,
+  gap = 0,
+  label,
+  rowKey,
+  rows,
+  scroller,
+  total,
+  words,
+}: RowWindowProps<Row>): ReactNode {
+  const keySequence = useRef<readonly string[]>([]);
+  const before = keySequence.current;
+  if (before.length !== rows.length || rows.some((row, index) => rowKey(row) !== before[index])) {
+    keySequence.current = rows.map(rowKey);
+  }
+  const keys = keySequence.current;
+  const rowsWindow = useRowWindow({
+    after,
+    estimate: (index) => {
+      const row = rows[index];
+      return row === undefined ? 0 : estimate(row);
+    },
+    gap,
+    keys,
+    scroller,
+  });
+  const listRef = useRef<HTMLElement | null>(null);
+  const focus = useWindowFocus(listRef, keys);
+  const setSize = total ?? -1;
+  return (
+    <>
+      <List
+        aria-label={label}
+        onBlur={focus.onBlur}
+        onFocus={focus.onFocus}
+        ref={(node: HTMLElement | null) => {
+          listRef.current = node;
+          rowsWindow.listRef(node);
+        }}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          paddingBottom: rowsWindow.paddingBottom,
+          paddingTop: rowsWindow.paddingTop,
+          rowGap: gap,
+        }}
+        tabIndex={-1}
+      >
+        {rowsWindow.mounted.map(({ index, key }) => {
+          const row = rows[index];
+          if (row === undefined) return null;
+          return (
+            <WindowSlotContext
+              key={key}
+              value={{ index, key, measure: rowsWindow.measure, setSize }}
+            >
+              {children(row)}
+            </WindowSlotContext>
+          );
+        })}
+      </List>
+      {after === undefined || words === undefined ? null : (
+        <ContinuationControl paging={rowsWindow.paging} words={words} />
+      )}
+    </>
+  );
+}
