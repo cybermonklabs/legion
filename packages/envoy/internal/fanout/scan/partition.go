@@ -1639,7 +1639,7 @@ func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *
 	o := &owed{src: src, before: before, backfill: backfill}
 	p.routeWakes(o, result.Writes)
 	for _, w := range result.Writes {
-		if w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker {
+		if (w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker) || p.marks.view(w.Session) != nil {
 			continue
 		}
 		if p.heldFor(w.Session) {
