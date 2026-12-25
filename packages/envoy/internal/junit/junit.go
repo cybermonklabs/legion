@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Case is one result from a JUnit testcase element.
@@ -65,6 +66,11 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 	if err != nil {
 		return nil, err
 	}
+	// encoding/xml does not apply DTD attribute defaults. Reject directives so no
+	// outcome can be supplied outside the attributes that this reader observes.
+	if _, ok := token.(xml.Directive); ok {
+		return nil, errors.New("JUnit XML directives, including DOCTYPE, are unsupported")
+	}
 	if start, ok := token.(xml.StartElement); ok {
 		seen := make(map[xml.Name]bool, len(start.Attr))
 		for _, attr := range start.Attr {
@@ -72,26 +78,56 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 				return nil, fmt.Errorf("<%s> repeats attribute %q", start.Name.Local, attr.Name.Local)
 			}
 			seen[attr.Name] = true
+			if namespaceDeclaration(attr.Name) && (attr.Value == "xmlns" || attr.Value == "http://www.w3.org/2000/xmlns/") {
+				return nil, errors.New("the report binds a reserved namespace declaration name")
+			}
 		}
 	}
 	return token, nil
+}
+
+func namespaceDeclaration(name xml.Name) bool {
+	return name.Space == "xmlns" || name == (xml.Name{Local: "xmlns"})
+}
+
+// suppression reports whether an outcome attribute says the case did not run.
+// A present outcome must be supported before it can contribute to a pass.
+func suppression(attr xml.Attr) (bool, error) {
+	field := strings.ToLower(attr.Name.Local)
+	switch field {
+	case "status", "result":
+	default:
+		return false, nil
+	}
+	value := attr.Value
+	switch {
+	case field == "status" && value == "run", field == "result" && value == "completed":
+		return false, nil
+	case field == "status" && value == "notrun", field == "result" && (value == "suppressed" || value == "skipped"):
+		return true, nil
+	default:
+		return false, fmt.Errorf("unrecognised JUnit outcome %s=%q", field, value)
+	}
 }
 
 func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	var c Case
 	var failed, skipped bool
 	for _, attr := range start.Attr {
-		// A suppression marker applies even when a writer qualifies the attribute.
-		// Other status or result values cannot cancel it.
-		switch {
-		case attr.Name == (xml.Name{Local: "name"}):
+		if namespaceDeclaration(attr.Name) {
+			continue
+		}
+		switch attr.Name {
+		case xml.Name{Local: "name"}:
 			c.Name = attr.Value
-		case attr.Name == (xml.Name{Local: "classname"}):
+		case xml.Name{Local: "classname"}:
 			c.Class = attr.Value
-		case attr.Name.Local == "status" && attr.Value == "notrun":
-			skipped = true
-		case attr.Name.Local == "result" && (attr.Value == "suppressed" || attr.Value == "skipped"):
-			skipped = true
+		default:
+			suppressed, err := suppression(attr)
+			if err != nil {
+				return Case{}, err
+			}
+			skipped = skipped || suppressed
 		}
 	}
 	if c.Name == "" {

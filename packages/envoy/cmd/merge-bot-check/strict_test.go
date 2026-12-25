@@ -814,6 +814,46 @@ func TestReadJUnitSuppressionAttributeSpellings(t *testing.T) {
 	}
 }
 
+func TestReadJUnitPositionsRequiresUnambiguousOutcomes(t *testing.T) {
+	t.Parallel()
+	const target = "//pkg:a_test"
+	const path = target + ".shard_1_of_2"
+	position := testPosition{Directory: "shard_1_of_2"}
+	for _, tc := range []struct {
+		name, report, reason string
+	}{
+		{"uppercase status", `<testsuite><testcase name="case" status="NOTRUN"/></testsuite>`, `status="NOTRUN"`},
+		{"mixed-case result", `<testsuite><testcase name="case" result="Suppressed"/></testsuite>`, `result="Suppressed"`},
+		{"padded status", `<testsuite><testcase name="case" status=" notrun "/></testsuite>`, `status=" notrun "`},
+		{"cancelled result", `<testsuite><testcase name="case" result="cancelled"/></testsuite>`, `result="cancelled"`},
+		{"interrupted status", `<testsuite><testcase name="case" status="interrupted"/></testsuite>`, `status="interrupted"`},
+		{"empty result", `<testsuite><testcase name="case" result=""/></testsuite>`, `result=""`},
+		{"unknown qualified result beside completion", `<testsuite xmlns:x="urn:runner"><testcase name="case" result="completed" x:result="deferred-by-runner"/></testsuite>`, `result="deferred-by-runner"`},
+		{"defaulted status", `<!DOCTYPE testsuite [<!ATTLIST testcase status CDATA "notrun">]><testsuite><testcase name="case"/></testsuite>`, "DOCTYPE"},
+		{"defaulted qualified result", `<!DOCTYPE testsuite [<!ATTLIST testcase x:result CDATA "suppressed">]><testsuite xmlns:x="urn:runner"><testcase name="case"/></testsuite>`, "DOCTYPE"},
+		{"namespace bound to decoder's declaration marker", `<testsuite xmlns:x="x&#109;lns"><testcase name="case" x:status="notrun"/></testsuite>`, "namespace"},
+		{"namespace declarations on a running case", `<?xml version="1.0"?><testsuite><testcase name="case" status="run" xmlns:status="notrun" xmlns:result="suppressed"/></testsuite>`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read, g := readJUnitPositions("the report", target, []testPosition{position}, func(testPosition) bool { return true }, func(testPosition) ([]byte, error) {
+				return []byte(tc.report), nil
+			})
+			if tc.reason == "" {
+				want := junitCase{Name: "case", Status: "PASSED", Positions: path}
+				if len(g) != 0 || len(read.Missing) != 0 || len(read.Cases) != 1 || read.Cases[0] != want {
+					t.Fatalf("read %+v with gaps %v; want %+v and no gaps", read, g, want)
+				}
+				return
+			}
+			if len(read.Cases) != 0 || len(read.Missing) != 0 || len(g) != 1 ||
+				g[0].path != path || g[0].scope != target || !strings.Contains(g[0].reason, tc.reason) {
+				t.Fatalf("read %+v with gaps %v; want only a gap at %s explaining %q", read, g, path, tc.reason)
+			}
+		})
+	}
+}
+
 func TestReadListPagesRejectsAmbiguousEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -843,5 +883,22 @@ func TestReadListPagesRejectsAmbiguousEnvelope(t *testing.T) {
 				t.Fatalf("the read returned %v, want a gap naming the ambiguous %s member", err, tc.field)
 			}
 		})
+	}
+}
+
+func TestReadJUnitOutcomeNeedsKnownValue(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"status", "result"} {
+		for _, prefix := range []string{"", "fresh:"} {
+			name := prefix + field
+			t.Run(name, func(t *testing.T) {
+				xml := `<testsuite xmlns:fresh="urn:another-writer"><testcase name="case" ` + name +
+					`="future-` + field + `"/></testsuite>`
+				cases, err := readJUnit([]byte(xml))
+				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), field) {
+					t.Fatalf("read %+v, %v; want an unreadable position naming %s", cases, err, field)
+				}
+			})
+		}
 	}
 }
