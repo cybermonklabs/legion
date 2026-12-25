@@ -173,6 +173,7 @@ Beside another namespace's fan-out that reports, and beside another project's, t
 `delivery.rules.test-horizon.yaml` holds the groups that check the rule far past their start, also written by `TestTheLagRuleTestsAreAFreshGeneration`: there one partition silent at 0 lag while the other reports still fires at 30 and at 48 hours, while its 30-second group holds the alert to 24h10m and not 23h10m.
 Its `evaluation_interval` is 5 minutes, and its series are stepped at 5 minutes: a rule whose `for` is 0s fires at an evaluation whatever the evaluations before it, so a check 48 hours on needs 579 evaluations, not 5,781.
 The rule, its ranges and its threshold are those of the test stack's render; only the test's cadence differs, and the check module's group checks read `delivery.rules.test.yaml` alone.
+That 30-second group gives the reporting partition and the partition count from 23h only: at 23h10m and at 24h10m the rule's 24-hour ranges read them as they read reports from 0, every evaluation from 23h to 24h10m has both partitions' reports in range, and before 23h no partition count stands, so the group's 2,901 evaluations carry little data (about 30 s in the pod against 42-52 s with reports from 0).
 The groups at exactly 48 hours of a reporting partition list whole minutes, where the subquery reads the newest report at its own time.
 
 ### The parts

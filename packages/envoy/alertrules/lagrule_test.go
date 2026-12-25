@@ -281,16 +281,16 @@ var lagGroups = []lagGroup{
 	},
 	{
 		name:    "one partition silent at 0 lag while the other reports",
-		comment: "Replica b's partition 1 stops reporting at 10m with a lag of 0, while replica a's partition 0 reports on and both replicas serve the partition count of 2. One partition with no report for 24 hours fires the alert at 24h10m, with no partition label; the horizon group of the same reports holds it firing at 30 and 48 hours.",
+		comment: "Replica b's partition 1 reports a lag of 0 until 10m and stops. Replica a starts at 23h and reports partition 0 at a lag of 0 under the partition count of 2, the series the rule reads at 23h10m and 24h10m, whose 24-hour ranges reach back to 0 and to 10m. Both partitions' reports stand within 24 hours at 23h10m and at every evaluation to 24h10m, and the alert stays empty; partition 1's last report leaves the range at 24h10m, where the alert fires with no partition label. Before 23h no partition count stands, so nothing fires. The horizon group gives replica a's reports from 0 and holds the alert firing at 30 and 48 hours.",
 		reports: []report{
-			{series: lagSeries, partition: "0", replica: "a", value: 0, to: lastSeen + 24*hour},
-			{series: endsLagSeries, partition: "0", replica: "a", value: 0, to: lastSeen + 24*hour},
-			{series: configuredSeries, replica: "a", value: 2, to: lastSeen + 24*hour},
+			{series: lagSeries, partition: "0", replica: "a", value: 0, from: 23 * hour, to: lastSeen + 24*hour},
+			{series: endsLagSeries, partition: "0", replica: "a", value: 0, from: 23 * hour, to: lastSeen + 24*hour},
+			{series: configuredSeries, replica: "a", value: 2, from: 23 * hour, to: lastSeen + 24*hour},
 			{series: lagSeries, partition: "1", replica: "b", value: 0, to: lastSeen},
 			{series: endsLagSeries, partition: "1", replica: "b", value: 0, to: lastSeen},
-			{series: configuredSeries, replica: "b", value: 2, to: lastSeen + 24*hour},
 		},
 		exprs: []exprTest{
+			{expr: "count(count by (partition) (last_over_time(" + ourLag + "[24h])))", at: lastSeen + 23*hour, samples: map[string]float64{"": 2}},
 			{expr: "count(count by (partition) (last_over_time(" + ourLag + "[24h])))", at: lastSeen + 24*hour, samples: map[string]float64{"": 1}},
 			{expr: "max(last_over_time(" + ourConfigured + "[24h]))", at: lastSeen + 24*hour, samples: map[string]float64{"": 2}},
 		},

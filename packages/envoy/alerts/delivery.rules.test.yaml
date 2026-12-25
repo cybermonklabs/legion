@@ -8215,26 +8215,32 @@ tests:
               summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
               owner: marks
 
-  # Replica b's partition 1 stops reporting at 10m with a lag of 0, while replica a's partition 0
-  # reports on and both replicas serve the partition count of 2. One partition with no report for 24
-  # hours fires the alert at 24h10m, with no partition label; the horizon group of the same reports
-  # holds it firing at 30 and 48 hours.
+  # Replica b's partition 1 reports a lag of 0 until 10m and stops. Replica a starts at 23h and
+  # reports partition 0 at a lag of 0 under the partition count of 2, the series the rule reads at
+  # 23h10m and 24h10m, whose 24-hour ranges reach back to 0 and to 10m. Both partitions' reports
+  # stand within 24 hours at 23h10m and at every evaluation to 24h10m, and the alert stays empty;
+  # partition 1's last report leaves the range at 24h10m, where the alert fires with no partition
+  # label. Before 23h no partition count stands, so nothing fires. The horizon group gives replica
+  # a's reports from 0 and holds the alert firing at 30 and 48 hours.
   - name: 'envoy_marks_fanout_lag: one partition silent at 0 lag while the other reports'
     interval: 30s
     input_series:
       - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
-        values: '0x2900'
+        values: '_x2760 0x140'
       - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
-        values: '0x2900'
+        values: '_x2760 0x140'
       - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
-        values: '2x2900'
+        values: '_x2760 2x140'
       - series: 'envoy_fanout_partition_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x20'
       - series: 'envoy_marks_ends_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
-        values: '2x2900'
     promql_expr_test:
+      - expr: count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])))
+        eval_time: 23h10m
+        exp_samples:
+          - labels: '{}'
+            value: 2
       - expr: count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])))
         eval_time: 24h10m
         exp_samples:
