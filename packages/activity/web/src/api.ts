@@ -21,11 +21,14 @@ export function watchActivityRevision(onUpdate: () => void): () => void {
   };
 }
 
-export async function fetchActivity(url: string, init: RequestInit): Promise<Response> {
-  const response = await fetch(url, init);
+function noteRevision(response: Response): Response {
   const revision = response.headers.get(revisionHeader);
   if (revision !== null) for (const observe of activityRevisions) observe(revision);
   return response;
+}
+
+export async function fetchActivity(url: string, init: RequestInit): Promise<Response> {
+  return noteRevision(await fetch(url, init));
 }
 
 export class ActivityReadError extends Error {
@@ -99,7 +102,31 @@ export function subscribeWarming(listener: () => void): () => void {
   };
 }
 
-/** Sends the request again while the service answers 503 for a reason that ends (see above). */
+const noAnswerWaitsMs = [250, 750];
+
+async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSignal }) {
+  const repeatable = (init.method ?? "GET").toUpperCase() === "GET";
+  for (let attempt = 0; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(url, init);
+    } catch (error) {
+      init.signal.throwIfAborted();
+      const ms = noAnswerWaitsMs[attempt];
+      if (!repeatable || ms === undefined) throw error;
+      await wait(ms, init.signal);
+      continue;
+    }
+    return noteRevision(response);
+  }
+}
+
+/**
+ * Sends the request again while the service answers 503 for a reason that ends (see above). A GET
+ * that gets no answer at all (the browser's "Failed to fetch") is sent again after 250 ms and after
+ * 750 ms before its error goes to the page; an HTTP error, and a request other than GET, is not sent
+ * again this way. A cancelled request ends with its cancel reason.
+ */
 export async function untilWarm(
   url: string,
   init: RequestInit & { signal: AbortSignal }
@@ -109,7 +136,7 @@ export async function untilWarm(
   const read = Symbol(url);
   try {
     while (true) {
-      const response = await fetchActivity(url, init);
+      const response = await fetchAnswer(url, init);
       if (response.status !== 503) return response;
       const body: unknown = await response
         .clone()
