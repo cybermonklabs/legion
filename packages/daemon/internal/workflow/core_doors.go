@@ -24,7 +24,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, err
 	}
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
-		return false, e.refuseLostStart(ctx, tx, s, why, named, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, s, why, named, owed, obligationGeneration, "")
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
@@ -38,12 +38,15 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 }
 
 func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, s TaskScope, why, role string,
-	owed record.ObligationRef, obligationGeneration uint64,
+	owed record.ObligationRef, obligationGeneration uint64, waitRefusal string,
 ) error {
 	issue := s.issue
 	until := "the deployment's `models` setting lists the model again"
 	if s.walk.planRole(role) == nil {
 		until = "a version of the plan defines the role again"
+	}
+	if owed.Kind == obligationStartKind || waitRefusal != "" {
+		why = strings.TrimSuffix(why, "; "+e.cfg.Deployment.Listed())
 	}
 	refusal := why + "; no agent starts for it until " + until + ", or the owner gives the step another role"
 	e.logOnCommit(ctx, "workflow: a step's start is refused", "issue", issue.Key,
@@ -54,6 +57,12 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, s TaskScope, wh
 	written, err := e.store.RecordRefusedStart(ctx, tx, issue.Project, issue.Key, obligationGeneration, owed.Episode, refusal)
 	if err != nil || !written {
 		return err
+	}
+	if waitRefusal != "" {
+		recorded, _, err := e.store.StartFailure(ctx, tx, issue.Project, issue.Key, int64(obligationGeneration), owed.Episode)
+		if err != nil || recorded == waitRefusal {
+			return err
+		}
 	}
 	architect, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -83,7 +92,7 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 }
 
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
-	obligationGeneration uint64, fresh bool,
+	obligationGeneration uint64, fresh bool, waitRefusal string,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -94,7 +103,7 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 		return false, fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
-		return false, e.refuseLostStart(ctx, tx, s, why, named, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, s, why, named, owed, obligationGeneration, waitRefusal)
 	}
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
@@ -224,7 +233,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
-		return false, e.refuseLostStart(ctx, tx, s, why, lost, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, s, why, lost, owed, obligationGeneration, "")
 	}
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,

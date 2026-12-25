@@ -319,7 +319,7 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 				}
 				if owed.Episode != 0 {
 					why, role, _ := s.walk.lostWork(lost, e.cfg.Deployment)
-					if err := e.refuseLostStart(ctx, tx, s, why, role, owed, s.issue.Generation); err != nil {
+					if err := e.refuseLostStart(ctx, tx, s, why, role, owed, s.issue.Generation, ""); err != nil {
 						return err
 					}
 					continue
