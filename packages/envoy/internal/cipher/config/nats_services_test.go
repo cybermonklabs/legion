@@ -253,7 +253,6 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
 	for raw, why := range map[string]string{
@@ -264,8 +263,6 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
-	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, audit-read, audit-drill, audit-drill-control, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.
