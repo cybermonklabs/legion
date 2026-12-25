@@ -548,15 +548,34 @@ const issueProgressGroupedJoin = `left join (
 		group by c.parent_key
 	) progress on progress.parent_key = i.key`
 
+// pageBlockersOf is a derived table of the blockers of the listed issues whose links match
+// issueKeyIn (a predicate on issue_links l): per issue with blockers, issue_key, keys (its
+// blocked_by targets, sorted) and unmet (issue_unmet_blockers of them). The page's links are read
+// once and their targets' statuses once, by key: a join of the links to issues lets the planner
+// pass over every issue to read a few statuses.
+func pageBlockersOf(issueKeyIn string) string {
+	return `(
+		with page_links as materialized (
+			select l.issue_key, l.target_key
+			from issue_links l
+			where l.kind = 'blocked_by' and ` + issueKeyIn + `
+		), page_targets as materialized (
+			select t.key, t.status
+			from issues t
+			where t.key = any(array(select target_key from page_links))
+		)
+		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
+		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, pt.status)) as unmet
+		from page_links pl
+		left join page_targets pt on pt.key = pl.target_key
+		group by pl.issue_key
+	)`
+}
+
+var issueSummaryBlockersJoin = `left join ` + pageBlockersOf(`l.issue_key in (select key from subjects)`) + ` blockers on blockers.issue_key = i.key`
+
 func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
-	joins := `left join (
-		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys,
-		       array_agg(l.target_key order by l.target_key) filter (where t.status <> 'done') as unmet
-		from issue_links l
-		left join issues t on t.key = l.target_key
-		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
-		group by l.issue_key
-	) blockers on blockers.issue_key = i.key
+	joins := issueSummaryBlockersJoin + `
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
 		select a.issue_key, count(*) as total

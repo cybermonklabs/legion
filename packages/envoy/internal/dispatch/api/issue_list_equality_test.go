@@ -86,8 +86,8 @@ const mainIssueSummaryHead = `
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 	       i.assignee, i.route, i.updated_at, i.last_seq,
 	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
-	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l join issues t on t.key = l.target_key
-	                 where l.issue_key = i.key and l.kind = 'blocked_by' and t.status <> 'done'), '{}'),
+	       issue_unmet_blockers((select jsonb_object_agg(l.target_key, t.status) from issue_links l join issues t on t.key = l.target_key
+	                 where l.issue_key = i.key and l.kind = 'blocked_by')),
 	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,

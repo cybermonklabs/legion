@@ -159,6 +159,9 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 
 const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
 
+var priorityPageBlockersJoin = `left join ` + pageBlockersOf(`l.issue_key collate "C" in (select key collate "C" from priority_page)`) +
+	` blockers on blockers.issue_key collate "C" = p.key collate "C"`
+
 func priorityPageAllQuery(source issueListingSource) string {
 	membersBase := `select m.issue_key as key, m.own, m.inherited,
 		       row_number() over (order by ` + priorityPageOrder + `) as place
@@ -172,15 +175,6 @@ func priorityPageAllQuery(source issueListingSource) string {
 		   or i.parent_key collate "C" in (select key collate "C" from priority_page)
 	)`
 		narrowJoins = `left join (
-			select l.issue_key collate "C" as issue_key, array_agg(l.target_key order by l.target_key) as keys,
-			       array_agg(l.target_key order by l.target_key) filter (where t.status <> 'done') as unmet
-			from issue_links l
-			left join issues t on t.key = l.target_key
-			where l.kind = 'blocked_by'
-			  and l.issue_key collate "C" in (select key collate "C" from priority_page)
-			group by 1
-		) blockers on blockers.issue_key = p.key collate "C"
-		left join (
 			select a.issue_key collate "C" as issue_key, count(*) as total
 			from asks a
 			where a.state = 'open'
@@ -269,6 +263,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 		       comp.owner_key as comp_owner_key, comp.mode as comp_mode, comp.reason as comp_reason,
 		       comp.ids as comp_ids, comp.unknown as comp_unknown
 		from priority_page p
+		` + priorityPageBlockersJoin + `
 		` + narrowJoins + `
 		left join comp on comp.key = p.key collate "C"
 		offset 0
@@ -311,6 +306,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 		       coalesce(progress.children_done, 0) as children_done,
 		       coalesce(progress.children_total, 0) as children_total
 		from priority_page p
+		` + priorityPageBlockersJoin + `
 		` + narrowJoins + `
 		offset 0
 	) n

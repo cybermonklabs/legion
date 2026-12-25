@@ -893,9 +893,9 @@ type IssueAdvance struct {
 
 // IssueEligibility is whether an issue's blockers let it start: UnmetBlockers the sorted keys of
 // its blocked_by targets whose status is not done, [] when none is, and Eligible whether that list
-// is empty. A read and an issue event compute both from the rows of their own statement
-// (store.IssueUnmetBlockersOf), after the write the event reports; an issue that carries no such
-// read carries neither field.
+// is empty. A read and an issue event compute both from the rows of their own statement through
+// the SQL function issue_unmet_blockers, after the write the event reports; an issue that carries
+// no such read carries neither field.
 type IssueEligibility struct {
 	Eligible      *bool    `json:"eligible,omitempty"`
 	UnmetBlockers []string `json:"unmet_blockers,omitzero"`

@@ -186,9 +186,9 @@ with recursive advances_relations as (
 	       moved.created_at, moved.actor,
 	       priority_resolved.priority, priority_resolved.source,
 	       i.assignee, i.route, i.updated_at, i.last_seq, coalesce((select revision from delivery_rank_issue_revisions where issue_key = i.key), 0),
-	       coalesce((select array_agg(unmet_link.target_key order by unmet_link.target_key)
+	       issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, unmet_target.status)
 		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key
-		where unmet_link.issue_key = i.key and unmet_link.kind = 'blocked_by' and unmet_target.status <> 'done'), '{}'), i.created_by, i.created_at,
+		where unmet_link.issue_key = i.key and unmet_link.kind = 'blocked_by')), i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       i.claimed_by, i.claimed_at,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,

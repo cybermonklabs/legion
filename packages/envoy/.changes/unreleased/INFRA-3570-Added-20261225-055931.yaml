@@ -3,7 +3,9 @@ body: |-
   Dispatch says whether an issue's blockers let it start: issue events, issue reads and issue list
   rows carry `unmet_blockers` and `eligible`, a move of an issue to or from done appends
   `issue.eligibility_changed` on each open issue it blocks, and the role-holder session set records
-  the daemon's role failures as `issue.role_failed` events.
+  the daemon's role failures as `issue.role_failed` events. Only done meets a blocker: one closed
+  short of done still blocks. One PostgreSQL function, `issue_unmet_blockers`, computes the list
+  for every read and event.
 time: 2026-12-25T05:59:31Z
 custom:
   Issue: INFRA-3570

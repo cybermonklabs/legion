@@ -420,9 +420,11 @@ daemon, reads it there.
 Each `issue.created`, `issue.updated` and `issue.closed` payload, each issue read
 (`GET /api/v1/issues/<KEY>`, `GET /api/v2/issues/<KEY>`) and each row of the issue list carry
 `unmet_blockers`, the sorted keys of the issue's `blocked_by` issues that are not `done` (`[]` when
-none is), and `eligible`, which is true exactly when that list is empty. Dispatch computes both in
-the statement that writes the event or answers the read, so an event carries them as they stand
-after the write it reports, and a change of the issue's own `blocked_by` moves them in its own
+none is), and `eligible`, which is true exactly when that list is empty. Only `done` meets a
+blocker: a blocker closed short of `done`, as a child cancelled without delivery is, stays in the
+list. Dispatch computes both with one PostgreSQL function, `issue_unmet_blockers`, in the
+statement that writes the event or answers the read, so an event carries them as they stand after
+the write it reports, and a change of the issue's own `blocked_by` moves them in its own
 `issue.updated`. A move of an issue's status to or from `done`, the reopen of a closed issue above a
 reopened one included, appends in the same transaction one `issue.eligibility_changed` on each
 issue it blocks that is not `done`, on that issue's topic: `{key, eligible, unmet_blockers}` as
