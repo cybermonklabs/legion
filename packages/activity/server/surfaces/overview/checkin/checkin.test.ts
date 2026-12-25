@@ -685,7 +685,11 @@ const pullsHold = (kind: "check" | "review" | "queue", number: number) => ({
 });
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
-/** Twenty-two open pull requests: twelve drafts, four failing checks (one a draft), two that wait for another issue, two with nothing recorded, one review and one queue removal. */
+/**
+ * Twenty-six open pull requests: thirteen drafts (one approved), four failing checks (one a
+ * draft), two that wait for another issue, two with no approval, one approved, two whose newest
+ * decision is a dismissal or a requested change with no hold, one review and one queue removal.
+ */
 const reasonRows: OpenPull[] = [
   ...range(1, 3).map((n) => openRow(n, { hold: pullsHold("check", n) })),
   openRow(4, { hold: pullsHold("review", 4) }),
@@ -696,6 +700,10 @@ const reasonRows: OpenPull[] = [
   openRow(21, { draft: true, hold: pullsHold("check", 21) }),
   openRow(22, {}),
   openRow(23, {}),
+  openRow(24, { decision: "approved" }),
+  openRow(25, { decision: "unknown" }),
+  openRow(26, { decision: "changes_requested" }),
+  openRow(27, { draft: true, decision: "approved" }),
 ];
 
 async function reasonFixture() {
@@ -732,12 +740,14 @@ test("Not merged groups every open pull request by its one reason, in one read o
     expect(f.calls.map(({ limit }) => limit)).toEqual([Number.MAX_SAFE_INTEGER]);
     expect(checkin.claims.openPulls.state).toBe("complete");
     expect(grouped(checkin)).toEqual([
-      { reason: "draft", count: 12, rows: [9, 10, 11, 12, 13], more: true },
+      { reason: "draft", count: 13, rows: [9, 10, 11, 12, 13], more: true },
       { reason: "failing_check", count: 4, rows: [1, 2, 3, 21], more: false },
       { reason: "waits_for_issue", count: 2, rows: [7, 8], more: false },
-      { reason: "no_recorded_reason", count: 2, rows: [22, 23], more: false },
+      { reason: "no_approval", count: 2, rows: [22, 23], more: false },
+      { reason: "no_recorded_reason", count: 2, rows: [25, 26], more: false },
       { reason: "changes_requested", count: 1, rows: [4], more: false },
       { reason: "out_of_queue", count: 1, rows: [5], more: false },
+      { reason: "approved", count: 1, rows: [24], more: false },
     ]);
     const { notMerged, pullCounts } = checkin;
     const sum = notMerged?.groups.reduce((total, { count }) => total + count, 0);
@@ -756,11 +766,11 @@ test("Not merged groups every open pull request by its one reason, in one read o
     ]);
     const partial = checkinSchema.parse(f.read({ since: iso(30) }));
     expect(partial.claims.openPulls.state).toBe("partial");
-    expect(grouped(partial).map(({ reason, rows }) => [reason, rows.length])).toEqual([
-      ["draft", 5],
+    expect(grouped(partial).map(({ reason, count }) => [reason, count])).toEqual([
+      ["draft", 13],
+      ["reason_not_known", 5],
       ["failing_check", 4],
       ["waits_for_issue", 2],
-      ["reason_not_known", 2],
       ["changes_requested", 1],
       ["out_of_queue", 1],
     ]);
@@ -800,9 +810,10 @@ test("Show all reads the rest of one Not merged group, and its cursor binds the 
     if (page.section !== "notMerged") expect.unreachable();
     expect(page.reason).toBe("draft");
     expect(page.page.next).toBeNull();
-    expect([...(drafts?.rows ?? []), ...page.page.rows].map(({ number }) => number)).toEqual(
-      range(9, 20)
-    );
+    expect([...(drafts?.rows ?? []), ...page.page.rows].map(({ number }) => number)).toEqual([
+      ...range(9, 20),
+      27,
+    ]);
     expect(page.claims).toEqual({ openPulls: first.claims.openPulls });
     const invalidCursor = { status: 400, code: "invalid_cursor" };
     expect(await failure(await rest({ reason: "failing_check" }))).toEqual(invalidCursor);

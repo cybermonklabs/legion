@@ -30,6 +30,11 @@ export const holdReasons = {
   dependency: "waits_for_issue",
 } as const satisfies Record<PullHold["kind"], NotMergedReason>;
 
+/**
+ * The one reason an open pull request is not merged. Its latest review decision decides only when
+ * every source is ready: none recorded is no approval, an approval is approved, and a dismissal as
+ * the newest decision, or a requested change with no hold record, is no recorded reason.
+ */
 function notMergedReason(
   pull: OpenPull,
   hold: PullHold | null,
@@ -38,6 +43,8 @@ function notMergedReason(
   if (hold !== null) return holdReasons[hold.kind];
   if (pull.draft) return "draft";
   if (!searched) return "reason_not_known";
+  if (pull.decision === "approved") return "approved";
+  if (pull.decision === null) return "no_approval";
   return "no_recorded_reason";
 }
 
@@ -112,8 +119,7 @@ export type CheckinPulls = {
  * A pull request's own record names what holds it; only when it has none does the link from its
  * issue to that issue's first open prerequisite hold it, with the time, receipt time and link of
  * the first record that holds that link at the cut.
- * Each open row has one Not merged reason: its hold's, else draft, else, while a source is not
- * ready, not known, else no recorded reason.
+ * Each open row has the one reason `notMergedReason` gives it.
  * A merge names the issue that Dispatch credited when it merged: Dispatch writes each credit change
  * on both issues, with the credit's target in `to`, so the latest change at or before the merge
  * that was received before the observation time names it.

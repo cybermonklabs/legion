@@ -32,6 +32,8 @@ export const notMergedReasons = [
   "waits_for_issue",
   "draft",
   "reason_not_known",
+  "no_approval",
+  "approved",
   "no_recorded_reason",
 ] as const;
 export const notMergedReasonSchema = z.enum(notMergedReasons);
@@ -43,6 +45,8 @@ export const notMergedLabels = {
   waits_for_issue: "Waits for another issue",
   draft: "Draft",
   reason_not_known: "Reason not known",
+  no_approval: "No approval recorded",
+  approved: "Approved, not merged yet",
   no_recorded_reason: "No recorded reason",
 } as const satisfies Record<NotMergedReason, string>;
 
