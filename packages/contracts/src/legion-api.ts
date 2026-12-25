@@ -1584,7 +1584,7 @@ export const LegionControllerSecretResponse = z.object({
   roleProfile: z.enum(["legacy", "rebuilt"]).optional(),
   repositoryRole: z.string().optional(),
   repositorySkills: z.array(legionRepositorySkillFile).optional(),
-  designGateSteps: z.array(legionDesignStep),
+  designGateSteps: z.array(legionDesignStep).optional(),
   watchedWorkflows: z.array(legionWatchedWorkflow),
 });
 

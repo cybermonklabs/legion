@@ -307,7 +307,6 @@ const schemas: Record<string, z.ZodType> = {
   "agent-suspend.json": LegionAgentActionResponse,
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
-  "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
