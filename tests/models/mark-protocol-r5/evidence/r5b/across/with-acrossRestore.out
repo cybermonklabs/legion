@@ -1,0 +1,6 @@
+
+  mark_copy_test
+    ok deposedCopyAcrossRestoreTest passed 1 test(s)
+    ok deposedCopyAcrossRepairTest passed 1 test(s)
+
+  2 passing (5624ms)

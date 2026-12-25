@@ -7,3 +7,5 @@ missing-record-forward-whatever-changed	tombstoneHolds	fanoutRepairKeepsDeletedT
 writeback-tombstone-of-refused-create	endedIsTrue	refusedRetryAnsweredRefusedTest
 fanout-alone-tombstone-deletes	believedMarkStands	tombstoneFanoutAloneTest
 claims-end-by-n-alone	claimsKeptWhileStanding	otherBindingReturnTest
+prior-of-live-copy-absent	priorKeepsTombstone	replayOverLiveCopyTest
+marks-change-by-marks-identity-alone	tombstoneHolds	fanoutRepairAfterMarksRepairTest

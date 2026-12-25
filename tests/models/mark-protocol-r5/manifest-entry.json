@@ -26,6 +26,7 @@
     { "name": "noDeposedCopy", "kind": "hold" },
     { "name": "caseMOnlyWithoutHead", "kind": "hold" },
     { "name": "refusedNotForward", "kind": "hold" },
+    { "name": "priorKeepsTombstone", "kind": "hold" },
     { "name": "deposedLanded", "kind": "witness" },
     { "name": "fencedEndLanded", "kind": "witness" },
     { "name": "createWrittenBack", "kind": "witness" },
@@ -41,7 +42,9 @@
     { "name": "missing-record-forward-whatever-changed", "patch": "tests/models/mark-protocol-r5/faults/missing-record-forward-whatever-changed.patch", "violates": "tombstoneHolds" },
     { "name": "writeback-tombstone-of-refused-create", "patch": "tests/models/mark-protocol-r5/faults/writeback-tombstone-of-refused-create.patch", "violates": "endedIsTrue" },
     { "name": "fanout-alone-tombstone-deletes", "patch": "tests/models/mark-protocol-r5/faults/fanout-alone-tombstone-deletes.patch", "violates": "believedMarkStands" },
-    { "name": "claims-end-by-n-alone", "patch": "tests/models/mark-protocol-r5/faults/claims-end-by-n-alone.patch", "violates": "claimsKeptWhileStanding" }
+    { "name": "claims-end-by-n-alone", "patch": "tests/models/mark-protocol-r5/faults/claims-end-by-n-alone.patch", "violates": "claimsKeptWhileStanding" },
+    { "name": "prior-of-live-copy-absent", "patch": "tests/models/mark-protocol-r5/faults/prior-of-live-copy-absent.patch", "violates": "priorKeepsTombstone" },
+    { "name": "marks-change-by-marks-identity-alone", "patch": "tests/models/mark-protocol-r5/faults/marks-change-by-marks-identity-alone.patch", "violates": "tombstoneHolds" }
   ],
   "depths": {
     "ci": {

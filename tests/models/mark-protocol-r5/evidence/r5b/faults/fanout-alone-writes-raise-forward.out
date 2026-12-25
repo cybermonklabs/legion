@@ -6,31 +6,31 @@
 
   1) fanoutRepairRaiseBackTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:869:35
-        869:   run fanoutRepairRaiseBackTest = fanoutRepairRaiseBackTest_2
-                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        870:     .then(repairFanout).expect(refusedNotForward)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        871:     .expect(allInvariants)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        872:     .then(fanStarts).expect(refusedNotForward)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        873:     .expect(allInvariants)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        874:     .then(reconSettle("S")).expect(refusedNotForward)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        875:     .expect(allInvariants)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        876:     .then(reconSettle("T")).expect(refusedNotForward)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        877:     .expect(allInvariants)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        878:     .then(reconNextPass).expect(refusedNotForward)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        879:     .expect(allInvariants)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        880:     .then(reconSettle("S")).expect(refusedNotForward)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:1015:35
+        1015:   run fanoutRepairRaiseBackTest = fanoutRepairRaiseBackTest_2
+                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1016:     .then(repairFanout).expect(refusedNotForward)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1017:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1018:     .then(fanStarts).expect(refusedNotForward)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1019:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1020:     .then(reconSettle("S")).expect(refusedNotForward)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1021:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1022:     .then(reconSettle("T")).expect(refusedNotForward)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1023:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1024:     .then(reconNextPass).expect(refusedNotForward)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1025:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1026:     .then(reconSettle("S")).expect(refusedNotForward)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=fanoutRepairRaiseBackTest to repeat.
 

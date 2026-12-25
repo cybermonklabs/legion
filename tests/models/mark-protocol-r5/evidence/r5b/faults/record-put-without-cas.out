@@ -6,18 +6,18 @@
 
   1) deposedRecordRefusedTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:749:34
-        749:   run deposedRecordRefusedTest = deposedRecordRefusedTest_1
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:895:34
+        895:   run deposedRecordRefusedTest = deposedRecordRefusedTest_1
                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        750:     .then(fanRecord).expect(versionRises)
+        896:     .then(fanRecord).expect(versionRises)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        751:     .expect(allInvariants)
+        897:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        752:     .then(fanAnswer).expect(versionRises)
+        898:     .then(fanAnswer).expect(versionRises)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        753:     .expect(allInvariants)
+        899:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        754:     .then(resolve("S")).expect(versionRises)
+        900:     .then(resolve("S")).expect(versionRises)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=deposedRecordRefusedTest to repeat.

@@ -46,9 +46,10 @@ the full role-service model of INFRA-7055's spec v88 "A marked holder (R11)" is 
 | `claimsKeptWhileStanding` | hold | Contract v3 row 10: the role service never takes another state as the end of a standing mark of the claims' binding. |
 | `recordAfterKey` | hold | A record ended by (a) or (b) never goes before its end key. |
 | `versionRises` | hold | No write lowers a record's version. |
-| `noDeposedCopy` | hold | A copy batch of a process that no longer holds the owner key never lands. |
+| `noDeposedCopy` | hold | A copy batch of a process that no longer holds the owner key never lands, but where it was in flight across a restore, repair or forced recovery of `envoy_fanout`: the new stream's sequences start again from the backup's, so it can land on a reused owner-key revision, as copy rules v7 line 9 and CR3 (line 310) draw, and the term settles it. |
 | `caseMOnlyWithoutHead` | hold | A fenced decision writes case m only where no live head names the owner and binding. |
 | `refusedNotForward` | hold | A refused mark's copy is written forward only after a new marks identity. |
+| `priorKeepsTombstone` | hold | A create over a live create copy keeps the older tombstone that copy holds as its `prior` (Q1 as decided, dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea). |
 
 Witnesses: `deposedWriteCopied`, `fencedEndLanded`, `fencedApplyLanded`, `createWrittenBack`, `raiseWrittenBack`,
 `refusedWriteBack`, `forwardUnderGate`, `reconDeletedRecord`, `tombstoneGone`, `restoreWakeRepublished`,
@@ -65,8 +66,11 @@ Witnesses: `deposedWriteCopied`, `fencedEndLanded`, `fencedApplyLanded`, `create
   `tombstoneFanoutAloneTest`); one run for each fault; contract v3's case for F2's history, `otherBindingReturnTest`:
   binding 1's mark ends and its claims go; binding 2, whose suspend numbers start again at 1, takes the kept record
   again with N=1; its claims stay while that mark stands; its end releases them; the record goes; and
-  `replayOverLiveCopyTest` with `replayOverLiveCopyTwinTest` and `fanoutRepairAfterMarksRepairTest`, which reach the
-  states of open questions Q1 and Q2 in REPORT-r5b.md. Every run checks every invariant after every step.
+  `replayOverLiveCopyTest` with `replayOverLiveCopyTwinTest` (Q1 as decided), `fanoutRepairAfterMarksRepairTest`,
+  `fanoutRepairTombDeletesLaterTest` and `fanoutRepairRefusedRaiseForwardTest` (Q2 as decided, with its two inferred
+  cases), `reverseOrderRepairsTest` (INFRA-9512's reverse order), `forwardEndClockTest` (spec v19 line 122) and
+  `deposedCopyAcrossRestoreTest` with `deposedCopyAcrossRepairTest` (CR3). Every run checks every invariant after
+  every step.
 - `faults/*.patch` named in `tools/copy-faults.json` (from `tools/mkcopyfaults.py`): each plants one control of the
   sources, with the property it violates and the run that fails on it; `claims-end-by-n-alone` is the v3 case's control.
   `tools/runcopyfaults.sh` applies each in a copy and runs its run.

@@ -6,46 +6,46 @@
 
   1) fencedApplyWithHeadTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:760:38
-        760:   action fencedApplyWithHeadTest_1 = init
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:906:38
+        906:   action fencedApplyWithHeadTest_1 = init
                                                   ^^^^
-        761:     .expect(caseMOnlyWithoutHead)
+        907:     .expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        762:     .expect(allInvariants)
+        908:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        763:     .then(ownerSuspend("S")).expect(caseMOnlyWithoutHead)
+        909:     .then(ownerSuspend("S")).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        764:     .expect(allInvariants)
+        910:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        765:     .then(fanMark).expect(caseMOnlyWithoutHead)
+        911:     .then(fanMark).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        766:     .expect(allInvariants)
+        912:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        767:     .then(fanCopy).expect(caseMOnlyWithoutHead)
+        913:     .then(fanCopy).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        768:     .expect(allInvariants)
+        914:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        769:     .then(takeover).expect(caseMOnlyWithoutHead)
+        915:     .then(takeover).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        770:     .expect(allInvariants)
+        916:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        771:     .then(reconLists).expect(caseMOnlyWithoutHead)
+        917:     .then(reconLists).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        772:     .expect(allInvariants)
+        918:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        773:     .then(reconSettle("S")).expect(caseMOnlyWithoutHead)
+        919:     .then(reconSettle("S")).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        774:     .expect(allInvariants)
+        920:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        775:     .then(reconSettle("T")).expect(caseMOnlyWithoutHead)
+        921:     .then(reconSettle("T")).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        776:     .expect(allInvariants)
+        922:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        777:     .then(plainFinishes).expect(caseMOnlyWithoutHead)
+        923:     .then(plainFinishes).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        778:     .expect(allInvariants)
+        924:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        779:     .then(fanDecide("S")).expect(caseMOnlyWithoutHead)
+        925:     .then(fanDecide("S")).expect(caseMOnlyWithoutHead)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=fencedApplyWithHeadTest to repeat.

@@ -1,0 +1,56 @@
+
+  mark_copy_test
+    1) deposedCopyAcrossRestoreTest failed after 1 test(s)
+    2) deposedCopyAcrossRepairTest failed after 1 test(s)
+
+  2 failed
+
+  1) deposedCopyAcrossRestoreTest:
+       Error [QNT508]: Expect condition does not hold true
+        at <scratch>/without/mark_copy_test.qnt:1467:38
+        1467:   run deposedCopyAcrossRestoreTest = init
+                                                   ^^^^
+        1468:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1469:     .then(takeBackup).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1470:     .then(takeover).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1471:     .then(ownerSuspend("T")).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1472:     .then(fanMark).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1473:     .then(wholeRestore).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1474:     .then(fanStarts).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1475:     .then(land("T")).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Use --seed=0x51a7 --match=deposedCopyAcrossRestoreTest to repeat.
+  2) deposedCopyAcrossRepairTest:
+       Error [QNT508]: Expect condition does not hold true
+        at <scratch>/without/mark_copy_test.qnt:1479:37
+        1479:   run deposedCopyAcrossRepairTest = init
+                                                  ^^^^
+        1480:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1481:     .then(takeBackup).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1482:     .then(takeover).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1483:     .then(ownerSuspend("T")).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1484:     .then(fanMark).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1485:     .then(repairFanout).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1486:     .then(fanStarts).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1487:     .then(land("T")).expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Use --seed=0x51a7 --match=deposedCopyAcrossRepairTest to repeat.
+
+
+  Use --verbosity=3 to show executions.
+  Further debug with: quint test --verbosity=3 mark_copy_test.qnt
+error: Tests failed

@@ -122,7 +122,7 @@ RUNS = {
                       'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED
         + ['ownerRepublish("S", true)', 'ownerRepublish("T", true)', 'repairFanout'] + GATED,
         'not(rec("S").has) and cpy("S").key == "tomb" and not(own("S").wake) and not(own("T").wake) and reconDeletedRecord',
-        None),
+        "tombstoneHolds"),
     "lateMarkAtTombstoneTest": (
         "Check case: a mark that retire's end (m) ended and that fan-out deleted; the owner's restart republishes its\n"
         "  /// mark, which meets the tombstone and is answered ended.",
@@ -247,7 +247,7 @@ RUNS = {
         MARK + END + DELETE + ['headRetires("S")', 'sessionReturns("S")', 'ownerSuspend("S")', 'fanMark', 'fanCopy',
                                'takeover', 'fanMark', 'fills', 'fanCopy', 'fanRecord', 'fanWriteBack'],
         'cpy("S").key == "tomb" and cpy("S").g == 1 and cpy("S").n == 1 and not(rec("S").has) and w.flights != Set()',
-        None),
+        "priorKeepsTombstone"),
     "replayOverLiveCopyTwinTest": (
         "Question Q1, continued: the owner hears refused and puts end (a) of that N; room frees and the deposed create\n"
         "  /// lands, so binding 2's mark stands until that end applies (copy rules v7 CR43's cover); the end then ends it.",
