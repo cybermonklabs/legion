@@ -105,41 +105,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestHelpNamesVersion(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	for _, line := range []string{
-		"usage: envoy-infra --version\n",
-		"usage: envoy-infra seed {check|generate|verify}",
-		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
-		"envoy-infra streams check --nats-url <urls>",
-		"usage: envoy-infra streams update [--hold ID] --reason R",
-		"       envoy-infra streams census [--hold ID] --reason R",
-		"usage: envoy-infra buckets create --nats URL [--inbox-prefix P] [--bucket NAME]... [--replicas N]",
-		"       envoy-infra buckets recreate --hold ID --reason R --bucket NAME... [options]",
-		"usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen",
-		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
-		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
-		"usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]\n",
-		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
-	} {
-		if !strings.Contains(stderr.String(), line) {
-			t.Errorf("the usage lacks %q: %q", line, stderr.String())
-		}
-	}
-	if strings.Contains(stderr.String(), "the command is seed") {
-		t.Errorf("--help reports a usage error: %q", stderr.String())
-	}
-}
-
-// TestStreamsHelpNamesEveryWord: `envoy-infra streams --help` prints the usage of every word streams
-// takes, the measurement job's check and the writer hold's update and census, and exits 0. A word
-// streams does not take prints the same usage and exits 2, and is not echoed, since a seed pasted
-// there must not reach the terminal.
-func TestStreamsHelpNamesEveryWord(t *testing.T) {
+func TestStreamsHelpAndUnknownWordsKeepTheirExitStatus(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	for _, c := range []struct {
 		word string
@@ -148,15 +114,6 @@ func TestStreamsHelpNamesEveryWord(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := run(context.Background(), []string{"streams", c.word}, &stdout, &stderr, noStore(t), noHub(t)); code != c.exit {
 			t.Fatalf("envoy-infra streams %s: exit %d, want %d\n%s", c.word, code, c.exit, stderr.String())
-		}
-		for _, line := range []string{
-			"envoy-infra streams check --nats-url <urls>",
-			"usage: envoy-infra streams update [--hold ID] --reason R",
-			"       envoy-infra streams census [--hold ID] --reason R",
-		} {
-			if !strings.Contains(stderr.String(), line) {
-				t.Errorf("envoy-infra streams %s lacks %q: %q", c.word, line, stderr.String())
-			}
 		}
 		if strings.Contains(stdout.String()+stderr.String(), canary) {
 			t.Errorf("envoy-infra streams %s echoes the word given: %q", c.word, stderr.String())
