@@ -62,6 +62,7 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
+import { openNewComment, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import {
   admissionMeets,
   admissionMeetsRemoval,
@@ -1032,10 +1033,23 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       key: refusedKey,
       state: { refusal: { code: "ISSUE_CLOSED", kind: "api", status: 409 }, status: "refused" },
     });
-    await expect(composer).toHaveValue(comment);
-    await expect(answerBox).toHaveValue(askDrafts.answer);
-    await replyTurn.getByRole("button", { name: "Write a reply" }).click();
-    await expect(replyTurn.getByLabel("Reply")).toHaveValue(askDrafts.reply);
+    await expect(page).toHaveURL(threadsPath(issue.key));
+    const resumedComment = (await openNewComment(page)).getByRole("textbox", {
+      exact: true,
+      name: "Comment",
+    });
+    await expect(resumedComment).toHaveValue(comment);
+    await navigateInApp(page, threadsPath(issue.key, ask.id));
+    await expect(
+      recordEntry(page, ask.id).getByRole("textbox", { name: "Your answer" })
+    ).toHaveValue(askDrafts.answer);
+    await navigateInApp(page, threadsPath(issue.key, decided.id));
+    await recordEntry(page, decided.id).getByRole("button", { exact: true, name: "Reply" }).click();
+    const resumedReply = recordBox(page, decided.id).getByRole("textbox", {
+      exact: true,
+      name: "Reply",
+    });
+    await expect(resumedReply).toHaveValue(askDrafts.reply);
     expect(
       saves.map((write) => write.key),
       "nothing went out under the refused write's key"
