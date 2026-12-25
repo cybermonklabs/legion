@@ -889,15 +889,19 @@ func sweepPasses(t *testing.T, harness listenerDeliveryHarness) int64 {
 const sweepWalkFailedLine = "listener kept role sweep could not read the kept copies"
 
 // walkLostWithItsConnection completes one pass, stores two copies on role's lane, and runs a
-// pass whose walk reads the first and loses its read of the next with its connection. It returns
-// the sweep and the two copies' sequences.
-func walkLostWithItsConnection(t *testing.T, role string) (listenerDeliveryHarness, *keptRoleSweep, uint64, uint64) {
+// pass whose walk reads the first and loses its read of the next with its connection: the pass of
+// the same sweep, or with adopted that of a new one, which adopts the record the first pass wrote.
+// It returns the sweep and the two copies' sequences.
+func walkLostWithItsConnection(t *testing.T, role string, adopted bool) (listenerDeliveryHarness, *keptRoleSweep, uint64, uint64) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
 	keepEnded(t, harness.client, role+"-ended", 0)
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, harness.config, sweep)
+	if adopted {
+		sweep = newKeptRoleSweep()
+	}
 	first := keepUnended(t, harness.client, role)
 	second := keepUnended(t, harness.client, role)
 	filter, err := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -951,7 +955,7 @@ func TestTheSweepCountsEachPassItCompletes(t *testing.T) {
 	})
 	t.Run("a pass whose walk failed counts none", func(t *testing.T) {
 		t.Parallel()
-		harness, _, _, _ := walkLostWithItsConnection(t, "sweep-pass-walk-failed")
+		harness, _, _, _ := walkLostWithItsConnection(t, "sweep-pass-walk-failed", false)
 		if passes := sweepPasses(t, harness); passes != 1 {
 			t.Errorf("%s is %d after a completed pass and a pass whose walk failed with its context live, want 1", sweepPassesSeries, passes)
 		}
@@ -987,7 +991,7 @@ func TestTheSweepCountsEachPassItCompletes(t *testing.T) {
 	})
 	t.Run("a completed pass after a failed walk counts one, with no restart", func(t *testing.T) {
 		t.Parallel()
-		harness, sweep, _, _ := walkLostWithItsConnection(t, "sweep-pass-after-failed-walk")
+		harness, sweep, _, _ := walkLostWithItsConnection(t, "sweep-pass-after-failed-walk", false)
 		t.Logf("the next pass of the same loop, with nothing held at the proxy, reads on from %d", sweep.through+1)
 		sweepAgain(t, harness.config, sweep)
 		if passes := sweepPasses(t, harness); passes != 2 {
