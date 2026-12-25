@@ -360,6 +360,12 @@ func AppIDScope(id int64) string { return "app:" + strconv.FormatInt(id, 10) }
 // requests are counted under.
 func InstallationScope(id int64) string { return installationScopePrefix + strconv.FormatInt(id, 10) }
 
+// InstallationOfScope answers the installation id scope names where it is an InstallationScope,
+// as githubrate's quota windows name the installation.
+func InstallationOfScope(scope string) (string, bool) {
+	return strings.CutPrefix(scope, installationScopePrefix)
+}
+
 // GraphQLScope is the App's GraphQL scope, which every query reads before it is sent. A query is
 // charged in points against a budget apart from the REST calls made with the same token, and
 // GitHub answers a query past it with HTTP 200 and an `errors` entry of type RATE_LIMITED rather

@@ -407,7 +407,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt) values (9701, 'acme/widgets', 9702, 1)`); err != nil {
 				t.Fatalf("owe job 9701 a read of its log: %v", err)
 			}
-			loop := jobLogLoop(database, appCtx.GitHub(), metrics.New(), nil)
+			loop := jobLogLoop(database, appCtx.GitHub(), metrics.New(), nil, nil)
 			loop.Pass(t.Context())
 		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {

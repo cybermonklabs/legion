@@ -9,21 +9,24 @@
 // check-affirmation.sh puts before gh's words: gh's "gh: <message> (HTTP 403)" (or 429) under
 // `gh api` and "HTTP 403: <message> (https://api.github.com/<path>)" under its other commands,
 // GraphQL's "GraphQL: <message>", or under `gh api graphql` "gh: <message>" with no status,
-// Octokit's "HttpError: <message>", git's "error: ", "fatal: " or "warning: ", or GraphQL's JSON
-// error. A test or a fixture that names the same words in another shape counts nothing, and
-// neither does a shell's trace ("+ "), a line of a diff ("+" or "-") or a line go test prints for a
-// test. The classes are those of the done check of GitHub's budgets: primary ("API rate limit
-// exceeded for ..."), secondary ("exceeded a secondary rate limit", "triggered an abuse detection
-// mechanism", "SecondaryRateLimit"), graphql (a GraphQL error, gh's error of a GraphQL answer or of
-// the GraphQL endpoint naming the rate limit, "API rate limit already exceeded for ...", or the
-// words of the limit within a few lines after a "GraphQL: " error, "type": "RATE_LIMITED" or
-// Octokit's GraphqlResponseError), and git_transport (git's own words for an HTTP 429 from
-// github.com, as https://github.com/cybermonklabs/legion/pull/13649 reads them; curl's words count
-// only with a github.com URL). A script that met a refusal and carried on writes a whole line of
-// its own, "github-rate-refusal class=<class> credential=<credential>", to
-// $RUNNER_TEMP/github-rate-refusals, and the job's last step, cievents.RefusalMarkStep, prints that
-// file, so its passing job is read too; a mark line counts only in the output of a step whose
-// "##[group]Run " line names that file.
+// Octokit's "HttpError: <message>" or "RequestError [HttpError]: <message>", git's "error: ",
+// "fatal: " or "warning: ", or GraphQL's JSON error. GitHub's sentence also counts anywhere in a
+// line that holds the request ID GitHub's answer gives it, whatever a script put before it, and at
+// the start of an annotation, where a JavaScript action prints an error's message alone. A test
+// or a fixture that names the same words in another shape counts nothing, and neither does a
+// shell's trace ("+ "), a line of a diff ("+" or "-") or a line go test prints for a test. The
+// classes are those of the done check of GitHub's budgets: primary ("API rate limit exceeded for
+// ..."), secondary ("exceeded a secondary rate limit", "triggered an abuse detection mechanism",
+// "SecondaryRateLimit", or a 429 that names no limit), graphql (a GraphQL error, gh's error of a
+// GraphQL answer or of the GraphQL endpoint naming the rate limit, "API rate limit already
+// exceeded for ...", or the words of the limit within a few lines after a "GraphQL: " error,
+// "type": "RATE_LIMITED" or Octokit's GraphqlResponseError), and git_transport (git's own words
+// for an HTTP 429 from github.com, as https://github.com/cybermonklabs/legion/pull/13649 reads
+// them; curl's words count only with a github.com URL). A script that met a refusal and carried
+// on writes a whole line of its own, "github-rate-refusal class=<class> credential=<credential>",
+// to $RUNNER_TEMP/github-rate-refusals, and the job's last step, cievents.RefusalMarkStep, prints
+// that file, so its passing job is read too; a mark line counts only in the output of a step
+// whose "##[group]Run " line names that file.
 //
 // Two kinds of section are skipped. The header GitHub prints before a run step's output, a group
 // that opens "##[group]Run ", holds the step's script and ends with its "shell: " line and
@@ -76,10 +79,12 @@ var (
 	goTestLine        = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
 
 	ghPrefix         = []byte("gh: ")
-	octokitPrefix    = []byte("HttpError: ")
+	octokitPrefixes  = [][]byte{[]byte("HttpError: "), []byte("RequestError [HttpError]: ")}
 	relayPrefix      = []byte("GitHub API: ")
 	restStatus       = regexp.MustCompile(` \(HTTP (?:403|429)\)$`)
-	ghHTTPError      = regexp.MustCompile(`(?:^|: )HTTP (?:403|429): (.*) \(https://api\.github\.com(/[^)\s]*)\)$`)
+	tooMany          = []byte(" (HTTP 429)")
+	ghHTTPError      = regexp.MustCompile(`(?:^|: )HTTP (403|429): (.*) \(https://api\.github\.com(/[^)\s]*)\)$`)
+	requestID        = regexp.MustCompile(`request ID [0-9A-F]{2,}(?::[0-9A-F]+){3,}`)
 	gitPrefixes      = [][]byte{[]byte("error: "), []byte("fatal: "), []byte("warning: ")}
 	graphQLPrefix    = []byte("GraphQL: ")
 	graphQLEndpoint  = []byte("/graphql")
@@ -87,6 +92,7 @@ var (
 	secondaryWords   = [][]byte{[]byte("exceeded a secondary rate limit"), []byte("triggered an abuse detection mechanism"), []byte("SecondaryRateLimit")}
 	graphQLPhrase    = []byte("API rate limit already exceeded for ")
 	primaryPhrase    = []byte("API rate limit exceeded for ")
+	sentences        = [][]byte{primaryPhrase, graphQLPhrase, []byte("You have exceeded a secondary rate limit"), []byte("You have triggered an abuse detection mechanism")}
 	limitWords       = []byte("API rate limit")
 	rateLimitedType  = []byte("RATE_LIMITED")
 	bareInstallation = []byte("for installation.")
@@ -116,8 +122,10 @@ func Classify(line []byte) (class, credential string, ok bool) {
 		}
 		return string(mark[1]), credential, true
 	}
-	text = bytes.TrimPrefix(withoutAnnotation(text), relayPrefix)
-	if class = answerClass(text); class == "" {
+	stripped := withoutAnnotation(text)
+	annotated := len(stripped) < len(text)
+	text = bytes.TrimPrefix(stripped, relayPrefix)
+	if class = answerClass(text, annotated); class == "" {
 		return "", "", false
 	}
 	return class, credentialOf(text), true
@@ -126,8 +134,10 @@ func Classify(line []byte) (class, credential string, ok bool) {
 // answerClass answers the class of the refusal text holds where text is in a shape a client prints
 // GitHub's answer in, else "". gh prints a REST answer's error with its status after it and the
 // errors of a GraphQL answer with none, so a gh line that names the limit with no status is
-// GraphQL's.
-func answerClass(text []byte) string {
+// GraphQL's. GitHub's sentence counts wherever it stands in a line that holds its request ID, which
+// only GitHub's own answer carries, or at the start of an annotation (annotated), where a
+// JavaScript action prints an error's message alone.
+func answerClass(text []byte, annotated bool) string {
 	secondary := slices.ContainsFunc(secondaryWords, func(words []byte) bool { return bytes.Contains(text, words) })
 	switch {
 	case bytes.HasPrefix(text, graphQLPrefix), bytes.HasPrefix(text, ghPrefix) && !restStatus.Match(text):
@@ -137,22 +147,28 @@ func answerClass(text []byte) string {
 		case bytes.Contains(text, limitWords), bytes.HasPrefix(text, graphQLPrefix) && bytes.Contains(text, rateLimitedType):
 			return GraphQL
 		}
-	case bytes.HasPrefix(text, ghPrefix), bytes.HasPrefix(text, octokitPrefix):
-		return restClass(text, secondary, false)
+	case bytes.HasPrefix(text, ghPrefix):
+		return restClass(text, secondary, false, bytes.HasSuffix(text, tooMany))
+	case slices.ContainsFunc(octokitPrefixes, func(prefix []byte) bool { return bytes.HasPrefix(text, prefix) }):
+		return restClass(text, secondary, false, false)
 	default:
 		if answer := ghHTTPError.FindSubmatch(text); answer != nil {
-			return restClass(answer[1], secondary, bytes.Equal(answer[2], graphQLEndpoint))
+			return restClass(answer[2], secondary, bytes.Equal(answer[3], graphQLEndpoint), string(answer[1]) == "429")
 		}
 		if slices.ContainsFunc(gitPrefixes, func(prefix []byte) bool { return bytes.HasPrefix(text, prefix) }) && gitTransportRefusal(text) {
 			return GitTransport
+		}
+		if requestID.Match(text) || annotated && slices.ContainsFunc(sentences, func(sentence []byte) bool { return bytes.HasPrefix(text, sentence) }) {
+			return restClass(text, secondary, false, false)
 		}
 	}
 	return ""
 }
 
 // restClass answers the class of the refusal in message, GitHub's message in a REST answer, of the
-// GraphQL endpoint where graphQL.
-func restClass(message []byte, secondary, graphQL bool) string {
+// GraphQL endpoint where graphQL, and of a 429 where tooMany: GitHub answers a secondary limit
+// with a 429 that may name none.
+func restClass(message []byte, secondary, graphQL, tooMany bool) string {
 	switch {
 	case secondary:
 		return Secondary
@@ -160,6 +176,8 @@ func restClass(message []byte, secondary, graphQL bool) string {
 		return GraphQL
 	case bytes.Contains(message, primaryPhrase):
 		return Primary
+	case tooMany:
+		return Secondary
 	}
 	return ""
 }
@@ -235,7 +253,8 @@ func (t tally) add(h hit) {
 // GraphqlResponseError, with no words of the limit, opens a window of graphQLLines lines in which
 // the line that holds them counts as a GraphQL refusal: gh prints GraphQL's errors as indented
 // JSON, the type and the message on lines of their own, and Octokit prints the message on the line
-// after the error's name. It answers the window left.
+// after the error's name. A REST answer's line, whose own status names it, keeps its class there.
+// It answers the window left.
 func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
 	if markLine.Match(text) {
 		if !inMarkStep {
@@ -250,7 +269,8 @@ func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
 	}
 	opens := graphQLType.Match(stripped) || bytes.HasPrefix(stripped, graphQLResponseError) || bytes.HasPrefix(stripped, graphQLPrefix)
 	class, credential, ok := Classify(text)
-	if (opens || window > 0) && bytes.Contains(stripped, limitWords) && class != Secondary {
+	rest := restStatus.Match(stripped) || ghHTTPError.Match(stripped)
+	if (opens || window > 0) && !rest && bytes.Contains(stripped, limitWords) && class != Secondary {
 		return hit{GraphQL, credentialOf(stripped)}, 0
 	}
 	if ok {

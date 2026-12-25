@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -24,7 +25,8 @@ const RefusalMsg = "github_job_log_refusal"
 
 // UnreadMsg is the message of the line Reader writes for an owed log it could not read whole, with
 // the fields repo, job_id, run_id, run_attempt, result and error: the refusals of that job are
-// unknown, or known only as far as the read went.
+// unknown, or known only as far as the read went. A census of refusals reads such a job as unknown,
+// never as clean.
 const UnreadMsg = "github_job_log_unread"
 
 // Caller is the caller kind every GitHub call of the reader counts under.
@@ -45,6 +47,12 @@ const PassGap = 10 * time.Second
 // LimitRetry is the least wait after a rate limit stopped a read, for a limit that names none.
 const LimitRetry = time.Minute
 
+// QuotaFloor is the share of an installation's REST budget used at which the reader reads no log
+// of that installation's repositories until the budget's window resets. Each budget's busiest hour
+// is held under 70% of it, Dispatch's own calls spend most of that, and the reads of a backlog,
+// after a hold or a deploy, would otherwise spend the rest as fast as GitHub answers.
+const QuotaFloor = 0.6
+
 // The results Reader counts each owed log under (envoy_dispatch_job_log_reads_total{result}).
 const (
 	ResultRefused  = "refused"
@@ -63,18 +71,27 @@ type DB interface {
 // GitHub is what Reader asks of GitHub (githubapp.Client).
 type GitHub interface {
 	RepositoryToken(ctx context.Context, owner, repo string) (string, error)
+	TokenScope(token string) string
 	JobLog(ctx context.Context, token, owner, repo string, jobID, limit int64, visit func(io.Reader) error) ([]byte, int, http.Header, error)
+}
+
+// Quota answers the windows of each installation's budgets this process last saw
+// (githubrate.QuotaObserver).
+type Quota interface {
+	Snapshot() githubrate.QuotaSnapshot
 }
 
 // Reader reads the logs ci_job_logs_owed owes, one row at a time, oldest first. A row is marked read
 // in the statement that takes it, before its log is asked for, so a read a stop cuts short is not
-// made again: each log is read at most once, by one process. A row a rate limit kept from being
-// read is given back unread (Pass).
+// made again: each log is read at most once, by one process. A row a rate limit, or its
+// installation's budget at QuotaFloor (read from Quota where it is set), kept from being read is
+// given back unread (Pass).
 type Reader struct {
 	DB     DB
 	GitHub GitHub
 	Log    *slog.Logger
 	Reads  *metrics.Counter
+	Quota  Quota
 }
 
 // ReadsCounter is the count of owed logs by their result, on registry, each result's series declared
@@ -94,53 +111,120 @@ type owed struct {
 }
 
 // Pass deletes the rows read and owed more than Keep ago, then reads the unread rows' logs one at a
-// time, oldest first. A read that a GitHub rate limit stops, or that a limit Dispatch holds keeps
-// from being sent, gives its row back unread and ends the pass; Pass then returns the limit's end,
-// when the loop runs again. It returns the zero time once no row is left: only a new owed row, which
-// notifies cievents.JobLogOwedChannel, then needs another pass.
+// time, oldest first. A read that a GitHub rate limit stops, that a limit Dispatch holds keeps from
+// being sent, or whose installation's REST budget is at QuotaFloor, gives its row back unread, and
+// the pass reads no other row of that repository's owner; it returns the earliest time one of
+// those owners' rows can be read again (the limit's end, or the budget's reset), when the loop runs
+// again. It returns the zero time where no owner waits once no row is left: only a new owed row,
+// which notifies cievents.JobLogOwedChannel, then needs another pass.
 func (r *Reader) Pass(ctx context.Context) time.Time {
 	if _, err := r.DB.Exec(ctx, `delete from ci_job_logs_owed where read_at is not null and owed_at < now() - make_interval(secs => $1)`,
 		Keep.Seconds()); err != nil {
 		r.log().Error("dispatch job logs: delete the rows past their keep", "error", err)
 	}
+	held := map[string]time.Time{}
 	for ctx.Err() == nil {
-		job, found, err := r.claim(ctx)
+		owners := make([]string, 0, len(held))
+		for owner := range held {
+			owners = append(owners, owner)
+		}
+		job, found, err := r.claim(ctx, owners)
 		if err != nil {
 			r.log().Error("dispatch job logs: take an owed row", "error", err)
-			return time.Time{}
+			break
 		}
 		if !found {
-			return time.Time{}
+			break
 		}
-		wait, limited := r.read(ctx, job)
-		if !limited {
+		until, wait := r.read(ctx, job)
+		if !wait {
 			continue
 		}
 		if _, err := r.DB.Exec(context.WithoutCancel(ctx), `update ci_job_logs_owed set read_at = null where job_id = $1`, job.jobID); err != nil {
-			r.log().Error("dispatch job logs: give back a row a rate limit kept unread", "job_id", job.jobID, "error", err)
+			r.log().Error("dispatch job logs: give back a row kept unread", "job_id", job.jobID, "error", err)
 		}
-		return time.Now().Add(max(wait, LimitRetry))
+		owner, _, _ := strings.Cut(job.repo, "/")
+		held[owner] = until
 	}
-	return time.Time{}
+	var next time.Time
+	for _, until := range held {
+		if next.IsZero() || until.Before(next) {
+			next = until
+		}
+	}
+	return next
 }
 
-func (r *Reader) claim(ctx context.Context) (owed, bool, error) {
+func (r *Reader) claim(ctx context.Context, held []string) (owed, bool, error) {
 	var o owed
 	err := r.DB.QueryRow(ctx, `update ci_job_logs_owed set read_at = now()
-		where job_id = (select job_id from ci_job_logs_owed where read_at is null
+		where job_id = (select job_id from ci_job_logs_owed where read_at is null and split_part(repo, '/', 1) <> all($1::text[])
 			order by owed_at, job_id limit 1 for update skip locked)
-		returning job_id, repo, run_id, run_attempt`).Scan(&o.jobID, &o.repo, &o.runID, &o.attempt)
+		returning job_id, repo, run_id, run_attempt`, held).Scan(&o.jobID, &o.repo, &o.runID, &o.attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return owed{}, false, nil
 	}
 	return o, err == nil, err
 }
 
-func (r *Reader) read(ctx context.Context, job owed) (time.Duration, bool) {
-	findings, result, err := r.scan(ctx, job)
-	if limited, ok := githubapp.AsRateLimit(err); ok {
-		return limited.Wait, true
+// read reads job's log once and writes what it found. Where a rate limit, or the installation's
+// budget at QuotaFloor, kept the log from being read, it answers the time until which its owner's
+// rows wait, and writes nothing.
+func (r *Reader) read(ctx context.Context, job owed) (time.Time, bool) {
+	owner, repo, ok := strings.Cut(job.repo, "/")
+	if !ok {
+		r.write(job, nil, ResultUnread, fmt.Errorf("the repository %q names no owner", job.repo))
+		return time.Time{}, false
 	}
+	token, err := r.GitHub.RepositoryToken(ctx, owner, repo)
+	if until, limited := limitEnd(err); limited {
+		return until, true
+	}
+	if err != nil {
+		r.write(job, nil, ResultUnread, fmt.Errorf("mint a token for %s: %w", job.repo, err))
+		return time.Time{}, false
+	}
+	if reset, full := r.atFloor(token); full {
+		return reset, true
+	}
+	findings, result, err := r.scan(ctx, token, owner, repo, job.jobID)
+	if until, limited := limitEnd(err); limited {
+		return until, true
+	}
+	r.write(job, findings, result, err)
+	return time.Time{}, false
+}
+
+func limitEnd(err error) (time.Time, bool) {
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		return time.Now().Add(max(limited.Wait, LimitRetry)), true
+	}
+	return time.Time{}, false
+}
+
+// atFloor answers the reset of the REST budget of token's installation where the window of it that
+// resets last, of those the process saw, has QuotaFloor of it used.
+func (r *Reader) atFloor(token string) (time.Time, bool) {
+	if r.Quota == nil {
+		return time.Time{}, false
+	}
+	installation, ok := githubapp.InstallationOfScope(r.GitHub.TokenScope(token))
+	if !ok {
+		return time.Time{}, false
+	}
+	var current githubrate.QuotaWindow
+	for _, window := range r.Quota.Snapshot().Windows {
+		if window.Installation == installation && window.Resource == githubrate.Core && window.Reset.After(current.Reset) {
+			current = window
+		}
+	}
+	if current.Utilization < QuotaFloor || !current.Reset.After(time.Now()) {
+		return time.Time{}, false
+	}
+	return current.Reset, true
+}
+
+func (r *Reader) write(job owed, findings []Finding, result string, err error) {
 	fields := []any{"repo", job.repo, "job_id", job.jobID, "run_id", job.runID, "run_attempt", job.attempt}
 	for _, f := range findings {
 		r.log().Warn(RefusalMsg, append(fields, "class", f.Class, "credential", f.Credential, "lines", f.Lines)...)
@@ -151,21 +235,12 @@ func (r *Reader) read(ctx context.Context, job owed) (time.Duration, bool) {
 	if r.Reads != nil {
 		r.Reads.Inc([2]string{"result", result})
 	}
-	return 0, false
 }
 
-func (r *Reader) scan(ctx context.Context, job owed) ([]Finding, string, error) {
-	owner, repo, ok := strings.Cut(job.repo, "/")
-	if !ok {
-		return nil, ResultUnread, fmt.Errorf("the repository %q names no owner", job.repo)
-	}
-	token, err := r.GitHub.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return nil, ResultUnread, fmt.Errorf("mint a token for %s: %w", job.repo, err)
-	}
+func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int64) ([]Finding, string, error) {
 	var findings []Finding
 	var scanErr error
-	body, status, header, err := r.GitHub.JobLog(ctx, token, owner, repo, job.jobID, LogLimit, func(log io.Reader) error {
+	body, status, header, err := r.GitHub.JobLog(ctx, token, owner, repo, jobID, LogLimit, func(log io.Reader) error {
 		findings, scanErr = Scan(log)
 		return scanErr
 	})

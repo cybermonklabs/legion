@@ -195,7 +195,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading once the log of each failed, timed-out or started-then-cancelled workflow job, and of each that marks a refusal, for GitHub rate refusals")
-		go duty.RunWoken(ctx, jobLogLoop(database, gitHub, startup.met, wakes.jobLogs))
+		go duty.RunWoken(ctx, jobLogLoop(database, gitHub, startup.met, startup.gitHubCalls, wakes.jobLogs))
 	} else {
 		slog.Info("dispatch: workflow job log reads off: they need the GitHub App private key")
 	}

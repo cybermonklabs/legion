@@ -137,17 +137,34 @@ GH_WAIT_MARGIN=30
 # may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 
-# _gh_read_mark <kind>: marks a refusal gh_wait_reset met, before it waits it out or gives up, for
-# Dispatch's job-log reader, which reads a passing job's log only where the job's last step,
-# github-rate-refusal, ran: the line the reader counts, on stderr and in
+# _gh_read_mark <kind> <dir>: marks a refusal gh_wait_reset met, before it waits it out or gives
+# up, for Dispatch's job-log reader, which reads a passing job's log only where the job's last
+# step, github-rate-refusal, ran: the line the reader counts, on stderr and in
 # $RUNNER_TEMP/github-rate-refusals, which that step prints, so the line reaches the log where a
 # caller keeps this helper's stderr to itself; and GITHUB_RATE_REFUSAL in the job's environment, on
 # which that step runs. A job its time limit cancels during the wait is read where the step runs
-# too. The token is the caller's, which this file does not know.
+# too. The class is the budget the answer names (graphql for GraphQL's, primary for the REST one),
+# secondary for a retry-after; the credential is the budget's token (_gh_read_budget), in the
+# reader's words.
 _gh_read_mark() {
-  local class=primary line
-  case $1 in secondary*) class=secondary ;; esac
-  line="github-rate-refusal class=$class credential=unknown"
+  local class=primary credential line
+  case $1 in
+    secondary*) class=secondary ;;
+    *)
+      case $(sed -n 1p "$2/answer") in
+        'unread graphql') class=graphql ;;
+        unread\ *) ;;
+        *) [ "$(_gh_read_header x-ratelimit-resource "$2/answer")" != graphql ] || class=graphql ;;
+      esac
+      ;;
+  esac
+  credential=$(_gh_read_budget)
+  case $credential in
+    app-installation-*) credential=installation:${credential#app-installation-} ;;
+    actions-token) credential=actions-job-token ;;
+    *) credential=unknown ;;
+  esac
+  line="github-rate-refusal class=$class credential=$credential"
   printf '%s\n' "$line" >&2
   if [ -n "${RUNNER_TEMP:-}" ]; then printf '%s\n' "$line" >> "$RUNNER_TEMP/github-rate-refusals"; fi
   if [ -n "${GITHUB_ENV:-}" ]; then printf 'GITHUB_RATE_REFUSAL=1\n' >> "$GITHUB_ENV"; fi
@@ -168,7 +185,7 @@ gh_wait_reset() {
   _gh_read_note "$dir" || :
   kind=$(_gh_read_refusal "$status" "$dir")
   if [ -n "$kind" ]; then
-    _gh_read_mark "$kind"
+    _gh_read_mark "$kind" "$dir"
     case $kind in
       budget)
         if ! reset=$(_gh_read_reset 2> "$dir/probe"); then

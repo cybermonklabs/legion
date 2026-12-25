@@ -5,14 +5,16 @@ body: |-
   named `github-rate-refusal`, and writes one JSON line
   `github_job_log_refusal` for each class of GitHub rate refusal the log holds (primary, secondary,
   graphql or git_transport), with the job's repository, ids and the credential the refusal names. A
-  line counts only in the shape a client prints GitHub's answer in; Bazel's test output, shell
-  traces, diffs and go test's own lines are skipped, and a script's `github-rate-refusal` mark line
-  counts only in the output of the job's last step, which prints `$RUNNER_TEMP/github-rate-refusals`.
-  A refusal of an Actions job token, or of an App token a job mints, is written only in the
-  job's log, so these lines are how such a refusal is counted. `envoy_dispatch_job_log_reads_total{result}`
-  counts the logs read. Each read is one GitHub call under the caller kind `ci_job_log`; a read a rate
-  limit keeps from being sent waits for the limit's end. The release adds the table
-  `ci_job_logs_owed`.
+  line counts only in the shape a client prints GitHub's answer in, or with the request ID GitHub's
+  answer carries; Bazel's test output, shell traces, diffs and go test's own lines are skipped, and a
+  script's `github-rate-refusal` mark line counts only in the output of the job's last step, which
+  prints `$RUNNER_TEMP/github-rate-refusals`. A refusal of an Actions job token, or of an App token a
+  job mints, is written only in the job's log, so these lines are how such a refusal is counted.
+  `envoy_dispatch_job_log_reads_total{result}` counts the logs read; a rise of `gone`, `too_large` or
+  `unread` means refusals Dispatch could not count, so a census reads UNKNOWN for that window. Each
+  read is one GitHub call under the caller kind `ci_job_log`. A read waits, with the other logs of
+  its repository's owner, for a rate limit's end, and for the reset of its installation's REST
+  budget while 60% or more of it is used. The release adds the table `ci_job_logs_owed`.
 time: 2026-12-24T22:53:53Z
 custom:
   Issue: INFRA-3663
