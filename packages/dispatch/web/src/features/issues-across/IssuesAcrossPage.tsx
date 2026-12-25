@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { CellContext } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useMemo } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { Json200, Op } from "../../api/paths";
@@ -66,6 +66,7 @@ const TABLE_STATE: DataTableState = {
 const SHOWN_COLUMNS = new Set<string>(COLUMNS);
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_MOVES: ReadonlySet<string> = new Set();
+const RankContext = createContext<IssueRanks | undefined>(undefined);
 const ignoreTableChange = () => {};
 
 function nextIssuesOffset(page: IssuesPage): number | undefined {
@@ -74,13 +75,17 @@ function nextIssuesOffset(page: IssuesPage): number | undefined {
   return shown === 0 || next >= page.total ? undefined : next;
 }
 
+function IssueRankMark({ issueKey }: { issueKey: string }): ReactNode {
+  const rank = useContext(RankContext);
+  return <InheritedRank entry={rank?.entries.get(issueKey)} loans={rank?.loans.get(issueKey)} />;
+}
+
 function IssuesAcrossTable({
   issues,
   hasMore,
   loadingMore,
   moreError,
   onLoadMore,
-  rank,
   total,
 }: {
   issues: readonly IssueSummary[];
@@ -88,7 +93,6 @@ function IssuesAcrossTable({
   loadingMore: boolean;
   moreError: Error | undefined;
   onLoadMore: () => void;
-  rank: IssueRanks;
   total: number;
 }): ReactNode {
   useKeymapScope("project");
@@ -110,10 +114,7 @@ function IssuesAcrossTable({
             cell: (cell: CellContext<Item, unknown>) => (
               <>
                 {flexRender(column.cell, cell)}
-                <InheritedRank
-                  entry={rank.entries.get(cell.row.id)}
-                  loans={rank.loans.get(cell.row.id)}
-                />
+                <IssueRankMark issueKey={cell.row.id} />
               </>
             ),
           }),
@@ -121,7 +122,7 @@ function IssuesAcrossTable({
           enableGrouping: false,
           enableSorting: false,
         })),
-    [allColumns, rank]
+    [allColumns]
   );
   const rows = useMemo(() => buildItems(issues, (actor) => actor.id), [issues]);
   const model = useDataTable({
@@ -242,15 +243,16 @@ function IssuesAcross(): ReactNode {
       ) : total === undefined ? (
         <LoadingSkeleton label="Loading open issues" />
       ) : (
-        <IssuesAcrossTable
-          hasMore={issues.hasNextPage}
-          issues={rows}
-          loadingMore={issues.isFetchingNextPage}
-          moreError={issues.isFetchNextPageError ? issues.error : undefined}
-          onLoadMore={loadMore}
-          rank={rank}
-          total={total}
-        />
+        <RankContext.Provider value={rank}>
+          <IssuesAcrossTable
+            hasMore={issues.hasNextPage}
+            issues={rows}
+            loadingMore={issues.isFetchingNextPage}
+            moreError={issues.isFetchNextPageError ? issues.error : undefined}
+            onLoadMore={loadMore}
+            total={total}
+          />
+        </RankContext.Provider>
       )}
     </section>
   );

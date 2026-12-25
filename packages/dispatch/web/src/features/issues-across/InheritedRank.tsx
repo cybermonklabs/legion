@@ -16,7 +16,6 @@ function IssueRankLink({ issue }: { issue: string }) {
   );
 }
 
-/** Shows the delivery rank source followed by any stack loans. */
 export function InheritedRank({
   entry,
   loans = [],

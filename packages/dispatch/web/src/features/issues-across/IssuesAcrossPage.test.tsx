@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -77,7 +77,7 @@ function issue(key: string): IssueSummary {
 
 function renderPage(
   items = [issue("BB-1"), issue("AA-2")],
-  rankReply = (keys: string[]) =>
+  rankReply: (keys: string[]) => Response | Promise<Response> = (keys) =>
     Response.json({
       order: keys.map((key) => ({
         done_boundary: [],
@@ -144,6 +144,42 @@ test("with the preview on, /issues reads the first page of open issues in board 
   expect(rankReads).toEqual([["AA-2", "BB-1"]]);
 });
 
+test("a delivery rank answer keeps keyboard focus on the existing title link", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const items = [issue("BB-1"), issue("AA-2")];
+  const rankAnswer = Promise.withResolvers<Response>();
+  const { rankReads } = renderPage(items, () => rankAnswer.promise);
+  const titleName = "BB-1 Work BB-1";
+  let title: HTMLElement;
+  try {
+    title = await screen.findByRole("link", { name: titleName });
+    await waitFor(() => expect(rankReads).toEqual([["AA-2", "BB-1"]]));
+    expect(screen.queryByText("Own delivery rank")).toBeNull();
+    act(() => title.focus());
+    expect(title).toHaveFocus();
+  } finally {
+    await act(async () => {
+      rankAnswer.resolve(
+        Response.json({
+          order: items.map(({ key }) => ({
+            done_boundary: [],
+            inherits: false,
+            issue: key,
+            rank_chain: [],
+            rank_inputs: [],
+          })),
+          read_at: items[0]?.updated_at,
+          stack_lending: [],
+        })
+      );
+    });
+  }
+  const row = within(screen.getByRole("row", { name: titleName }));
+  expect(await row.findByText("Own delivery rank")).toBeVisible();
+  expect(title).toHaveFocus();
+  expect(row.getByRole("link", { name: titleName })).toBe(title);
+});
+
 test.each(["HTTP refusal", "unread answer"] as const)(
   "the Issues list still draws its rows after a rank %s",
   async (failure) => {
@@ -157,13 +193,10 @@ test.each(["HTTP refusal", "unread answer"] as const)(
             unread: { code: "RANK_INPUT_MISSING", reason: "An issue key is missing" },
           })
     );
-    await waitFor(
-      () => {
-        expect(rankReads).toEqual([["AA-2", "BB-1"]]);
-        expect(client.isFetching()).toBe(0);
-      },
-      { timeout: 1500 }
-    );
+    await waitFor(() => {
+      expect(rankReads).toEqual([["AA-2", "BB-1"]]);
+      expect(client.isFetching()).toBe(0);
+    });
     const rows = screen.getAllByRole("row", { name: /Work / });
     expect(rows.map((row) => row.getAttribute("data-issue-row"))).toEqual(["BB-1", "AA-2"]);
     expect(screen.queryByText(/Own delivery rank|Ranked by|Stack rank from/)).toBeNull();
@@ -174,9 +207,7 @@ test("loading a second offset page sends a separate rank request for its sorted 
   window.localStorage.setItem(PREVIEW_KEY, "on");
   const first = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
   const { rankReads, reads } = renderPage([...first, issue("CC-1"), issue("BB-1")]);
-  await waitFor(() => expect(rankReads).toEqual([first.map(({ key }) => key).sort()]), {
-    timeout: 1500,
-  });
+  await waitFor(() => expect(rankReads).toEqual([first.map(({ key }) => key).sort()]));
   await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
   await waitFor(() =>
     expect(rankReads).toEqual([first.map(({ key }) => key).sort(), ["BB-1", "CC-1"]])
