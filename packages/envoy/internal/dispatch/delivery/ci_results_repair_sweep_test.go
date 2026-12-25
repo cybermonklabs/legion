@@ -511,11 +511,11 @@ func TestAFailedWorkflowStateReadListsAsBefore(t *testing.T) {
 	h.pass()
 	advance(ReconcileInterval)
 	h.pass()
-	if read := workflowReadsOf(h, rowRepository, "ci-results.yaml"); read != 2 {
-		t.Fatalf("two passes read the state of ci-results.yaml %d times, want 2: once a pass while it fails", read)
-	}
 	if listed := listingsOf(h, rowRepository, "ci-results.yaml"); listed < 2 {
 		t.Fatalf("two passes listed the runs of ci-results.yaml %d times, want at least 2: a failed read of its state lists it as before", listed)
+	}
+	if read := workflowReadsOf(h, rowRepository, "ci-results.yaml"); read != 2 {
+		t.Fatalf("two passes read the state of ci-results.yaml %d times, want 2: once a pass while it fails", read)
 	}
 	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
 		t.Fatalf("the record of run 8001's read = %+v, %v; want recorded", stored, found)
