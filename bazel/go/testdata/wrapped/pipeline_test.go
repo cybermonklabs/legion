@@ -118,7 +118,7 @@ func TestFullDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TEST_TIMEOUT: %v", err)
 	}
-	least, why := int64(40), "which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 39"
+	least, why := int64(41), "which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 40"
 	stamp, err := strconv.ParseInt(os.Getenv("LEGION_ACTION_DEADLINE_MS"), 10, 64)
 	stamped := err == nil
 	if byStamp := stamp/1000 - now - 1; stamped && byStamp < least {
