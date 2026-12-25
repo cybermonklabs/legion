@@ -877,6 +877,75 @@ test("masks a reset part while newer quarters and unaffected older parts stay re
   }
 });
 
+test("a late newest-quarter read keeps the last good Agent work checkpoint", async () => {
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const edge = to + 900_000;
+  let late = false;
+  const fixture = commandStore({
+    commands: () => [...commandCounts, [to, 11, sessionId]],
+    spend(from) {
+      if (late && from === to) now += 53_000;
+    },
+  });
+  const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
+    if (late && sql.includes("FROM events.session_batches AS b")) {
+      readSignal.throwIfAborted();
+      const { promise, reject } = Promise.withResolvers<never>();
+      readSignal.addEventListener("abort", () => reject(readSignal.reason), { once: true });
+      await promise;
+    }
+    yield* fixture(sql, params, decode, readSignal, seconds);
+  };
+  const model = registerSurfaces([agentWork, timeline], store).openWriter(
+    join(directories(), "activity.sqlite")
+  );
+  try {
+    const first = await model.refresh(sources, cut, signal);
+    await model.fillHistory(Date.now() + 60_000, signal);
+    expect((await summary(model, older, to)).totals.commands).toBe(15);
+    const parts = model.db.query("SELECT * FROM agent_work_fill_parts ORDER BY part_at");
+    const keptParts = parts.all();
+
+    late = true;
+    const failed = await model.refresh(sources, { ...cut, to: edge, observedAt: edge }, signal);
+    expect(failed.id).not.toBe(first.id);
+    expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
+      generation: first.id,
+      observedAt: to,
+      completeFrom: null,
+      failedAt: edge,
+    });
+    expect(parts.all()).toEqual(keptParts);
+    expect(model.db.query("SELECT sum(count) AS n FROM agent_work_activity").get()).toEqual({
+      n: 15,
+    });
+    expect(await summary(model, older, edge)).toMatchObject({
+      receipt: {
+        generation: failed.id,
+        surfaceData: { dataFrom: stamp(to), reason: expect.any(String) },
+      },
+      availability: { window: "unavailable" },
+      totals: { commands: 0 },
+    });
+
+    late = false;
+    const next = await model.refresh(sources, { ...cut, to: edge, observedAt: edge + 1 }, signal);
+    expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
+      generation: next.id,
+      completeFrom: null,
+      failedAt: null,
+    });
+    expect(await summary(model, older, edge)).toMatchObject({
+      totals: { commands: 26 },
+      availability: { window: "complete", uncertain: [] },
+    });
+  } finally {
+    model.close();
+    clock.mockRestore();
+  }
+});
+
 test("a rejected surface write leaves its own observation available for recovery", async () => {
   let revised = false;
   let moved = false;
