@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/stamped_binaries.py over a scratch git repository: a go.work of one
-# module, github.com/sjawhar/envoy, whose nativeclient and internal/buildversion stand in for the
-# real ones (internal/dial imports nativeclient, so a main package that imports dial reaches it),
-# a stand-in bazel/go/contract-order-status.sh that prints HEAD's commit as STABLE_LEGION_COMMIT,
-# and each case's build graph as a --rules file, the one query's answer. The go on PATH lists and
-# builds the scratch packages, as the check's go does in CI. Each case starts from the same base
-# commit, adds its main packages and the files that build them, and commits them. Cases:
+# Harness for .github/scripts/stamped_binaries.py over a scratch tree: a go.work of one module,
+# github.com/sjawhar/envoy, whose nativeclient and internal/buildversion stand in for the real ones
+# (internal/dial imports nativeclient, so a main package that imports dial reaches it), a stand-in
+# bazel/go/contract-order-status.sh that prints HEAD's commit as STABLE_LEGION_COMMIT, and each
+# case's go rules as a records file, one rule a line as each package's go_rule_records writes it
+# (bazel/go/go_rule_records.bzl). The go on PATH lists and builds the scratch packages, as the
+# check's go does under Bazel. Each case starts from the same base commit, adds its main packages
+# and the files that build them, and commits them; the check reads HEAD's commit from a scratch
+# checkout of its own and prints it. Cases:
 #   none          no main package reaches nativeclient: exits 0, naming the key that holds HEAD's
-#                 commit and saying it found no package;
+#                 commit and saying it found no package; the plain command's go_binary, which
+#                 reaches nothing, is not read;
 #   stamped       a package that reaches nativeclient through dial, built by a Dockerfile that
 #                 stamps ${LEGION_COMMIT} under -trimpath and by a go_binary whose x_defs give the
 #                 stamp {STABLE_LEGION_COMMIT}: exits 0, naming both builds; an unstamped build in a
@@ -18,8 +21,9 @@
 #                 script build alone fails;
 #   no x_defs     a stamped script build and a go_binary with no x_defs: the go_binary alone fails;
 #   no build      a package that reaches nativeclient and has no build fails, naming it;
-#   keys          a go_binary whose x_defs give the stamp another key of the status command, and
-#                 one that gives more than one key's text, each fail by name;
+#   keys          a go_binary whose x_defs give the stamp another key of the status command, one
+#                 that gives more than one key's text, and one whose x_defs a select() gives, each
+#                 fail by name;
 #   commits       a workflow step that stamps ${{ github.sha }} from `go -C packages/envoy` carries
 #                 the stamp, and one that stamps another commit fails, naming that commit;
 #   forms         a RUN heredoc of a Dockerfile outside the module that builds from
@@ -37,16 +41,16 @@
 #                 module and the root for the variable, and fails; the stamped one carries the stamp;
 #   status        a status command that fails, and one that prints no key with HEAD's commit, fail
 #                 the check, naming the command;
-#   query         without --rules the check asks Bazel, and a query that fails fails the check;
-#   usage         an unknown argument exits 2.
+#   records       a records file that cannot be read fails the check, naming it;
+#   usage         no records file, or an option, exits 2.
 #
 # Run from anywhere: bash .github/scripts/stamped-binaries.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
 
 work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path. Go writes its module cache read-only.
@@ -97,8 +101,9 @@ git -C "$root" add -A
 git -C "$root" commit -qm base
 base=$(git -C "$root" rev-parse HEAD)
 
-# rule <label> <class> [importpath=<path>|input=<label>|x_defs=<key>=<value>]...: one rule as the
-# query prints it, with its importpath, its inputs and its x_defs' one entry.
+# rule <label> <class> [importpath=<path>|input=<label>|x_defs=<key>=<value>|configurable]...: one
+# rule as its package's records hold it, with its importpath, its inputs and its x_defs' one entry,
+# or with x_defs that a select() gives.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -112,6 +117,8 @@ for field in fields:
         attributes.append({"name": "importpath", "stringValue": value})
     elif name == "input":
         inputs.append(value)
+    elif name == "configurable":
+        attributes.append({"name": "x_defs", "configurable": True})
     else:
         key, _, entry = value.partition("=")
         attributes.append({"name": "x_defs", "stringDictValue": [{"key": key, "value": entry}]})
@@ -158,14 +165,16 @@ binary() {
 }
 
 # run [<argument>...]: commits the case's files and runs the check from the root, with the case's
-# rules file unless arguments are given; $status is its exit, $out what it printed.
+# records file unless arguments are given; $status is its exit, $out what it printed, and $head
+# the commit it names as HEAD's.
 run() {
   git -C "$root" add -A
   git -C "$root" commit -qm "$case_name" --allow-empty
-  [ $# -gt 0 ] || set -- --rules "$rules"
+  [ $# -gt 0 ] || set -- "$rules"
   status=0
   out=$(cd "$root" && python3 .github/scripts/stamped_binaries.py "$@" 2>&1) || status=$?
   printf '%s\n' "$out" > "$work/$case_name.out"
+  head=$(sed -n "s/^stamped_binaries: bazel\/go\/contract-order-status.sh prints HEAD's commit \([0-9a-f]\{40\}\) as .*/\1/p" <<<"$out")
 }
 
 errors() { grep -c '^::error::' <<<"$out" || true; }
@@ -177,10 +186,9 @@ unstamped() {
 
 new_case none
 run
-head=$(git -C "$root" rev-parse HEAD)
 check "it exits 0" "$(is "$status" 0)"
 check "it names the key that holds HEAD's commit" \
-  "$(contains "$out" "^stamped_binaries: bazel/go/contract-order-status.sh prints HEAD's commit $head as STABLE_LEGION_COMMIT$")"
+  "$(contains "$out" "^stamped_binaries: bazel/go/contract-order-status.sh prints HEAD's commit [0-9a-f]\{40\} as STABLE_LEGION_COMMIT$")"
 check "it says it found no package" \
   "$(contains "$out" "^stamped_binaries: no Go main package of the modules go.work uses (packages/envoy) reaches $native, so there is no build of one to read$")"
 check "it names no fault" "$(is "$(errors)" 0)"
@@ -207,7 +215,6 @@ done
 printf '#!/usr/bin/env bash\ngo build -o /dev/null ./...\ngo build ./cmd/one ./cmd/plain\n' \
   > "$envoy/scripts/fill.sh"
 run
-head=$(git -C "$root" rev-parse HEAD)
 check "it exits 0" "$(is "$status" 0)"
 check "it names the package, found through dial" \
   "$(contains "$out" "^stamped_binaries: github.com/sjawhar/envoy/cmd/one (packages/envoy/cmd/one) reaches $native; its builds:$")"
@@ -333,13 +340,16 @@ main_package six "$native"
 binary six "x_defs=$stamp={STABLE_DAEMON_CONTRACT_ORDER}"
 rule //packages/envoy/cmd/six:six_named go_binary input=//packages/envoy/cmd/six:six_lib \
   "x_defs=$stamp=legion@{STABLE_LEGION_COMMIT}" >> "$rules"
+rule //packages/envoy/cmd/six:six_selected go_binary input=//packages/envoy/cmd/six:six_lib configurable >> "$rules"
 run
 check "it exits 1" "$(is "$status" 1)"
 check "it names the go_binary of another key, and the key that holds HEAD's commit" \
   "$(contains "$out" "^::error::.*, and its go_binary //packages/envoy/cmd/six:six is unstamped: its x_defs give $stamp the key STABLE_DAEMON_CONTRACT_ORDER, which bazel/go/contract-order-status.sh does not print as HEAD's commit (STABLE_LEGION_COMMIT it does)$")"
 check "it names the go_binary whose value is more than one key" \
   "$(contains "$out" "^::error::.*, and its go_binary //packages/envoy/cmd/six:six_named is unstamped: its x_defs give $stamp the value 'legion@{STABLE_LEGION_COMMIT}', where the value must be exactly one key of bazel/go/contract-order-status.sh, written {KEY}$")"
-check "it names two faults" "$(is "$(errors)" 2)"
+check "it names the go_binary whose x_defs a select() gives" \
+  "$(contains "$out" "^::error::.*, and its go_binary //packages/envoy/cmd/six:six_selected is unstamped: a select() gives its x_defs, which the check does not read: give $stamp outside any select()$")"
+check "it names three faults" "$(is "$(errors)" 3)"
 
 new_case commits
 main_package seven "$native"
@@ -359,7 +369,6 @@ jobs:
             -o out/seven-pinned ./cmd/seven
 YAML
 run
-head=$(git -C "$root" rev-parse HEAD)
 check "it exits 1" "$(is "$status" 1)"
 check "it reads the step that stamps \${{ github.sha }} as stamped" \
   "$(contains "$out" "^stamped_binaries:   workflow build at .github/workflows/release.yaml:6: carries $stamp$")"
@@ -502,18 +511,19 @@ check "a status command with no key of HEAD's commit: it exits 1" "$(is "$status
 check "a status command with no key of HEAD's commit: it says so" \
   "$(contains "$out" "^::error::bazel/go/contract-order-status.sh, the repository's one workspace status command, prints no key whose value is HEAD's commit [0-9a-f]\{40\}, so no go_binary can carry the commit it is built from: print one$")"
 
-new_case query
-printf '#!/usr/bin/env bash\necho "ERROR: the graph is gone" >&2\nexit 7\n' > "$work/bazel"
-chmod +x "$work/bazel"
-BAZEL="$work/bazel" run --rules "$work/query-unwritten.rules"
+new_case records
+run "$work/missing.rules"
 check "it exits 1" "$(is "$status" 1)"
-check "it names the failed query" \
-  "$(contains "$out" "^::error::the build graph cannot be read, so no go_binary is: bazel query //... failed: ERROR: the graph is gone$")"
-check "it writes no rules file" "$([ ! -e "$work/query-unwritten.rules" ] && echo true || echo false)"
+check "it names the records file it cannot read" \
+  "$(contains "$out" "^::error::the build graph cannot be read, so no go_binary is: $work/missing.rules: No such file or directory$")"
 
 new_case usage
-run --rules "$rules" extra
-check "it exits 2" "$(is "$status" 2)"
-check "it prints its usage" "$(contains "$out" '^usage: stamped_binaries.py \[--rules FILE\]$')"
+run --rules "$rules"
+check "an option: it exits 2" "$(is "$status" 2)"
+check "an option: it prints its usage" "$(contains "$out" '^usage: stamped_binaries.py RECORDS\.\.\.$')"
+status=0
+out=$(cd "$root" && python3 .github/scripts/stamped_binaries.py 2>&1) || status=$?
+check "no records file: it exits 2" "$(is "$status" 2)"
+check "no records file: it prints its usage" "$(contains "$out" '^usage: stamped_binaries.py RECORDS\.\.\.$')"
 
 summary "stamped_binaries.py reads the stamp of every build of each main package that reaches nativeclient: each Bazel go_binary's x_defs key against the status command's key for HEAD's commit, and each script, Dockerfile or workflow build by building it and reading go version -m"

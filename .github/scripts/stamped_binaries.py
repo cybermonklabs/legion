@@ -1,49 +1,53 @@
 #!/usr/bin/env python3
-"""stamped_binaries.py [--rules FILE]: every build of a Go program that reaches
+"""stamped_binaries.py RECORDS...: every build of a Go program that reaches
 github.com/sjawhar/envoy/nativeclient carries the commit it is built from as
 -X github.com/sjawhar/envoy/internal/buildversion.commit=<commit>.
 
 nativeclient names each NATS connection it opens with buildversion.ConnectionBuild(), which reads
 that stamp. A binary without it names no build, which holds gate 2 of the legacy-subjects census
 shut wherever it runs (check go-v-stamped-binaries).
-Run from anywhere; it reads the checkout it is in:
+It reads the tree it is in, a checkout or a copy; //:stamped_binaries runs it on a copy of every
+file of the repository:
 
-1. It runs bazel/go/contract-order-status.sh, the repository's one workspace status command, from
-   the repository's root, and takes each key that the command prints with HEAD's commit as its
-   value. It fails when the command fails or prints no such key. The command reads HEAD's and
-   main's history (scripts/daemon-contract-order.sh), so it fails in a shallow clone.
+1. It makes a git directory of its own whose work tree is the tree's root, with HEAD an empty
+   commit and refs/remotes/origin/main at HEAD, which the status command's script reads. There it
+   runs bazel/go/contract-order-status.sh, the repository's one workspace status command, from the
+   root, and takes each key that the command prints with HEAD's commit as its value. It fails when
+   the command fails or prints no such key.
 2. It lists every Go main package of the modules go.work uses (`go list ./...` in each, under the
-   default build, so no test package), and keeps each whose dependencies include nativeclient.
-3. It reads every Bazel go_binary that reaches nativeclient's go_library from the build graph, the
-   answer of one query of every rule (bazel_patterns.RuleGraph): its x_defs entry for
-   buildversion.commit must be exactly one key of step 1, written {KEY}. It reads the graph, not a
-   built binary, since the build information of a rules_go binary need not record the -X settings
-   that go version -m shows. A go_binary is a build of the main package whose go_library it embeds,
-   else of the package of its own directory.
-4. It reads every other build of such a package that a tracked file holds: each `go build`,
-   `go install` or `go run` command, go named as `go` or by a path that ends in /go, of a shell
-   script, of a Dockerfile's RUN instruction in shell or exec form, or of a step of a workflow or
-   an action (quality-class shell, dockerfile, or yaml under
-   .github/workflows or .github/actions), test harnesses and testdata left out, as ExecutedByCI
-   leaves them out (tools/bazelci/repositoryinputs/executed.go). A command names a package by its
-   import path, or by a relative path read from the command's -C directory where it gives one by a
-   literal path, before the verb or as the verb's first flag, written -C dir, -C=dir, --C dir or
-   --C=dir, as go takes it; else from the Go module directory that holds the file (every module's,
-   for a file in none) and from the repository's root. A build or install with no package argument
-   names `.` in those same directories. It builds the package with the command's own flags,
-   giving the stamp HEAD's commit where the command takes its value from a variable, a command
-   substitution or a workflow expression, and reads go version -m on the result: the build
-   information must hold -X buildversion.commit=<HEAD's commit>. It reads the stamp from the
-   command's own -ldflags: a command that passes them through a variable of its file reads as
-   unstamped. A go build that keeps no binary, one written to /dev/null or one of several packages
-   with no -o, builds no program that runs, and the check reads none.
+   default build, so no test package), and keeps each whose dependencies include nativeclient. The
+   list reads no module source (GOPROXY=off, an empty module cache): nativeclient is a package of
+   this repository, so a package reaches it only through packages of this repository, which go
+   lists without one, and no module is unpacked for the list.
+3. It reads every go_binary of the rule records that RECORDS name: each package's go_binary and
+   go_library rules as Bazel evaluated them, one a line in the form
+   `bazel query --output=streamed_jsonproto` prints it (bazel/go/go_rule_records.bzl,
+   bazel_patterns.RuleGraph). A go_binary is a build of the main package whose go_library it
+   embeds, else of the package of its own directory. Each go_binary of a package of step 2 must
+   give buildversion.commit, in its x_defs, exactly one key of step 1, written {KEY}. It reads the
+   rules, not a built binary, since the build information of a rules_go binary need not record the
+   -X settings that go version -m shows.
+4. It reads every other build of such a package that a file of the tree holds, each file that git
+   does not ignore: each `go build`, `go install` or `go run` command, go named as `go` or by a
+   path that ends in /go, of a shell script, of a Dockerfile's RUN instruction in shell or exec
+   form, or of a step of a workflow or an action (quality-class shell, dockerfile, or yaml under
+   .github/workflows or .github/actions), test harnesses and testdata left out. A command names a
+   package by its import path, or by a relative path read from the command's -C directory where
+   it gives one by a literal path, before the verb or as the verb's first flag, written -C dir,
+   -C=dir, --C dir or --C=dir, as go takes it; else from the Go module directory that holds the
+   file (every module's, for a file in none) and from the repository's root. A build or install
+   with no package argument names `.` in those same directories. It builds the package with the
+   command's own flags and the modules the go on PATH reads, giving the stamp HEAD's commit where
+   the command takes its value from a variable, a command substitution or a workflow expression,
+   and reads go version -m on the result: the build information must hold
+   -X buildversion.commit=<HEAD's commit>. It reads the stamp from the command's own -ldflags: a
+   command that passes them through a variable of its file reads as unstamped. A go build that
+   keeps no binary, one written to /dev/null or one of several packages with no -o, builds no
+   program that runs, and the check reads none.
 It fails, naming it, a main package for which it finds no build.
 
---rules FILE names the file graph-checks.sh shares among its checks: the answer of the one query
-where an earlier check wrote it, else where this check writes its own (RuleGraph.load). Without
-it the check asks Bazel; BAZEL names the Bazel command (default: bazel). It prints each package it
-found and each build of it, or that it found none, and one ::error:: line for each fault, and
-exits 1 when it found one, 2 on a usage error. .github/scripts/graph-checks.sh runs it;
+It prints each package it found and each build of it, or that it found none, and one ::error::
+line for each fault, and exits 1 when it found one, 2 on a usage error.
 .github/scripts/stamped-binaries.test.sh tests it.
 """
 
@@ -118,10 +122,10 @@ def say(text):
     print(f"{NAME}: {text}")
 
 
-def output(argv, cwd=REPO_ROOT, stdin=None):
+def output(argv, cwd=REPO_ROOT, stdin=None, env=None):
     """What the command prints, run in cwd; RuntimeError naming its last error line where it fails."""
     try:
-        run = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True)
+        run = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, env=env)
     except OSError as error:
         raise RuntimeError(f"`{' '.join(argv[:4])}` does not run: {error}") from error
     if run.returncode != 0:
@@ -137,10 +141,24 @@ def relative(path):
     return "" if text == "." else text
 
 
-def commit_keys(head):
+def scratch_checkout(scratch):
+    """The environment in which git reads the checkout of step 1, a git directory under scratch
+    whose work tree is the root, and HEAD's commit there."""
+    env = {**os.environ, "GIT_DIR": os.path.join(scratch, "git"), "GIT_WORK_TREE": str(REPO_ROOT),
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_AUTHOR_NAME": NAME, "GIT_AUTHOR_EMAIL": f"{NAME}@example.invalid",
+           "GIT_COMMITTER_NAME": NAME, "GIT_COMMITTER_EMAIL": f"{NAME}@example.invalid"}
+    output(["git", "init", "-q"], env=env)
+    output(["git", "commit", "-q", "--allow-empty", "-m", "HEAD"], env=env)
+    head = output(["git", "rev-parse", "--verify", "HEAD^{commit}"], env=env).decode().strip()
+    output(["git", "update-ref", "refs/remotes/origin/main", head], env=env)
+    return env, head
+
+
+def commit_keys(head, env):
     """The keys the status command prints with HEAD's commit as their value."""
     try:
-        printed = output(["bash", STATUS]).decode()
+        printed = output(["bash", STATUS], env=env).decode()
     except RuntimeError as error:
         problems.append(f"{STATUS}, the repository's one workspace status command, gives no key for a go_binary "
                         f"to carry: {error}")
@@ -166,12 +184,13 @@ def module_of(path, module_dirs):
     return max(holding, key=len) if holding else None
 
 
-def reaching_packages(module_dirs):
+def reaching_packages(module_dirs, scratch):
     """Each main package of the modules whose dependencies include nativeclient, by import path."""
     template = '{{if eq .Name "main"}}{{.ImportPath}}\t{{.Dir}}\t{{join .Deps " "}}{{end}}'
+    env = {**os.environ, "GOPROXY": "off", "GOMODCACHE": os.path.join(scratch, "no-modules")}
     found = {}
     for module in module_dirs:
-        listed = output(["go", "list", "-e", "-f", template, "./..."], cwd=REPO_ROOT / module).decode()
+        listed = output(["go", "list", "-e", "-f", template, "./..."], cwd=REPO_ROOT / module, env=env).decode()
         for line in listed.splitlines():
             if not line.strip():
                 continue
@@ -182,17 +201,31 @@ def reaching_packages(module_dirs):
     return found
 
 
+def rule_graph(paths):
+    """The rules of the records files, None where one cannot be read."""
+    lines = []
+    for path in paths:
+        try:
+            with open(path) as records:
+                lines.extend(line for line in records if line.strip())
+        except OSError as error:
+            problems.append(f"the build graph cannot be read, so no go_binary is: {path}: {error.strerror}")
+            return None
+    try:
+        return bazel_patterns.RuleGraph(lines)
+    except (ValueError, KeyError, TypeError) as error:
+        problems.append(f"the build graph cannot be read, so no go_binary is: a record does not parse: {error!r}")
+        return None
+
+
 def string_dict(rule, attribute):
     entries = rule.attrs.get(attribute, {}).get("stringDictValue", [])
     return {entry.get("key"): entry.get("value", "") for entry in entries}
 
 
 def go_binaries(graph):
-    """Each go_binary that reaches a go_library of nativeclient's import path."""
-    libraries = [label for label, rule in graph.rules.items()
-                 if rule.kind == "go_library" and NATIVE in graph.values(label, "importpath")]
-    reached = set().union(*(graph.reaching(label) for label in libraries))
-    return sorted(label for label in reached if label in graph.rules and graph.rules[label].kind == "go_binary")
+    """Each go_binary of the records."""
+    return sorted(label for label, rule in graph.rules.items() if rule.kind == "go_binary")
 
 
 def binary_package(graph, label, packages):
@@ -213,6 +246,8 @@ def binary_package(graph, label, packages):
 def binary_fault(graph, label, keys):
     """Why the go_binary's x_defs do not carry a key of the status command's for HEAD's commit, or
     None where they do."""
+    if graph.rules[label].attrs.get("x_defs", {}).get("configurable"):
+        return f"a select() gives its x_defs, which the check does not read: give {STAMP} outside any select()"
     value = string_dict(graph.rules[label], "x_defs").get(STAMP)
     if value is None:
         return f"its x_defs hold no entry for {STAMP}"
@@ -226,11 +261,11 @@ def binary_fault(graph, label, keys):
     return None
 
 
-def build_files():
-    """Each tracked file a build of the kinds the check reads can be in, with that kind, test
-    harnesses and testdata left out."""
-    listing = output(["git", "ls-files", "-z"])
-    answer = output(["git", "check-attr", "-z", "--stdin", "quality-class"], stdin=listing).split(b"\0")
+def build_files(env):
+    """Each file of the tree that git does not ignore and a build of the kinds the check reads can
+    be in, with that kind, test harnesses and testdata left out."""
+    listing = output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], env=env)
+    answer = output(["git", "check-attr", "-z", "--stdin", "quality-class"], stdin=listing, env=env).split(b"\0")
     files = []
     for index in range(0, len(answer) - 2, 3):
         path, quality = answer[index].decode(errors="replace"), answer[index + 2].decode()
@@ -459,45 +494,33 @@ def build_fault(command, package, head, scratch, number):
 
 
 def main(argv):
-    if argv and not (len(argv) == 2 and argv[0] == "--rules"):
-        print("usage: stamped_binaries.py [--rules FILE]", file=sys.stderr)
+    if not argv or any(argument.startswith("-") for argument in argv):
+        print("usage: stamped_binaries.py RECORDS...", file=sys.stderr)
         return 2
-    rules = os.path.abspath(argv[1]) if argv else None
-    # bazel query reads the workspace it is started in.
+    records = [os.path.abspath(path) for path in argv]
     os.chdir(REPO_ROOT)
-    try:
-        head = output(["git", "rev-parse", "--verify", "HEAD^{commit}"]).decode().strip()
-    except RuntimeError as error:
-        problems.append(f"the checkout's HEAD names no commit: {error}")
-        return report()
-    keys = commit_keys(head)
-    try:
-        graph = bazel_patterns.RuleGraph.load(rules)
-    except bazel_patterns.QueryFailed as error:
-        problems.append(f"the build graph cannot be read, so no go_binary is: {error}")
-        graph = None
-    try:
-        module_dirs = modules()
-        packages = reaching_packages(module_dirs)
-        files = build_files()
-    except RuntimeError as error:
-        problems.append(f"the Go main packages and their builds cannot be listed: {error}")
-        return report()
-
-    builds = {path: [] for path in packages}
-    for label in go_binaries(graph) if graph is not None else ():
-        package = binary_package(graph, label, packages)
-        fault = binary_fault(graph, label, keys)
-        where = f"go_binary {label}"
-        if package is None:
-            say(f"{where} reaches {NATIVE} and builds none of the main packages go list found: "
-                + (fault or f"carries {STAMP}"))
-            if fault:
-                problems.append(f"{where} reaches {NATIVE}, and it is unstamped: {fault}")
-            continue
-        builds[package.import_path].append((where, fault))
-
     with tempfile.TemporaryDirectory(prefix="stamped-binaries.") as scratch:
+        try:
+            git, head = scratch_checkout(scratch)
+        except RuntimeError as error:
+            problems.append(f"the checkout the status command runs in cannot be made: {error}")
+            return report()
+        keys = commit_keys(head, git)
+        graph = rule_graph(records)
+        try:
+            module_dirs = modules()
+            packages = reaching_packages(module_dirs, scratch)
+            files = build_files(git)
+        except RuntimeError as error:
+            problems.append(f"the Go main packages and their builds cannot be listed: {error}")
+            return report()
+
+        builds = {path: [] for path in packages}
+        for label in go_binaries(graph) if graph is not None else ():
+            package = binary_package(graph, label, packages)
+            if package is not None:
+                builds[package.import_path].append((f"go_binary {label}", binary_fault(graph, label, keys)))
+
         number = 0
         for path, kind in files:
             try:
