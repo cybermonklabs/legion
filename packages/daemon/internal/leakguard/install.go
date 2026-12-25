@@ -63,10 +63,13 @@ func PackTarballManifest(tag string, r io.Reader) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("holds a %s directory with no file", checkDirectory)
 	}
 	manifest := ManifestFiles(tag)
-	if packed.inventoryHeld {
+	switch {
+	case packed.inventoryHeld:
 		if manifest, err = homeFiles(tag, packed.inventory); err != nil {
 			return nil, "", fmt.Errorf("holds a %s that cannot be read for %s: %w", inventoryPath, tag, err)
 		}
+	case inventoryRequired(tag):
+		return nil, "", fmt.Errorf("holds no %s, which every tag from leak-check-v%d carries", inventoryPath, inventorySince)
 	}
 	for _, name := range manifest {
 		switch file := packed.files[name]; {
@@ -121,7 +124,7 @@ func pack(r io.Reader, w io.Writer) (packResult, error) {
 		if err != nil {
 			return packResult{}, fmt.Errorf("could not be read: %w", err)
 		}
-		if _, rest, nested := strings.Cut(header.Name, "/"); nested && rest == inventoryPath {
+		if _, rest, nested := strings.Cut(header.Name, "/"); nested && strings.TrimSuffix(rest, "/") == inventoryPath {
 			if result.inventoryHeld {
 				return packResult{}, fmt.Errorf("holds %s more than once", inventoryPath)
 			}

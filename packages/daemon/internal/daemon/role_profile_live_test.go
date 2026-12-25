@@ -409,7 +409,7 @@ func (r *roleProfileRun) serveGitHub() string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		leakRoute, tarball = "/repos/"+setting.Repository.String()+"/tarball/", leakguardtest.GitHubTarball(t, liveLeakCheckMembers())
+		leakRoute, tarball = "/repos/"+setting.Repository.String()+"/tarball/", leakguardtest.TaggedTarball(t, liveLeakCheckMembers(), leakguardtest.Inventory)
 	}
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path

@@ -208,9 +208,10 @@ projects:
 #                                      # manifest digest of the tag's home files in
 #                                      # shared/leakcheck/install-files.txt order:
 #                                      # in a checkout of the tag, `(cd leak-check &&
-#                                      # sha256sum -- $(bash install-files.sh home <tag>)) |
-#                                      # sha256sum`. The daemon reads that list from the tag's
-#                                      # own tarball. Set both or neither;
+#                                      # files=$(bash install-files.sh home <tag>) &&
+#                                      # sha256sum -- $files) | sha256sum`, with no <tag>
+#                                      # before leak-check-v69. The daemon reads that list
+#                                      # from the tag's own tarball. Set both or neither;
 #                                      # LEGION_LEAK_CHECK_REPOSITORY and
 #                                      # LEGION_LEAK_CHECK_MANIFEST_SHA256 in the daemon's
 #                                      # environment are the same two values, which these

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -40,26 +39,38 @@ const gitleaksConfig = "gitleaks.toml"
 
 func ManifestFiles(tag string) []string {
 	files := []string{checkName, checkProgram, "README.md", "must-pass-lines.txt", gitleaksConfig}
-	version, named := strings.CutPrefix(tag, "leak-check-v")
-	if n, err := strconv.ParseUint(version, 10, 64); named && err == nil && n >= 69 {
+	if version, named := tagVersion(tag); named && version >= 69 {
 		return files
 	}
 	return files[:4]
+}
+
+func tagVersion(tag string) (uint64, bool) {
+	version, named := strings.CutPrefix(tag, "leak-check-v")
+	n, err := strconv.ParseUint(version, 10, 64)
+	return n, named && err == nil
 }
 
 const inventoryPath = "shared/leakcheck/install-files.txt"
 
 const inventoryFile = ".install-files.txt"
 
+const inventorySince = 60
+
+func inventoryRequired(tag string) bool {
+	version, named := tagVersion(tag)
+	return named && version >= inventorySince
+}
+
 var homeFileName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
 func homeFiles(tag string, inventory []byte) ([]string, error) {
-	version, named := strings.CutPrefix(tag, "leak-check-v")
-	at, err := strconv.ParseUint(version, 10, 64)
-	if !named || err != nil {
+	at, named := tagVersion(tag)
+	if !named {
 		return nil, fmt.Errorf("the tag %q is not of the published shape leak-check-v<n>", tag)
 	}
 	var files []string
+	seen := map[string]bool{}
 	for i, line := range strings.Split(strings.TrimSuffix(string(inventory), "\n"), "\n") {
 		fields := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' })
 		if len(fields) == 0 || (fields[0] != "home" && fields[0] != "shared") {
@@ -75,13 +86,14 @@ func homeFiles(tag string, inventory []byte) ([]string, error) {
 		switch name := fields[1]; {
 		case !homeFileName.MatchString(name):
 			return nil, fmt.Errorf("its line %d names the home file %q, which is no plain file name", i+1, name)
-		case slices.Contains(files, name):
+		case seen[name]:
 			return nil, fmt.Errorf("its line %d names the home file %q a second time", i+1, name)
 		default:
+			seen[name] = true
 			files = append(files, name)
 		}
 	}
-	if !slices.Contains(files, checkName) {
+	if !seen[checkName] {
 		return nil, fmt.Errorf("it names no %s among its home files", checkName)
 	}
 	return files, nil
@@ -112,8 +124,10 @@ func heldFiles(dir, tag string) ([]string, error) {
 	}
 	inventory, err := readManifestFile(dir, inventoryFile)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !inventoryRequired(tag):
 		return files, nil
+	case errors.Is(err, fs.ErrNotExist):
+		err = fmt.Errorf("the install holds none, and every tag from leak-check-v%d carries one", inventorySince)
 	case err == nil:
 		files, err = homeFiles(tag, inventory)
 	}

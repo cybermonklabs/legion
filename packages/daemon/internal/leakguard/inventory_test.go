@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -23,7 +24,7 @@ import (
 const (
 	nextTag          = "leak-check-v82"
 	nextOptions      = "gh-value-options.json"
-	theInventory     = "shared/leakcheck/install-files.txt"
+	theInventory     = leakguardtest.InventoryPath
 	installInventory = ".install-files.txt"
 )
 
@@ -45,18 +46,6 @@ func nextCheck(launcher string) map[string]leakguardtest.Member {
 	files["gitleaks.toml"] = leakguardtest.Member{Body: "title = 'the next tag'\n", Mode: 0o644}
 	files[nextOptions] = leakguardtest.Member{Body: `{"pr comment":["--body","--body-file"]}` + "\n", Mode: 0o644}
 	return files
-}
-
-func inventoriedTarball(t *testing.T, check map[string]leakguardtest.Member, inventory string) []byte {
-	t.Helper()
-	members := map[string]leakguardtest.Member{
-		leakguardtest.TarballPrefix + "CONTRIBUTING.md": {Body: "the rest of the repository\n", Mode: 0o644},
-		leakguardtest.TarballPrefix + theInventory:      {Body: inventory, Mode: 0o644},
-	}
-	for name, member := range check {
-		members[leakguardtest.TarballPrefix+checkDirectory+"/"+name] = member
-	}
-	return leakguardtest.Tarball(t, members)
 }
 
 func homeDigest(t *testing.T, files map[string]leakguardtest.Member, names []string) string {
@@ -89,6 +78,17 @@ exit 0
 `
 }
 
+const refusesByOptionsBeside = `#!/bin/sh
+beside="$(dirname "$0")/` + nextOptions + `"
+if [ ! -f "$beside" ]; then
+  echo "LEAK CHECK ERROR: $beside is missing, so the check could not start" >&2
+  exit 2
+fi
+cat >/dev/null 2>&1
+echo "LEAK CHECK: refusing this gh call under the value options $(cat "$beside")"
+exit 3
+`
+
 func runsOf(t *testing.T, record string) []string {
 	t.Helper()
 	recorded, err := os.ReadFile(record)
@@ -108,7 +108,7 @@ func TestATagWhoseInventoryNamesAnotherHomeFileRunsItsCheckWithThatFile(t *testi
 	record := filepath.Join(t.TempDir(), "runs")
 	files := nextCheck(needsOptionsBeside(record))
 	want := homeDigest(t, files, nextHomeFiles)
-	raw := inventoriedTarball(t, files, nextInventory)
+	raw := leakguardtest.TaggedTarball(t, files, nextInventory)
 	fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) { _, _ = w.Write(raw) })
 	var mints atomic.Int32
 	served, err := sourceOver(fake.url, &mints).Get(bound(t), nextTag)
@@ -194,12 +194,12 @@ func TestATagWhoseInventoryNamesAnotherHomeFileRunsItsCheckWithThatFile(t *testi
 		refused(t, dir, check, nextOptions+": ")
 	})
 
-	t.Run("an install whose inventory is gone is held to the fixed list and refused", func(t *testing.T) {
+	t.Run("an install whose inventory is gone is refused naming the inventory", func(t *testing.T) {
 		dir, check := installed(t)
 		if err := os.Remove(filepath.Join(dir, installInventory)); err != nil {
 			t.Fatalf("the install holds no %s, the copy of its tag's %s: %v", installInventory, theInventory, err)
 		}
-		refused(t, dir, check, "has the manifest digest ")
+		refused(t, dir, check, installInventory+", the install's copy of its tag's "+theInventory+": the install holds none")
 	})
 
 	t.Run("an install whose inventory drops a home file is refused", func(t *testing.T) {
@@ -212,12 +212,60 @@ func TestATagWhoseInventoryNamesAnotherHomeFileRunsItsCheckWithThatFile(t *testi
 	})
 }
 
+func TestTheGuardRunsTheCheckWithEveryHomeFileItsInstallsInventoryNames(t *testing.T) {
+	t.Parallel()
+	installAt := func(t *testing.T, launcher string) (string, []string) {
+		t.Helper()
+		files := nextCheck(launcher)
+		dir := filepath.Join(t.TempDir(), "leak-check")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, member := range files {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := testexec.WriteFile(filepath.Join(dir, name), []byte(member.Body), os.FileMode(member.Mode)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, installInventory), []byte(nextInventory), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		env := append(fixtureenv.Isolated(t.TempDir()), TagVariable+"="+nextTag, CheckerVar+"="+homeDigest(t, files, nextHomeFiles))
+		return filepath.Join(dir, checkName), env
+	}
+
+	t.Run("a check that needs the file beside it clears the call", func(t *testing.T) {
+		record := filepath.Join(t.TempDir(), "runs")
+		check, env := installAt(t, needsOptionsBeside(record))
+		private := t.TempDir()
+		if _, err := New(Options{Check: check, Env: env, PrivateCopyBase: private}).GhCall(bound(t), aGhWrite); err != nil {
+			t.Fatalf("the gh call = %v, want it cleared by the check run with %s beside it", err, nextOptions)
+		}
+		runs := runsOf(t, record)
+		if len(runs) != 1 || !strings.HasPrefix(runs[0], private+string(filepath.Separator)) {
+			t.Fatalf("the check ran as %q, want once from a copy under the guard's private base %s", runs, private)
+		}
+	})
+
+	t.Run("a check's refusal that reads the file beside it refuses the call", func(t *testing.T) {
+		check, env := installAt(t, refusesByOptionsBeside)
+		_, err := New(Options{Check: check, Env: env, PrivateCopyBase: t.TempDir()}).GhCall(bound(t), aGhWrite)
+		refusedBy := refusal(t, err)
+		want := "LEAK CHECK: refusing this gh call under the value options " + strings.TrimSuffix(nextCheck("")[nextOptions].Body, "\n")
+		if refusedBy.By != bySharedCheck || !slices.Equal(refusedBy.Lines, []string{want}) {
+			t.Fatalf("the refusal is by %q with %q, want the shared check's, %q", refusedBy.By, refusedBy.Lines, want)
+		}
+	})
+}
+
 func TestADeploymentNamingTheFixedListsDigestForATagWithAnotherHomeFileIsRefusedBeforeTheCheckRuns(t *testing.T) {
 	t.Parallel()
 	record := filepath.Join(t.TempDir(), "runs")
 	files := nextCheck(needsOptionsBeside(record))
 	fixed := homeDigest(t, files, nextHomeFiles[:5])
-	raw := inventoriedTarball(t, files, nextInventory)
+	raw := leakguardtest.TaggedTarball(t, files, nextInventory)
 	body, manifest, err := PackTarballManifest(nextTag, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("pack %s: %v", nextTag, err)
@@ -246,26 +294,32 @@ func TestADeploymentNamingTheFixedListsDigestForATagWithAnotherHomeFileIsRefused
 func TestThePackDigestsTheHomeFilesItsTagsInventoryNames(t *testing.T) {
 	t.Parallel()
 	files := nextCheck(answersItsHelp)
-	inventory := "# rows: home|shared NAME [FROM [TO]]\n\n" + strings.Replace(nextInventory, "home README.md\n", "home\tREADME.md\n", 1)
-	raw := inventoriedTarball(t, files, inventory)
+	files["legacy-notes.txt"] = leakguardtest.Member{Body: "notes the checks from 69 to 81 read\n", Mode: 0o644}
+	published := "# rows: home|shared NAME [FROM [TO]]\n\n" + strings.Replace(nextInventory, "home README.md\n", "home\tREADME.md\n", 1)
+	bounded := strings.Replace(nextInventory, "home gitleaks.toml 69\n", "home gitleaks.toml 69\nhome legacy-notes.txt 69 81\n", 1)
+	withNotes := []string{"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt", "gitleaks.toml", "legacy-notes.txt"}
 	for _, tc := range []struct {
-		tag       string
-		names     []string
-		published bool
+		name, tag, inventory string
+		names                []string
+		fixed                bool
 	}{
-		{"leak-check-v68", nextHomeFiles[:4], true},
-		{"leak-check-v81", nextHomeFiles[:5], true},
-		{nextTag, nextHomeFiles, false},
+		{"before the first FROM", "leak-check-v68", published, nextHomeFiles[:4], true},
+		{"at the first FROM", "leak-check-v69", published, nextHomeFiles[:5], true},
+		{"before a later FROM", "leak-check-v81", published, nextHomeFiles[:5], true},
+		{"at a later FROM", nextTag, published, nextHomeFiles, false},
+		{"before a home row's FROM", "leak-check-v68", bounded, nextHomeFiles[:4], true},
+		{"at a home row's TO", "leak-check-v81", bounded, withNotes, false},
+		{"past a home row's TO", nextTag, bounded, nextHomeFiles, false},
 	} {
-		t.Run(tc.tag, func(t *testing.T) {
-			body, digest, err := PackTarballManifest(tc.tag, bytes.NewReader(raw))
+		t.Run(tc.name, func(t *testing.T) {
+			body, digest, err := PackTarballManifest(tc.tag, bytes.NewReader(leakguardtest.TaggedTarball(t, files, tc.inventory)))
 			if err != nil {
 				t.Fatalf("pack %s: %v", tc.tag, err)
 			}
 			if want := homeDigest(t, files, tc.names); digest != want {
 				t.Fatalf("the digest of %s is %s, want %s, the digest of %q", tc.tag, digest, want, tc.names)
 			}
-			if tc.published {
+			if tc.fixed {
 				fixed, err := Manifest(tc.tag, func(name string) ([]byte, error) {
 					member, held := files[name]
 					if !held {
@@ -282,10 +336,29 @@ func TestThePackDigestsTheHomeFilesItsTagsInventoryNames(t *testing.T) {
 			if got := slices.Sorted(maps.Keys(members)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 				t.Fatalf("the pack holds %q, want the directory's own files and %s, %q", got, installInventory, want)
 			}
-			if got := members[installInventory]; got.typeflag != tar.TypeReg || got.body != inventory {
-				t.Errorf("the pack's %s is (type %q, %q), want a regular file of the tag's %s, %q", installInventory, got.typeflag, got.body, theInventory, inventory)
+			if got := members[installInventory]; got.typeflag != tar.TypeReg || got.body != tc.inventory {
+				t.Errorf("the pack's %s is (type %q, %q), want a regular file of the tag's %s, %q", installInventory, got.typeflag, got.body, theInventory, tc.inventory)
 			}
 		})
+	}
+}
+
+func TestATagFromV60WithoutItsInventoryIsRefused(t *testing.T) {
+	t.Parallel()
+	files := nextCheck(answersItsHelp)
+	raw := leakguardtest.GitHubTarball(t, files)
+	_, digest, err := PackTarballManifest("leak-check-v59", bytes.NewReader(raw))
+	if want := homeDigest(t, files, nextHomeFiles[:4]); err != nil || digest != want {
+		t.Fatalf("pack leak-check-v59 without %s = %s, %v; want %s, the digest of the fixed list", theInventory, digest, err, want)
+	}
+	for _, tag := range []string{"leak-check-v60", "leak-check-v81", nextTag} {
+		body, manifest, err := PackTarballManifest(tag, bytes.NewReader(raw))
+		if want := "holds no " + theInventory + ", which every tag from leak-check-v60 carries"; err == nil || err.Error() != want {
+			t.Errorf("pack %s without %s = %v, want %q", tag, theInventory, err, want)
+		}
+		if body != nil || manifest != "" {
+			t.Errorf("a refused pack of %s answered %d bytes and the digest %q, want neither", tag, len(body), manifest)
+		}
 	}
 }
 
@@ -293,7 +366,7 @@ func TestATagWhoseInventoryNamesAFileItsDirectoryLacksIsRefused(t *testing.T) {
 	t.Parallel()
 	files := nextCheck(answersItsHelp)
 	delete(files, nextOptions)
-	raw := inventoriedTarball(t, files, nextInventory)
+	raw := leakguardtest.TaggedTarball(t, files, nextInventory)
 	const want = "holds a leak-check directory without a file of its manifest: " + nextOptions + ": file does not exist"
 	body, manifest, err := PackTarballManifest(nextTag, bytes.NewReader(raw))
 	if err == nil || err.Error() != want {
@@ -313,12 +386,13 @@ func TestATagWhoseInventoryNamesAFileItsDirectoryLacksIsRefused(t *testing.T) {
 func TestThePackRefusesAnInventoryItCannotRead(t *testing.T) {
 	t.Parallel()
 	cannotRead := "holds a " + theInventory + " that cannot be read for " + nextTag + ": "
-	twice := func(t *testing.T) []byte {
+	written := func(t *testing.T, extra func(add func(header *tar.Header, body string))) []byte {
 		var raw bytes.Buffer
 		zipped := gzip.NewWriter(&raw)
 		archive := tar.NewWriter(zipped)
-		add := func(name, body string) {
-			if err := archive.WriteHeader(&tar.Header{Name: leakguardtest.TarballPrefix + name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))}); err != nil {
+		add := func(header *tar.Header, body string) {
+			header.Name, header.Size = leakguardtest.TarballPrefix+header.Name, int64(len(body))
+			if err := archive.WriteHeader(header); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := archive.Write([]byte(body)); err != nil {
@@ -327,16 +401,18 @@ func TestThePackRefusesAnInventoryItCannotRead(t *testing.T) {
 		}
 		files := nextCheck(answersItsHelp)
 		for _, name := range slices.Sorted(maps.Keys(files)) {
-			add(checkDirectory+"/"+name, files[name].Body)
+			add(&tar.Header{Name: checkDirectory + "/" + name, Typeflag: tar.TypeReg, Mode: 0o644}, files[name].Body)
 		}
-		add(theInventory, nextInventory)
-		add(theInventory, nextInventory+"home "+theNested+"\n")
+		extra(add)
 		for _, closer := range []interface{ Close() error }{archive, zipped} {
 			if err := closer.Close(); err != nil {
 				t.Fatal(err)
 			}
 		}
 		return raw.Bytes()
+	}
+	listed := func(inventory string) func(t *testing.T) []byte {
+		return func(t *testing.T) []byte { return leakguardtest.TaggedTarball(t, nextCheck(answersItsHelp), inventory) }
 	}
 	for _, tc := range []struct {
 		name string
@@ -345,82 +421,78 @@ func TestThePackRefusesAnInventoryItCannotRead(t *testing.T) {
 	}{
 		{
 			name: "a home row whose version is no number",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), strings.Replace(nextInventory, "home gitleaks.toml 69", "home gitleaks.toml v69", 1))
-			},
+			raw:  listed(strings.Replace(nextInventory, "home gitleaks.toml 69", "home gitleaks.toml v69", 1)),
 			want: cannotRead + `its line 7, "home gitleaks.toml v69", is no row of the shape home|shared NAME [FROM [TO]]`,
 		},
 		{
 			name: "a shared row of five fields",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), strings.Replace(nextInventory, "shared revert-gate/run.py", "shared revert-gate/run.py 0 69 70", 1))
-			},
+			raw:  listed(strings.Replace(nextInventory, "shared revert-gate/run.py", "shared revert-gate/run.py 0 69 70", 1)),
 			want: cannotRead + `its line 6, "shared revert-gate/run.py 0 69 70", is no row of the shape home|shared NAME [FROM [TO]]`,
 		},
 		{
 			name: "a home row with no name",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), nextInventory+"home\n")
-			},
+			raw:  listed(nextInventory + "home\n"),
 			want: cannotRead + `its line 10, "home", is no row of the shape home|shared NAME [FROM [TO]]`,
 		},
 		{
 			name: "a home file named twice",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), nextInventory+"home README.md 70\n")
-			},
+			raw:  listed(nextInventory + "home README.md 70\n"),
 			want: cannotRead + `its line 10 names the home file "README.md" a second time`,
 		},
 		{
 			name: "a home file outside the install's directory",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), nextInventory+"home ../escaped.sh\n")
-			},
+			raw:  listed(nextInventory + "home ../escaped.sh\n"),
 			want: cannotRead + `its line 10 names the home file "../escaped.sh", which is no plain file name`,
 		},
 		{
 			name: "a home file in a directory",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), nextInventory+"home "+theNested+" 82\n")
-			},
+			raw:  listed(nextInventory + "home " + theNested + " 82\n"),
 			want: cannotRead + `its line 10 names the home file "` + theNested + `", which is no plain file name`,
 		},
 		{
 			name: "no launcher among the home files",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), strings.Replace(nextInventory, "home public-leak-check.sh\n", "", 1))
-			},
+			raw:  listed(strings.Replace(nextInventory, "home public-leak-check.sh\n", "", 1)),
 			want: cannotRead + "it names no public-leak-check.sh among its home files",
 		},
 		{
 			name: "the inventory twice",
-			raw:  twice,
+			raw: func(t *testing.T) []byte {
+				return written(t, func(add func(*tar.Header, string)) {
+					add(&tar.Header{Name: theInventory, Typeflag: tar.TypeReg, Mode: 0o644}, nextInventory)
+					add(&tar.Header{Name: theInventory, Typeflag: tar.TypeReg, Mode: 0o644}, nextInventory+"home "+theNested+"\n")
+				})
+			},
 			want: "holds " + theInventory + " more than once",
 		},
 		{
 			name: "an inventory past the read limit",
-			raw: func(t *testing.T) []byte {
-				return inventoriedTarball(t, nextCheck(answersItsHelp), nextInventory+strings.Repeat("#", manifestFileLimit))
-			},
+			raw:  listed(nextInventory + strings.Repeat("#", manifestFileLimit)),
 			want: "holds a " + theInventory + " over the 8 MiB read limit",
 		},
 		{
 			name: "an inventory that is a symbolic link",
 			raw: func(t *testing.T) []byte {
-				members := map[string]leakguardtest.Member{leakguardtest.TarballPrefix + theInventory: {Link: "../../leak-check/README.md", Mode: 0o777}}
-				for name, member := range nextCheck(answersItsHelp) {
-					members[leakguardtest.TarballPrefix+checkDirectory+"/"+name] = member
-				}
-				return leakguardtest.Tarball(t, members)
+				return written(t, func(add func(*tar.Header, string)) {
+					add(&tar.Header{Name: theInventory, Typeflag: tar.TypeSymlink, Linkname: "../../leak-check/README.md", Mode: 0o777}, "")
+				})
 			},
 			want: `holds the member "` + leakguardtest.TarballPrefix + theInventory + `", which is no regular file`,
+		},
+		{
+			name: "an inventory that is a directory",
+			raw: func(t *testing.T) []byte {
+				return written(t, func(add func(*tar.Header, string)) {
+					add(&tar.Header{Name: theInventory + "/", Typeflag: tar.TypeDir, Mode: 0o755}, "")
+				})
+			},
+			want: `holds the member "` + leakguardtest.TarballPrefix + theInventory + `/", which is no regular file`,
 		},
 		{
 			name: "a file of the directory under the name the install keeps for the inventory",
 			raw: func(t *testing.T) []byte {
 				files := nextCheck(answersItsHelp)
 				files[installInventory] = leakguardtest.Member{Body: nextInventory, Mode: 0o644}
-				return inventoriedTarball(t, files, nextInventory)
+				return leakguardtest.TaggedTarball(t, files, nextInventory)
 			},
 			want: `holds the member "` + leakguardtest.TarballPrefix + checkDirectory + "/" + installInventory + `", whose name the install keeps for the tag's ` + theInventory,
 		},

@@ -105,7 +105,7 @@ func TestSourceUsesTagManifest(t *testing.T) {
 			if tc.config {
 				files["gitleaks.toml"] = leakguardtest.Member{Body: "title = 'test'\n", Mode: 0o644}
 			}
-			raw := leakguardtest.GitHubTarball(t, files)
+			raw := leakguardtest.TaggedTarball(t, files, leakguardtest.Inventory)
 			fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) { _, _ = w.Write(raw) })
 			var mints atomic.Int32
 			got, err := sourceOver(fake.url, &mints).Get(bound(t), tc.tag)
