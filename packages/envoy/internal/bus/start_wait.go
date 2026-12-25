@@ -99,7 +99,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 			return fmt.Errorf("%s %s: %s when the wait ended, a read in flight: %s: %w", step, stream, want, behind, context.Cause(ctx))
 		case !answered:
 			behind = fmt.Sprintf("the stream's read drew no answer within %s", wait)
-		case unanswered(err) || errors.Is(err, ErrReconnecting):
+		case Unanswered(err) || errors.Is(err, ErrReconnecting):
 			behind = "the stream's read drew no answer: " + err.Error()
 		case step.awaitsApply() && BucketMissing(err):
 			behind = "the member has not applied the create yet: " + err.Error()
@@ -188,7 +188,7 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		if !answered {
 			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
 		}
-		if !unanswered(err) {
+		if !Unanswered(err) {
 			return answer, err
 		}
 		last, lastErr = answer, err
@@ -264,7 +264,7 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 	value, answered, err = Bounded(readCtx, nil, read)
 	switch {
 	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
-	case !answered || unanswered(err):
+	case !answered || Unanswered(err):
 		limit.lost()
 	default:
 		limit.answered(limit.clock.Now().Sub(sent))

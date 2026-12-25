@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
-	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate, nil)
+func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, metadata map[string]string) (bool, error) {
+	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate, metadata)
 	stream := answer.stream
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
 		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {

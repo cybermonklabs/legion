@@ -33,7 +33,7 @@ func AddedCaptures(ctx context.Context, conn Requester, stores []topology.Store,
 		switch {
 		case !found && store.Unresolved():
 		case !found && store.Reserved:
-			if options.Hold && options.BeforeCut {
+			if options.makesReserved() {
 				subjects = store.CreateConfig().Subjects
 			}
 		case !found:

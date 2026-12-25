@@ -6,16 +6,17 @@ set -euo pipefail
 name=required-cases-check
 say() { printf '%s: %s\n' "$name" "$*" >&2; }
 usage() {
-  say "usage: required-cases-check.sh --name <name> --cases <declaration> [--refuse-env <variable>]... -- <test log> <test arguments>..."
+  say "usage: required-cases-check.sh --name <name> --cases <declaration> [--refuse-env <variable>]... [--selected] -- <test log> <test arguments>..."
   exit 2
 }
 
-named='' declared='' refused=()
+named='' declared='' refused=() selected=''
 while [[ $# -gt 0 && $1 != -- ]]; do
   case $1 in
     --name) [[ $# -ge 2 ]] || usage; named=$2 ;;
     --cases) [[ $# -ge 2 ]] || usage; declared=$2 ;;
     --refuse-env) [[ $# -ge 2 && $2 =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || usage; refused+=("$2") ;;
+    --selected) selected=1; shift; continue ;;
     *) usage ;;
   esac
   shift 2
@@ -31,14 +32,18 @@ if [[ ${GO_TEST_WRAP_TESTV:-} != 1 ]]; then
   say "GO_TEST_WRAP_TESTV is not 1 outside CI, so the proof is not judged; run with --config=ci to judge it"
   exit 0
 fi
-for argument in "$@"; do
-  case $argument in
-    -test.run | -test.run=* | --test.run | --test.run=* | -test.skip | -test.skip=* | --test.skip | --test.skip=*)
-      say "the test ran with $argument, a test-name filter, instead of the complete assertions"
-      exit 1
-      ;;
-  esac
-done
+# A selected target's own -test.run or -test.skip picks the cases its declaration requires, so a
+# narrower run still leaves a declared case missing.
+if [[ -z $selected ]]; then
+  for argument in "$@"; do
+    case $argument in
+      -test.run | -test.run=* | --test.run | --test.run=* | -test.skip | -test.skip=* | --test.skip | --test.skip=*)
+        say "the test ran with $argument, a test-name filter, instead of the complete assertions"
+        exit 1
+        ;;
+    esac
+  done
+fi
 if [[ -n ${TESTBRIDGE_TEST_ONLY:-} ]]; then
   say "the test ran with TESTBRIDGE_TEST_ONLY=$TESTBRIDGE_TEST_ONLY (--test_filter), a test-name filter, instead of the complete assertions"
   exit 1

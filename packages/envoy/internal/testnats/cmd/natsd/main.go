@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -53,14 +55,24 @@ func run(args []string) error {
 		return err
 	}
 	defer release()
+	var admin nkeys.KeyPair
 	if *calloutDir != "" {
-		config, err := calloutConfig(*calloutDir)
+		if admin, err = nkeys.CreateUser(); err != nil {
+			return err
+		}
+		adminKey, err := admin.PublicKey()
+		if err != nil {
+			return err
+		}
+		config, err := calloutConfig(*calloutDir, adminKey)
 		if err != nil {
 			return err
 		}
 		if err := opts.ProcessConfigFile(config); err != nil {
 			return fmt.Errorf("read %s: %w", config, err)
 		}
+		// makeStreams makes the topology table's streams, whose byte limits the store reserves.
+		opts.JetStreamMaxStore = int64(testnats.LargeFileStoreLimit)
 	}
 	testnats.ListenOn(opts, host)
 	opts.JetStream = true
@@ -81,7 +93,7 @@ func run(args []string) error {
 	defer srv.WaitForShutdown()
 	defer srv.Shutdown()
 	go srv.Start()
-	ready := make(chan struct{})
+	ready := make(chan error, 1)
 	go func() {
 		for !srv.ReadyForConnections(readyPace) {
 			select {
@@ -90,10 +102,17 @@ func run(args []string) error {
 			default:
 			}
 		}
-		close(ready)
+		if admin != nil {
+			ready <- makeStreams(srv.ClientURL(), admin)
+			return
+		}
+		ready <- nil
 	}()
 	select {
-	case <-ready:
+	case err := <-ready:
+		if err != nil {
+			return err
+		}
 		var streamName string
 		if *envoyStream {
 			config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
@@ -160,7 +179,32 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 
 var calloutSeeds = [3]string{"service.seed", "issuer.seed", "xkey.seed"}
 
-func calloutConfig(dir string) (string, error) {
+func adminUser(nkey string) testnats.StaticUser {
+	return testnats.StaticUser{NKey: nkey, Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}
+}
+
+const makeStreamsWait = time.Minute
+
+func makeStreams(url string, admin nkeys.KeyPair) error {
+	adminKey, err := admin.PublicKey()
+	if err != nil {
+		return err
+	}
+	conn, err := nats.Connect(url, nats.Nkey(adminKey, admin.Sign), nats.Name("natsd-admin"))
+	if err != nil {
+		return fmt.Errorf("connect as the admin user: %w", err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), makeStreamsWait)
+	defer cancel()
+	if err := streamset.EnsureStreams(ctx, conn, streamset.Settings{}); err != nil {
+		return fmt.Errorf("make the declared streams as the admin user: %w", err)
+	}
+	fmt.Println("natsd: made the declared streams as its admin user")
+	return nil
+}
+
+func calloutConfig(dir, adminKey string) (string, error) {
 	keys, err := readCalloutKeys(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		keys, err = writeCalloutKeys(dir)
@@ -169,7 +213,7 @@ func calloutConfig(dir string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, "nats.conf")
-	if err := os.WriteFile(path, []byte(testnats.CalloutConfig(keys)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(testnats.CalloutConfig(keys, adminUser(adminKey))), 0o600); err != nil {
 		return "", fmt.Errorf("write the callout configuration: %w", err)
 	}
 	return path, nil

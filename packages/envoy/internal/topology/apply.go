@@ -92,6 +92,10 @@ type Options struct {
 	// row's declared consumers. After the cut, and without the hold, it refuses a reserved row's
 	// absent stream and its declared consumers, since only held provisioning makes them then.
 	BeforeCut bool
+	// Provision is whether the run is the held provisioning of the stack's Envoy operator, inside a
+	// writer hold, which leaves Hold unset: Apply makes a reserved row's absent stream as a first
+	// creation does, and updates one the hub holds as it updates any other store.
+	Provision bool
 	// Admit, where set, is asked before Apply makes any stream, with the stream's name and the
 	// subjects its create captures. Where it returns an error, Apply makes nothing of that store,
 	// and returns the stream owed with the error's words, OwedAdmissionWaits where the error wraps
@@ -100,6 +104,8 @@ type Options struct {
 	// every reserved store it leaves absent.
 	Admit func(ctx context.Context, stream string, captures []string) error
 }
+
+func (o Options) makesReserved() bool { return o.Hold && o.BeforeCut || o.Provision }
 
 // RoomRefusal is a stream whose update the hub refused for want of file-store room
 // (nats-server's checkAllLimits: JetStream error code 10047, or 10005 naming insufficient storage),
@@ -271,6 +277,24 @@ func overlaps(stores []topology.Store) error {
 	return errors.Join(found...)
 }
 
+// Errors is each error err joins, flattened in order: for Apply's error, a Refusal for each
+// difference it refused and then the error that ended it. It is err alone when err joins none,
+// and empty for nil.
+func Errors(err error) []error {
+	if err == nil {
+		return nil
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var errs []error
+	for _, child := range joined.Unwrap() {
+		errs = append(errs, Errors(child)...)
+	}
+	return errs
+}
+
 func applyStore(ctx context.Context, conn Requester, store topology.Store, options Options) ([]Change, []error, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
@@ -279,8 +303,8 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 	}
 	switch {
 	case !found && store.Unresolved():
-		return []Change{{Stream: name, Owed: unresolvedReason(store), Owing: OwedUnresolved}}, nil, nil
-	case store.Reserved && !found && options.Hold && options.BeforeCut:
+		return []Change{{Stream: name, Owed: UnresolvedReason(store), Owing: OwedUnresolved}}, nil, nil
+	case store.Reserved && !found && options.makesReserved():
 		return firstCreation(ctx, conn, store, options)
 	case store.Reserved && !found:
 		return reservedAbsent(store, options.Hold)

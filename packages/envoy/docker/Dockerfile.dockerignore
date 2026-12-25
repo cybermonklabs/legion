@@ -31,6 +31,9 @@ packages/envoy/infra/*.md
 packages/envoy/infra/check-plugin-schema.sh
 packages/envoy/infra/docs/
 packages/envoy/infra/scripts/
+packages/envoy/infra/writerhold/README.md
+packages/envoy/infra/writerhold/holdnative/README.md
+packages/envoy/infra/writerhold/race2153/
 packages/envoy/infra/host/heldportwrapper/Dockerfile
 packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
 packages/envoy/infra/frontdoor-tailscale/

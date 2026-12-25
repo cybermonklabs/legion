@@ -2,6 +2,129 @@
 
 [Envoy infrastructure](../README.md) · [Operator grant](nats-permissions.md#operator-grant) · [Restore a lost hold row](../README.md#restoring-a-lost-hold-row) · [Rotate a hold signing key](../README.md#rotating-the-hold-signing-key)
 
+## `envoy-infra hold`
+
+`envoy-infra hold` is the NATS writer hold (package `writerhold`): while a hold is set, no client but one operator process and the auth service is connected to any server of the clustered hub, no other client can connect, and every declared server has restarted since the hold began.
+The hold row and its journal live in the secrets broker's Postgres, signed by the operator's key, behind the broker's `/v1/nats-hold` routes (`internal/holdrecord`); the auth service reads the row at every decision and, while it holds `held`, refuses every client but the operator with the label `held`.
+[`writerhold/README.md`](../writerhold/README.md) describes the hold, each command and its flags, `hold set`'s steps, the workflows and their commands, the report, abort, restore, and the refusals and exit codes, and how to read a hold with `envoy-infra hold status`.
+
+```text
+envoy-infra hold status        [--hold ID]
+envoy-infra hold prepare       --workflow W --reason R
+envoy-infra hold set           (--hold ID | --workflow W) --reason R
+                               --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+                               [--restored T=D]... [--snapshot T=S]...
+envoy-infra hold abort         --hold ID --reason R --nats URL...
+envoy-infra hold release       --hold ID --reason R --nats URL...
+envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
+envoy-infra hold prove         --hold ID --restored T=D...
+envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
+envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+```
+
+
+## `envoy-infra streams`
+
+Behind the NATS auth service whose broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, no client but the operator may make or change a stream: the service answers every other connection without a stream create, update, delete or restore (`natsgrant.ForCallout`), and a create or an update would carry a configuration of the caller's choosing, whose source or republish reads every stream of the account.
+With the setting `false`, its default, the service answers every client its kind's grant whole, as it did before the narrowing existed.
+Every stream Envoy declares is therefore made at deploy time, by the operator, and every program beside the auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none.
+A missing stream is named, with `envoy-infra streams update`: a listener's start stops there; Dispatch's bounded start check refuses a confirmed missing `ENVOY_NOTIFICATIONS` before Dispatch binds a port; each webhook sweep fails its open when the redelivery bucket is missing, and the next sweep tries again ([Running Dispatch](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md)).
+A missing copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
+
+The declared set is the topology table, each store of `topology.Declared()` with the table's settings at the deployment's copies, the merge-state bucket, which the table does not declare, and the writer hold's barrier stream.
+Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes one.
+`ENVOY_MEASURE` too is the operator's alone, made and updated by `update` inside a hold: no grant outside a hold, the measurement user's and the operator's `released` one included, holds a stream create or update, since either carries a configuration of the caller's choosing, whose republish could write any subject.
+Its copies are held to the deployment's count like every other stream's.
+The held operator holds the info, create and update of each stream of the topology table, so once `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` and the topology service can make no stream, `streams update` makes and updates them by the topology service's own rules (`internal/topology`'s `Apply`).
+The census keeps each consumer the table declares, `dispatch-ci-revisions` with the revisions it has not acknowledged among them, as it keeps every other declared consumer shape.
+It keeps the OSS Verify runner's `ossv-find-builder` as a pull consumer with explicit acknowledgement, whatever filters its Job gave it, and each `proof-frontier-dispatch-<PROJECT>` as a pull consumer with explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the names and rule `natsgrant` builds their grants from; a consumer of either name in any other shape, a push one among them, it removes.
+It keeps ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`) on `ENVOY_NOTIFICATIONS` in the shape a listener's start creates it (`bus.ClickHouseDurableConfig`), a pull consumer with explicit acknowledgement over the build's ClickHouse filters, and removes a consumer of that name in any other shape, a push one among them.
+
+```text
+envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
+```
+
+`streams update` and `streams census` are the writer hold's held commands.
+It registers them under those names and runs each inside a hold of its own workflow (`streams-update`; `streams-census`, the cutover and `hub-restore`), around the `Update` and `Census` functions of this package, and writes the hold journal's intent, done and stop entries.
+The census is the final command of its workflows, so its done entry completes the record that `hold release` needs.
+They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usage error echoes no word they could not read, a flag value that holds an nkey seed is refused naming the flag, and each line they write is headed `envoy-infra streams update` or `envoy-infra streams census`.
+
+- `check`, run by each deploy, unattended, as the measurement job: it reads each declared stream and
+  prints `FAIL` for one that is missing and for each setting that differs from the build's, a row of
+  the topology table compared by the topology service's own rules, and `LEFT` for what a row leaves
+  owed, but a missing stream that the hold protects is always a `FAIL`. It sends no create and no
+  update. A missing stream is read from the account's stream names, not asked for its info, so it is
+  a fast, named result even while a cluster elects its meta leader; a missing copied bucket's line
+  names `envoy-infra buckets create`. Its reads ask for no stored subjects, and it reads no
+  consumer.
+- `update` (the writer hold's, inside a `streams-update` hold): it applies each store of the
+  topology table by the topology service's own rules (`internal/topology`'s `Apply`), with no
+  consumer, since the census keeps those: it makes a missing one with the table's configuration,
+  raises a limit or a copy count below the table's, sets the table's subjects, metadata and fixed
+  settings, and removes a source, mirror or subject transform, and a republish the table does not
+  declare. A difference `Apply` leaves as the hub holds it, such as a limit above the table's, which
+  a lower value would cut, or another retention, stops `update` with `Apply`'s own line, after the
+  changes `Apply` made. What the table leaves owed, such as a limit that waits for its owner's
+  number, is a `LEFT` line and no failure; a missing stream that the hold protects is a `FAIL`
+  whatever its row waits for, as a missing `ENVOY_NOTIFICATIONS` is while its `max_msg_size` waits,
+  and `update` does not make it. It adds no capture of a protected family (the subjects `envoy-infra
+  topology apply` adds only once it has read their deny back): `update` reads no deny, so when a row
+  would add one it names the stream and the families, exits 1 and sends no create or update. The
+  merge-state bucket, which the table does not declare, it makes with the build's configuration and
+  raises to the deployment's copies, and it stops, naming the setting, at any other difference of
+  it. A copied bucket (the interest, role-claim, session, known-session and CI state buckets, each
+  of which a listener keeps a watcher-fed copy of) it raises but never makes: a missing one is
+  reported, naming `envoy-infra buckets create`, which alone makes one, with no hold. The Legion
+  task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
+  reads only the hold's own protected streams, does not count it.
+- `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
+  cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
+  removes a stream outside the declared set and a consumer that matches no declared shape by its
+  whole configuration, and updates each declared stream that `hold set`'s preflight does not read
+  back to the build's configuration when it has a source, mirror or subject transform, or a
+  republish its row does not declare.
+  It updates none the preflight reads: such a stream is a `FAIL` that changes nothing, and `hold
+  set`'s preflight refuses it already, naming how to remove the setting before the hold. A sealed
+  stream, one that allows message schedules, or one that allows per-message TTLs its row does not
+  declare (`ENVOY_NOTIFICATIONS` allows them under `--notifications-allow-msg-ttl`) stops it. A listing it cannot
+  complete is `UNKNOWN`. It reads the session consumers the hold records, and the recorded fresh
+  names with the gone stores, only after the hold's barrier on their bucket, so a record committed
+  just before a restart is read. A consumer in a family's fresh form, `<base>~<nuid>`, is kept only
+  when a selection record names it: under a hold no creator runs, so an unrecorded one is a crashed
+  create's orphan, and the census removes it and names it. A consumer of a family whose store is
+  gone (its database no longer exists), in its own name or its fresh form, is left as it is,
+  whatever its configuration, and printed `LEFT` with why: the
+  records that alone tell an orphan from a selected name went with the store, which is no evidence
+  to delete anything. A `LEFT` line is neither a change nor a failure. The census writes, so it runs
+  only while the row is `held`; `check` is the read-only word. The writer hold's census reads and
+  reconciles every family of the broker's cutover rows, `session`, `dispatch` and each
+  `daemon/<P>`, as hub-restore's abort reads the daemon ones, and its convert check refuses one
+  whose row is not `done`. `--family` is optional: when any is given, the values must be exactly
+  the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
+  and each value no row holds, before it reads or removes anything.
+
+The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
+While its declaration exists, the normal declared-stream checks and repairs above take precedence.
+If a later build removes that declaration, `census` never sends `STREAM.DELETE` for this stream merely because it is undeclared.
+It still checks settings the server cannot turn off, removes server writes it can turn off and reconciles consumers.
+On a stream with no such changes to make, its configuration, creation time, state and stored messages remain unchanged.
+This exemption does not declare or create a stream, and other undeclared streams are still deleted.
+
+In this build no census runs to its end.
+Its three readers (the recorded session consumers, the recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`', which this build does not carry, and `cmd/envoy-infra` passes none.
+So every `streams census` ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a hold; a hub-restore `hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and writes its stop.
+Both stay so until a build passes those readers.
+
+`check`'s token file holds the measurement job's platform token, presented as user `service`.
+Its settings, as `update` and `census` take them too, are `--replicas`, `--stream-max-bytes`, `--session-max-age` and `--notifications-allow-msg-ttl`, which default to `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`, `ENVOY_SESSION_MAX_AGE` and `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL`.
+It prints one line per failure and unknown read, then `CLEAN`, `FAIL` or `UNKNOWN`, and exits 0, 1 or 2.
+
+**The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by `envoy-infra streams update`, or are removed: beside a callout, once that input is true, those users are rendered without their stream creates (see [NATS authorization](nats-authorization.md)), so a start that would make a stream is refused.
+In the same way no program that makes its own streams moves to a token beside the auth service before it starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is set `true` only after every program beside the auth service starts so: from then the auth service answers every client but the operator without a stream create, update, delete or restore, so a start that would make a stream is refused there too.
+With the input unset a hub beside a callout renders every static user with the rules it holds, and with the broker's setting `false` the auth service answers every client its kind's grant whole, each as before the narrowing existed, so with both off a release that carries the narrowing changes no hub's users and no decision of the auth service.
+`gcp:ClusteredNatsHub` and `gcp:Dispatch` render `ENVOY_STREAMS_OPERATOR_MADE=1` with `streamsOperatorMade`, and only `gcp:ClusteredNatsHub`'s narrows a hub's static users.
+
+
 ## The consumer-name mode and the writer hold's update rule
 
 Two optional inputs prepare a deployment for a replacement under the writer hold, which refuses
@@ -89,6 +212,11 @@ admits it, and the rerun repeats the whole abort from its start, the disk check 
 done prove and then the reconcile over every store, trusting nothing the killed run wrote.
 The residual: on this path clients reach the restored and proven hub before its census, until a
 `streams-census` hold runs clean.
+
+## The barrier key at a hold's end
+
+Last before the row leaves `held`, `hold release` and `hold abort` remove `$KV.<bucket>.hold.barrier` from `KV_envoy_session_consumers` and each copied bucket with subject-filtered stream purges.
+The purge, read-back and absence rules are described in [The barrier key at a hold's end](../writerhold/README.md#the-barrier-key-at-a-holds-end).
 
 ## Broker replica floors
 

@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -90,6 +91,9 @@ func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, idl
 	revisions := map[string]uint64{}
 	claims := 0
 	scan, err := kvwatch.ScanExistingKeysOn(ctx, kv, jetstream.AllKeys, roleClaimScanName, idle, idleClock, log, func(entry kvwatch.Entry) error {
+		if entry.Key == kvrecords.HoldBarrierKey {
+			return nil
+		}
 		revisions[entry.Key] = entry.Revision
 		claims++
 		if handed != nil {
@@ -415,6 +419,9 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if entry.Key == kvrecords.HoldBarrierKey {
+			return nil
+		}
 		if scanned, ok := claims[entry.Key]; ok && scanned.Claim.Revision >= entry.Revision {
 			return nil
 		}
@@ -483,6 +490,9 @@ func (c roleCache) EndScan(kvwatch.Read) {
 }
 
 func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if entry.Key == kvrecords.HoldBarrierKey {
+		return
+	}
 	r := c.r
 	r.holdersMu.Lock()
 	var malformed error

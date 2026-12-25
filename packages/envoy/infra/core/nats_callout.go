@@ -24,9 +24,25 @@ const privateProjectsTagLines = "# this hub is rendered with privateProjects: na
 	"server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
 const (
-	calloutRequestSubject = "$SYS.REQ.USER.AUTH"
-	calloutReplyPrefix    = "$SYS._INBOX."
+	CalloutRequestSubject = "$SYS.REQ.USER.AUTH"
+	CalloutReplyPrefix    = "$SYS._INBOX."
 )
+
+// CalloutReplyEntry reports whether a publish allow entry stays within the auth service's grant:
+// a subject pattern under $SYS._INBOX., the server's reply inboxes. Entries are subject patterns,
+// whose tokens hold no '.', so an entry beginning $SYS._INBOX. matches only subjects under it.
+// serviceGrantRefusal and the writer hold's render check (writerhold's serviceGrantFindings) read
+// a grant by it.
+func CalloutReplyEntry(entry string) bool {
+	return strings.HasPrefix(entry, CalloutReplyPrefix) && len(entry) > len(CalloutReplyPrefix)
+}
+
+// CalloutRequestEntry reports whether a subscribe allow entry stays within the auth service's
+// grant: $SYS.REQ.USER.AUTH, with or without a queue group after a space.
+func CalloutRequestEntry(entry string) bool {
+	subject, _, _ := strings.Cut(entry, " ")
+	return subject == CalloutRequestSubject
+}
 
 func (c AuthCallout) seedField() string {
 	for _, f := range []struct{ field, value string }{
@@ -44,7 +60,7 @@ func (c AuthCallout) validate(a Authorization) error {
 		return InputErrorf("callout", "callout.issuer is not an account public key (A and 55 base32 characters with a valid checksum); give the public key of the account whose seed signs the auth service's answers, never the seed")
 	}
 	if c.XKey == "" {
-		return InputErrorf("callout", "callout.xkey is required: without it nats-server sends each connecting client's token to the auth service unsealed, on %s", calloutRequestSubject)
+		return InputErrorf("callout", "callout.xkey is required: without it nats-server sends each connecting client's token to the auth service unsealed, on %s", CalloutRequestSubject)
 	}
 	if !isPublicKey(c.XKey, nkeys.PrefixByteCurve) {
 		return InputErrorf("callout", "callout.xkey is not a curve public key (X and 55 base32 characters with a valid checksum); give the public key, never the seed")
@@ -63,6 +79,11 @@ func (a Authorization) validateCallout() error {
 		if err := a.Callout.validate(a); err != nil {
 			return err
 		}
+		for i, u := range a.Users {
+			if a.StreamsOperatorMade && u.NKey != "" && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
+				return fmt.Errorf("%s %q: beside a callout, with the streams operator-made (streamsOperatorMade), a static user publishes no stream create, update, delete or restore, and it holds nothing else to publish; nats-server reads an empty publish allow list as every subject", u.label(i), u.Name)
+			}
+		}
 	}
 	if !a.PrivateProjects {
 		return nil
@@ -78,7 +99,7 @@ func (a Authorization) validateCallout() error {
 	service, _ := a.user(a.Callout.ServiceUser)
 	if field, entry, wide := serviceGrantRefusal(service); wide {
 		return InputErrorf("privateProjects", "privateProjects: callout.serviceUser %q: %s %q is wider than the auth service's grant, which subscribes %s and publishes only its replies under %s; with a wider grant the service user is a client that connects past the auth service",
-			service.Name, field, entry, calloutRequestSubject, calloutReplyPrefix)
+			service.Name, field, entry, CalloutRequestSubject, CalloutReplyPrefix)
 	}
 	for i, u := range a.Users {
 		if u.Name == a.Callout.ServiceUser {
@@ -93,14 +114,34 @@ func (a Authorization) validateCallout() error {
 	return nil
 }
 
+// renderedPublish is u's publish rules as the authorization renders them. Beside a callout, once
+// StreamsOperatorMade is true (the hub component's streamsOperatorMade input), every static user's
+// but the auth service's own is narrowed as the auth service narrows every answer but the
+// operator's (natsgrant.ForCallout): an entry a stream create, update, delete or restore contains
+// is not rendered, a wider entry that reaches one stays beside a deny of each call it reaches, and
+// every other entry and deny stand. The input says the hub's streams are made by the operator
+// (envoy-infra streams update), and every program beside it, a static user's included, reads its
+// streams and makes none (bus.StreamsOperatorMadeEnvVar): so no hub sets it beside its callout
+// before its static listener and Dispatch users start with ENVOY_STREAMS_OPERATOR_MADE=1, their
+// streams made, or are removed. Without a callout, or with StreamsOperatorMade false, every user
+// renders exactly the rules it holds: a hub whose input is unset renders the users it rendered
+// before the narrowing existed, so a release that carries it changes no hub's grants.
+func (a Authorization) renderedPublish(u User) *Rules {
+	if a.Callout == nil || !a.StreamsOperatorMade || u.Name == a.Callout.ServiceUser {
+		return u.Publish
+	}
+	narrowed := natsgrant.ForCallout(natsgrant.Permissions{Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny})
+	return &Rules{Allow: narrowed.Publish, Deny: narrowed.PublishDeny}
+}
+
 func serviceGrantRefusal(u User) (field, entry string, wide bool) {
 	for i, e := range u.Publish.Allow {
-		if !strings.HasPrefix(e, calloutReplyPrefix) || len(e) == len(calloutReplyPrefix) {
+		if !CalloutReplyEntry(e) {
 			return fmt.Sprintf("publish.allow[%d]", i), e, true
 		}
 	}
 	for i, e := range u.Subscribe.Allow {
-		if subject, _, _ := strings.Cut(e, " "); subject != calloutRequestSubject {
+		if !CalloutRequestEntry(e) {
 			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
 		}
 	}

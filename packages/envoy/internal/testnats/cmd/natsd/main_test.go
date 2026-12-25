@@ -9,14 +9,92 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
+
+// testAdminKey is a fresh admin user's public key.
+func testAdminKey(t *testing.T) string {
+	t.Helper()
+	admin, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	key, err := admin.PublicKey()
+	require.NoError(t, err)
+	return key
+}
+
+// Behind the callout natsd makes every protected stream of the declared set as its own admin user
+// before any client connects, each at the build's configuration, so the dev stack's listener and
+// Dispatch, which run beside the auth service and make none, find them; the admin's seed is
+// written nowhere, and the configuration names its public key alone.
+func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
+	admin, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	adminKey, err := admin.PublicKey()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	config, err := calloutConfig(dir, adminKey)
+	require.NoError(t, err)
+	text, err := os.ReadFile(config)
+	require.NoError(t, err)
+	require.Contains(t, string(text), adminKey)
+	seed, err := admin.Seed()
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), string(seed), "%s holds the admin's seed", entry.Name())
+	}
+
+	keys := testnats.NewCalloutKeys(t)
+	// The declared streams' byte limits pass what a test machine's disk gives (ENVOY_CI_EVENTS's
+	// among them), so the server takes a limit as given, as natsd's own server does.
+	_, url := testnats.LargeFileStoreLimit.StartConfig(t, testnats.CalloutAuthorization(keys, adminUser(adminKey)), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	require.NoError(t, makeStreams(url, admin))
+	conn, err := natsgo.Connect(url, natsgo.Nkey(adminKey, admin.Sign))
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	declared := streamset.Declared(streamset.Settings{})
+	var made []topology.Store
+	for _, stream := range declared {
+		if !stream.Protected || stream.Transient {
+			continue
+		}
+		info, err := js.StreamInfo(stream.Name)
+		if !stream.Makeable() {
+			require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "natsd made %s, whose limit is owed", stream.Name)
+			continue
+		}
+		require.NoError(t, err, "natsd did not make %s", stream.Name)
+		if stream.Row == nil {
+			require.Empty(t, streamset.Drift(stream, streamset.Info{StreamInfo: *info}), "%s was made unlike the build's configuration", stream.Name)
+			continue
+		}
+		row := *stream.Row
+		row.Consumers = nil
+		made = append(made, row)
+	}
+	require.NotEmpty(t, made, "the declared set holds no protected row a fixture makes")
+	differences, err := reconcile.Check(t.Context(), conn, made)
+	require.NoError(t, err)
+	for _, difference := range differences {
+		require.NotEmpty(t, difference.Owed, "natsd made a stream unlike its row: %s", difference)
+	}
+	require.NoError(t, makeStreams(url, admin), "a restart on the same store made them again")
+}
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
@@ -98,7 +176,7 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
-	config, err := calloutConfig(dir)
+	config, err := calloutConfig(dir, testAdminKey(t))
 	require.NoError(t, err)
 	seeds := map[string]nkeys.PrefixByte{
 		"service.seed": nkeys.PrefixByteUser,
@@ -122,7 +200,7 @@ func TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(text), "auth_callout")
 
-	again, err := calloutConfig(dir)
+	again, err := calloutConfig(dir, testAdminKey(t))
 	require.NoError(t, err)
 	require.Equal(t, config, again)
 	for name := range seeds {
@@ -132,7 +210,7 @@ func TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts(t *testing.T) {
 	}
 
 	require.NoError(t, os.Remove(filepath.Join(dir, "issuer.seed")))
-	_, err = calloutConfig(dir)
+	_, err = calloutConfig(dir, testAdminKey(t))
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), "issuer.seed"), "the refusal names the missing seed: %v", err)
 }

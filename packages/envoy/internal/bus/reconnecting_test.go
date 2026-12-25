@@ -121,7 +121,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 		}, want: named, refused: true},
 		{what: "a bucket's create step through a context its caller handed it", send: func() error {
 			sent, err := createBucket(ctx, owner.Conn, readsRefusals(owner.Conn, namedJetStream(owner.Conn, handed)),
-				&nats.KeyValueConfig{Bucket: bucket + "-created"})
+				&nats.KeyValueConfig{Bucket: bucket + "-created"}, nil)
 			if sent || !errors.Is(err, ErrNoServerVersion) {
 				t.Errorf("the create step sent = %t, error = %v, want no send and ErrNoServerVersion", sent, err)
 			}

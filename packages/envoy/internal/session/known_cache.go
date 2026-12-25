@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -19,6 +20,9 @@ func (c knownCache) BeginRead(read kvwatch.Read) {
 }
 
 func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if entry.Key == kvrecords.HoldBarrierKey {
+		return
+	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
 	if kvchunk.IsChunkKey(entry.Key) {

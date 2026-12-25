@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	command "github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -193,12 +194,11 @@ func applyNamesTheRepairOfAMissingCopiedBucket(t *testing.T, h *commandHub) {
 	for _, name := range []string{interests, roles, topology.MeasureStream} {
 		h.delete(t, name)
 	}
-	const runbook = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
 	const recreate = "the held `envoy-infra buckets recreate envoy_roles`"
 	for _, repair := range []struct {
 		value, interests, roles string
 	}{
-		{"", runbook, runbook},
+		{"", bus.CopiedBucketRepair, bus.CopiedBucketRepair},
 		{"create", "make it with plain `envoy-infra buckets create`", recreate},
 		{"restore", "restore it from a backup with the held `envoy-infra buckets restore`", recreate},
 	} {
