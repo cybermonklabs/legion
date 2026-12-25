@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Oh My Pi records a person's Send as handed over in Dispatch before it writes the Send to its transcript, where Dispatch answered the Send's accept with its handoff pending. A session that ends after its write and before its write receipt reaches Dispatch now leaves a Send that reads "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice." once the session is gone, not "Not delivered", which invited a second Send of a message the session may have.
+  While Dispatch cannot take the record, the Send waits in its place with every Send behind it, asking again after 1 s, each wait doubling up to 30 s, and a Stop still withdraws it. Dispatch's refusal for good (404 MESSAGE_NOT_FOUND or 403 ACCEPT_FORBIDDEN) gives the Send up unwritten. A Dispatch with no route for the record (404 NO_ROUTE, as after a rollback) holds the Send at most ten minutes, then the Send goes with no record, its record asked again until Dispatch takes it. A Send whose session closed after its record and before its write has the record cleared, so it reads "Not delivered" once its session is gone.
+time: 2026-12-25T13:50:18Z
+custom:
+  Issue: pr7226

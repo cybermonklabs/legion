@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Codex records a person's Send as handed over in Dispatch before it queues the Send to Codex, where Dispatch answered the Send's accept with its handoff pending, as the Claude Code plugin does before the Legion bridge writes a Send. A Codex session that ends after Codex took the Send and before its write receipt reaches Dispatch now leaves a Send that reads "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice." once the session is gone, not "Not delivered", which invited a second Send of a message Codex may have run.
+  While Dispatch cannot take the record, a frame's Send waits in its place with every Send behind it, asking again after 1 s, each wait doubling up to 30 s; a recovery pass that meets such a wait hands that Send and every later one to the next pass. Dispatch's refusal for good gives the Send up unqueued, and a Dispatch with no route for the record holds the Send at most ten minutes, then queues it with no record and asks for the record again until Dispatch takes it.
+time: 2026-12-25T13:50:18Z
+custom:
+  Issue: pr7226

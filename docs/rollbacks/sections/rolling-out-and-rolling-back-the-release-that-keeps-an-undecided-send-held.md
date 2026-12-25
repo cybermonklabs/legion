@@ -2,7 +2,7 @@
 
 This release changes two parts that deploy apart.
 Dispatch stores a session's held reports and the reason a session gives when it cannot tell whether it took a Send.
-It also serves the three routes a plugin of this release uses to recover an accepted Send, to record a Send's handoff before the bridge writes it to Claude Code, and to post its write receipt.
+It also serves the three routes a plugin of this release uses to recover an accepted Send, to record a Send's handoff before the bridge writes it to Claude Code or before Oh My Pi or Codex takes it, and to post its write receipt.
 The worker image carries the Claude Code bridge (`legion claude-bridge`) and the claude-envoy plugin together, so a pod always runs a matching pair.
 
 Deploy Dispatch first, then the Legion release whose worker image carries the bridge and the plugin.
@@ -32,6 +32,12 @@ Deploy Dispatch first, then the Legion release whose worker image carries the br
   Dispatch's own `404 MESSAGE_NOT_FOUND` or `403 ACCEPT_FORBIDDEN` refuses the record for good: the plugin gives the Send up and acknowledges the line with `handoff_refused`, and the bridge refuses the line, never writes that Send to Claude Code and goes on with the lines behind it.
   Any other refusal of the record, a 5xx, a timeout or a 404 that is neither `NO_ROUTE` nor Dispatch's own `MESSAGE_NOT_FOUND`, leaves the line unacknowledged on the open receipts connection, and the plugin asks for the record again after a wait that grows to 30 s (`recordHandoff` in `packages/claude-envoy/src/user-turn-router.ts`): that Send stays held, neither lost nor written to Claude Code, and every line behind it waits with it, until Dispatch takes the record.
   Deploying Dispatch first keeps this from happening during a rollout.
+
+- Oh My Pi and Codex record a person's Send's handoff the same way before they take it, where Dispatch answered its accept with the handoff pending (`handoffRecords` in `packages/pi-shared/src/handoff-records.ts`): Oh My Pi before it writes the Send to its transcript, Codex before it queues the Send to Codex.
+  A Dispatch of the release before answers no accept with a handoff pending, so behind it neither host asks for a record and each Send goes as before this release.
+  A Send that a Dispatch of this release accepted with its handoff pending and whose record a `404 NO_ROUTE` refuses waits, with every Send behind it, until Dispatch's router has answered handoff records so for ten minutes, then goes with no record, and its record is asked again until Dispatch takes it, as in a Claude Code pane above.
+  Dispatch's own `404 MESSAGE_NOT_FOUND` or `403 ACCEPT_FORBIDDEN` gives the Send up unwritten; any other refusal holds it, with the Sends behind it, until Dispatch takes the record.
+  Such a Send that went with no record reads "Not delivered" once its session is gone, though the host may hold it.
 
 - The bridge of this release reports held Sends to routes that a Dispatch of the release before does not serve.
   That Dispatch answers each report `404 NO_ROUTE`, the bridge logs the failed report, and the live view shows no held line.

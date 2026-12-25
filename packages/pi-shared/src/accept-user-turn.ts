@@ -24,6 +24,14 @@ import { markClass, messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dispatch-user-turn";
 
+export {
+  type HandoffAttempt,
+  type HandoffRecordStep,
+  type HandoffRecords,
+  handoffRecords,
+  type SendHandoffRecord,
+} from "./handoff-records";
+
 export type UserTurnRefusal =
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
   | { readonly reason: "no-body"; readonly delivery: DispatchDelivery }

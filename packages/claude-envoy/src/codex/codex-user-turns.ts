@@ -6,8 +6,10 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   actOnAttempt,
+  handoffRecords,
   isUserTurnCandidate,
   recoverReservations,
+  type SendHandoffRecord,
   savedSendOutcome,
   type UserTurnReservations,
 } from "@legion/pi-shared/accept-user-turn"
@@ -49,9 +51,14 @@ export interface CodexUserTurnOptions {
     ready(): boolean | Promise<boolean>
     held(messageId: string): boolean
   }
+  readonly retryAfter?: UserTurnRouterOptions["retryAfter"]
 }
 
 const ACCEPT_TIMEOUT_MS = 10_000
+
+const RECORD_HELD: unique symbol = Symbol("the handoff record holds the Send")
+
+type UnwrittenSend = Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>
 
 export function codexCommandRefusal(): CommandRefusalReply {
   return {
@@ -91,6 +98,27 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     nativeWritten: hostWrote,
     settleNativeWrite: state.settleNativeWrite,
   }
+  const records = handoffRecords({
+    host: "Codex",
+    dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+    warn,
+    now: () => state.now(),
+    ...(log === undefined ? {} : { log }),
+    ...(options.retryAfter === undefined ? {} : { retryAfter: options.retryAfter }),
+  })
+  const handoffRecord = (
+    accepted: UnwrittenSend,
+    actorId: string,
+  ): SendHandoffRecord | undefined => {
+    if (accepted.receipt !== "unwritten" || accepted.handoffPending !== true) return undefined
+    records.acceptedPending()
+    const { delivery } = accepted
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    return records.record({ messageId: delivery.id, attempt: delivery.attempt }, actorId, {
+      owed: () => true,
+      owned: () => state.canRecover(key),
+    })
+  }
 
   const checkActor = (actorId: string): void => {
     if (options.sessionId() !== actorId) throw new Error("the Codex session changed before handoff")
@@ -123,10 +151,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     if (confirm !== undefined) await confirm(key)
   }
 
-  const settleSavedOutcome = (
-    accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
-    key: string,
-  ): Promise<void> | undefined => {
+  const settleSavedOutcome = (accepted: UnwrittenSend, key: string): Promise<void> | undefined => {
     const saved = savedSendOutcome({
       written: accepted.receipt === "unwritten" && hostWrote(key),
       confirmed: state.receiptConfirmed(key),
@@ -139,11 +164,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
   }
 
   const handoff = async (
-    accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
+    accepted: UnwrittenSend,
     actorId: string,
     check: () => void,
+    record: SendHandoffRecord | undefined,
     eventId?: string,
-  ): Promise<{ readonly queued: Promise<void> } | undefined> => {
+  ): Promise<{ readonly queued: Promise<void> } | typeof RECORD_HELD | undefined> => {
     check()
     const { delivery, turn } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
@@ -167,6 +193,22 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
         accepted.receipt === "unwritten" ? state.confirmReceipt : undefined,
       )
       return undefined
+    }
+    if (record !== undefined && !codexHolds(key)) {
+      const recorded = await record.step()
+      if (recorded === "held") return RECORD_HELD
+      if (recorded === "refused") {
+        await state.retireReservation(key)
+        return undefined
+      }
+      if (recorded === "recorded") {
+        try {
+          check()
+        } catch (error) {
+          await records.clear({ messageId: delivery.id, attempt: delivery.attempt }, actorId)
+          throw error
+        }
+      }
     }
     options.expect(
       turn.body,
@@ -198,7 +240,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
   }
 
   const queueToCodex = async (
-    accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
+    accepted: UnwrittenSend,
     actorId: string,
     check: () => void,
     eventId?: string,
@@ -232,6 +274,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     }
     if (options.sessionId() !== actorId) return
     await recoverCommandReplies({ ...options, taken: writes.take }, codexCommandRefusal(), actorId)
+    let recordHeld = false
     await recoverReservations({
       actorId,
       dispatch: async () => {
@@ -241,6 +284,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
         return client
       },
       state: reservations,
+      recordsHandoff: records.served,
       commandRunning: () => false,
       hostHolds: (key) => submitted.has(key) && !hostWrote(key),
       recovery: {
@@ -261,8 +305,23 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
               return true
             })
           } else {
+            const send = `the Send of attempt ${delivery.attempt} of message ${delivery.id}`
+            if (recordHeld) {
+              throw new Error(`${send} waits behind an earlier Send's handoff record`)
+            }
             const check = (): void => checkActor(actorId)
-            const started = await handoff(accepted, actorId, check)
+            const started = await handoff(
+              accepted,
+              actorId,
+              check,
+              handoffRecord(accepted, actorId),
+            )
+            if (started === RECORD_HELD) {
+              recordHeld = true
+              throw new Error(
+                `${send} waits for its handoff record, which the next pass asks again`,
+              )
+            }
             await started?.queued
           }
         },
@@ -344,6 +403,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           handle: (key) => state.handle(key),
           handled: state.handled,
           handoffEnds: frameEnds,
+          recordsHandoff: records.served,
           rendered,
           receiptConfirmed: state.receiptConfirmed,
           reservations,
@@ -395,10 +455,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           handoff: async () => {
             check()
             startHandoff()
-            const started = await actOnAttempt(key, () =>
-              handoff(accepted, actorId, check, rendered.envelope?.event_id),
-            )
-            await started?.queued
+            const record = handoffRecord(accepted, actorId)
+            for (;;) {
+              const started = await actOnAttempt(key, () =>
+                handoff(accepted, actorId, check, record, rendered.envelope?.event_id),
+              )
+              if (started !== RECORD_HELD) {
+                await started?.queued
+                return
+              }
+              await record?.pause()
+            }
           },
         }
       })
