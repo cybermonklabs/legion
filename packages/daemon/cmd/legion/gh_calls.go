@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
 
@@ -599,6 +600,8 @@ func ghRoleShim(env map[string]string, _ int) bool {
 	return env["LEGION_ROLE"] != ""
 }
 
+// ghContainerLog opens the receipts input of the role's shim this process runs under, and answers
+// the gh directories that shim routes from.
 func ghContainerLog(env map[string]string) (log *os.File, bundleRoot string) {
 	pid := os.Getppid()
 	for range ghShimSearch {
@@ -614,11 +617,16 @@ func ghContainerLog(env map[string]string) (log *os.File, bundleRoot string) {
 			if !ghIsShim(env, pid) {
 				return nil, ""
 			}
-			log := ghOpenPipe(proc + "/fd/2")
+			shimEnv := ghShimEnviron(proc)
+			fd, err := strconv.Atoi(shimEnv[shimwire.ReceiptsFDVariable])
+			if err != nil || fd <= 2 {
+				return nil, ""
+			}
+			log := ghOpenPipe(proc + "/fd/" + strconv.Itoa(fd))
 			if log == nil {
 				return nil, ""
 			}
-			return log, ghShimBundleRoot(proc)
+			return log, shimEnv["LEGION_GH_OWNERS_DIR"]
 		}
 		if pid = ghParentOf(proc); pid < 0 {
 			return nil, ""
@@ -627,17 +635,18 @@ func ghContainerLog(env map[string]string) (log *os.File, bundleRoot string) {
 	return nil, ""
 }
 
-func ghShimBundleRoot(proc string) string {
+func ghShimEnviron(proc string) map[string]string {
 	environ, err := os.ReadFile(proc + "/environ")
 	if err != nil {
-		return ""
+		return nil
 	}
+	env := map[string]string{}
 	for pair := range bytes.SplitSeq(environ, []byte{0}) {
-		if root, ok := bytes.CutPrefix(pair, []byte("LEGION_GH_OWNERS_DIR=")); ok {
-			return string(root)
+		if name, value, ok := bytes.Cut(pair, []byte("=")); ok {
+			env[string(name)] = string(value)
 		}
 	}
-	return ""
+	return env
 }
 
 func ghParentOf(proc string) int {

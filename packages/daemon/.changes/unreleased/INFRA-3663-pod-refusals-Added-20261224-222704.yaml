@@ -1,27 +1,22 @@
 kind: Added
 body: |-
   A role's GitHub receipts reach Cloud Logging as JSON entries in issue pods too, and git's 429s
-  are recorded. The `roles` container's launcher no longer puts the role's name before a whole
-  JSON line whose `msg` is `legion_gh_calls`, `legion_gh_quota_response`, `legion_gh_quota_gap` or
-  `github_quota_refusal`; with the name before it, Cloud Logging kept the line as text, so no
-  metric on `jsonPayload.msg` counted a refusal of a worker pod's `gh`. A pod's worker shim gives
-  every process of its role `GIT_TRACE2_EVENT` set to a directory of the shim's own, so each git
-  process, whether the pod's git wrapper runs it through `legion git` or not, writes its trace2
-  events to a file there, which no reader can hold up. The shim reads the files every ten seconds
-  and as it ends, and for each 429 a process's remote helper received (git 2.54 and later write a
-  data event `http/429-retry-after` for each, retried or not; an older git, such as the worker
-  image's Debian git 2.47, an error that reads `HTTP 429`), writes a `github_quota_refusal` line
-  with `class` `git_transport`, `source` and `resource` `git`, `status` 429, `role`, `issue`, and
-  the owner and repository of the URL the remote helper serves, after a redirect its warning
-  names. A URL on another host than `github.com` is no receipt, and neither is a request the
-  secrets broker's airlock carried, which logs its calls itself. `legion git-credential` writes
-  the installation of the token it gives git into the directory first, so a receipt names that
-  installation, `credential` `anonymous` for a request that carried no credential, or
-  `credential` `unknown`. Where the shim cannot make the directory, it writes a
-  `legion_gh_quota_gap` line with `source` `git` and `unwatched` 1. A caller that sets
-  `GIT_TRACE2_EVENT` itself is left as before. The workspace runner of a pod process records each
-  git and jj it runs the same way and writes the same lines to its standard error, the
-  container's log; a host's runner writes none.
+  are recorded. Role-init hands each role's shim a receipts input of the launcher's, descriptor 3
+  named in `LEGION_GITHUB_RECEIPTS_FD`, which the shim keeps out of the processes it starts;
+  `legion gh` writes its `legion_gh_calls`, `legion_gh_quota_response`, `legion_gh_quota_gap` and
+  `github_quota_refusal` lines there, and the launcher writes each whole JSON line from it to the
+  container's log as it is. Every line of the role's own output still gets the role's name, so a
+  line a role prints is never counted. A pod's git that talks to a remote with its standard error
+  on `/dev/null` or a file runs under `legion git --watch`, which runs the real git as its child,
+  copies git's standard error to the caller's, ends by git's exit status or signal, and writes a
+  `github_quota_refusal` line with `class` `git_transport` to the receipts input for each 429 in
+  git's own words (`githubrate.GitTransportRefusalIn`: git 2.47's "returned error: 429" or "RPC
+  failed; HTTP 429", git 2.54's "rate limited, waiting" and "rate limited by"), with the owner and
+  repository of a URL on `github.com` and the installation `legion git-credential` names in the
+  mark it writes for the watched git alone (`LEGION_GIT_CREDENTIAL_MARK`). A watch that cannot
+  start runs git unwatched and writes a `legion_gh_quota_gap` line with `unwatched` 1. The
+  workspace runner of a pod process reads each git and jj it runs the same way; the provisioning
+  token's helper marks `credential` `provisioning`.
 time: 2026-12-24T22:27:04Z
 custom:
   Issue: INFRA-3663

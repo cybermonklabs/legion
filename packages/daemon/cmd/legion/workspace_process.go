@@ -3,9 +3,11 @@ package main
 import (
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -49,6 +51,27 @@ func (p workspaceProcess) tempDir() string {
 	return "/tmp"
 }
 
+// runner is the process's runner. Under a role's shim it records its git's refusals on the role's
+// receipts input.
 func (p workspaceProcess) runner(timeout time.Duration, tools map[string]string) workspace.Runner {
-	return p.newRunner(p.environ, timeout, tools)
+	run := p.newRunner(p.environ, timeout, tools)
+	if receipts := roleReceipts(p.environ); receipts != nil {
+		run = workspace.RecordingGitRefusals(run, receipts)
+	}
+	return run
+}
+
+var (
+	roleReceiptsOnce sync.Once
+	roleReceiptsFile *os.File
+)
+
+// roleReceipts is the receipts input of the role's shim this process runs under, opened once;
+// nil outside a role's shim.
+func roleReceipts(environ []string) io.Writer {
+	roleReceiptsOnce.Do(func() { roleReceiptsFile, _ = ghContainerLog(clicmd.EnvironmentOf(environ)) })
+	if roleReceiptsFile == nil {
+		return nil
+	}
+	return roleReceiptsFile
 }

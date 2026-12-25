@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `githubrate.GitTransportRefusalIn` answers whether a line is git's own report of an HTTP 429, and
+  the URL it names: git 2.47's "unable to access '<url>': The requested URL returned error: 429"
+  or "RPC failed; HTTP 429", and git 2.54's "rate limited, waiting <n> seconds before retry" and
+  "rate limited by '<url>', please try again", after git's `error: `, `fatal: ` or `warning: `.
+  `githubrate.GitTransportClass` is the class of such a refusal, `git_transport`.
+time: 2026-12-25T04:48:35Z
+custom:
+    Issue: INFRA-3663

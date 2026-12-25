@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -111,7 +112,8 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		steps.Fail()
 		return err
 	}
-	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
+	// workspace-init is the pod's init container: its standard error is the container's log.
+	run := workspace.RecordingGitRefusals(ws.runner(programbound.Of(&commandBudget), inputs.tools), os.Stderr)
 	source := workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log)
 	if inputs.gitCache.URL != "" {
 		source = workspace.ForIssuePodFromGitCache(inputs.token, ws.tempDir(), inputs.gitCache, ws.clock, ws.fetchBound, log)

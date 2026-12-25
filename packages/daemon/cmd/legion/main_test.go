@@ -76,6 +76,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "worker-shim" && os.Getenv(testWatchShimEnv) != "" {
+		os.Exit(watchShimStandIn(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-standin" {
 		os.Exit(ghRelayStandIn(os.Args[2:]))
 	}

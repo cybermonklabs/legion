@@ -160,9 +160,9 @@ type execRunner struct {
 	podGitConfig bool
 	enter        func(*syscall.SysProcAttr)
 	graceNow     func() time.Time
-	// refusals takes a receipt for each 429 GitHub answers a command's git: a pod's process
-	// standard error, which is its container's log. A host runner's may be a helper's own
-	// standard error, which a person reads, so it records none.
+	// refusals takes a receipt for each 429 GitHub answers a command's git: the container's log
+	// of workspace-init, the pod's init process, or the receipts input of a role. Elsewhere standard
+	// error is read by a person or an agent's tool, so a runner records none.
 	refusals io.Writer
 }
 
@@ -175,11 +175,23 @@ func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duratio
 }
 
 func NewPodRunner(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ), podGitConfig: true, refusals: os.Stderr}
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ), podGitConfig: true}
 }
 
-func NewPodRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter, podGitConfig: true, refusals: os.Stderr}
+// RecordingGitRefusals is runner, where it is one of this package's runners, writing a receipt
+// to receipts for each 429 GitHub answers a git or jj it runs.
+func RecordingGitRefusals(runner Runner, receipts io.Writer) Runner {
+	if r, ok := runner.(execRunner); ok {
+		r.refusals = receipts
+		return r
+	}
+	return runner
+}
+
+// NewPodRunnerEntering is a role-init's runner, which writes its receipts to receipts: a role's
+// standard error is its processes' own, which no receipt counts from.
+func NewPodRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr), receipts io.Writer) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter, podGitConfig: true, refusals: receipts}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -239,7 +251,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	recorded := r.recordGitRefusals(command.Argv[0], &env)
+	if r.refusals != nil && (command.Argv[0] == "git" || command.Argv[0] == "jj") {
+		env = append(env, GitCredentialMarkVariable+"=1")
+	}
 	child.Env = env
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)
@@ -262,11 +276,10 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	child.Stderr = &stderr
 	err = procgroup.Run(child, r.start)
-	recorded()
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
-	result := Result{Stderr: stderr.String()}
+	result := Result{Stderr: r.recordGitRefusals(command, stderr.String())}
 	if limited != nil {
 		if limited.tooLarge {
 			return result, errCommandStdoutTooLarge

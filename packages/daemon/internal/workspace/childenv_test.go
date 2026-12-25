@@ -91,13 +91,23 @@ func TestHostProvisioningIgnoresAmbientGitCredentialHelpers(t *testing.T) {
 
 func TestAPodsRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 	t.Parallel()
+	mark := GitCredentialMark("101", "", "github.com", "/acme/private.git")
+	helper := filepath.Join(t.TempDir(), "helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\n[ \"$1\" = get ] || exit 0\n"+
+		"if [ \"${"+GitCredentialMarkVariable+"-}\" = 1 ] && [ -p /dev/stderr ]; then echo '"+mark+"' >&2; fi\n"+
+		"printf 'username=x-access-token\\npassword=fixture\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	refusing := refusingProxy(t)
 	for _, tc := range []struct {
 		name, url string
 		want      []string
 	}{{
-		name: "GitHub's refusal", url: "https://github.com/acme/widgets.git",
+		name: "GitHub's refusal of a request that carried no credential", url: "https://github.com/acme/widgets.git",
 		want: []string{`{"msg":"github_quota_refusal","source":"git","credential":"anonymous","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport","owner":"acme","repository":"widgets","role":"tester","issue":"ABC-1"}`},
+	}, {
+		name: "GitHub's refusal of the credential a helper marked", url: "https://github.com/acme/private.git",
+		want: []string{`{"msg":"github_quota_refusal","source":"git","installation":"101","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport","owner":"acme","repository":"private","role":"tester","issue":"ABC-1"}`},
 	}, {
 		name: "a refusal by a remote that is not GitHub", url: "https://git-cache.example.test/acme/widgets.git",
 	}} {
@@ -107,9 +117,10 @@ func TestAPodsRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 			run := NewPodRunner(procgroup.NoReaper, append(setupEnvironment(), "LEGION_ROLE=tester", "LEGION_ISSUE=ABC-1"), testTimeout, testTools(t)).(execRunner)
 			run.refusals = &log
 			result, err := run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", tc.url}, Dir: t.TempDir(), Timeout: testTimeout,
-				Env: []string{"GIT_SSL_NO_VERIFY=1", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.proxy", "GIT_CONFIG_VALUE_0=" + refusing}})
-			if err != nil || result.ExitCode != 128 || !strings.Contains(result.Stderr, "returned error: 429") {
-				t.Fatalf("run: exit %d, stderr %q, error %v; want git refused with a 429", result.ExitCode, result.Stderr, err)
+				Env: []string{"GIT_SSL_NO_VERIFY=1", "GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=http.proxy", "GIT_CONFIG_VALUE_0=" + refusing,
+					"GIT_CONFIG_KEY_1=credential.helper", "GIT_CONFIG_VALUE_1=", "GIT_CONFIG_KEY_2=credential.helper", "GIT_CONFIG_VALUE_2=!" + helper}})
+			if err != nil || result.ExitCode != 128 || !strings.Contains(result.Stderr, "returned error: 429") || strings.Contains(result.Stderr, gitCredentialMarkPrefix) {
+				t.Fatalf("run: exit %d, stderr %q, error %v; want git refused with a 429, and no credential mark in what the runner answers", result.ExitCode, result.Stderr, err)
 			}
 			var got []string
 			for line := range strings.Lines(log.String()) {
@@ -129,8 +140,9 @@ func TestAPodsRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 	}
 }
 
-// refusingProxy is an HTTPS proxy that answers every request it tunnels with a 429, under a
-// certificate git is told not to check.
+// refusingProxy is an HTTPS proxy that answers each request it tunnels with a 429, under a
+// certificate git is told not to check; a request for acme/private that carries no credential it
+// answers with a 401 that asks for one.
 func refusingProxy(t *testing.T) string {
 	t.Helper()
 	tlsServer := httptest.NewUnstartedServer(http.NotFoundHandler())
@@ -156,6 +168,10 @@ func refusingProxy(t *testing.T) string {
 				return
 			}
 			_, _ = io.Copy(io.Discard, request.Body)
+			if strings.Contains(request.URL.Path, "/acme/private.git/") && request.Header.Get("Authorization") == "" {
+				_, _ = tunnel.Write([]byte("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"GitHub\"\r\nContent-Length: 0\r\n\r\n"))
+				continue
+			}
 			_, _ = tunnel.Write([]byte("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 4\r\n\r\nrate"))
 		}
 	}))
@@ -180,23 +196,27 @@ func (l *lockedLines) String() string {
 	return l.lines.String()
 }
 
-func TestOnlyAPodsRunnerRecordsGitRefusals(t *testing.T) {
+// A runner records git's refusals only where it is told: an agent's tool or a person reads every
+// other standard error.
+func TestARunnerRecordsGitRefusalsOnlyWhereItIsTold(t *testing.T) {
 	t.Parallel()
 	tools := map[string]string{"git": "/bin/false"}
 	for name, run := range map[string]Runner{
-		"NewRunner":   NewRunner(procgroup.NoReaper, testTimeout, tools),
-		"NewRunnerIn": NewRunnerIn(procgroup.NoReaper, nil, testTimeout, tools),
+		"NewRunner":    NewRunner(procgroup.NoReaper, testTimeout, tools),
+		"NewRunnerIn":  NewRunnerIn(procgroup.NoReaper, nil, testTimeout, tools),
+		"NewPodRunner": NewPodRunner(procgroup.NoReaper, nil, testTimeout, tools),
 	} {
 		if run.(execRunner).refusals != nil {
-			t.Errorf("%s records git refusals to a host process's standard error", name)
+			t.Errorf("%s records git refusals no one asked for", name)
 		}
 	}
+	var told lockedLines
 	for name, run := range map[string]Runner{
-		"NewPodRunner":         NewPodRunner(procgroup.NoReaper, nil, testTimeout, tools),
-		"NewPodRunnerEntering": NewPodRunnerEntering(procgroup.NoReaper, testTimeout, tools, nil),
+		"RecordingGitRefusals": RecordingGitRefusals(NewPodRunner(procgroup.NoReaper, nil, testTimeout, tools), &told),
+		"NewPodRunnerEntering": NewPodRunnerEntering(procgroup.NoReaper, testTimeout, tools, nil, &told),
 	} {
-		if run.(execRunner).refusals != os.Stderr {
-			t.Errorf("%s does not record git refusals to its pod's container log", name)
+		if run.(execRunner).refusals != &told {
+			t.Errorf("%s does not record git refusals where it was told to", name)
 		}
 	}
 }

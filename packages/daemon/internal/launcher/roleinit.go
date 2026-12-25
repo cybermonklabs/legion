@@ -215,13 +215,18 @@ func (c RoleCover) requiredUnder(root string) []string {
 
 type RoleInitConfig struct {
 	RoleCover
-	Role       string    `json:"role"`
-	Generation uint64    `json:"generation"`
-	StatusFD   int       `json:"statusFd"`
+	Role       string `json:"role"`
+	Generation uint64 `json:"generation"`
+	StatusFD   int    `json:"statusFd"`
+	// ReceiptsFD is role-init's end of the role's GitHub receipts input, which it hands its shim
+	// (shimwire.ReceiptsFDVariable); 0 where the launcher reads none.
+	ReceiptsFD int       `json:"receiptsFd,omitempty"`
 	Argv       []string  `json:"argv"`
 	MicroVM    bool      `json:"microVM"`
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
+	// Receipts takes each line the role writes to its receipts input, in the launcher.
+	Receipts io.Writer `json:"-"`
 }
 
 const (
@@ -270,7 +275,11 @@ func requireLaunched(command string, microVM bool) error {
 	return nil
 }
 
-const roleStatusFD = 3
+// The descriptors role-init's extra files land on: its status pipe, then its receipts input.
+const (
+	roleStatusFD   = 3
+	roleReceiptsFD = 4
+)
 
 const roleNamespaceDrain = 2 * time.Second
 
@@ -296,6 +305,8 @@ func (c RoleInitConfig) validate() error {
 		return errors.New("role-init: no generation")
 	case c.StatusFD < roleStatusFD:
 		return fmt.Errorf("role-init: status descriptor %d is not one the launcher passes", c.StatusFD)
+	case c.ReceiptsFD != 0 && (c.ReceiptsFD <= roleStatusFD || c.ReceiptsFD == c.StatusFD):
+		return fmt.Errorf("role-init: receipts descriptor %d is not one the launcher passes", c.ReceiptsFD)
 	case len(c.Argv) == 0:
 		return errors.New("role-init: no shim argv")
 	}
@@ -377,8 +388,12 @@ var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),
-		"--status-fd", strconv.Itoa(cfg.StatusFD), "--",
+		"--status-fd", strconv.Itoa(cfg.StatusFD),
 	)
+	if cfg.ReceiptsFD != 0 {
+		argv = append(argv, "--receipts-fd", strconv.Itoa(cfg.ReceiptsFD))
+	}
+	argv = append(argv, "--")
 	return append(argv, cfg.Argv...), nil, nil
 }
 
@@ -395,10 +410,16 @@ func overlaps(a, b string) bool {
 const RoleInitSubcommand = "role-init"
 
 type roleProcess struct {
-	cmd    *exec.Cmd
-	status *os.File
-	write  *os.File
-	output []io.Writer
+	cmd      *exec.Cmd
+	status   *os.File
+	write    *os.File
+	output   []io.Writer
+	receipts *roleReceipts
+}
+
+type roleReceipts struct {
+	read, write *os.File
+	to          io.Writer
 }
 
 func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) (*roleProcess, error) {
@@ -407,6 +428,9 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 		return nil, err
 	}
 	cfg.StatusFD = roleStatusFD
+	if cfg.Receipts != nil {
+		cfg.ReceiptsFD = roleReceiptsFD
+	}
 	argv, extra, err := roleInitLaunch(cfg)
 	if err != nil {
 		return nil, err
@@ -423,7 +447,18 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 	if cfg.MicroVM {
 		cmd.WaitDelay = roleNamespaceDrain
 	}
-	return &roleProcess{cmd: cmd, status: read, write: write}, nil
+	process := &roleProcess{cmd: cmd, status: read, write: write}
+	if cfg.Receipts != nil {
+		receiptsRead, receiptsWrite, err := os.Pipe()
+		if err != nil {
+			_ = read.Close()
+			_ = write.Close()
+			return nil, fmt.Errorf("role %s receipts pipe: %w", cfg.Role, err)
+		}
+		cmd.ExtraFiles = append(cmd.ExtraFiles, receiptsWrite)
+		process.receipts = &roleReceipts{read: receiptsRead, write: receiptsWrite, to: cfg.Receipts}
+	}
+	return process, nil
 }
 
 func (p *roleProcess) start() error {
@@ -432,7 +467,25 @@ func (p *roleProcess) start() error {
 	if err != nil {
 		_ = p.status.Close()
 	}
+	if p.receipts != nil {
+		_ = p.receipts.write.Close()
+		if err != nil {
+			_ = p.receipts.read.Close()
+		} else {
+			go p.receipts.copy()
+		}
+	}
 	return err
+}
+
+// copy writes what the role writes to its receipts input until every writer has closed it: a
+// `legion gh` that opened it can outlive the generation.
+func (r *roleReceipts) copy() {
+	_, _ = io.Copy(r.to, r.read)
+	_ = r.read.Close()
+	if w, ok := r.to.(*prefixWriter); ok {
+		w.flush()
+	}
 }
 
 func RoleNamespaceAttr() (*syscall.SysProcAttr, error) { return roleNamespaceAttr(false) }

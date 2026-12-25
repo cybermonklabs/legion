@@ -57,7 +57,6 @@ go_library(
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/stockgit",
-        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",

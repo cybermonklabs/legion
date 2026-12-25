@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -518,32 +517,47 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 	}
 }
 
-// The credential a git refusal record names is the one the helper answered with: a fork's
-// parent's, where the fork's own owner has no gh directory.
+// The installation a credential mark names is the one whose token the helper answers with: a
+// fork's parent's, where the fork's own owner has no gh directory. The helper writes the mark only
+// when its reader asks for it and its standard error is a pipe.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane, the record's); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
-func TestGitCredentialRecordsTheInstallationItAnswersWith(t *testing.T) {
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane, the mark's) and os.Stderr; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
+func TestGitCredentialMarksTheInstallationItAnswersWith(t *testing.T) {
 	root, acme := gitCredentialBundle(t)
 	writeQuotaFixtureHosts(t, acme, "101", "ghs_acme_write", "ghs_acme_write")
 	github := newFakeGitHub(t, "ghs_acme_write", printsAnswer(forkReadFixture(t, "fork-of-a-served-repository.http"), 0))
 	useForkRead(t, github.program, forkReadBound)
 	forkReadPane(t, root, acme)
-	for _, path := range []string{"acme/widgets.git", "outside-author/sample-project.git"} {
-		record := t.TempDir()
-		sid := "20261225T000000.000000Z-H00000000-P00000001/" + strings.ReplaceAll(path, "/", "-")
-		t.Setenv(workspace.GitTraceDirVariable, record)
-		t.Setenv("GIT_TRACE2_PARENT_SID", sid)
-		if code, stdout, stderr := runGitCredentialHere(t, forkRequest(path), "get"); code != 0 || stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
-			t.Fatalf("legion git-credential get for %s = exit %d, stdout %q, stderr %q; want acme's token", path, code, stdout, stderr)
-		}
-		written, err := filepath.Glob(filepath.Join(record, "legion-credential-*"))
-		if err != nil || len(written) != 1 {
-			t.Fatalf("the helper for %s wrote %v (%v) into the record, want one credential", path, written, err)
-		}
-		data, err := os.ReadFile(written[0])
-		var given workspace.GitCredential
-		if err != nil || json.Unmarshal(data, &given) != nil || given.SID != sid || given.Installation != "101" || time.Since(given.At) > time.Minute {
-			t.Errorf("the helper for %s recorded %q (%v), want installation 101 for the process %s, stamped now", path, data, err, sid)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	own := os.Stderr
+	t.Cleanup(func() { os.Stderr = own })
+	for _, tc := range []struct {
+		path, asked string
+		stderr      *os.File
+		want        string
+	}{
+		{path: "acme/widgets.git", asked: "1", stderr: write, want: "legion-git-credential: installation=101 host=github.com path=acme/widgets.git\n"},
+		{path: "outside-author/sample-project.git", asked: "1", stderr: write, want: "legion-git-credential: installation=101 host=github.com path=outside-author/sample-project.git\n"},
+		{path: "acme/widgets.git", asked: "", stderr: write},
+		{path: "acme/widgets.git", asked: "1", stderr: file},
+	} {
+		t.Setenv(workspace.GitCredentialMarkVariable, tc.asked)
+		os.Stderr = tc.stderr
+		code, stdout, stderr := runGitCredentialHere(t, forkRequest(tc.path), "get")
+		os.Stderr = own
+		if code != 0 || stdout != "username=x-access-token\npassword=ghs_acme_write\n" || stderr != tc.want {
+			t.Errorf("legion git-credential get for %s, asked for a mark %q, standard error a pipe %t = exit %d, stdout %q, stderr %q; want acme's token and stderr %q",
+				tc.path, tc.asked, tc.stderr == write, code, stdout, stderr, tc.want)
 		}
 	}
 }

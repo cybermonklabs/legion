@@ -27,10 +27,6 @@ const (
 
 const GraphQLRateLimitedType = "RATE_LIMITED"
 
-// GitTransportClass is the class of a rate refusal that only git's own trace shows: git keeps the
-// answer's status and headers to itself.
-const GitTransportClass = "git_transport"
-
 func ClassifyGraphQLError(errorType, message string) LimitKind {
 	return classifyGraphQLError(errorType, NamesSecondaryLimit([]byte(message)))
 }

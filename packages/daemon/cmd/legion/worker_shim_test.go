@@ -452,8 +452,7 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 		` && case "$3" in "") [ ! -e "$XDG_STATE_HOME/omp" ];; *) [ -d "$3" ];; esac` +
 		` && case "$4" in "") [ -n "$TMPDIR" ];; *) [ "$TMPDIR" = "$4" ] && [ -d "$4" ];; esac` +
 		` && for d in` + told + `; do case "$4" in "") [ ! -e "$d" ] || exit 8;; *) [ -d "$d" ] || exit 8;; esac; done` +
-		` && case "$4" in "") [ -z "${GIT_TRACE2_EVENT+set}" ];; *) [ -d "$GIT_TRACE2_EVENT" ] && [ "$LEGION_GIT_TRACE2_DIR" = "$GIT_TRACE2_EVENT" ];; esac` +
-		` && exit 7; echo "PI_CONFIG_FILES=$PI_CONFIG_FILES OMP_SESSION_STORAGE=${OMP_SESSION_STORAGE-unset} GIT_TRACE2_EVENT=${GIT_TRACE2_EVENT-unset}` +
+		` && exit 7; echo "PI_CONFIG_FILES=$PI_CONFIG_FILES OMP_SESSION_STORAGE=${OMP_SESSION_STORAGE-unset}` +
 		` under XDG_STATE_HOME=$XDG_STATE_HOME: $(ls -R "$XDG_STATE_HOME" 2>&1); told TMPDIR=$TMPDIR:` +
 		` $(ls -Rd` + told + ` 2>&1)" >&2; exit 8`
 	shim := func(podSafety bool, overlays, sessions, stateDir, scratch string) []string {
@@ -606,6 +605,49 @@ exit 9
 				t.Fatalf("the daemon side: %v", err)
 			}
 		})
+	}
+}
+
+// A role's shim keeps the receipts input role-init gave it out of the agent it starts: no
+// descriptor, and no variable naming one.
+func TestWorkerShimKeepsItsReceiptsInputOutOfTheAgent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	socket := testtmp.Socket(t, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	daemon := acknowledgeHello(ln)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	record := filepath.Join(dir, "agent")
+	agent := `{ ls "/proc/$$/fd"; echo "${` + shimwire.ReceiptsFDVariable + `-unset}"; } >"$1" 2>&1`
+	command := exec.Command(legionCopy(t), "worker-shim", "--connect", "unix://"+socket, "--boot-token-file", token, "--", "sh", "-c", agent, "sh", record)
+	command.Env = append(os.Environ(), testMainEnv+"=1", shimwire.ReceiptsFDVariable+"=3")
+	command.ExtraFiles = []*os.File{write}
+	var printed bytes.Buffer
+	command.Stdout, command.Stderr = &printed, &printed
+	command.WaitDelay = testwait.Remaining(t)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = write.Close()
+	testwait.Returns(t, "the shim to end", func() { _ = command.Wait() })
+	if err := <-daemon; err != nil {
+		t.Fatalf("the daemon side: %v", err)
+	}
+	got := strings.Fields(readRecord(t, record))
+	if len(got) < 2 || got[len(got)-1] != "unset" || slices.Contains(got[:len(got)-1], "3") {
+		t.Fatalf("the agent recorded %q; want no descriptor 3 and no %s in the agent; the shim printed:\n%s", got, shimwire.ReceiptsFDVariable, printed.String())
 	}
 }
 

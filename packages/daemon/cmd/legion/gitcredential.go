@@ -103,11 +103,9 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "legion git-credential: %v; answering nothing\n", err)
 		return 1
 	}
-	if record := os.Getenv(workspace.GitTraceDirVariable); record != "" {
-		// A record this cannot write leaves the receipt's credential unknown; a word on standard
-		// error would reach git's user.
+	if workspace.WantsGitCredentialMark() {
 		_, installation := ghconfig.DirInstallation(dir)
-		_ = workspace.RecordGitCredential(record, installation)
+		fmt.Fprintln(stderr, workspace.GitCredentialMark(installation, "", request["host"], request["path"]))
 	}
 	fmt.Fprintf(stdout, "username=%s\npassword=%s\n", ghconfig.GitUser, token)
 	return 0
