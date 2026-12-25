@@ -96,7 +96,10 @@ go_test(
         "QUALITY_REQUIRE_TOOLS": "1",
     },  # keep
     shared_inner = True,  # keep
-    tags = ["block-network"],  # keep
+    tags = [
+        "block-network",
+        "exclusive",
+    ],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
         "bun",
@@ -107,6 +110,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/testexec",
+        "//packages/envoy/testwait",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
         "//tools/quality/internal/run",
@@ -130,6 +134,10 @@ go_test(
         of = "tools_test",
         args = ["-test.run=" + anchored(tests)],
         shared = True,
+        tags = [
+            "block-network",
+            "exclusive",
+        ],
         tools = [
             "bun",
             "tar",
