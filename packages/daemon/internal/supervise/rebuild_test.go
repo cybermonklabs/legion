@@ -1402,3 +1402,28 @@ func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
 		})
 	}
 }
+
+func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	conn := h.connectOrdered()
+	h.reach(StateReady)
+	conn.take()
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	if h.m.rereadOwed == "" {
+		t.Fatal("the refused write left no read owed, so no event of this test is held by one")
+	}
+
+	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
+
+	if err == nil {
+		t.Fatalf("the turn end was answered with no error while the read was owed, so the shim reads it as recorded and holds it no more: dropped %+v", h.m.rereadDropped)
+	}
+	if n := h.m.rereadDropped[kindOf(StreamTurnEnd{})]; n != 0 {
+		t.Fatalf("the read owed dropped %d turn ends; a numbered end is held for the read, not dropped", n)
+	}
+}

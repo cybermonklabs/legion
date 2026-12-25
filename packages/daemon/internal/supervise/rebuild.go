@@ -159,7 +159,8 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		return nil
 	}
 	_, request := requestName(ev)
-	if _, ending := ev.(CompactEnded); request || ending {
+	end, numbered := ev.(StreamTurnEnd)
+	if _, ending := ev.(CompactEnded); request || ending || (numbered && end.Number != 0) {
 		return m.rereadWait()
 	}
 	if m.rereadDropped == nil {
