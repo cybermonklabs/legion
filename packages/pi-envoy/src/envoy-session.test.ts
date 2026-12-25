@@ -422,7 +422,12 @@ test("on a worker thread, a subagent reports no session when the main thread kee
   resetEnvoySessionsForTests();
   roster = [mainEntry("Main", A), subEntry("Scout", scout, ["Main"], A.id)];
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
-  expect(await onWorkerThread(request)).toBe("");
+  try {
+    await onWorkerThread({ kind: "answer-within", ms: 0 });
+    expect(await onWorkerThread(request)).toBe("");
+  } finally {
+    await onWorkerThread({ kind: "reset" });
+  }
 });
 
 test("on a worker thread, no thread but the main one answers, whatever a worker recorded", async () => {
@@ -433,6 +438,7 @@ test("on a worker thread, no thread but the main one answers, whatever a worker 
     expect(await onWorkerThread(request)).toBe(A.id);
     resetEnvoySessionsForTests();
     await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id });
+    await onWorkerThread({ kind: "answer-within", ms: 0 });
     expect(await onWorkerThread(request)).toBe("");
   } finally {
     await onWorkerThread({ kind: "reset" });
