@@ -165,6 +165,7 @@ func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
 
 type RetroBound struct {
 	Generation uint64 `json:"generation"`
+	Task       string `json:"task,omitempty"`
 }
 
 func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }

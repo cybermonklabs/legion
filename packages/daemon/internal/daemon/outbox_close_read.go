@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -315,17 +314,21 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		if err != nil {
 			return err
 		}
-		keepHead := func(merge record.Merge) {
-			head := cmp.Or(merge.Head, merge.SHA)
-			if head != "" && merge.Merged() && r.sameRepository(merge.Repo, issue.Repo) && !slices.Contains(heads.mergedHeads, head) {
-				heads.mergedHeads = append(heads.mergedHeads, head)
+		keepHeads := func(merge record.Merge) {
+			if !merge.Merged() || !r.sameRepository(merge.Repo, issue.Repo) {
+				return
+			}
+			for _, head := range [2]string{merge.Head, merge.SHA} {
+				if head != "" && !slices.Contains(heads.mergedHeads, head) {
+					heads.mergedHeads = append(heads.mergedHeads, head)
+				}
 			}
 		}
-		keepHead(issue.Merge)
+		keepHeads(issue.Merge)
 		pulls := sets[issue.Key]
 		for i := range pulls {
 			if record.IssueMerged(&pulls[i]) {
-				keepHead(pulls[i].MergeSnapshot())
+				keepHeads(pulls[i].MergeSnapshot())
 			}
 		}
 		return nil

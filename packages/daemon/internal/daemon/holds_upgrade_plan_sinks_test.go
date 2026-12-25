@@ -52,9 +52,10 @@ func planOfTwoTasksThroughMigration(t *testing.T, reason string, needs bool) {
 	if needs {
 		needsOfB = []string{task}
 	}
+	branch := claim.IssueBranch(key)
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: work, State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}},
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}, Branch: branch},
 		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: workB, State: record.TaskWaiting, Needs: needsOfB},
 	}
 	steps := []record.PlanStep{
@@ -64,14 +65,18 @@ func planOfTwoTasksThroughMigration(t *testing.T, reason string, needs bool) {
 	}
 	status := workflow.PhaseStatus(phase.Implementing)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err
 		}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps,
-			map[string]record.RunEntry{task: {Entry: entry, Task: work, Given: work, From: phase.Admitted}},
-			map[string]claim.Token{task: token}); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := putLegacyStepRun(ctx, tx, version, branch, legacyStepRun{
+			Step: steps[0], Claim: token, Starts: 1, StartedAt: now, Mark: record.RunOpen,
+			Entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Admitted},
+		}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''

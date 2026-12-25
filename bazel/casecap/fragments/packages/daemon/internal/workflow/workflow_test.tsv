@@ -869,7 +869,7 @@
 ["TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain"]	300
 ["TestAVersionThatChangesTheStoppedTaskStartsItAgain"]	300
 ["TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore"]	300
-["TestAVersionThatGivesTheMergeToAPassedTaskIsRefused"]	300
+["TestAVersionThatGivesTheMergeToAnExistingTask"]	300
 ["TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack"]	300
 ["TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused"]	300
 ["TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused"]	300

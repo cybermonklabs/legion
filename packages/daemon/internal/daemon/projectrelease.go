@@ -90,10 +90,37 @@ type projectReleaseStore interface {
 type releasingStore struct{ *store.Store }
 
 func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bool, error) {
-	return store.ReadOnly(ctx, s.Pool(), "read the merge pull request of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		pr, err := record.NewStore().MergePullRequestRow(ctx, tx, issue)
-		return pr != nil && pr.State == record.PullRequestMerged, err
+	var merged bool
+	err := store.TransactWith(ctx, s.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		held, err := records.Issue(ctx, tx, issue)
+		if err != nil || held == nil {
+			return err
+		}
+		planned, err := records.Plan(ctx, tx, issue, held.Generation)
+		if err != nil {
+			return err
+		}
+		want := 1
+		if planned != nil {
+			want = len(planned.MergingTasks())
+		}
+		rows, err := records.MergeRunPullRequestRows(ctx, tx, issue)
+		if err != nil || len(rows) == 0 || len(rows) != want {
+			return err
+		}
+		for _, row := range rows {
+			if row.State != record.PullRequestMerged {
+				return nil
+			}
+		}
+		merged = true
+		return nil
 	})
+	if err != nil {
+		return false, fmt.Errorf("read the merge pull requests of %s: %w", issue, err)
+	}
+	return merged, nil
 }
 
 func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error) {

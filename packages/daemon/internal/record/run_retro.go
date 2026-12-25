@@ -32,9 +32,17 @@ const (
 	RetroEndNextChange RetroEndCause = "next_change"
 )
 
+type TaskRetroKey struct {
+	Issue      string
+	Generation uint64
+	Task       string
+}
+
 type RunRetro struct {
 	Issue            string
 	Generation       uint64
+	Task             string
+	Legacy           bool
 	Tree             string
 	StartedAt        time.Time
 	RetroStartedAt   *time.Time
@@ -47,6 +55,10 @@ type RunRetro struct {
 	EndedBy          RetroEndCause
 	RetroBesideMerge bool
 	TaskAttestations bool
+}
+
+func (r RunRetro) Key() TaskRetroKey {
+	return TaskRetroKey{Issue: r.Issue, Generation: r.Generation, Task: r.Task}
 }
 
 func (r RunRetro) RetroHad() bool { return r.RetroStartedAt != nil }
@@ -75,8 +87,8 @@ func (r RunRetro) EndedHow() string {
 
 func RetroTaskOf(ctx context.Context, tx pgx.Tx, issue string, run uint64) (string, error) {
 	var task string
-	err := tx.QueryRow(ctx, `select task from step_starts where issue = $1 and generation = $2 and kind = $3
-		order by starts desc limit 1`, issue, int64(run), PlaceRetro).Scan(&task)
+	err := tx.QueryRow(ctx, `select min(task) from step_starts where issue = $1 and generation = $2 and kind = $3
+		having count(distinct task) = 1`, issue, int64(run), PlaceRetro).Scan(&task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -88,6 +100,18 @@ func RetroTaskOf(ctx context.Context, tx pgx.Tx, issue string, run uint64) (stri
 
 const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry,
 	ended_at, outcome, ended_by, retro_beside_merge, task_attestations`
+
+const taskRetroRead = `select l.issue, l.generation, l.tree, l.started_at, l.retro_started_at, l.opened_at, l.bound_at, l.agent, l.entry,
+	l.ended_at, l.outcome, l.ended_by, coalesce(r.retro_beside_merge, not l.legacy), coalesce(r.task_attestations, false), l.task, l.legacy
+	from retro_lifecycles l left join run_retros r using (issue, generation)`
+
+const runRetroWithLifecycle = `select r.issue, r.generation, r.tree, r.started_at, coalesce(l.retro_started_at, r.retro_started_at),
+	l.opened_at, l.bound_at, coalesce(l.agent, ''), coalesce(l.entry, 0), l.ended_at, coalesce(l.outcome, ''),
+	coalesce(l.ended_by, ''), r.retro_beside_merge, r.task_attestations, coalesce(l.task, ''), coalesce(l.legacy, false)
+	from run_retros r left join lateral (
+		select * from retro_lifecycles l where l.issue = r.issue and l.generation = r.generation
+		order by opened_at desc, task limit 1
+	) l on true`
 
 func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error {
 	const conflict = `
@@ -132,18 +156,43 @@ func (s *Postgres) OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue str
 	return nil
 }
 
-func (s *Postgres) DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
+func (s *Postgres) OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, startedAt, openedAt, boundAt time.Time, agent claim.Token, entry int64) error {
+	_, err := tx.Exec(ctx, `insert into task_retros (issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, entry)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		key.Issue, int64(key.Generation), key.Task, tree, startedAt, openedAt, boundAt, string(agent), entry)
+	if err != nil {
+		return fmt.Errorf("open the retro of task %s of %s run %d: %w", key.Task, key.Issue, key.Generation, err)
+	}
+	return nil
+}
+
+func (s *Postgres) DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error {
 	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and (
-		(kind = 'retro_bound' and payload->>'generation' = $2)
-		or (kind = 'supervise' and payload->>'op' = 'start' and payload->>'retroRun' = $2)
-	)`, issue, fmt.Sprintf("%d", generation)); err != nil {
-		return fmt.Errorf("drop queued retro rows of %s run %d: %w", issue, generation, err)
+		(kind = 'retro_bound' and payload->>'generation' = $2 and coalesce(payload->>'task', '') = $3)
+		or (kind = 'supervise' and payload->>'op' = 'start' and payload->>'retroRun' = $2
+		    and coalesce(payload->>'planTask', '') = $3)
+	)`, key.Issue, fmt.Sprintf("%d", key.Generation), key.Task); err != nil {
+		return fmt.Errorf("drop queued retro rows of task %s of %s run %d: %w", key.Task, key.Issue, key.Generation, err)
 	}
 	return nil
 }
 
 func RetroTaskHolds(issue Issue, run uint64) bool {
 	return !InWorkflow(issue) || StandsIn(issue, phase.Merging, phase.Verifying) && issue.Generation == run
+}
+
+func TaskRetroHolds(issue Issue, stored *StoredPlan, retro RunRetro) bool {
+	if !InWorkflow(issue) {
+		return true
+	}
+	if issue.Generation != retro.Generation {
+		return false
+	}
+	if stored == nil || retro.Task == "" {
+		return RetroTaskHolds(issue, retro.Generation)
+	}
+	task, ok := stored.TaskOf(retro.Task)
+	return ok && task.Place.Kind == PlaceMerge && (task.State.RunningOrHeld() || task.State == TaskDone || task.State == TaskStopped)
 }
 
 func RetroName(issue Issue, run uint64) string {
@@ -159,7 +208,7 @@ func RetroName(issue Issue, run uint64) string {
 func (s *Postgres) EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 	endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error) {
 	row, err := scanRunRetro(tx.QueryRow(ctx, `update run_retros set ended_at = $3, outcome = $4, ended_by = $5
-		where issue = $1 and generation = $2 and opened_at is not null and ended_at is null returning `+runRetroColumns,
+		where issue = $1 and generation = $2 and opened_at is not null and ended_at is null returning `+runRetroColumns+`, '', true`,
 		issue, int64(generation), endedAt, string(outcome), string(cause)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RunRetro{}, false, nil
@@ -170,58 +219,87 @@ func (s *Postgres) EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue stri
 	return row, true, nil
 }
 
+func (s *Postgres) EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey,
+	endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error) {
+	row, err := scanRunRetro(tx.QueryRow(ctx, `with ended as (
+		update task_retros set ended_at = $4, outcome = $5, ended_by = $6
+		where issue = $1 and generation = $2 and task = $3 and ended_at is null returning *
+	)
+	select e.issue, e.generation, e.tree, r.started_at, e.retro_started_at, e.opened_at, e.bound_at, e.agent, e.entry,
+		e.ended_at, e.outcome, e.ended_by, coalesce(r.retro_beside_merge, true), coalesce(r.task_attestations, false), e.task, false
+	from ended e left join run_retros r using (issue, generation)`,
+		key.Issue, int64(key.Generation), key.Task, endedAt, string(outcome), string(cause)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RunRetro{}, false, nil
+	}
+	if err != nil {
+		return RunRetro{}, false, fmt.Errorf("end the retro of task %s of %s run %d: %w", key.Task, key.Issue, key.Generation, err)
+	}
+	return row, true, nil
+}
+
+func (s *Postgres) RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error) {
+	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+` where l.issue = $1 and l.generation = $2 and l.task = $3`,
+		key.Issue, int64(key.Generation), key.Task), fmt.Sprintf("read the retro of task %s of %s run %d", key.Task, key.Issue, key.Generation))
+}
+
+func (s *Postgres) RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error) {
+	rows, err := queryRunRetros(ctx, tx, fmt.Sprintf("read the retro served by %s of %s run %d", agent, issue, generation),
+		taskRetroRead+` where l.issue = $1 and l.generation = $2 and l.agent = $3 limit 2`,
+		issue, int64(generation), string(agent))
+	if err != nil || len(rows) != 1 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
+func (s *Postgres) RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error) {
+	return queryRunRetros(ctx, tx, fmt.Sprintf("read the retros of %s run %d", issue, generation),
+		taskRetroRead+` where l.issue = $1 and l.generation = $2 order by l.task`, issue, int64(generation))
+}
+
 func (s *Postgres) RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error) {
-	row, err := scanRunRetro(tx.QueryRow(ctx, `select `+runRetroColumns+` from run_retros where issue = $1 and generation = $2`,
-		issue, int64(generation)))
+	return oneRunRetro(tx.QueryRow(ctx, runRetroWithLifecycle+` where r.issue = $1 and r.generation = $2`, issue, int64(generation)),
+		fmt.Sprintf("read run %d of %s", generation, issue))
+}
+
+func oneRunRetro(src pgx.Row, describe string) (*RunRetro, error) {
+	row, err := scanRunRetro(src)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read run %d of %s: %w", generation, issue, err)
+		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return &row, nil
 }
 
 func (s *Postgres) NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
-	row, err := scanRunRetro(tx.QueryRow(ctx, `select `+runRetroColumns+` from run_retros
-		where issue = $1 order by generation desc limit 1`, issue))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the newest run of %s: %w", issue, err)
-	}
-	return &row, nil
+	return oneRunRetro(tx.QueryRow(ctx, runRetroWithLifecycle+` where r.issue = $1 order by r.generation desc limit 1`, issue),
+		fmt.Sprintf("read the newest run of %s", issue))
 }
 
 func (s *Postgres) NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
-	row, err := scanRunRetro(tx.QueryRow(ctx, `select `+runRetroColumns+` from run_retros
-		where issue = $1 and opened_at is not null order by generation desc limit 1`, issue))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the newest retro after a close of %s: %w", issue, err)
-	}
-	return &row, nil
+	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+`
+		where l.issue = $1 order by l.generation desc, l.opened_at desc, l.task limit 1`, issue),
+		fmt.Sprintf("read the newest retro after a close of %s", issue))
 }
 
 func (s *Postgres) OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
-	row, err := scanRunRetro(tx.QueryRow(ctx, `select `+runRetroColumns+` from run_retros
-		where issue = $1 and opened_at is not null and ended_at is null order by generation desc limit 1`, issue))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the open retro after a close of %s: %w", issue, err)
-	}
-	return &row, nil
+	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+`
+		where l.issue = $1 and l.ended_at is null order by l.generation desc, l.opened_at desc, l.task limit 1`, issue),
+		fmt.Sprintf("read the open retro after a close of %s", issue))
+}
+
+func (s *Postgres) OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error) {
+	return queryRunRetros(ctx, tx, fmt.Sprintf("read the open retros of %s", issue),
+		taskRetroRead+` where l.issue = $1 and l.ended_at is null order by l.generation, l.task`, issue)
 }
 
 func (s *Postgres) OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the open retros after a close of tree %s", tree),
-		`select `+runRetroColumns+` from run_retros where tree = $1 and opened_at is not null and ended_at is null
-		order by bound_at, issue, generation`, tree)
+		taskRetroRead+` where l.tree = $1 and l.ended_at is null
+		order by l.bound_at, issue, generation, l.task`, tree)
 }
 
 func (s *Postgres) TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error) {
@@ -234,8 +312,8 @@ func (s *Postgres) TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree strin
 
 func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the retros after a close of tree %s ended since %s", tree, since.UTC().Format(time.RFC3339)),
-		`select `+runRetroColumns+` from run_retros where tree = $1 and opened_at is not null and ended_at >= $2
-		order by ended_at, issue, generation`, tree, since)
+		taskRetroRead+` where l.tree = $1 and l.ended_at >= $2
+		order by l.ended_at, issue, generation, l.task`, tree, since)
 }
 
 func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error {
@@ -270,12 +348,15 @@ func scanRunRetro(row scanner) (RunRetro, error) {
 	var r RunRetro
 	var generation int64
 	var agent, outcome, endedBy string
-	if err := row.Scan(&r.Issue, &generation, &r.Tree, &r.StartedAt, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
-		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy, &r.RetroBesideMerge, &r.TaskAttestations); err != nil {
+	var started *time.Time
+	if err := row.Scan(&r.Issue, &generation, &r.Tree, &started, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
+		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy, &r.RetroBesideMerge, &r.TaskAttestations, &r.Task, &r.Legacy); err != nil {
 		return RunRetro{}, err
 	}
 	r.Generation, r.Agent, r.Outcome, r.EndedBy = uint64(generation), claim.Token(agent), RetroOutcome(outcome), RetroEndCause(endedBy)
-	r.StartedAt = r.StartedAt.UTC()
+	if started != nil {
+		r.StartedAt = started.UTC()
+	}
 	inUTC(r.RetroStartedAt)
 	inUTC(r.OpenedAt)
 	inUTC(r.BoundAt)

@@ -382,6 +382,10 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 		{name: "a check of a root in the workflow after one re-admission gets its generation less one", issue: root(8, false), want: 7, given: true, ranAgain: true},
 		{name: "a check of a root in the workflow after two re-admissions gets its generation less one", issue: root(9, false), want: 8, given: true, ranAgain: true},
 		{name: "a check of a root an older binary re-admitted that then left with no merge gets the root's generation", issue: root(8, true), want: 8, given: true},
+		{name: "a check of an earlier run keeps its recorded generation", issue: root(8, false), want: 6, given: true, ranAgain: true, check: func(c record.ProductionCheck) record.ProductionCheck {
+			c.Generation = 6
+			return c
+		}},
 		{name: "control: a check that has a generation is left", issue: lookBootChild(), want: 2, ranAgain: true, check: func(c record.ProductionCheck) record.ProductionCheck {
 			c.OpenedGeneration = 2
 			return c

@@ -38,7 +38,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
-var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
+var retroHoldsPod = builtSQL(`(exists (select 1 from retro_lifecycles rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
@@ -140,7 +140,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and `+unownedClaims+`
 			union
-			select i.key from run_retros rr
+			select i.key from retro_lifecycles rr
 			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
 			join issues root on root.key = i.tree
 			where rr.opened_at is not null and i.project = $1

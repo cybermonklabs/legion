@@ -6,10 +6,15 @@ The same driver gives a slice's acceptance check both halves:
 a run on a build of `main` shows the failure the slice fixes, and a run on the slice's heads shows it gone.
 
 ```sh
-LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
-SINGLE_NODE_REVIEW_APP_ID=<review App id> SINGLE_NODE_REVIEW_APP_SECRET=<its broker github-app secret> \
-  bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect two-merges --source <checkout of the build> [--kit <prebuilt binaries>]
-# → "single-node acceptance two-merges: PASS (evidence: <dir>)", exit 0
+env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+  LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
+  SINGLE_NODE_REVIEW_APP_ID="$review_app_id" SINGLE_NODE_REVIEW_APP_SECRET="$review_app_profile" \
+  bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect refused --source "$baseline"
+
+env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+  LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
+  SINGLE_NODE_REVIEW_APP_ID="$review_app_id" SINGLE_NODE_REVIEW_APP_SECRET="$review_app_profile" \
+  bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect two-merges --source "$candidate"
 ```
 
 **CI does not run this script.**
@@ -34,17 +39,23 @@ Nothing is shared with another run but the test repository, the secrets broker, 
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
 An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machine identity the rig's broker does not prove, and the agent exits at its first turn; the rig's NATS takes no credential.
-No process the run starts inherits an App credential: the two broker secrets and their read profiles, a review App key command or key, and every `*PRIVATE_KEY*` variable ([`lib/github-apps.sh`](lib/github-apps.md#libgithub-appssh)'s `app_credential_unsets`).
+The daemon and Dispatch starts strip the inherited role App secrets, read profiles and review App key variables with [`app_credential_unsets`](lib/github-apps.md#libgithub-appssh).
+Green creates a disposable App key for only scratch Dispatch and passes it through its startup environment, never in an argument or the evidence directory.
 
 ## The scenarios
 
-- `two-merges` (Feature 3's case): three tasks, each with an implementer and a reviewer.
-  `left` is marked `merges="true"`, so it merges by itself; `right` merges with `combine`; and `combine` needs both and, as a task that does not attest `left`, starts only once `left`'s merge is on the default branch.
-  The plan so gives two merging tasks.
-  `--expect refused` passes when the architect's `register_plan` answer is a refusal for the plan's merges ("tasks that merge"): the run on `main`, whose one-merge cap refuses it.
-  The answer is read by [`lib/plan-answer.ts`](lib/plan-answer.md), the text of the legion tool's result to the `register_plan` call by its id, as the production rehearsal reads it.
-  `--expect two-merges` passes when the plan registers, the issue reaches `done`, [`several-merges-judge.ts`](several-merges-judge.md) passes the run's records, and the same judge fails them with `left`'s merge taken out (the one-merge control): the run on Feature 3's heads.
-  The issue carries a Verification document with one check after the merges, so its close waits for that check's pass.
+- `two-merges`: `left` and `right` have no plan dependency on one another.
+  Each independently changes one file, gets reviewed and merges its own pull request into the repository's default branch.
+  The fixture keeps the right implementation step open until left merges and Dispatch records the start of `follow`.
+  `follow` needs only `left`; after left merges, it reads left's delivered file without writing a commit or opening a pull request.
+  `--expect refused` passes when the real architect's `register_plan` refuses the two merging tasks and no plan is selected.
+  [`lib/plan-answer.ts`](lib/plan-answer.md) reads the result of the architect's own tool call.
+  In `--expect two-merges`, the driver then signals and reaps only the original daemon process.
+  It reuses the same binary, configuration, Postgres database, NATS JetStream and Envoy listener.
+  The port keeper holds the same daemon socket throughout.
+  The driver releases the right implementation handoff only after the new process owns that socket and answers `/healthz`.
+  [`several-merges-judge.ts`](several-merges-judge.md) confirms the two merges, the dependent start, the restart, the required checks and the automatic close.
+  The driver also runs the judge with one merge omitted from the same evidence and requires it to reject the result for seeing one merge.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
 - `counter-control`: [the counter's controls on the live rig](daemon-writes.md#controls).
@@ -56,7 +67,7 @@ In `two-merges` and the review control, the plan is the issue's document `plan-m
 The design gate is off, so `register_gate` opens the issue's work at once.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
-When the plan registers, that scenario requires `done` within 90 minutes and at least one relay delivery the listener took.
+The positive run requires `done` within 90 minutes and listener receipts for both GitHub merges.
 
 ## Inputs
 
@@ -77,6 +88,10 @@ When the plan registers, that scenario requires `done` within 90 minutes and at 
   `SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET` name the review App, which must be another App: GitHub refuses an App's approval of a pull request that App opened.
   Each App is proved against GitHub before the run writes anything (`read_app_logins`).
 
+- Green only: OpenSSL and the implement App's direct broker read profile (`SINGLE_NODE_IMPLEMENT_APP_SECRET` with `_READ` appended), narrowed to the test repository.
+  The [loopback App adapter](lib/single-node-dispatch-github.md) uses that token for real GitHub reads for scratch Dispatch's delivery intake and check comparisons.
+  It does not require a live App private key, and it forwards no write.
+
 - `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).
 
 ## What the run does
@@ -88,6 +103,8 @@ When the plan registers, that scenario requires `done` within 90 minutes and at 
 3. Installs the counter's outbox audit in the daemon's store, before any issue exists.
 
 4. Starts [`lib/github-relay.ts`](lib/github-relay.md), which posts the run's pull request and check run deliveries to the listener, since GitHub cannot reach a listener on one box.
+   For `--expect two-merges`, read the installation through scratch Dispatch before creating the issue:
+   Dispatch must see the fixture repository and not see the foreign repository used by the control.
 
 5. Creates, starts, watches and captures the issue with the shared runner [`staging-run.ts`](staging-run.md) on its `single-node` target.
 
@@ -97,6 +114,8 @@ When the plan registers, that scenario requires `done` within 90 minutes and at 
 
 The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (each service's log, the daemon's, the listener's, the compose project's and the listener image build's among them), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
 the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `judge.txt` and `judge-one-merge-control.txt`, `started-at`, `ended-at` and `cleanup.json`.
+The positive `two-merges` run also holds `daemon-restart.json`, with the first pull request's GitHub merge time, the old and new process IDs, the kept port, and the times the daemon stopped, started and answered `/healthz`.
+The final pull request capture supplies both GitHub merge timestamps; `judge.txt` shows both alongside the restart.
 Keep the transcripts private; share reviewed excerpts.
 
 ## Teardown

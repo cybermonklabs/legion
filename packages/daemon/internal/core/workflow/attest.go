@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -173,8 +172,12 @@ func defectHead(reported string, failed Task) string {
 	return onMainHead(failed)
 }
 
+func passedOwnSteps(t Task) bool {
+	return stepsPassed(t) || t.State == TaskRunning && WaitsAtMergeGate(t)
+}
+
 func revocable(t Task) bool {
-	return stepsPassed(t) && !onMain(t)
+	return passedOwnSteps(t) && !onMain(t)
 }
 
 func standsOnMain(t Task) bool {
@@ -379,56 +382,91 @@ func lastImplementation(t Task) int64 {
 	return 0
 }
 
-func joinInputs(tasks []Task, t Task) ([]Input, bool) {
-	return joinInputsForReport(tasks, t, false)
+func joinInputs(tasks []Task, t Task, attests bool) ([]Input, bool) {
+	return joinInputsForReport(tasks, t, attests, false)
 }
 
-func joinInputsForReport(tasks []Task, t Task, fails bool) ([]Input, bool) {
+func joinInputsForReport(tasks []Task, t Task, attests, fails bool) ([]Input, bool) {
 	var inputs []Input
-	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
-		need, ok := taskOf(tasks, id)
-		if !ok || need.PassedHead == "" || !stepsPassed(need) && !reworkReady(t, need, fails) {
-			return nil, false
-		}
-		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
-		if slices.Contains(t.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead &&
-			(stepsPassed(need) || headOf(t.JoinedInputs, "work:"+id) == need.JoinedHead) {
-			inputs = putInput(inputs, Input{Key: "work:" + id, Head: need.JoinedHead})
-		}
+	ready := core.ResolveJoinInputs(t.Needs, implementationInputs(tasks, t), attests && attestsOtherInputs(t),
+		func(id string) (core.TaskInput, bool) {
+			need, ok := taskOf(tasks, id)
+			if !ok {
+				return core.TaskInput{}, false
+			}
+			facts := taskInputFacts(need)
+			facts.Implements = implements(need)
+			facts.Returning = reworkReady(t, need, fails)
+			return facts, true
+		},
+		func(key string) string { return headOf(t.JoinedInputs, key) },
+		func(key, head string) {
+			i, found := slices.BinarySearchFunc(inputs, key, func(in Input, key string) int { return cmp.Compare(in.Key, key) })
+			if found {
+				inputs[i].Head = head
+			} else {
+				inputs = slices.Insert(inputs, i, Input{Key: key, Head: head})
+			}
+		})
+	if !ready {
+		return nil, false
 	}
 	return inputs, true
 }
 
+func attestsOtherInputs(task Task) bool {
+	return !implements(task) && slices.ContainsFunc(task.Line, func(step LineStep) bool { return step.Attests })
+}
+
+func taskInputFacts(task Task) core.TaskInput {
+	step, at := stepAt(task, task.At)
+	return core.TaskInput{
+		PassedHead: task.PassedHead, JoinedHead: task.JoinedHead,
+		Merges:         Merges(task),
+		SettledAtMerge: at && step.Phase == Merging && isDone(task),
+		Running:        task.State == TaskRunning,
+		StepsPassed:    stepsPassed(task),
+		AtMergeGate:    atMergeGate(task),
+		AtRetroOrMerge: at && (step.Phase == Retro || step.Phase == Merging),
+	}
+}
+
 func reworksHead(t Task, head string) bool {
 	return t.State == TaskRunning && t.Pass > 0 && t.At > 0 && t.At <= lastImplementation(t) &&
-		head != "" && t.PassedHead == head
+		!WaitsAtMergeGate(t) && head != "" && t.PassedHead == head
 }
 
 func reworkReady(attester, input Task, fails bool) bool {
 	return fails && reworksHead(input, headOf(attester.JoinedInputs, input.ID))
 }
 
+func attestedRevision(t, input Task, fails bool) (string, bool) {
+	work := taskInputFacts(input)
+	work.Returning = reworkReady(t, input, fails)
+	return work.AttestedRevision(input.ID == t.ID)
+}
+
 func completionInputs(s State, t Task, place int64, fails bool) ([]Input, bool) {
 	var inputs []Input
 	if implements(t) {
 		for _, in := range t.JoinedInputs {
-			if !strings.HasPrefix(in.Key, "attestation:") && !strings.HasPrefix(in.Key, "head:") &&
-				!strings.HasPrefix(in.Key, "read:") {
+			if core.CompletionRevisionKey(in.Key) {
 				inputs = append(inputs, in)
 			}
 		}
 	} else {
 		var ready bool
-		if inputs, ready = joinInputsForReport(s.Tasks, t, fails); !ready {
+		if inputs, ready = joinInputsForReport(s.Tasks, t, s.Attests, fails); !ready {
 			return nil, false
 		}
 	}
 	for _, id := range attestedInputs(s, t, place) {
 		input, _ := taskOf(s.Tasks, id)
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) && !reworkReady(t, input, fails) {
+		head, ready := attestedRevision(t, input, fails)
+		if !ready {
 			return nil, false
 		}
-		inputs = putInput(inputs, Input{Key: id, Head: input.PassedHead})
+		inputs = putInput(inputs, Input{Key: id, Head: head})
 	}
 	return inputs, true
 }
@@ -801,22 +839,29 @@ func (st *stepping) mergeAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	if !onMain(t) {
 		st.queueAttestationRead(st.s, t)
-	}
-	for _, u := range st.s.Tasks {
-		if u.ID != t.ID && !inputDone(u) {
+		if !implements(t) && mergedFailure(st.s, t, stepRow(st.s, t)) && !allTasksSettledExcept(st.s.Tasks, ti) &&
+			!slices.ContainsFunc(st.s.Tasks, func(u Task) bool {
+				return u.ID != t.ID && (Merges(u) || reads(st.s.Tasks, u.ID, t.ID))
+			}) {
 			return false
 		}
+	}
+	if !inputsDone(st.s.Tasks, t) {
+		return false
 	}
 	if onMain(t) {
 		return true
 	}
-	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
+	return passedHeadCurrent(st.s, t) && joinedCurrent(st.s.Tasks, t, st.s.Attests) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t, t.ID) && containsAttestationHeads(st.s, t)
 }
 
 func WaitsAtMergeGate(t Task) bool {
-	return t.Wait == WaitAttestation && Merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
-		t.At < int64(len(t.Line))
+	return atMergeGate(t) && Merges(t)
+}
+
+func atMergeGate(t Task) bool {
+	return t.Wait == WaitAttestation && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) && t.At < int64(len(t.Line))
 }
 
 func (st *stepping) waitAttestation(ti int) {
@@ -972,17 +1017,21 @@ func (st *stepping) settleAttestations() {
 }
 
 func (st *stepping) settlePass() {
-	if !st.s.Attests || st.s.Lingers {
+	if st.s.Lingers {
+		return
+	}
+	if !st.s.Attests {
+		st.resumeCompletedMergeGates()
 		return
 	}
 	st.finishAttested()
 	settled := st.s
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
-		_, ready := joinInputs(settled.Tasks, t)
+		_, ready := joinInputs(settled.Tasks, t, settled.Attests)
 		if !implements(t) && ready && t.At != 0 &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "") &&
-			!joinedCurrent(settled.Tasks, t) {
+			!joinedCurrent(settled.Tasks, t, settled.Attests) {
 			st.rejoinAttester(ti, false)
 			continue
 		}
@@ -999,7 +1048,7 @@ func (st *stepping) settlePass() {
 		}
 		merged := mergedFailure(st.s, t, row)
 		rejected := (row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested) && !merged
-		if !implements(t) && (!joinedCurrent(settled.Tasks, t) ||
+		if !implements(t) && (!joinedCurrent(settled.Tasks, t, settled.Attests) ||
 			mayRejoinAttester(st.s, t) && (rejected || unreported(row))) {
 			st.rejoinAttester(ti, false)
 			continue
@@ -1008,10 +1057,6 @@ func (st *stepping) settlePass() {
 			!(row.Decision.State == DecisionApproved && carriedTo(t, row.Decision.Head) &&
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
 			continue
-		}
-		word, writer := handoffOf(step.Phase)
-		if writer != row.Role {
-			word = ""
 		}
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
@@ -1022,9 +1067,34 @@ func (st *stepping) settlePass() {
 			ended = Notice{}
 		}
 		owed := len(st.effects)
-		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
+		st.moveOn(ti, settledHandoff(step.Phase, row), ended, worked)
 		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+func settledHandoff(phase Phase, row Row) Handoff {
+	word, writer := handoffOf(phase)
+	if writer != row.Role {
+		word = ""
+	}
+	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}
+}
+
+func (st *stepping) resumeCompletedMergeGates() {
+	for i, t := range st.s.Tasks {
+		if t.State != TaskRunning || !WaitsAtMergeGate(t) || !inputsDone(st.s.Tasks, t) {
+			continue
+		}
+		step := t.Line[t.At-1]
+		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+		if row.Completed == 0 && (step.Phase != Reviewing || !approvedOnReport(row)) {
+			continue
+		}
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+		t.At, t.Wait = t.At+1, ""
+		st.s.Tasks = putTask(st.s.Tasks, i, t)
+		st.enter(t, false, settledHandoff(step.Phase, row), "", Notice{})
 	}
 }
 
@@ -1068,7 +1138,7 @@ func (st *stepping) finishAttested() {
 				continue
 			}
 			st.queueAttestationRead(round, t)
-			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
+			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t, round.Attests) || !taskAttested(round, t.ID) ||
 				!attesterCovered(round, t, t.ID) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
 				continue
 			}
@@ -1128,7 +1198,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 		st.waitVerifying(ti)
 		return
 	}
-	inputs, ready := joinInputs(st.s.Tasks, t)
+	inputs, ready := joinInputs(st.s.Tasks, t, st.s.Attests)
 	if !ready || t.AgentHeldByChildren {
 		return
 	}
@@ -1191,8 +1261,8 @@ func inputsDone(tasks []Task, t Task) bool {
 	return true
 }
 
-func joinedCurrent(tasks []Task, t Task) bool {
-	inputs, ready := joinInputs(tasks, t)
+func joinedCurrent(tasks []Task, t Task, attests bool) bool {
+	inputs, ready := joinInputs(tasks, t, attests)
 	if !ready {
 		return false
 	}
@@ -1217,8 +1287,8 @@ func attesterCovered(s State, t Task, task string) bool {
 			input, _ := taskOf(s.Tasks, id)
 			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
 			covers := a.Verdict == VerdictPass || a.Verdict == VerdictFail && id != task && onMain(input)
-			if !ok || input.PassedHead == "" || id != t.ID && !stepsPassed(input) ||
-				a.SourceHead != input.PassedHead || !covers || a.ReadHead == "" {
+			head, ready := attestedRevision(t, input, false)
+			if !ok || !ready || a.SourceHead != head || !covers || a.ReadHead == "" {
 				return false
 			}
 		}
@@ -1228,6 +1298,8 @@ func attesterCovered(s State, t Task, task string) bool {
 
 func taskAttested(s State, task string) bool {
 	required := []string{task}
+	input, _ := taskOf(s.Tasks, task)
+	beforeDelivery := Merges(input) && !onMain(input)
 	for grew := true; grew; {
 		grew = false
 		for _, attester := range s.Tasks {
@@ -1239,6 +1311,9 @@ func taskAttested(s State, task string) bool {
 				inputs = implementationInputs(s.Tasks, attester)
 			}
 			if !slices.ContainsFunc(inputs, func(id string) bool { return slices.Contains(required, id) }) {
+				continue
+			}
+			if beforeDelivery && waitsForDelivery(s, attester.ID, input) {
 				continue
 			}
 			if !attesterCovered(s, attester, task) {
@@ -1254,17 +1329,31 @@ func taskAttested(s State, task string) bool {
 	return true
 }
 
+func waitsForDelivery(s State, task string, input Task) bool {
+	inputImplements := implements(input)
+	return core.WaitsForDelivery(task, input.ID, func(id string) []string {
+		row, _ := taskOf(s.Tasks, id)
+		return row.Needs
+	}, func(id string) bool {
+		row, ok := taskOf(s.Tasks, id)
+		return ok && core.RequiresMergedNeed(true, inputImplements, s.Attests && attestsOtherInputs(row)) &&
+			(slices.Contains(row.Needs, input.ID) || slices.Contains(implementationInputs(s.Tasks, row), input.ID))
+	})
+}
+
 func containsAttestationHeads(s State, t Task) bool {
 	return !implements(t) && !Merges(t) || heldAttestationHeads(s, t)
 }
 
 func heldAttestationHeads(s State, t Task) bool {
 	inputs := implementationInputs(s.Tasks, t)
+	attestsInputs := s.Attests && attestsOtherInputs(t)
 	for _, a := range s.Evidence {
 		if !slices.Contains(inputs, a.Task) || reads(s.Tasks, a.Attester, t.ID) {
 			continue
 		}
-		if input, ok := taskOf(s.Tasks, a.Task); !ok || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
+		if input, ok := taskOf(s.Tasks, a.Task); !ok || core.RequiresMergedNeed(Merges(input), true, attestsInputs) ||
+			!currentAttestationPass(s.Tasks, a, input.PassedHead) {
 			continue
 		}
 		key := fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)
@@ -1277,12 +1366,14 @@ func heldAttestationHeads(s State, t Task) bool {
 
 func neededAttestationHeads(s State, t Task) []Input {
 	inputs := implementationInputs(s.Tasks, t)
+	attestsInputs := s.Attests && attestsOtherInputs(t)
 	var heads []Input
 	for _, a := range s.Evidence {
 		if !slices.Contains(inputs, a.Task) || reads(s.Tasks, a.Attester, t.ID) {
 			continue
 		}
-		if input, ok := taskOf(s.Tasks, a.Task); !ok || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
+		if input, ok := taskOf(s.Tasks, a.Task); !ok || core.RequiresMergedNeed(Merges(input), true, attestsInputs) ||
+			!currentAttestationPass(s.Tasks, a, input.PassedHead) {
 			continue
 		}
 		heads = putInput(heads, Input{Key: fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position), Head: a.ReadHead})
@@ -1291,7 +1382,7 @@ func neededAttestationHeads(s State, t Task) []Input {
 }
 
 func readInputs(s State, t Task) ([]Input, bool) {
-	inputs, ready := joinInputs(s.Tasks, t)
+	inputs, ready := joinInputs(s.Tasks, t, s.Attests)
 	if !ready {
 		return nil, false
 	}
@@ -1323,7 +1414,7 @@ func lackingInputs(s State, t Task) []Input {
 
 func readLacksInput(s State, t Task) bool {
 	return implements(t) && inputsDone(s.Tasks, t) && readStands(s, t) &&
-		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
+		(!joinedCurrent(s.Tasks, t, s.Attests) || !containsAttestationHeads(s, t))
 }
 
 func unreadable(s State, t Task) bool {

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -267,16 +266,6 @@ func (r *ownerStepsRig) takesOne(artifact string, version int, task string, act 
 	r.t.Fatalf("register_plan of %s's version %d names %q, want the one task %s running at %+v", r.key, version, named, task, act)
 }
 
-func (r *ownerStepsRig) refused(artifact string, version int) api.PlanRefusal {
-	r.t.Helper()
-	status, body := r.registerPlan(artifact, version)
-	var refusal api.PlanRefusal
-	if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" {
-		r.t.Fatalf("register_plan of %s's version %d = %d %s, want 409 PLAN_REFUSED", r.key, version, status, body)
-	}
-	return refusal
-}
-
 func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 	r.t.Helper()
 	if got := r.taskRow(task); got != before {
@@ -387,19 +376,34 @@ func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	t := r.t
 	t.Helper()
 	doc := r.plannerAtTheTop()
-	before := r.taskRow("default")
-	given := r.upload("plan.md", plannerTasks(r.key, "Owner text six", "t2", "t3"), r.live(doc).Token)
-	refusal := r.refused(given.id, given.version)
-	if len(refusal.Reasons) == 0 {
-		t.Fatalf("Legion refuses the version that leaves t1 at the top with no reason, want each reason to name default and t1")
+	const text = "Owner text six"
+	before, starts := r.taskRow("default"), r.stepStarts()
+	given := r.upload("plan.md", plannerTasks(r.key, text, "t2", "t3"), r.live(doc).Token)
+	if given.id != doc || given.version != 2 {
+		t.Fatalf("the owner's version of plan.md stored %+v, want version 2 of %s", given, doc)
 	}
-	for _, each := range refusal.Reasons {
-		if reason := each.Reason; !strings.Contains(reason, "default") || !strings.Contains(reason, "t1") ||
-			strings.Contains(reason, "t2") || strings.Contains(reason, "t3") {
-			t.Fatalf("Legion refuses the version that leaves t1 at the top with %q among %+v, want each reason to name default and t1 and neither block under default", reason, refusal.Reasons)
-		}
+	running := r.registeredRunning(doc, 2)
+	if len(running) != 2 || !slices.Equal(running["default"], []runningAct{stepAt(2, claim.RoleImplementer)}) ||
+		!slices.Equal(running["t1"], []runningAct{stepAt(1, claim.RolePlanner)}) {
+		t.Fatalf("the version that leaves t1 at the top runs %+v, want default at step 2 and only t1 at step 1", running)
 	}
-	r.standsAsItWas("the refused version", "default", before)
+	if got := r.taskRow("default"); got != before {
+		t.Fatalf("the owner's new version moved default to %s, want it as it was: %s", got, before)
+	}
+	if got, want := r.stepStarts(), append(starts, "t1 step 1 starts 1 run open"); !slices.Equal(got, want) {
+		t.Fatalf("the owner's new version left starts %v, want only t1's new start added to default's starts: %v", got, want)
+	}
+	var storedText string
+	if err := r.st.Pool().QueryRow(t.Context(), `select block_text from plan_tasks where issue = $1 and task = 'default'`, r.key).
+		Scan(&storedText); err != nil || strings.TrimSpace(storedText) != text {
+		t.Fatalf("default's recorded text after registering version 2 is %q, %v; want %q", storedText, err, text)
+	}
+	var gateOpen bool
+	if err := r.st.Pool().QueryRow(t.Context(), `select ever_opened and latest_version = 2 and approved_version = 2
+		from design_gates where issue = $1 and step = 'spec' and artifact_id = $2`, r.key, r.specs[r.key]).
+		Scan(&gateOpen); err != nil || !gateOpen {
+		t.Fatalf("%s's spec gate after registering plan version 2 is open on spec version 2: %t, %v; want true", r.key, gateOpen, err)
+	}
 }
 
 func (r *ownerStepsRig) ownerWritesThePlan() {

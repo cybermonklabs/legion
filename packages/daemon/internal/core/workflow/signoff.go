@@ -15,6 +15,7 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 	t := s.Tasks[ti]
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
 	st.settleAttestations()
+	st.finishIssueAfterMerge()
 	return st.s, st.effects
 }
 

@@ -318,9 +318,9 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		var assigned *record.ReviewAssignment
 		var err error
 		switch {
-		case target == nil:
+		case target == nil && len(position.plan.MergingTasks()) <= 1:
 			assigned, err = s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
-		case role == claim.RoleReviewer:
+		case target != nil && role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
 		if named == nil {
@@ -354,8 +354,7 @@ func worksLinks(position completionPosition) bool {
 	if position.plan == nil {
 		return true
 	}
-	merging, _ := position.plan.MergingTask()
-	return position.task == merging
+	return position.task != "" && position.task == onePlannedMerge(position.plan)
 }
 
 func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedReview) (githubrest.Client, string, error) {
