@@ -211,6 +211,7 @@ Omitting the selection selects `all`.
 `stop-open-accept` runs only the stop-open-accept step, its success and failure runs on Claude Code and on Oh My Pi.
 `codex-admission` runs only the three live served Codex cases.
 `codex-recovery` runs only the three Codex recovery cases.
+`receipt-never` runs only the cases in which a host dies between its write and its write receipt: the `receipt-never` window on Claude Code and Oh My Pi, and Codex's `recovery-written`.
 `codex-shared` runs only the seven shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
 `codex-shared-recovery-slash` runs only `shared-recovery-slash`, the case of the open-accept-recovery step's negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.

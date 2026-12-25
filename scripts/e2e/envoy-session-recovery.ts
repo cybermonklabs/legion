@@ -65,6 +65,7 @@ const selections = [
   "stop-open-accept",
   "codex-admission",
   "codex-recovery",
+  "receipt-never",
   "codex-shared",
   "codex-shared-recovery-slash",
   "codex-shared-control-a",
@@ -76,10 +77,11 @@ if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
 const runsHostScenarios = ["all", "silent-command", "command-completion"].includes(selection);
 const hostWindows =
   (
-    { all: RECOVERY_WINDOWS, "open-accept-recovery": ["slash-never"] } as Record<
-      string,
-      readonly RecoveryWindow[]
-    >
+    {
+      all: RECOVERY_WINDOWS,
+      "open-accept-recovery": ["slash-never"],
+      "receipt-never": ["receipt-never"],
+    } as Record<string, readonly RecoveryWindow[]>
   )[selection] ?? [];
 const runsStop = selection === "all" || selection === "stop-open-accept";
 const runsHosts = runsHostScenarios || hostWindows.length > 0 || runsStop;
@@ -87,9 +89,11 @@ const runsCodexAdmission = selection === "all" || selection === "codex-admission
 const codexRecoveryCases =
   selection === "open-accept-recovery"
     ? (["recovery-slash"] as const)
-    : selection === "all" || selection === "codex-recovery"
-      ? CODEX_RECOVERY_CASES
-      : [];
+    : selection === "receipt-never"
+      ? (["recovery-written"] as const)
+      : selection === "all" || selection === "codex-recovery"
+        ? CODEX_RECOVERY_CASES
+        : [];
 type SharedCodexCase =
   | "trusted"
   | "untrusted"
