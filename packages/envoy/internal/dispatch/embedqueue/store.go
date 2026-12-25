@@ -55,11 +55,65 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err != nil {
 		return nil, err
 	}
+	if kept, err = keepFreeCoverageRows(ctx, tx, rows, kept); err != nil {
+		return nil, err
+	}
 	slots := make([]upkeep.Slot, len(kept))
 	for i, k := range kept {
 		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
 	}
 	return kept, upkeep.LockSlots(ctx, tx, slots...)
+}
+
+const lockFreeCoverageRows = `select key from search_coverage_issues where key = any($1) order by key for update skip locked`
+
+const presentCoverageRows = `select key from search_coverage_issues where key = any($1)`
+
+func keepFreeCoverageRows(ctx context.Context, tx pgx.Tx, rows []pendingRow, kept []int) ([]int, error) {
+	var keys []string
+	for _, k := range kept {
+		if rows[k].kind == issueKind {
+			keys = append(keys, rows[k].id)
+		}
+	}
+	if len(keys) == 0 {
+		return kept, nil
+	}
+	stand, err := upkeep.KeptTriggers(ctx, tx)
+	if err != nil || !stand {
+		return kept, err
+	}
+	locked, err := coverageKeys(ctx, tx, lockFreeCoverageRows, keys)
+	if err != nil {
+		return nil, fmt.Errorf("try the coverage rows of the kept issues: %w", err)
+	}
+	present, err := coverageKeys(ctx, tx, presentCoverageRows, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the coverage rows of the kept issues: %w", err)
+	}
+	free := kept[:0]
+	for _, k := range kept {
+		if id := rows[k].id; rows[k].kind != issueKind || locked[id] || !present[id] {
+			free = append(free, k)
+		}
+	}
+	return free, nil
+}
+
+func coverageKeys(ctx context.Context, tx pgx.Tx, query string, keys []string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, query, keys)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(found))
+	for _, key := range found {
+		set[key] = true
+	}
+	return set, nil
 }
 
 func takeItemOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
