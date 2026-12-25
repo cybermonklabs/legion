@@ -42,7 +42,8 @@ const REWRITTEN_PARAGRAPHS = [
 const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const STILL_PX = 1;
-const AFTER_END_MS = 1_000;
+const AFTER_END_MS = 3_000;
+const SETTLED_MS = 2_000;
 
 function questionOf(paragraphs: readonly string[]): string {
   const [first, second, third] = paragraphs;
@@ -467,10 +468,14 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
       `the frame of the saved wording moves ${replace.measure} by ${replace.px} px`
     ).toBeLessThanOrEqual(STILL_PX);
     if (!expected.inBlock) {
-      const after = noted("largest move after the end", largestMove(samples, ended, last, ALL));
+      const settled = lastIndexBy(samples, (samples[ended]?.t ?? 0) + SETTLED_MS);
+      const after = noted(
+        "largest move once the card's own drawing has settled",
+        largestMove(samples, settled, last, ALL)
+      );
       expect(
         Math.abs(after.px),
-        `after the end, ${after.measure} moves ${after.px} px`
+        `${SETTLED_MS} ms after the end, ${after.measure} moves ${after.px} px`
       ).toBeLessThanOrEqual(STILL_PX);
     }
     const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));

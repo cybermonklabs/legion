@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-const SETTLE_HOLD_MS = 200;
+const SETTLE_HOLD_MS = 450;
 const SETTLE_WAIT_MS = 3000;
 
 export interface DraftReveal {

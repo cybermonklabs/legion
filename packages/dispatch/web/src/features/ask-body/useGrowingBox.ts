@@ -84,27 +84,40 @@ export function useGrowingBox(
       box.style.removeProperty("overflow");
       box.style.removeProperty("transition");
     };
-    if (
-      floorSource !== null ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
-    ) {
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    if (floorSource !== null || reduced) {
       free();
       return undefined;
     }
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-    let freed = 0;
-    const follow = (): void => {
-      window.clearTimeout(freed);
-      const next = box.firstElementChild?.getBoundingClientRect().height ?? 0;
-      if (next > 0) easeTo(box, next, reduced);
-      freed = window.setTimeout(free, HAND_OVER_MS);
+    const childHeight = (): number => box.firstElementChild?.getBoundingClientRect().height ?? 0;
+    let held = box.getBoundingClientRect().height;
+    let timer = 0;
+    const settle = (): void => {
+      watch.disconnect();
+      const height = childHeight();
+      if (height <= 0) {
+        free();
+        return;
+      }
+      held = height;
+      easeTo(box, height, reduced);
+      timer = window.setTimeout(free, LONGEST_EASE_MS + 40);
     };
-    follow();
+    const follow = (): void => {
+      window.clearTimeout(timer);
+      const height = childHeight();
+      if (height > held) {
+        held = height;
+        easeTo(box, height, reduced);
+      }
+      timer = window.setTimeout(settle, HAND_OVER_MS);
+    };
     const watch = new ResizeObserver(follow);
+    follow();
     const child = box.firstElementChild;
     if (child !== null) watch.observe(child);
     return () => {
-      window.clearTimeout(freed);
+      window.clearTimeout(timer);
       watch.disconnect();
     };
   }, [box, floorSource, growing, filled]);
