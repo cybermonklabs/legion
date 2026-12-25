@@ -34,6 +34,12 @@ So each L here keeps the released write in flight across the send deadline by a 
 
 ## The forms, and what each arm is expected to show
 
+Which rule each case reaches, as the architect ruled:
+
+- L1, `freeze:500ms`, is the in-flight case. The release is past the 100 ms margin, and the released write is still on its way to the leader's check when the send gives up, so the head reaches (a).
+- L2, at 20 ms in both its forms, is a release inside the margin, so the head reaches (c). The architect counts the check-hold form as L2.
+- The forced case of (b) is a separate kit: `pair-b.sh`, on its own head, kit commit and README (`README-b.md`).
+
 `pair.sh <mode>:<gap>...` first runs the 3 write-time runs at the head, then head, R3, head, R3, head, R3 for each form.
 
 - **Write-time runs** (released 1 s before the send deadline, no route frozen, no hold). The check comes about 1 ms after the release. (c) and (a) pass, and the answer is an error, so (b) passes too.
