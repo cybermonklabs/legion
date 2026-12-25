@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -101,11 +100,11 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		if replyTo == "" {
 			return nil
 		}
-		recipients, err := look.commentRecipients(replyTo)
+		root, err := look.rootComment(replyTo)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(recipients, func(recipient threadRecipient) bool { return !recipient.fromThread }) {
+		if !root.document {
 			return nil
 		}
 	}

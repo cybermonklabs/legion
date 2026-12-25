@@ -556,12 +556,19 @@ func TestDispatchSendsAPersonsDocumentWorkToTheIssuesOwnArchitect(t *testing.T) 
 func TestDispatchSendsAReplyOnASecondaryDocumentToItsIssuesArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newArchitectRig(t, "ALPHA")
-	issue := rig.newIssue(t, "ALPHA", "Issue with a secondary document", map[string]any{"spec": architectSpec})
+	issue := rig.newIssue(t, "ALPHA", "Issue with a secondary document", nil)
 	if rows, err := rig.database.Pool.Exec(t.Context(), `
-		update artifacts set is_primary = false, created_by = '{"kind":"session","id":"ses_document_credit"}'
-		where id = $1::uuid and issue_key = $2 and is_primary
+		update artifacts set is_primary = false where id = $1::uuid and issue_key = $2 and is_primary
 	`, issue.PrimaryArtifactID, issue.Key); err != nil || rows.RowsAffected() != 1 {
-		t.Fatalf("prepare the secondary document of %s: %v (%d rows)", issue.Key, err, rows.RowsAffected())
+		t.Fatalf("remove the primary designation on %s: %v (%d rows)", issue.Key, err, rows.RowsAffected())
+	}
+	upload := decodeRigBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "notes.md", "content": "# Notes\n\nPlease check one passage.\n",
+	}, http.StatusCreated))
+	if upload.Artifact.ID == "" || upload.Artifact.Primary || upload.Artifact.CreatedBy.Kind != "user" {
+		t.Fatalf("wanted an issue with only a human-authored secondary document, got issue %+v and document %+v", issue, upload.Artifact)
 	}
 	const architect = "ses_issue_architect"
 	rig.publishRoleHolders(t, issue.Key, architectOf(architect))
@@ -569,7 +576,7 @@ func TestDispatchSendsAReplyOnASecondaryDocumentToItsIssuesArchitect(t *testing.
 	endpoint := "/api/v1/issues/" + issue.Key + "/comments"
 	thread := decodeRigBody[model.Comment](t, rig.asPerson(t, http.MethodPost, endpoint, map[string]any{
 		"body":   "Can this passage change?",
-		"anchor": map[string]any{"artifact": issue.PrimaryArtifactID, "quote": "one passage"},
+		"anchor": map[string]any{"artifact": upload.Artifact.ID, "quote": "one passage"},
 	}, http.StatusCreated))
 	if thread.ID == "" {
 		t.Fatal("the document comment returned no thread ID")
@@ -581,6 +588,20 @@ func TestDispatchSendsAReplyOnASecondaryDocumentToItsIssuesArchitect(t *testing.
 	fact := rig.committedFact(t, issue.Key, "comment.created", "", from)
 	rig.awaitPublished(t, fact)
 	rig.requireOneFactCopy(t, recipient, fact)
+
+	unanchored := decodeRigBody[model.Comment](t, rig.asPerson(t, http.MethodPost, endpoint, map[string]any{
+		"body": "Unrelated issue conversation.",
+	}, http.StatusCreated))
+	if unanchored.ID == "" {
+		t.Fatal("the unanchored comment returned no thread ID")
+	}
+	from = rig.lastEventID(t)
+	rig.asPerson(t, http.MethodPost, endpoint, map[string]any{
+		"body": "An unanchored reply.", "reply_to": unanchored.ID,
+	}, http.StatusCreated)
+	unanchoredFact := rig.committedFact(t, issue.Key, "comment.created", "", from)
+	rig.awaitPublished(t, unanchoredFact)
+	rig.requireNoFactCopy(t, recipient, unanchoredFact)
 }
 
 func TestDispatchSendsAChildsFactToTheParentsArchitectNotTheChilds(t *testing.T) {

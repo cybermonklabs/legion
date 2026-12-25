@@ -27,7 +27,7 @@ import (
 // answers no author, found false.
 type lookup interface {
 	followers(askID string) ([]string, error)
-	rootCommentAuthor(commentID string) (model.Actor, bool, error)
+	rootComment(commentID string) (threadRoot, error)
 	messageAuthor(messageID string) (model.Actor, bool, error)
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
@@ -76,9 +76,9 @@ func (w *wanted) followers(askID string) ([]string, error) {
 	return nil, nil
 }
 
-func (w *wanted) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
+func (w *wanted) rootComment(commentID string) (threadRoot, error) {
 	w.comments[commentID] = struct{}{}
-	return model.Actor{}, false, nil
+	return threadRoot{}, nil
 }
 
 func (w *wanted) messageAuthor(messageID string) (model.Actor, bool, error) {
@@ -141,6 +141,11 @@ func (e *unansweredRecipients) Error() string { return e.err.Error() }
 
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
+type threadRoot struct {
+	author   json.RawMessage
+	document bool
+}
+
 // lookups is what a batch read for the ids its events asked for (loadLookups). Each map of a uuid
 // kind is keyed by the id's canonical form (canonicalID), as every read keys its rows, and
 // primaries by the issue's key. failed holds each id no read answers - an id that is no uuid,
@@ -149,7 +154,7 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // with the error the event's destinations then report.
 type lookups struct {
 	asks         map[string][]string
-	roots        map[string]json.RawMessage
+	roots        map[string]threadRoot
 	messages     map[string]json.RawMessage
 	documents    map[string][]string
 	threads      map[string][]threadRecipient
@@ -172,16 +177,12 @@ func (l *lookups) followers(askID string) ([]string, error) {
 	return l.asks[id], nil
 }
 
-func (l *lookups) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
+func (l *lookups) rootComment(commentID string) (threadRoot, error) {
 	id := canonicalID(commentID)
 	if err := l.failed["comment:"+id]; err != nil {
-		return model.Actor{}, false, err
+		return threadRoot{}, err
 	}
-	root, ok := l.roots[id]
-	if !ok {
-		return model.Actor{}, false, nil
-	}
-	return decodeAuthor(root, "comment", commentID)
+	return l.roots[id], nil
 }
 
 func (l *lookups) messageAuthor(messageID string) (model.Actor, bool, error) {
@@ -292,7 +293,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // or for the connection fails every event that asked it, as each run alone would.
 func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
-		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
+		asks: map[string][]string{}, roots: map[string]threadRoot{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
 		mentions: map[string]mentionDeliveries{}, leaves: map[string][]string{},
@@ -300,7 +301,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		failed:       map[string]error{},
 	}
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
-	comments := validIDs(want.comments, "comment", "load root comment author %q", found.failed)
+	comments := validIDs(want.comments, "comment", "load comment root %q", found.failed)
 	messages := validIDs(want.messages, "message", "load message author %q", found.failed)
 	documents := validIDs(want.documents, "document", "load document %q session authors", found.failed)
 	mentions := validIDs(want.mentions, "mention", "load mention deliveries of comment %q", found.failed)
@@ -311,7 +312,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	if err := loadFollowers(ctx, db, asks, found); err != nil {
 		return nil, err
 	}
-	if err := loadRootCommentAuthors(ctx, db, comments, found); err != nil {
+	if err := loadRootComments(ctx, db, comments, found); err != nil {
 		return nil, err
 	}
 	if err := loadMessageAuthors(ctx, db, messages, found); err != nil {
@@ -473,41 +474,41 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	return nil
 }
 
-// loadRootCommentAuthors reads, for every comment in ids, its thread root's author: the walk up its
-// reply_to chain to the comment humans reply under. comments.reply_to has no acyclicity
-// constraint, so the walk unions on the visited row and stops at threadreach.MaxDepth: a cycle
-// then finds no reply_to-is-null row and reports no root rather than spinning.
-func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
+func loadRootComments(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	rows, err := db.Query(ctx, `
 		with recursive chain as (
-			select id as start, id, reply_to, author, 0 as depth
+			select id as start, id, reply_to, author, anchor, artifact_id, 0 as depth
 			from comments where id = any($1::text[]::uuid[])
 			union
-			select h.start, c.id, c.reply_to, c.author, h.depth + 1
+			select h.start, c.id, c.reply_to, c.author, c.anchor, c.artifact_id, h.depth + 1
 			from comments c join chain h on c.id = h.reply_to
 			where h.depth < $2
 		)
-		select start::text, author
+		select start::text, author, exists (
+			select 1 from artifacts a
+			where a.id = coalesce((chain.anchor->>'artifact_id')::uuid, chain.artifact_id) and a.kind = 'doc'
+		)
 		from chain
 		where reply_to is null
 		order by start, depth
 	`, ids, threadreach.MaxDepth)
 	if err != nil {
-		return fmt.Errorf("load the batch's root comment authors: %w", err)
+		return fmt.Errorf("load the batch's comment roots: %w", err)
 	}
 	var start string
 	var author []byte
-	_, err = pgx.ForEachRow(rows, []any{&start, &author}, func() error {
+	var document bool
+	_, err = pgx.ForEachRow(rows, []any{&start, &author, &document}, func() error {
 		if _, ok := found.roots[start]; !ok {
-			found.roots[start] = json.RawMessage(slices.Clone(author))
+			found.roots[start] = threadRoot{author: slices.Clone(author), document: document}
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("load the batch's root comment authors: %w", err)
+		return fmt.Errorf("load the batch's comment roots: %w", err)
 	}
 	return nil
 }
