@@ -88,15 +88,13 @@ func (s *Template) prepareFor(t testing.TB, borrowed string) {
 func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
 	t.Helper()
 	s.prepareFor(t, borrowed)
-	if borrowed == "" {
+	var made spareClone
+	if borrowed == "" && prefix == s.prefix {
 		s.startSpares.Do(func() {
 			for range spareMakers {
 				s.spares.Go(s.makeSpares)
 			}
 		})
-	}
-	var made spareClone
-	if borrowed == "" && prefix == s.prefix {
 		select {
 		case made = <-s.spare:
 		case <-testwait.Context(t).Done():
