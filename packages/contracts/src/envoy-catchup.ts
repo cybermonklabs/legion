@@ -363,13 +363,26 @@ export const CATCHUP_CONTEXT_VALUE_VERSION = 2;
  *  check and refuses any other as an unknown form (`CatchupUnknownFormError`). */
 export const CATCHUP_CONFIRMATION_RECORD_FORM = 3;
 
+/** The protocol the predecessor progress, the value of `p.<pred>`, carries: protocol 2 added
+ *  `unsent`. A decoder refuses any other. */
+export const CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL = 2;
+
+/** The most ranges of unsent sequences a predecessor progress holds. */
+export const CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX = 8;
+
 /** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
- *  identity and two sequences at the native JSON integer maximum. */
+ *  identity, two sequences and CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX ranges of two sequences
+ *  each, every sequence at 16 digits, as the native JSON integer maximum is. The record rule lets
+ *  all 18 sequences take 16 digits at once: progress below the first range, a sequence or more
+ *  between each range and the next, and the last at or below sent_through. */
 export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
-  `{"protocol":${CATCHUP_RECORD_PROTOCOL},"mailbox_stream_id":"","progress":,"sent_through":}`
+  `{"protocol":${CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL},"mailbox_stream_id":"","progress":,"sent_through":,"unsent":[]}`
     .length +
   STREAM_ID_MAX_BYTES +
-  2 * String(JSON_SEQUENCE_MAX).length;
+  2 * String(JSON_SEQUENCE_MAX).length +
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX *
+    ('{"first":,"last":}'.length + 2 * String(JSON_SEQUENCE_MAX).length) +
+  (CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX - 1);
 
 /**
  * The encoded maxima of the values of a context's records, each an upper bound summing fields at

@@ -75,6 +75,11 @@
       "case": "unknown_form_text"
     },
     {
+      "name": "form 3.0 whose text holds an escaped lone surrogate, which the form's spelling is read before",
+      "value": "{\"form\":3.0,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\",\"writer\":\"\\ud800\"}",
+      "case": "unknown_form_text"
+    },
+    {
       "name": "form 3 whose text holds an escaped lone surrogate",
       "value": "{\"form\":3,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a\\ud800\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
       "case": "text"
@@ -161,6 +166,11 @@
     {
       "name": "form 2 one byte past the bound, written with white space",
       "value": "{\"form\":2,\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"confirmed\":9007199254740991,\"confirmed_at\":\"2999-12-31T23:59:59.999999999Z\",\"sending_life_ms\":9007199254740991,\"margin_ms\":9007199254740991,\"wait_began\":\"2999-12-31T23:59:59.999999999Z\",\"wait_ended\":\"2999-12-31T23:59:59.999999999Z\"                                                                                                                                                                                               }",
+      "case": "unknown_form"
+    },
+    {
+      "name": "form 3e0 one byte past the bound, written with white space",
+      "value": "{\"form\":3e0,\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"confirmed\":9007199254740991,\"confirmed_at\":\"2999-12-31T23:59:59.999999999Z\",\"sending_life_ms\":9007199254740991,\"margin_ms\":9007199254740991,\"wait_began\":\"2999-12-31T23:59:59.999999999Z\",\"wait_ended\":\"2999-12-31T23:59:59.999999999Z\"                                                                                                                                                                                             }",
       "case": "unknown_form"
     }
   ]

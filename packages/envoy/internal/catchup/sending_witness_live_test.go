@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // sendingWitnessCase is a serving replica whose follower of the copies is parked, so each read of
@@ -83,6 +86,54 @@ func requireWitnessBlocked(t *testing.T, r *rig, a *replica) {
 	}
 	if got := catchupSubscriptions(t, r.cluster, 0); len(got) != 0 {
 		t.Fatalf("before its first witness the replica holds the endpoint subscriptions %v", got)
+	}
+}
+
+// refusingHubGate is a hub seam that passes until refuse is set, and from then on refuses each gate
+// it makes over the replica's connections; a sending dial's own gate passes.
+func refusingHubGate(t *testing.T, refuse *atomic.Bool) bus.HubGateMaker {
+	return func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+		rule := natsversion.HubRule{}
+		if refuse.Load() && len(clients) > 1 {
+			rule = natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "0.0.0", GitCommit: "refused"}}}
+		}
+		return bus.NewHubGateForTest(t, service, rule, clients...)
+	}
+}
+
+// awaitHubRefusal waits until a's readiness shows its hub check refusing, as it does once a
+// connection event makes the check read again under a refusing seam.
+func awaitHubRefusal(t *testing.T, a *replica) {
+	t.Helper()
+	testwait.Until(t, "the hub check to refuse once the answering connection reconnects", func() (int, bool) {
+		recorder := httptest.NewRecorder()
+		a.service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return recorder.Code, recorder.Code == http.StatusServiceUnavailable
+	})
+}
+
+// A witness attempt that runs while the replica's hub check refuses stores no witness: it asks the
+// hub check, beside the record form, before its publish, so an attempt of a dial that the check
+// passed before it came to refuse, a retry among them, stores nothing while it refuses. The hub
+// seam refuses the replica's connections once the answering connection reconnects, and readiness
+// shows the refusal before the attempt.
+func TestAWitnessAttemptStoresNothingWhileTheHubCheckRefuses(t *testing.T) {
+	var refuse atomic.Bool
+	r := newRig(t, rigConfig{})
+	h := catchup.Hooks{}
+	parked := parkFollower(t, &h)
+	a := r.start("witness", 0, replicaConfig{hooks: h, hubGate: refusingHubGate(t, &refuse)})
+	parked()
+	refuse.Store(true)
+	a.answer.Cut()
+	a.answer.Restore()
+	awaitHubRefusal(t, a)
+	witnesses := lastSequenceOn(t, r, native.CatchupWitnessSubject)
+	if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 1); err == nil {
+		t.Error("a witness attempt while the hub check refuses answered nil, as for a stored witness")
+	}
+	if after := lastSequenceOn(t, r, native.CatchupWitnessSubject); after != witnesses {
+		t.Fatalf("a witness attempt while the hub check refuses stored a witness at %d, after the one at %d", after, witnesses)
 	}
 }
 
@@ -607,5 +658,47 @@ func TestAReplicaServesOnceItsStartWaitEnds(t *testing.T) {
 	})
 	if took := time.Since(returned); took >= catchup.RegistrationRetryWait/2 {
 		t.Fatalf("the replica served %s after its Start returned with its start check passed, want under %s", took, catchup.RegistrationRetryWait/2)
+	}
+}
+
+// A replica whose first read of the confirmation record comes after its start wait ends serves
+// within half of storeRetryWait of that read: its sending loop waits for whichever of the start
+// wait's end and the record form's first hold comes last, and dials at once. The writer's turns
+// are held until the start wait has ended.
+func TestAReplicaServesOnceItsFirstConfirmationReadFollowsItsStartWait(t *testing.T) {
+	var parked atomic.Bool
+	parked.Store(true)
+	release := make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	r := newRig(t, rigConfig{})
+	a := r.made("a", 0, replicaConfig{hooks: catchup.Hooks{WriterTurn: func(ctx context.Context) {
+		if parked.Load() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}}})
+	if err := a.service.Start(testnats.Context(t)); err != nil {
+		t.Fatalf("start the replica: %v", err)
+	}
+	testwait.Until(t, "the replica's start wait to end", func() (bool, bool) {
+		ended := catchup.SendingStartPassedForTest(a.service)
+		return ended, ended
+	})
+	if catchup.ServingForTest(a.service) {
+		t.Fatal("the replica serves before its first read of the confirmation record")
+	}
+	parked.Store(false)
+	released := time.Now()
+	let()
+	testwait.Until(t, "the replica to serve", func() (bool, bool) {
+		serving := catchup.ServingForTest(a.service)
+		return serving, serving
+	})
+	if took := time.Since(released); took >= catchup.RegistrationRetryWait/2 {
+		t.Fatalf("the replica served %s after its writer's first read of the confirmation record, which came after its start wait, want under %s", took, catchup.RegistrationRetryWait/2)
 	}
 }

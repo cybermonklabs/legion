@@ -348,3 +348,218 @@ func TestASelectedInheritedCopyExcludedAtSendDoesNotRaiseItsBound(t *testing.T) 
 		t.Fatalf("excluded copy raised sent bound: %+v, want %d", progress, sent)
 	}
 }
+
+// unsentCase is N's public context, which lists closingListed, with one gone predecessor whose
+// copies of closingP, private until a test says otherwise, N inherits only while closingP is
+// public.
+type unsentCase struct {
+	t        *testing.T
+	r        *rig
+	a        *replica
+	n        *client
+	pred, x  string
+	revision uint64
+}
+
+func newUnsentCase(t *testing.T, pred string, hooks catchup.Hooks) *unsentCase {
+	t.Helper()
+	r := newRig(t, rigConfig{})
+	chains := catchuptest.NewChains()
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
+	c := &unsentCase{t: t, r: r, pred: pred, x: newContext(), revision: 9}
+	c.a = r.start("a", 0, replicaConfig{chain: chains, hooks: hooks})
+	c.n = r.client(1, r.publicContext(rigSession, closingListed))
+	c.visibility(native.ProjectVisibilityPrivate)
+	return c
+}
+
+// visibility gives closingP visibility at its next revision, applied.
+func (c *unsentCase) visibility(visibility native.ProjectVisibility) {
+	c.t.Helper()
+	c.revision++
+	c.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, visibility, c.revision)}})
+	requireApplied(c.t, c.a, c.r.writer.ControlIdentity(), c.r.writer.LastCopy())
+}
+
+// copyOf stores a copy in P's mailbox from project's agent subject.
+func (c *unsentCase) copyOf(project string) uint64 {
+	c.t.Helper()
+	return c.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.pred, ContextID: c.x, OriginSubject: contracts.AgentSubject(project, c.pred)})
+}
+
+func (c *unsentCase) requireProgress(progress, sentThrough uint64, unsent ...listenerwire.CatchupUnsentRange) {
+	c.t.Helper()
+	want := listenerwire.CatchupPredecessorProgress{MailboxStreamID: c.r.writer.MailboxIdentity(), Progress: progress, SentThrough: sentThrough, Unsent: unsent}
+	if got := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred); !sameProgress(got, want) {
+		c.t.Fatalf("the progress through %s holds %+v, want %+v", c.pred, got, want)
+	}
+}
+
+// requireRefused fails unless N's refusal of seq is answered code, or recorded where code is "".
+func (c *unsentCase) requireRefused(seq uint64, code listenerwire.CatchupRefusalCode) {
+	c.t.Helper()
+	got := c.n.refuseCopy(seq)
+	if code == "" && got.Result == nil || code != "" && (got.Refusal == nil || got.Refusal.Code != code) {
+		c.t.Fatalf("the refusal of %d was answered %+v, refusal %+v, want %q (recorded for none)", seq, got.Result, got.Refusal, code)
+	}
+}
+
+func one(seq uint64) listenerwire.CatchupUnsentRange {
+	return listenerwire.CatchupUnsentRange{First: seq, Last: seq}
+}
+
+// The read passes over P's copy of closingP while closingP is private and sends the copy after it,
+// so sent_through passes the first copy. Once closingP is public that copy is eligible and at or
+// below sent_through, and its refusal is still copy_not_found: the service never sent it.
+func TestARefusalOfAPassedOverPredecessorCopyIsCopyNotFoundAfterItTurnsEligible(t *testing.T) {
+	c := newUnsentCase(t, "ses_unsent_passed", catchup.Hooks{})
+	skipped := c.copyOf(closingP)
+	sent := c.copyOf(closingListed)
+	answer, frames := c.n.inherit("", nil)
+	requireInherited(t, answer, frames, sent)
+	c.requireProgress(0, sent, one(skipped))
+	c.visibility(native.ProjectVisibilityPublic)
+	c.requireRefused(skipped, listenerwire.CatchupRefusalCopyNotFound)
+	c.requireRefused(sent, "")
+}
+
+// A copy selected while closingP is public and withheld at its send, after closingP turns
+// private, sits between two sent copies; once closingP is public again its refusal is
+// copy_not_found.
+func TestARefusalOfAPredecessorCopyWithheldAtItsSendIsCopyNotFound(t *testing.T) {
+	var c *unsentCase
+	var first atomic.Uint64
+	c = newUnsentCase(t, "ses_unsent_withheld", catchup.Hooks{Framed: func(_ context.Context, _ listenerwire.CatchupQueuedRequest, seq uint64) {
+		if seq == first.Load() {
+			c.visibility(native.ProjectVisibilityPrivate)
+		}
+	}})
+	c.visibility(native.ProjectVisibilityPublic)
+	first.Store(c.copyOf(closingListed))
+	withheld := c.copyOf(closingP)
+	last := c.copyOf(closingListed)
+	answer, frames := c.n.inherit("", nil)
+	requireInherited(t, answer, frames, first.Load(), last)
+	c.requireProgress(0, last, one(withheld))
+	c.visibility(native.ProjectVisibilityPublic)
+	c.requireRefused(withheld, listenerwire.CatchupRefusalCopyNotFound)
+	c.requireRefused(last, "")
+}
+
+// A retention gap told before P's copy of private closingP sends a gap item in the copy's place,
+// and a copy after it is sent; once closingP is public the refusal of the copy the item stood in
+// for is copy_not_found.
+func TestARefusalOfAPredecessorCopyAGapItemStoodInForIsCopyNotFound(t *testing.T) {
+	const pred = "ses_unsent_gap_item"
+	c := newUnsentCase(t, pred, catchup.Hooks{
+		EvidenceStatus: func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
+			status.ServerTime = time.Now().Add(80 * time.Hour)
+			return status, nil
+		},
+	})
+	missing := c.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: c.x})
+	stoodIn := c.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: c.x, OriginSubject: contracts.AgentSubject(closingP, pred), Predecessor: c.r.named(missing)})
+	claimDelete(c.r, native.MailboxStream, missing)
+	after := c.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: c.x, OriginSubject: contracts.AgentSubject(closingListed, pred), Predecessor: c.r.named(stoodIn)})
+	answer, frames := c.n.inherit("", nil)
+	requireInherited(t, answer, frames, stoodIn, after)
+	if frames[0].frame.Item.Type == native.ItemTypeCopy {
+		t.Fatalf("the frame of %d carries the copy, want a gap item in its place: %+v", stoodIn, frames[0].frame)
+	}
+	c.requireProgress(0, after, one(stoodIn))
+	c.visibility(native.ProjectVisibilityPublic)
+	c.requireRefused(stoodIn, listenerwire.CatchupRefusalCopyNotFound)
+	c.requireRefused(after, "")
+}
+
+// A later read that sends a passed-over copy again takes it out of unsent, though sent_through
+// does not rise, and N's refusal of it is then recorded.
+func TestARefusalIsRecordedOnceALaterReadSendsThePassedOverCopy(t *testing.T) {
+	c := newUnsentCase(t, "ses_unsent_sent_again", catchup.Hooks{})
+	skipped := c.copyOf(closingP)
+	sent := c.copyOf(closingListed)
+	answer, frames := c.n.inherit("", nil)
+	requireInherited(t, answer, frames, sent)
+	c.visibility(native.ProjectVisibilityPublic)
+	c.requireRefused(skipped, listenerwire.CatchupRefusalCopyNotFound)
+	answer, frames = c.n.inherit("", nil)
+	requireInherited(t, answer, frames, skipped, sent)
+	c.requireRefused(skipped, "")
+	c.requireProgress(0, sent)
+}
+
+// Nine copies of private closingP, each between two copies N inherits, would need nine unsent
+// ranges once the tenth inherited copy is sent: the read ends its page before it. N's progress
+// through the ninth sent copy frees the eight ranges, and the next read sends the tenth.
+func TestAnInheritedReadEndsItsPageBeforeANinthUnsentRange(t *testing.T) {
+	c := newUnsentCase(t, "ses_unsent_ninth", catchup.Hooks{})
+	var sent, skipped []uint64
+	for range listenerwire.CatchupPredecessorProgressUnsentMax + 1 {
+		sent = append(sent, c.copyOf(closingListed))
+		skipped = append(skipped, c.copyOf(closingP))
+	}
+	sent = append(sent, c.copyOf(closingListed))
+	answer, frames := c.n.inherit("", nil)
+	requireInherited(t, answer, frames, sent[:len(sent)-1]...)
+	var unsent []listenerwire.CatchupUnsentRange
+	for _, seq := range skipped[:len(skipped)-1] {
+		unsent = append(unsent, one(seq))
+	}
+	page := sent[len(sent)-2]
+	c.requireProgress(0, page, unsent...)
+	answer, frames = c.n.inherit("", native.ProgressReport{{Session: c.pred, LastSeq: page}})
+	requireInherited(t, answer, frames, sent[len(sent)-1])
+	c.requireProgress(page, sent[len(sent)-1], one(skipped[len(skipped)-1]))
+}
+
+// Each progress N reports drops the unsent ranges at or below it, and cuts a range it lands in.
+func TestAProgressReportDropsTheUnsentRangesAtOrBelowIt(t *testing.T) {
+	c := newUnsentCase(t, "ses_unsent_pruned", catchup.Hooks{})
+	k1, k2 := c.copyOf(closingP), c.copyOf(closingP)
+	s1 := c.copyOf(closingListed)
+	k3 := c.copyOf(closingP)
+	s2 := c.copyOf(closingListed)
+	answer, frames := c.n.inherit("", nil)
+	requireInherited(t, answer, frames, s1, s2)
+	c.requireProgress(0, s2, listenerwire.CatchupUnsentRange{First: k1, Last: k2}, one(k3))
+	c.n.tailProgress(native.ProgressReport{{Session: c.pred, LastSeq: k1}})
+	c.requireProgress(k1, s2, listenerwire.CatchupUnsentRange{First: k1 + 1, Last: k2}, one(k3))
+	c.n.tailProgress(native.ProgressReport{{Session: c.pred, LastSeq: s1}})
+	c.requireProgress(s1, s2, one(k3))
+	c.n.tailProgress(native.ProgressReport{{Session: c.pred, LastSeq: s2}})
+	c.requireProgress(s2, s2)
+}
+
+// A retention gap told on a copy past the page's bytes is not lost: P's mailbox A holds a1, then its
+// mailbox B holds b1, then A holds a2 naming a1, which aged out, and b1 and a2 each take three
+// fifths of the page. Sending b1 alone would carry N's progress past the missing a1, so no later
+// read would tell the gap: the read sends b1 and a2, the gap on a2's frame.
+func TestAnInheritedPageKeepsTheCopyThatTellsAGapBelowACopyItSends(t *testing.T) {
+	const pred = "ses_gap_past_bytes"
+	r := newRig(t, rigConfig{})
+	chains := catchuptest.NewChains()
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
+	r.start("a", 0, replicaConfig{chain: chains, hooks: catchup.Hooks{
+		EvidenceStatus: func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
+			status.ServerTime = time.Now().Add(80 * time.Hour)
+			return status, nil
+		},
+	}})
+	cid, _ := r.registerContext(rigSession)
+	n := r.client(1, cid)
+	budget, err := native.StoredReadPageBudgetBytes(r.operator.MaxPayload())
+	if err != nil {
+		t.Fatalf("the page budget of the servers' max_payload: %v", err)
+	}
+	body := []byte(strings.Repeat("b", int(budget*3/5)))
+	mailboxA, mailboxB := newContext(), newContext()
+	a1 := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: mailboxA})
+	b1 := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: mailboxB, Data: body})
+	a2 := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: mailboxA, Data: body, Predecessor: r.named(a1)})
+	claimDelete(r, native.MailboxStream, a1)
+	answer, frames := n.inherit("", nil)
+	requireInherited(t, answer, frames, b1, a2)
+	if frames[1].frame.GapBefore == nil {
+		t.Fatalf("the frame of %d tells no gap before it, want the gap of the missing %d: %+v", a2, a1, frames[1].frame)
+	}
+}

@@ -20,6 +20,8 @@ import {
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL,
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
   CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
@@ -2333,16 +2335,30 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
+  CatchupUnsentRange: {
+    kind: "record_part",
+    doc: "One range of a predecessor progress's unsent sequences: first through last, both in it.",
+    fields: [
+      { name: "first", go: "First", type: seq(1), doc: "The range's first sequence." },
+      {
+        name: "last",
+        go: "Last",
+        type: seq(1),
+        doc: "The range's last sequence, at or above first.",
+      },
+    ],
+  },
   CatchupPredecessorProgress: {
     kind: "record",
+    protocol: CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL,
     maxBytes: CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
-    doc: "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes, only by an update on the key's revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0. Its encoding is at most CatchupPredecessorProgressMaxBytes.",
+    doc: "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes, only by an update on the key's revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0 and unsent as empty. Its encoding is at most CatchupPredecessorProgressMaxBytes. Protocol 2 added unsent.",
     fields: [
       {
         name: "mailbox_stream_id",
         go: "MailboxStreamID",
         type: { of: "stream_id" },
-        doc: "The identity of ENVOY_MAILBOXES that both sequences count in.",
+        doc: "The identity of ENVOY_MAILBOXES that every sequence counts in.",
       },
       {
         name: "progress",
@@ -2354,7 +2370,18 @@ export const CATCHUP_SHAPES = {
         name: "sent_through",
         go: "SentThrough",
         type: seq(),
-        doc: "The sequence of the last copy of P's that the service selected to send N, raised before the first frame that sends it, so no progress report or dead letter names a copy above it.",
+        doc: "The sequence of the last frame of P's mailboxes that the service sent N, a copy or a gap item in a copy's place, raised once the read that sends it has sent its frames, so no progress report it stores or refusal it accepts names a copy above it.",
+      },
+      {
+        name: "unsent",
+        go: "Unsent",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupUnsentRange" },
+          minItems: 0,
+          maxItems: CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
+        },
+        doc: "The sequences above progress and at or below sent_through whose copy of P's the service did not send N in a frame: a copy passed over at selection, one withheld at its send, and one in whose place a gap item went. A sequence that holds no copy of P's N can inherit may sit in a range too; a copy the service sent N never does. At most CatchupPredecessorProgressUnsentMax ranges in ascending order, the first above progress, the last at or below sent_through, and a sequence or more between each and the next, so one set of sequences has one encoding; always written, empty for none.",
       },
     ],
   },

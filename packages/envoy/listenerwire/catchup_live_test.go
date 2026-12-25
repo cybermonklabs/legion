@@ -209,7 +209,7 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupDispatchUnfollowAnswer":    codecOf[listenerwire.CatchupDispatchUnfollowAnswer],
 	"CatchupDispatchUnfollowResult":    codecOf[listenerwire.CatchupDispatchUnfollowResult],
 	"CatchupServedMarker":              codecOf[listenerwire.CatchupServedMarker],
-	"CatchupDispatchFollowsRequest":    followsRequestCodec,
+	"CatchupDispatchFollowsRequest":    func() catchupCodec { return followsRequestCodec(contracts.TopicOfForms) },
 	"CatchupDispatchFollowsAnswer":     codecOf[listenerwire.CatchupDispatchFollowsAnswer],
 	"CatchupVisibilityConfirmation":    codecOf[listenerwire.CatchupVisibilityConfirmation],
 	"CatchupWitness":                   codecOf[listenerwire.CatchupWitness],
@@ -218,17 +218,11 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupContextByteBudget":         codecOf[listenerwire.CatchupContextByteBudget],
 }
 
-func followsRequestCodec() catchupCodec {
+func followsRequestCodec(topicOf func(forms []string) (string, bool)) catchupCodec {
 	codec := codecOf[listenerwire.CatchupDispatchFollowsRequest]()
 	decode := func(raw []byte) error {
-		request, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchFollowsRequest](raw)
-		if err != nil {
-			return err
-		}
-		if _, ok := contracts.TopicOfForms(request.Forms); !ok {
-			return fmt.Errorf("forms %q are not the forms of one topic", request.Forms)
-		}
-		return nil
+		_, err := listenerwire.DecodeCatchupDispatchFollowsRequest(raw, topicOf)
+		return err
 	}
 	return catchupCodec{
 		decode: decode,
@@ -238,6 +232,28 @@ func followsRequestCodec() catchupCodec {
 			}
 			return codec.roundTrip(raw)
 		},
+	}
+}
+
+// The followers request's decoder refuses forms of two topics through the topic function it is
+// given alone: given one that takes any forms as one topic, it decodes exactly the committed rows
+// of two topics, which the decoder given contracts.TopicOfForms refuses, so those rows fail a
+// decoder that drops the one-topic rule.
+func TestTheFollowsRequestVectorsRefuseADecoderGivenNoTopicRule(t *testing.T) {
+	t.Parallel()
+	vectors, err := readCatchupVectors(t, "CatchupDispatchFollowsRequest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anyForms := followsRequestCodec(func([]string) (string, bool) { return "", true })
+	var decoded []string
+	for _, row := range vectors.Refused {
+		if anyForms.decode([]byte(row.Value)) == nil {
+			decoded = append(decoded, row.Name)
+		}
+	}
+	if want := []string{"the forms of two topics", "a topic's old form and another topic's new form"}; !slices.Equal(decoded, want) {
+		t.Errorf("a decoder that takes any forms as one topic decodes the refused rows %q, want %q", decoded, want)
 	}
 }
 
@@ -2656,16 +2672,30 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		t.Errorf("an authority's one full part followed by an empty part decodes")
 	}
 
+	// The largest predecessor progress: CatchupPredecessorProgressUnsentMax ranges of two sequences,
+	// one sequence between each range and the next, progress just below the first and sent_through
+	// at the native bound, so every sequence has 16 digits.
 	progress := listenerwire.CatchupPredecessorProgress{
 		MailboxStreamID: strings.Repeat("m", native.StreamIDMaxBytes),
-		Progress:        native.JSONSequenceMax,
+		Progress:        native.JSONSequenceMax - 3*listenerwire.CatchupPredecessorProgressUnsentMax - 1,
 		SentThrough:     native.JSONSequenceMax,
+	}
+	for i := range uint64(listenerwire.CatchupPredecessorProgressUnsentMax) {
+		first := progress.Progress + 1 + 3*i
+		progress.Unsent = append(progress.Unsent, listenerwire.CatchupUnsentRange{First: first, Last: first + 1})
 	}
 	if raw, err := listenerwire.EncodeCatchup(progress); err != nil || len(raw) != listenerwire.CatchupPredecessorProgressMaxBytes {
 		t.Errorf("the largest predecessor progress encodes to %d bytes, %v; want CatchupPredecessorProgressMaxBytes, %d", len(raw), err, listenerwire.CatchupPredecessorProgressMaxBytes)
 	}
-	progress.SentThrough--
-	if _, err := listenerwire.EncodeCatchup(progress); err == nil {
+	ninth := progress
+	ninth.Unsent = append(slices.Clone(progress.Unsent), listenerwire.CatchupUnsentRange{First: native.JSONSequenceMax, Last: native.JSONSequenceMax})
+	if _, err := listenerwire.EncodeCatchup(ninth); err == nil {
+		t.Errorf("a predecessor progress of %d ranges encodes", len(ninth.Unsent))
+	}
+	past := progress
+	past.Unsent, past.Progress = nil, past.SentThrough
+	past.SentThrough--
+	if _, err := listenerwire.EncodeCatchup(past); err == nil {
 		t.Errorf("a predecessor progress whose progress is past sent_through encodes")
 	}
 }

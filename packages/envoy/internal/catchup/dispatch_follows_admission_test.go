@@ -64,8 +64,8 @@ func TestFollowsAdmissionRefillsAtItsConfiguredRate(t *testing.T) {
 }
 
 // A page request takes the slot of its topic, which the topic's old and new forms share, until it
-// releases it; a request whose second form is not a form of its first's topic is refused
-// bad_request before it takes a slot or a token, and counts under no reason.
+// releases it. The endpoint's decoder refuses forms of two topics before admission
+// (TestAFollowersReadOfTwoTopicsIsRefusedBeforeAnyRead).
 func TestFollowsAdmissionSharesAliasesAndReleasesEachPage(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	s := followsAdmissionForTest(3, &now)
@@ -88,23 +88,6 @@ func TestFollowsAdmissionSharesAliasesAndReleasesEachPage(t *testing.T) {
 	release()
 	if got := admitted(s, "notifications.dispatch.issue.INFRA.INFRA-12"); got != "" {
 		t.Fatalf("next page = %q after the first finished, want admitted", got)
-	}
-
-	now = now.Add(time.Hour)
-	release, refusal = s.admitFollows(listenerwire.CatchupDispatchFollowsRequest{RequestID: "0123456789abcdef0123456789abcdef", Forms: []string{"notifications.dispatch.issue.INFRA.INFRA-12", "notifications.dispatch.issue.VLX.VLX-4423"}})
-	if refusal == nil || refusal.Code != listenerwire.CatchupRefusalBadRequest || release != nil {
-		t.Fatalf("forms of two topics = %+v, want bad_request and nothing to release", refusal)
-	}
-	if got := FollowsInFlightForTest(s); got != 0 {
-		t.Errorf("forms of two topics left %d topics in flight, want none", got)
-	}
-	for range 3 {
-		if got := admitted(s, "notifications.dispatch.issue.VLX.VLX-4423"); got != "" {
-			t.Fatalf("a full bucket's burst after the refused request = %q, want admitted: the refusal took a token", got)
-		}
-	}
-	if got := metricValue(s, "rate") + metricValue(s, "in_flight") + metricValue(s, "bad_value"); got != 2 {
-		t.Errorf("%s counts %d in all after the refused forms, want the 2 in_flight", FollowsRefusalsSeries, got)
 	}
 }
 

@@ -748,3 +748,23 @@ func TestAReplicaKeepsTheFirstAnswerOfEachClaimWhileItsRecordIsStored(t *testing
 		t.Fatal("a claim of the stream's earlier identity stayed kept once it took another")
 	}
 }
+
+// A scan of a stream's earlier identity that ends late, after a scan of its next identity settled,
+// keeps nothing and retires nothing: the next identity's answer stays kept, so a second read of its
+// claim makes no second scan, and the late answer is not kept either, so a read of its claim scans
+// again.
+func TestALateScanOfAnEarlierIdentityKeepsTheNextIdentitysClaims(t *testing.T) {
+	var kept catchup.KeptClaims
+	holds, race := catchup.ClaimResult{Holds: true}, catchup.ClaimResult{RaceFrom: 1}
+	late := kept.Begin(bus.Stream, "a", 2)
+	if _, scanned := kept.Settle(bus.Stream, "b", 2, 1, holds); !scanned {
+		t.Fatal("the first read of the next identity's claim made no scan")
+	}
+	late(1, race)
+	if got, scanned := kept.Settle(bus.Stream, "b", 2, 1, race); scanned || got != holds {
+		t.Fatalf("after a late scan of the earlier identity, the next identity's claim answered %+v (scanned %t), want its kept answer %+v", got, scanned, holds)
+	}
+	if _, scanned := kept.Settle(bus.Stream, "a", 2, 1, holds); !scanned {
+		t.Fatal("the late scan of the earlier identity kept its answer")
+	}
+}

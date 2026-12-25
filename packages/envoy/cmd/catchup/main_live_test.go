@@ -1147,8 +1147,8 @@ type storedReadAnswer struct {
 
 // storedReadInFlight registers drainSession's context, whose id its authority hashes, and sends, as
 // that context, a stored read of a team subject that holds nothing with the longest wait, and
-// returns once the program waits on it: once the subject has interest in the store account, which
-// only a waiting read's subscription gives it.
+// returns once the program has sent its first read of that subject, which the row's proxy holds
+// back until then; after it the read finds nothing and waits, holding no subscription.
 func (row *drainRow) storedReadInFlight() inFlightRead {
 	row.t.Helper()
 	ctx, err := native.ContextID(drainSession, native.ProjectScopePerson, false, []string{catchuptest.CopyProject})
@@ -1183,6 +1183,7 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 	conn := row.rig.cluster.Connect(row.t, 1, row.rig.cluster.Session(row.t, drainSession, ctx))
 	answers := make(chan storedReadAnswer, 1)
 	requestCtx := testwait.Context(row.t)
+	first := row.proxy.Withhold("", topic)
 	read.sent = time.Now()
 	go func() {
 		msg, err := conn.RequestWithContext(requestCtx, subject, body)
@@ -1193,7 +1194,8 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupStoredReadAnswer](msg.Data)
 		answers <- storedReadAnswer{answer: answer, err: err, at: time.Now()}
 	}()
-	row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, topic)
+	testwait.Receive(row.t, "the program's first read of the subject the stored read reads", first.Held())
+	first.Release()
 	read.answer = answers
 	return read
 }
