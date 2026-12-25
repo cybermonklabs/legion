@@ -1,0 +1,20 @@
+# nats-census-silence-skips-account-check: the census refuses a silent server before it judges the account lists it received, so a list naming an undeclared account passes as a silent server's refusal.
+# package: ./natscensus/
+# must fail: TestAnUndeclaredAccountRefusesBesideASilentServer
+# must fail: TestAnUndeclaredAccountRefusesBeforeAServerFallsSilentInItsPass
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -255,13 +255,6 @@
+ 			return nil, refusal
+ 		}
+ 	}
+-	for _, server := range r.o.Servers {
+-		if p, ok := passes[server]; ok {
+-			if err := r.undeclared(server, p.accounts); err != nil {
+-				return nil, err
+-			}
+-		}
+-	}
+ 	if refusal != nil {
+ 		return nil, silent{refusal}
+ 	}

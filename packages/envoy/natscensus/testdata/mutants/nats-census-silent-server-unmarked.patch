@@ -3,7 +3,7 @@
 # must fail: TestAServerStoppedDuringItsPassRefusesAsSilent
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -406,7 +406,7 @@
+@@ -425,7 +425,7 @@
  	case 1:
  		return answers[0], nil
  	case 0:

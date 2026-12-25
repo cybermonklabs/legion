@@ -246,14 +246,24 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 			problems = append(problems, strconv.Quote(server)+" did not answer")
 		}
 	}
+	var refusal error
 	if len(problems) > 0 {
 		slices.Sort(answered)
-		err := fmt.Errorf("%w: the account list was answered by %s of the declared %s: %s",
+		refusal = fmt.Errorf("%w: the account list was answered by %s of the declared %s: %s",
 			ErrPartial, quoted(answered), quoted(r.o.Servers), strings.Join(problems, "; "))
 		if loud {
-			return nil, err
+			return nil, refusal
 		}
-		return nil, silent{err}
+	}
+	for _, server := range r.o.Servers {
+		if p, ok := passes[server]; ok {
+			if err := r.undeclared(server, p.accounts); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if refusal != nil {
+		return nil, silent{refusal}
 	}
 	return passes, nil
 }
@@ -348,13 +358,24 @@ func (r reader) connections(ctx context.Context, server, id string, accounts []s
 	}
 }
 
-// accounts is the graph of each account of p's list, by name, each answered by the server whose
-// server_id the pass began with. An account the census does not declare refuses it.
-func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
-	for _, account := range p.accounts {
+// undeclared refuses server's account list where it names an account the census does not declare,
+// beside $SYS and $G. The census judges every list it receives before it refuses a silent server,
+// so that a refusal marked ErrServerSilent never stands in for one that is not.
+func (r reader) undeclared(server string, accounts []string) error {
+	for _, account := range accounts {
 		if account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
-			return nil, fmt.Errorf("%w: %q lists the account %q, which is not declared", ErrPartial, server, account)
+			return fmt.Errorf("%w: %q lists the account %q, which is not declared", ErrPartial, server, account)
 		}
+	}
+	return nil
+}
+
+// accounts is the graph of each account of p's list, by name, each answered by the server whose
+// server_id the pass began with. An account the census does not declare refuses it: a pass that
+// started again reads a new list.
+func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
+	if err := r.undeclared(server, p.accounts); err != nil {
+		return nil, err
 	}
 	r.o.seam.beforeAccounts(server)
 	graphs := make([]AccountGraph, 0, len(p.accounts))
