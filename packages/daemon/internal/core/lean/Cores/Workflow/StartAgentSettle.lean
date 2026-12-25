@@ -368,7 +368,7 @@ theorem settle_keeps_of
   have hr : AgentInv released.s := releaseHeldRetro_keeps ended he
   have hj : AgentInv joined.s := joinCarried_keeps released hr
   have hb : AgentInv before.s := returnLacking_keeps joined hj
-  unfold settle settleAfterAttestations
+  unfold settle
   exact rejoinStaleFinishedAttesters_keeps (P := fun x => AgentInv x.s)
     before hb (fun x ti hx _ _ _ => calm_keeps (rejoin_calm x ti) hx)
 
