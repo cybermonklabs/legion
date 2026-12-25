@@ -180,6 +180,11 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
+	// The takeover pass reads the read floor with a stream info of its own; read it now, within
+	// streamfloor.Reuse of the pass, so the one info the relay drops is the lane discovery's.
+	if _, err := listener.cfg.client.CachedReadFloor(ctx, listener.cfg.keptFloorBounds()); err != nil {
+		t.Fatalf("read the read floor: %v", err)
+	}
 	relay.Arm(1)
 	done := make(chan struct{})
 	go func() {
