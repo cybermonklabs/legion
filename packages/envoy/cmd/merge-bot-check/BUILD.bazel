@@ -94,7 +94,6 @@ go_test(
         "job-minutes.sh",
     ],
     embed = [":merge-bot-check_lib"],
-    # The tests and the code they run make and read repositories with git, and job-minutes.sh runs jq.
     tools = [
         "git",
         "jq",

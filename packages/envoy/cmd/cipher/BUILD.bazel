@@ -448,6 +448,7 @@ go_test(
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
+        "signin_renewer_reaper_linux_test.go",
         "signin_renewer_rig_linux_test.go",
         "signin_renewer_unix_test.go",
         "slack_login_test.go",
@@ -479,7 +480,6 @@ go_test(
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
     shared_inner = True,  # keep
-    # The airlock's git tests run git, and the run form's help gives a command that runs jq.
     tools = [
         "git",
         "jq",

@@ -49,7 +49,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":dispatch-modules_lib"],
-    # fixture_test.go makes its scratch repositories with git.
     tools = [
         "git",
         "go",

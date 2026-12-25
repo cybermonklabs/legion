@@ -182,6 +182,13 @@ part() {
   rule "$pkg:${name}_inner" go_test "$race" "ci-inner,manual" "$pkg:all_files" -test.run "$run" "$@"
 }
 
+by_hand() {
+  local name=$1 run=$2
+  RULE_SRCS='//bazel/go:by-hand.sh' rule "$pkg:$name" sh_binary - - "$pkg:${name}_binary" \
+    "\$(rootpath :${name}_binary)" -test.paniconexit0 -test.v -test.run "$run"
+  rule "$pkg:${name}_binary" go_test_binary auto - "$pkg:all_files"
+}
+
 defaults() {
   skip='^(TestA|TestPackOne|TestPackTwo)$$'
   group1_run='^(TestA)$$'
@@ -398,6 +405,33 @@ check "names the test and the race builds of its package; the tagged wrapper cov
 check "rule 5 reads no second run of the !race test in the race builds, which compile none of it" \
   "$(is "$(grep -c . <<<"$out")" 1)"
 
+echo "case: a by-hand binary covers only its public entry point's selected plain tests"
+defaults
+norace_race=on
+extra="$(by_hand daemon_measurements '^(TestB)$$')"$'\n'
+run_check by_hand_plain_missing
+check "the held argless binary does not cover TestPlainOnly" "$(is "$status" 1)"
+check "names the uncovered plain-only test" "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build")"
+check "names no other problem" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(by_hand daemon_measurements '^(TestPlainOnly)$$')"$'\n'
+run_check by_hand_plain_selected
+check "the selected plain-only test has a public owner" "$(is "$status:$out" '0:')"
+extra=
+
+echo "case: a by-hand selector owns an ordinary target's skip, not every test in its binary"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+extra="$(by_hand daemon_measurements '^(TestA)$$')"$'\n'
+run_check by_hand_skip_unowned
+check "the unrelated selector leaves TestB unowned" "$(is "$status" 1)"
+check "names the ordinary skip without another owner" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other Go test target")"
+check "names no other problem" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(by_hand daemon_measurements '^(TestB)$$')"$'\n'
+run_check by_hand_skip_owned
+check "the public selector owns TestB" "$(is "$status:$out" '0:')"
+extra=
+
 fi
 
 if [[ $group == all || $group == wrappers ]]; then
@@ -459,6 +493,57 @@ run_check service_tagged_unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
+
+echo "case: a by-hand entry point keeps its binary's package, sources, race and build"
+defaults
+extra="$(
+  RULE_SRCS='//bazel/go:by-hand.sh' rule //packages/daemon/cmd/measure:measurements sh_binary - - \
+    "$pkg:measurement_binary" "\$(rootpath $pkg:measurement_binary)" \
+    -test.paniconexit0 -test.v -test.run '^(TestB)$$'
+  RULE_SRCS="$pkg:daemon_test.go" RULE_GOTAGS=beta,alpha RULE_GC_GOOPTS=-l \
+    RULE_X_DEFS=example.com/daemon.mode=measured rule "$pkg:measurement_binary" go_test_binary on - -
+  rule "$pkg:standalone" go_test_binary auto - - -test.run '^(TestB)$$'
+  RULE_GOTAGS=smoke rule "$pkg:tagged_standalone" go_test_binary auto - - -test.run '^(TestSmoke)$$'
+  rule "$pkg:unrelated" sh_binary - - "$pkg:daemon_test_inner"
+)"$'\n'
+graph "$work/by_hand_attributes.jsonl"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 \
+  python3 - "$work/by_hand_attributes.jsonl" "$pkg" "$dir" <<'PY'
+import sys
+
+from go_name_lists import go_tests, problems
+
+graph, package, directory = sys.argv[1:]
+targets = go_tests(graph)
+assert not problems, problems
+test = targets["//packages/daemon/cmd/measure:measurements"]
+assert test.package == directory, test
+assert test.args == ["-test.paniconexit0", "-test.v", "-test.run", "^(TestB)$$"], test
+assert test.race and test.tag is None, test
+assert test.build == (("alpha", "beta"), ("-l",), (("example.com/daemon.mode", "measured"),)), test
+assert test.sources == (package + ":daemon_test.go",), test
+assert test.opt_in, test
+assert package + ":measurement_binary" not in targets, targets
+assert targets[package + ":standalone"].args == ["-test.run", "^(TestB)$$"], targets
+assert targets[package + ":tagged_standalone"].build[0] == ("smoke",), targets
+assert not targets[package + ":standalone"].opt_in, targets
+assert not targets[package + ":daemon_test"].opt_in, targets
+assert package + ":unrelated" not in targets, targets
+PY
+) || status=$?
+check "the public entry point keeps the effective run without changing unrelated binaries" "$(is "$status:$out" '0:')"
+extra=
+
+echo "case: a by-hand selector's missing test is reported under its public label"
+defaults
+extra="$(by_hand daemon_measurements '^(TestGone)$')"$'\n'
+run_check by_hand_missing_name
+check "exits 1" "$(is "$status" 1)"
+check "names the public entry point and missing selection" \
+  "$(contains "$out" "^$pkg:daemon_measurements: its -test.run names TestGone")"
+check "names no held binary" "$(is "$(contains "$out" "daemon_measurements_binary")" false)"
+extra=
 
 fi
 
@@ -615,6 +700,19 @@ skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
 run_check check_states_part_skipped
 check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
+extra=
+
+echo "case: duplicate accounting compares a by-hand selector with an ordinary part"
+defaults
+extra="$(
+  by_hand daemon_measurements '^(TestB)$$'
+  part daemon_plain_b_test auto '^(TestB)$$'
+)"$'\n'
+run_check by_hand_duplicate
+check "exits 1 for two owners in the same build" "$(is "$status" 1)"
+check "names the public owners" \
+  "$(contains "$out" "^$pkg: TestB is in the -test.run of both $pkg:daemon_measurements and $pkg:daemon_plain_b_test")"
+check "names no other duplicate" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 fi

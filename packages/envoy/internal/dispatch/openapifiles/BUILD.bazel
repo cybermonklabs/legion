@@ -12,6 +12,5 @@ go_test(
     srcs = ["files_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/openapifiles/openapifiles_test.tsv",
     embed = [":openapifiles"],
-    # files_test.go makes its scratch repositories with git.
     tools = ["git"],  # keep
 )
