@@ -39,7 +39,7 @@ func TestPublicationObservationFollowsShortHistoryPages(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"total_count":%d,"check_runs":[{"id":%d,"name":%q,"head_sha":%q,"app":{"id":%d}}]}`, total, id, checknames.MergeWindowCheck, head, appID)
+		_, _ = fmt.Fprintf(w, `{"total_count":%d,"check_runs":[{"id":%d,"name":%q,"head_sha":%q,"status":"completed","conclusion":"success","app":{"id":%d}}]}`, total, id, checknames.MergeWindowCheck, head, appID)
 	}})
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.page-test", PEM: key}, base)

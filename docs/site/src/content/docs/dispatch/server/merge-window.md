@@ -618,7 +618,8 @@ Members of a valid stack do not hold one another.
 A configured queue cap adds one more rule, after every other one, only while the base branch requires `merge-window`.
 A pull request that every other rule frees takes a place in the merge queue, and the queue has as many places as its cap leaves beside the entries its last read found: every entry counts, one a client put in against a held verdict and one GitHub names no pull request for included.
 Some places are taken first, since the cap cannot hold their checks: a pull request whose queue place waits for a read after a move of it, and that the recorded queue does not name, is on its way in and may already be in the queue, so it keeps its verdict and takes a place, as does each pull request every other rule frees at its head; and a pull request at the head of a queued one takes a place.
-Each of them is logged by its head's verdict: where another pull request at that head is held or not judged, the head's check is a failure, and the log says so.
+Each is logged by its head's verdict.
+A confirmed hold at that head fails the check, and an unread fact that decides its verdict leaves the check in progress.
 A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue after a push, keeps the run published at its head until the queue read answers, but only where a run is published at that head, the head's own verdict is one the cap alone decides (free, a wait for the cap or a wait for a layer below it, never held or not judged), and the queue record and GitHub's facts are read.
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 A head kept as published reserves places for its other members that the window frees, before the cap ranks other requests.
@@ -642,7 +643,8 @@ Where the lower layer cannot be freed at all, one with no approval for instance,
 While places are short, a pull request whose effective rank holds a rank not read is Not judged and takes no place in the actual allocation, but it can still take a place in a possible allocation.
 The recorded queue is not read (`the merge queue of <repo>`) where no read of it is recorded, where its read is older than the repository's last complete read (a replica of an older release completes reads that record no queue), where it is older than 15 minutes, where a pull request read as queued is missing from it (a replica of an older release refreshes the queue alone without recording it), or where its order and GitHub's positions disagree, as a read torn across pages would leave them: with a cap, every pull request the cap would judge is then Not judged.
 A pull request already in the queue keeps its success.
-Every verdict is `completed`:
+A check stays in progress while a fact it needs is unread.
+Other checks are completed with the conclusion below.
 
 | Verdict | Conclusion | Title |
 | --- | --- | --- |
@@ -651,7 +653,7 @@ Every verdict is `completed`:
 | Conflicts with the default branch | success | `#<n> conflicts with <default branch>: GitHub holds it until <default branch> is merged in` |
 | Merge group | success | `Merge group: the queued pull requests land` |
 | Held | failure | `Held by #<q>[, #<q2>...]` |
-| Not judged | failure | `Not judged: <the first fact not read>` |
+| Not judged | none (`in_progress`) | `Not judged: <the first fact not read>` |
 | Gives way | success | `Could not judge, holds nothing: GitHub not read since <time>` |
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
@@ -701,7 +703,9 @@ A layer that waits for a lower layer that cannot enter the queue does not add to
 A lower head that is Not judged can enter only in a possible allocation, not in the published wait counts.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
-For `merge-window`, a head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run.
+When a read supplies enough facts to judge a confirmed in-progress check, the window completes that run.
+When the result of a completed run changes, the window creates a new run.
+It also creates a run if it has no confirmed run for the head.
 A change to the title or summary alone patches the confirmed run's title and summary, which the posted verdict's row then keeps.
 So a change of the holders the title names makes no new run, and the CI settlement that wakes a Legion merger comes only when the verdict does.
 A head where every pull request gives way gets no patch of its summary alone: that summary names each conflict question the window could not ask and the latest answer of each unread fact, so while GitHub is unread every pull request that comes, goes or changes rewrites it at each such head, and the run's conclusion and title, which are what a merge reads, stay.
@@ -730,12 +734,16 @@ GitHub's check-run API takes no idempotency key, so each create sends `external_
 A create whose answer was lost (no answer, one that cannot be read, a 5xx, or a 408, which says GitHub could not answer in time) leaves its attempt unresolved, and the window's next read of that head's runs looks for that `external_id` before it plans anything for the head.
 The run found is that attempt's, and where it is GitHub's latest run at the head, it becomes the head's posted run, so the pass patches it rather than make a second run of the same verdict.
 A pass that loses its lease while GitHub answers its create records the run's id as the attempt's receipt in place of the head's posted run; where the next read of the head finds that run GitHub's latest, with no run of the App above it, the run becomes the head's posted run the same way.
-A create of a success holds its head from before it is sent until 75 seconds after its reservation (`mergewindow.createHeld`: the minute its send may last, the ten seconds GitHub works on a request at most, and five of room for clocks), the longest it can still become a run, so a pass that a rolling update or a lost lease cuts off during the create leaves the hold behind.
+A write that publishes a success holds its head from before it is sent until 75 seconds after its reservation (`mergewindow.createHeld`).
+The hold covers the minute the send may last, the ten seconds GitHub works on a request at most, and five seconds for clock differences.
 An answer ends the hold, and where the answer was lost, the hold moves to 15 seconds after it (`mergewindow.createLands`).
-While a hold lasts, the head gets no new success, so a second success does not race GitHub's work on the first; a failure still posts at once.
+While a hold lasts, the head gets no new success.
+A check that blocks merging can still post.
 The attempt's `success_held_until` holds that time, apart from `observe_after`, which schedules the head's next read and which the head's absence and a retry rewrite.
-A head's absence from the judged heads keeps the hold, so a head that comes back is held for what is left of it; a lost failure holds no success there or anywhere else.
-A run a read adopts while a hold lasts becomes the posted run unconfirmed, since the held create can still land above it, so a failure verdict posts again at once rather than leave the held success to become GitHub's latest.
+A head that leaves the set of judged heads keeps its hold, so the rest of the hold applies if it returns.
+A lost write of a blocking check does not start a hold.
+The window treats any run it adopts while a hold lasts as unconfirmed, since the delayed success could still reach GitHub.
+It posts the current blocking check again when needed.
 A hold ends at its time, but the head's success waits as well for the head's next complete read, since only a read can show the lost create's run absent.
 That read is due when the hold ends, also where another lost write at the head brought a read during the hold: that read leaves the head unread for its pass and keeps the holding create's next read at the hold's end, so the success waits for its hold alone.
 The window logs each run it finds as `dispatch: merge window: found the run of a lost create`, with `repository`, `head`, `attempt`, `check_run` and `adopted`, whether the run became the head's posted run.
@@ -748,8 +756,9 @@ Create and patch attempts share limits of 60 per rolling minute and 480 per roll
 The [named check publisher](#the-named-check-publisher) shares both limits with the window.
 
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
-Among the merge window's planned new runs of an installation, those that free a pull request (a success) post first, and the holds (a failure) after them; every new run posts before every patch.
-A hold that revokes a pass, a failure at a head whose posted run passes or is not confirmed, or at a head with a write not yet settled, such as a success create whose answer was lost, posts just before the first freeing run of its own repository, so GitHub never shows passing both a pull request just freed and one that the same change now holds: held by it, waiting for the queue cap's place it takes, or Not judged on a question about it.
+Among an installation's planned new runs, successes post first and blocking runs after them.
+A new blocking run at a head whose published check may pass posts just before the first freeing run of its own repository.
+It can block on a confirmed hold, a queue or stack wait, or an unread fact.
 The window judges each repository from its own snapshot, so no hold of one repository stands for another's pull request, and another repository's freeing runs post before such a hold.
 A hold with nothing to revoke, at a head with no posted run and no write not yet settled, waits behind every freeing run of the installation, and so does a revoking hold of a repository with no freeing run in the pass.
 Within each kind, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their verdict holds the queue, and their check has no delivery rank.

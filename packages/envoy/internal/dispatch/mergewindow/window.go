@@ -162,6 +162,7 @@ type CapWait struct {
 // says: under a queue cap, a pull request at it that the recorded queue names has a queue move that
 // waits for a read, a run is published there, and the head's own verdict is one the cap alone
 // decides (kept).
+// An empty conclusion leaves the check in progress.
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
@@ -1260,7 +1261,8 @@ func score(k VerdictKind) int {
 // head several subjects share is judged once, at the highest effective rank of its ready
 // subjects: every subject at it but a queued one shows the verdict of its top subjects, those of
 // that rank, and where several share it the head is held only when every top is. With no ready
-// subject at it, each keeps its own verdict, and the head fails when one is Held or Not judged.
+// subject at it, each keeps its own verdict. A confirmed hold blocks the head with a failure;
+// an unread fact that decides its check keeps it in progress.
 // If a subject is already queued, the shared check stays successful for that stay.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
@@ -1405,15 +1407,12 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 // render is the check run of a judged head: its conclusion, its title and each subject's line of
 // its summary, and whether the run published there is kept as it is (kept).
 func (w *window) render(h headJudgement) HeadVerdict {
-	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
+	verdict := HeadVerdict{Head: h.head, Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
-		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
-			verdict.Conclusion = "failure"
-		}
 	}
 	topNumbers := make([]int, len(h.tops))
 	for n, k := range h.tops {
@@ -1425,7 +1424,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		verdict.Conclusion = "success"
 		verdict.Title = fmt.Sprintf("In the merge queue: #%d lands", queuedNumber)
 	} else {
-		verdict.Title = headTitle(verdict.PullRequests, w.s.DefaultBranch, topNumbers)
+		verdict.Title, verdict.Conclusion = headCheck(verdict.PullRequests, w.s.DefaultBranch, topNumbers)
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]

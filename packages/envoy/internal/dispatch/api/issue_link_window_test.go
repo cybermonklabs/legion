@@ -139,7 +139,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		}
 	}
 	w.require(t, "the link, before the read that applies it: T keeps its verdict while only #401's facts are owed",
-		windowCreate(s, "failure", "Not judged: the Dispatch issue of #401"))
+		windowCreate(s, "", "Not judged: the Dispatch issue of #401"))
 
 	release()
 	testwait.Until(t, "#401's row naming "+low+" and its owed read ending", func() (string, bool) {
@@ -153,7 +153,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		return fmt.Sprintf("%s; link read owed: %t", got, owed), got == low+", read" && !owed
 	})
 	h.Pass()
-	w.require(t, "the read that applies the link", windowPatch(s, "Held by #402"), windowCreate(tt, "success", windowFree(402)))
+	w.require(t, "the read that applies the link", windowComplete(s, "failure", "Held by #402"), windowCreate(tt, "success", windowFree(402)))
 
 	reads := h.GitHub.PullReads()
 	if len(reads) != 1 || reads[0].Path != "/repos/"+mergewindowtest.Repo+"/pulls/401" || !h.GitHub.Minted(reads[0].Token) {
@@ -279,8 +279,8 @@ func windowCreate(head, conclusion, title string) string {
 	return strings.Join([]string{http.MethodPost, head, conclusion, title}, " ")
 }
 
-func windowPatch(head, title string) string {
-	return strings.Join([]string{http.MethodPatch, head, "", title}, " ")
+func windowComplete(head, conclusion, title string) string {
+	return strings.Join([]string{http.MethodPatch, head, conclusion, title}, " ")
 }
 
 func windowFree(n int) string {

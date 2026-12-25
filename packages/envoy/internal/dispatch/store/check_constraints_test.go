@@ -356,7 +356,7 @@ var checkKinds = map[string]checkClass{
 	"merge_window_stack_lending.merge_window_stack_lending_check":                     rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check1":                    rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check2":                    onlySQL("mergewindow's stackLending skips a stack with no number or no trunk inline; no standalone Go predicate checks the stored stack"),
-	"merge_window_verdicts.merge_window_verdicts_conclusion_check":                    onlySQL("mergewindow assigns the conclusion as the string literals success and failure inline; no Go set or constants hold them"),
+	"merge_window_verdicts.merge_window_verdicts_conclusion_check":                    onlySQL("mergewindow writes success, failure, or an empty string for an in-progress check"),
 	"message_blocks.message_blocks_check":                                             rowInvariant,
 	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,
 	"messages.messages_issue_or_target":                                               rowInvariant,

@@ -609,8 +609,8 @@ func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context,
 		Total *int `json:"total_count"`
 		Runs  []struct {
 			publicationRun
-			Conclusion string
-			Output     struct{ Title, Summary string }
+			Status, Conclusion string
+			Output             struct{ Title, Summary string }
 		} `json:"check_runs"`
 	}
 	if err := json.Unmarshal(body, &latest); err != nil {
@@ -623,6 +623,9 @@ func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context,
 		run := latest.Runs[0]
 		if !j.matches(run.publicationRun, head, appID) {
 			return observed, errors.New("GitHub's check observation did not identify the requested App, head and check")
+		}
+		if run.Conclusion == "" && (j.named() || run.Status != "in_progress") {
+			return observed, errors.New("GitHub answered a check with no conclusion or recognized in-progress status")
 		}
 		observed.latest = verdictRow{id: run.ID, conclusion: run.Conclusion, title: run.Output.Title, summary: summarySHA(run.Output.Summary), confirmed: true, appID: appID}
 	}

@@ -32,16 +32,10 @@ const maxTitleBytes = 255
 // log line holds it whole.
 const maxCauseRunes = 200
 
-// headTitle is the title for a head with no queued pull request: a hold names every holder;
-// else the first unread fact or give-way names its reason; else the first pull request that waits
-// gives the title, naming the layer below it in its stack where it waits for that layer, and itself
-// and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
-// one. No wait's title names anything that moves as the queue does, so while a head's conclusion
-// and title stay the same, a change to any figure of its wait (CapWait) patches only the summary
-// and creates no run that wakes a merger. A change of the pull requests at the head can change
-// both its places needed and its title; a new title with the same conclusion patches a confirmed
-// run too (planPosts), so it creates no run either.
-func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
+// headCheck names the strongest reason the head blocks a merge. A confirmed hold takes
+// precedence over an unread fact. Queue wait titles omit counts that change as the queue moves,
+// so a change of those counts patches the summary without waking the merger.
+func headCheck(verdicts []PullRequestVerdict, defaultBranch string, tops []int) (string, string) {
 	var holders []int
 	for _, v := range verdicts {
 		if v.Kind != Held {
@@ -55,29 +49,33 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	}
 	if len(holders) > 0 {
 		slices.Sort(holders)
-		return clipTitle(heldPrefix, pullNames(holders, nil))
+		return clipTitle(heldPrefix, pullNames(holders, nil)), "failure"
 	}
 	for _, v := range verdicts {
-		var prefix string
+		var prefix, conclusion string
 		switch v.Kind {
 		case NotJudged:
 			prefix = notJudgedPrefix
 		case GivesWay:
 			prefix = gaveWayPrefix
+			conclusion = "success"
 		default:
 			continue
 		}
 		if len(v.Unread) > 0 {
 			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
-			return title
+			return title, conclusion
+		}
+		if v.Kind == NotJudged {
+			return strings.TrimSpace(notJudgedPrefix), ""
 		}
 	}
 	for _, v := range verdicts {
 		switch v.Kind {
 		case WaitsForLayer:
-			return fmt.Sprintf("%s%d, a layer below it, to enter first", layerWaitPrefix, v.LowerLayer)
+			return fmt.Sprintf("%s%d, a layer below it, to enter first", layerWaitPrefix, v.LowerLayer), "failure"
 		case WaitsForCap:
-			return fmt.Sprintf("%s#%d waits for a place in a queue capped at %d", queueCapPrefix, v.Number, v.Wait.Cap)
+			return fmt.Sprintf("%s#%d waits for a place in a queue capped at %d", queueCapPrefix, v.Number, v.Wait.Cap), "failure"
 		}
 	}
 	for _, kind := range []VerdictKind{ConflictsWithBase, Free} {
@@ -93,11 +91,11 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		n := verdicts[chosen].Number
 		switch kind {
 		case ConflictsWithBase:
-			return fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", n, defaultBranch, defaultBranch)
+			return fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", n, defaultBranch, defaultBranch), "success"
 		}
-		return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
+		return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n), "success"
 	}
-	return ""
+	return "", "success"
 }
 
 // clipTitle is prefix and names joined, within maxTitleBytes: the names that fit, then how many

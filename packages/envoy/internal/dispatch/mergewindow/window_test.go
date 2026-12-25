@@ -227,8 +227,8 @@ func TestUnreadRankLoanLimit(t *testing.T) {
 					}
 					for _, subject := range subjects {
 						h, v := verdictOf(t, heads, subject)
-						if v.Kind != mergewindow.NotJudged || h.Conclusion != "failure" || !slices.Equal(v.Unread, want) {
-							t.Errorf("#%d = kind %d, %s on %q; want Not judged, failure, on %q", subject, v.Kind, h.Conclusion, v.Unread, want)
+						if v.Kind != mergewindow.NotJudged || h.Conclusion != "" || !slices.Equal(v.Unread, want) {
+							t.Errorf("#%d = kind %d, conclusion %q on %q, want Not judged without a conclusion on %q", subject, v.Kind, h.Conclusion, v.Unread, want)
 						}
 					}
 				})
@@ -259,8 +259,8 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			s := stack(5)
 			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 16)
 			want := []string{"the code owners of #11", "the code owners of #12", "the code owners of #13", "the code owners of #14", "the code owners of #15"}
-			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) || h.Conclusion != "failure" {
-				t.Fatalf("got %v, %q, %s; want Not judged on %q, failure", v.Kind, v.Unread, h.Conclusion, want)
+			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) || h.Conclusion != "" {
+				t.Fatalf("got %v, %q, conclusion %q, want Not judged on %q without a conclusion", v.Kind, v.Unread, h.Conclusion, want)
 			}
 		})
 		t.Run("GiveWay still gives way", func(t *testing.T) {
@@ -566,9 +566,14 @@ func requireKind(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, kind m
 		t.Fatalf("#%d = kind %d held by %v, head %s %q; want kind %d held by %v, title %q\nsummary:\n%s", n, v.Kind, holders(v), head.Conclusion, head.Title, kind, holding, title, head.Summary)
 	}
 	wantConclusion := "success"
-	if slices.ContainsFunc(head.PullRequests, func(p mergewindow.PullRequestVerdict) bool {
-		return p.Kind == mergewindow.Held || p.Kind == mergewindow.NotJudged || p.Kind == mergewindow.WaitsForCap || p.Kind == mergewindow.WaitsForLayer
-	}) {
+	switch {
+	case slices.ContainsFunc(head.PullRequests, func(p mergewindow.PullRequestVerdict) bool { return p.Kind == mergewindow.Held }):
+		wantConclusion = "failure"
+	case slices.ContainsFunc(head.PullRequests, func(p mergewindow.PullRequestVerdict) bool { return p.Kind == mergewindow.NotJudged }):
+		wantConclusion = ""
+	case slices.ContainsFunc(head.PullRequests, func(p mergewindow.PullRequestVerdict) bool {
+		return p.Kind == mergewindow.WaitsForCap || p.Kind == mergewindow.WaitsForLayer
+	}):
 		wantConclusion = "failure"
 	}
 	if head.Conclusion != wantConclusion {
@@ -1437,7 +1442,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		higher.Approvals = nil
 		s = snapshotOf(fresh, now, lower, upper, higher)
 		h, unread := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2)
-		if unread.Kind != mergewindow.NotJudged || h.Conclusion != "failure" {
+		if unread.Kind != mergewindow.NotJudged || h.Conclusion != "" {
 			t.Fatalf("layer #2 after the failed read: verdict=%+v, conclusion=%s", unread, h.Conclusion)
 		}
 	})
@@ -1474,35 +1479,35 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			if err := x.h.Store.Pool.QueryRow(t.Context(), `select conclusion from merge_window_verdicts where head_sha = $1`, x.p).Scan(&stored); err != nil {
 				t.Fatalf("read the journal of the unread head: %v", err)
 			}
-			if !present || stored != run.Conclusion || stored != "failure" {
-				t.Fatalf("posted unread verdict = %+v, journal conclusion = %q; want a recorded failure", run, stored)
+			if !present || run.Status != "in_progress" || stored != run.Conclusion || stored != "" {
+				t.Fatalf("posted unread verdict = %+v, journal conclusion = %q, want a recorded check in progress", run, stored)
 			}
-			x.w.require(t, "a refused read", create(x.p, "failure", notJudgedChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "a refused read", create(x.p, "", notJudgedChecks(x.q)), create(x.q, "", notJudgedChecks(x.q)))
 			x.h.CI.Failed(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "a record with nothing failed", retitle(x.p, "Held by #2"), create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "a record with nothing failed", complete(x.p, "failure", "Held by #2"), complete(x.q, "success", freeTitle(2)))
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "the peer record expired but the published hold stays", create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "the peer record expired but the published hold stays", create(x.q, "", notJudgedChecks(x.q)))
 			x.h.Settle(2, x.q)
 			x.h.Pass()
-			x.w.require(t, "the peer settled before the hold had to be rewritten", create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "the peer settled before the hold had to be rewritten", complete(x.q, "success", freeTitle(2)))
 		})
 		t.Run("no record yet", func(t *testing.T) {
 			x := reconciled(t, "s.txt")
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "no record", create(x.p, "failure", notJudgedChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "no record", create(x.p, "", notJudgedChecks(x.q)), create(x.q, "", notJudgedChecks(x.q)))
 		})
 		t.Run("a record that cannot be read beside a clean answer", func(t *testing.T) {
 			x := reconciled(t, "other.txt")
 			x.h.CI.Refuse(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "no conflict", create(x.p, "success", freeTitle(1)), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "no conflict", create(x.p, "success", freeTitle(1)), create(x.q, "", notJudgedChecks(x.q)))
 		})
 	})
 }
@@ -1578,14 +1583,14 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		x.h.Clock = clocktest.New(watched)
 		x.h.Evaluator.Clock = x.h.Clock
 		x.h.Pass()
-		x.w.require(t, "the first pass of a repository never read", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
+		x.w.require(t, "the first pass of a repository never read", create(x.p, "", "Not judged: GitHub not read yet"), create(x.q, "", "Not judged: GitHub not read yet"))
 		x.h.Clock.Advance(14 * time.Minute)
 		x.h.Pass()
 		x.w.require(t, "14 minutes later, still never read")
 		x.h.Clock.Advance(2 * time.Minute)
 		x.h.Pass()
 		since := gaveWayPrefix + "GitHub not read since " + watched.UTC().Format(time.RFC3339)
-		x.w.require(t, "16 minutes after the first pass, still never read", create(x.p, "success", since), create(x.q, "success", since))
+		x.w.require(t, "16 minutes after the first pass, still never read", complete(x.p, "success", since), complete(x.q, "success", since))
 	})
 	// Two evaluator replicas over one database, the second starting 10 minutes after the first:
 	// both count the 15 minutes from the one time stored at the first replica's first pass
@@ -1606,7 +1611,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		x.h.Evaluator.Clock = x.h.Clock
 		first, second := x.h.Evaluator, replica(x.h.Evaluator)
 		first.Pass(t.Context())
-		x.w.require(t, "the first replica's first pass", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
+		x.w.require(t, "the first replica's first pass", create(x.p, "", "Not judged: GitHub not read yet"), create(x.q, "", "Not judged: GitHub not read yet"))
 		x.h.Clock.Advance(10 * time.Minute)
 		second.Pass(t.Context())
 		x.w.require(t, "the second replica's first pass, 10 minutes later")
@@ -1615,7 +1620,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		second.Pass(t.Context())
 		first.Pass(t.Context())
 		since := gaveWayPrefix + "GitHub not read since " + watched.UTC().Format(time.RFC3339)
-		x.w.require(t, "the second replica's minute 6, 16 minutes after the stored time", create(x.p, "success", since), create(x.q, "success", since))
+		x.w.require(t, "the second replica's minute 6, 16 minutes after the stored time", complete(x.p, "success", since), complete(x.q, "success", since))
 		x.h.Clock.Advance(10 * time.Minute)
 		second.Pass(t.Context())
 		first.Pass(t.Context())
@@ -1717,7 +1722,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		x.h.Evaluator.Clock = x.h.Clock
 		bound := watched.Add(mergewindow.GitHubReadBound + time.Nanosecond)
 		x.h.Pass()
-		x.w.require(t, "the first pass of a repository never read", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
+		x.w.require(t, "the first pass of a repository never read", create(x.p, "", "Not judged: GitHub not read yet"), create(x.q, "", "Not judged: GitHub not read yet"))
 		x.h.Clock.Advance(14 * time.Minute)
 		next := x.h.Pass()
 		x.w.require(t, "the pass of the unchanged input 14 minutes later")
@@ -1725,7 +1730,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		x.h.Clock.Set(next)
 		x.h.Pass()
 		since := gaveWayPrefix + "GitHub not read since " + watched.Format(time.RFC3339)
-		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), create(x.q, "success", since))
+		x.w.require(t, "the pass at the moment the last one answered", complete(x.p, "success", since), complete(x.q, "success", since))
 	})
 	// o/r, whose first post GitHub answered 502, changes a second later, so the pass a second later
 	// judges it, and its posted verdicts cannot be read: its judgement settles it into its pass

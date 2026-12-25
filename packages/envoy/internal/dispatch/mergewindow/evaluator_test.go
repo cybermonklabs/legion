@@ -1,6 +1,7 @@
 package mergewindow_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,10 @@ func retitle(head, title string) write {
 	return write{method: http.MethodPatch, head: head, title: title}
 }
 
+func complete(head, conclusion, title string) write {
+	return write{http.MethodPatch, head, conclusion, title}
+}
+
 // writes reads what the harness's GitHub took since the last read.
 type writes struct {
 	h    *mergewindowtest.Harness
@@ -63,7 +68,7 @@ func (w *writes) require(t *testing.T, step string, want ...write) []mergewindow
 	t.Helper()
 	got := w.since()
 	render := func(m, head, conclusion, title string) string {
-		if m == http.MethodPatch {
+		if m == http.MethodPatch && conclusion == "" {
 			return "PATCH " + head
 		}
 		return strings.Join([]string{m, head, conclusion, title}, " ")
@@ -104,11 +109,10 @@ type pair struct {
 	w          *writes
 }
 
-// qNotJudgedOnP is the failure Q gets while P's queue place is unread and their changes conflict.
-func (x *pair) qNotJudgedOnP() write { return create(x.q, "failure", "Not judged: the queue of #1") }
+// qNotJudgedOnP is the pending run Q gets while P's queue place is unread and their changes conflict.
+func (x *pair) qNotJudgedOnP() write { return create(x.q, "", "Not judged: the queue of #1") }
 
-// qPatchedNotJudged is the patch that gives Q's failing run the title of qNotJudgedOnP: a run that
-// already fails keeps its conclusion, so a new title alone is no new run.
+// qPatchedNotJudged is the patch that retitles Q's pending run when its reason changes.
 func (x *pair) qPatchedNotJudged() write { return retitle(x.q, "Not judged: the queue of #1") }
 
 func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
@@ -470,12 +474,12 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 			var got []string
 			for _, post := range w.since() {
 				got = append(got, label[post.Head])
-				conclusion := "success"
+				status, conclusion := "completed", "success"
 				if post.Head == failure {
-					conclusion = "failure"
+					status, conclusion = "in_progress", ""
 				}
-				if post.Method != http.MethodPost || post.Conclusion != conclusion {
-					t.Fatalf("posted %+v, want a create concluding %s", post, conclusion)
+				if post.Method != http.MethodPost || post.Status != status || post.Conclusion != conclusion {
+					t.Fatalf("posted %+v, want a create with status %s and conclusion %q", post, status, conclusion)
 				}
 			}
 			if !slices.Equal(got, row.want) || h.GitHub.Attempts() != row.slots {
@@ -562,7 +566,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	posts := func() []string {
 		var lines []string
 		for _, p := range w.since() {
-			lines = append(lines, p.Method+" "+p.Conclusion+" "+label[p.Head])
+			lines = append(lines, p.Method+" "+cmp.Or(p.Conclusion, p.Status)+" "+label[p.Head])
 		}
 		return lines
 	}
@@ -572,7 +576,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	}
 	h.Clock.Advance(time.Hour)
 	h.Pass()
-	if got, want := posts(), []string{"POST success o/q #4 (place 40)", "POST failure o/q #1", "POST failure o/q #2"}; !slices.Equal(got, want) {
+	if got, want := posts(), []string{"POST success o/q #4 (place 40)", "POST in_progress o/q #1", "POST in_progress o/q #2"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass an hour later posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
@@ -680,7 +684,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 	t.Parallel()
 	requireDatabaseInCI(t)
 	const (
-		first, second = "POST failure o/r #1", "POST success o/q #1"
+		first, second = "POST in_progress o/r #1", "POST success o/q #1"
 	)
 	for _, row := range []struct {
 		name string
@@ -704,7 +708,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		{name: "the held repository", refused: true, later: []string{second}, after: []string{first}},
 		{name: "the held repository's read fails", refused: true, fault: "load", later: []string{second}, after: []string{first}},
 		{name: "a repository's posted verdicts cannot be read", fault: "verdicts",
-			later: []string{second, "POST failure o/q #2"}, after: []string{"POST failure o/r #2"}},
+			later: []string{second, "POST in_progress o/q #2"}, after: []string{"POST in_progress o/r #2"}},
 		{name: "a repository whose mint fails on its known installation", mintRefused: true, placesLeft: 1, later: []string{second}, after: []string{}},
 		{name: "a repository whose mint fails in the pass that plans its sibling's success", mintRefused: true, siblingFirst: true,
 			unminted: []string{second}, after: []string{first}},
@@ -741,7 +745,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 			posts := func() []string {
 				var lines []string
 				for _, p := range w.since() {
-					lines = append(lines, p.Method+" "+p.Conclusion+" "+label[p.Head])
+					lines = append(lines, p.Method+" "+cmp.Or(p.Conclusion, p.Status)+" "+label[p.Head])
 				}
 				return lines
 			}
@@ -1800,7 +1804,7 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h.Clock.Advance(5 * time.Minute)
 	testwait.Receive(t, "the pass to end at the worker deadline", done)
 	if !slices.ContainsFunc(h.Posted(), func(p mergewindowtest.PostedCheckRun) bool {
-		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
+		return p.Status == "in_progress" && p.Conclusion == "" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {
 		t.Fatalf("worker deadline published no failure: %+v", h.Posted())
 	}

@@ -1,6 +1,7 @@
 package mergewindow_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -74,7 +75,7 @@ func TestEvaluatorPatchesNoGiveWaySummaryAlone(t *testing.T) {
 
 // When an installation's hour has fewer check writes left than its changes, the changes that free
 // a pull request post first, and the holds no freed pull request causes wait behind them: here
-// two Not judged failures, #4 and #5, whose Dispatch issues were not read, and three successes, #1
+// two in-progress checks, #4 and #5, whose Dispatch issues were not read, and three successes, #1
 // to #3 at places 10 to 30 on the board. No pull request is ready (ci-ok failed at each head), so
 // none holds another. With two writes left the pass posts places 10 and 20; the retry, once the
 // hour frees, posts the deferred place 30 first and then the two holds. The holds' heads sort first
@@ -102,7 +103,7 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	posts := func() []string {
 		var lines []string
 		for _, p := range w.since() {
-			lines = append(lines, p.Method+" "+p.Conclusion+" "+label[p.Head])
+			lines = append(lines, p.Method+" "+cmp.Or(p.Conclusion, p.Status)+" "+label[p.Head])
 		}
 		return lines
 	}
@@ -112,7 +113,7 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	}
 	h.Clock.Advance(time.Minute)
 	h.Pass()
-	if got, want := posts(), []string{"POST success #3 (place 30)", "POST failure #4", "POST failure #5"}; !slices.Equal(got, want) {
+	if got, want := posts(), []string{"POST success #3 (place 30)", "POST in_progress #4", "POST in_progress #5"}; !slices.Equal(got, want) {
 		t.Fatalf("the retry posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
@@ -179,10 +180,10 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 				var lines []string
 				for _, p := range w.since() {
 					title := p.Title
-					if p.Head == x.p && p.Conclusion == "failure" && strings.HasPrefix(p.Title, row.hold) {
+					if p.Head == x.p && p.Conclusion != "success" && strings.HasPrefix(p.Title, row.hold) {
 						title = row.hold
 					}
-					lines = append(lines, p.Method+" "+p.Conclusion+" "+label[p.Head]+" "+title)
+					lines = append(lines, p.Method+" "+cmp.Or(p.Conclusion, p.Status)+" "+label[p.Head]+" "+title)
 				}
 				return lines
 			}
@@ -209,7 +210,11 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 			spendHourBut(t, h, 1)
 			h.Approve(2, x.q)
 			h.Pass()
-			requirePosts("Q's approval with one write left in the hour", "POST failure P "+row.hold)
+			outcome := "failure"
+			if row.unanswered {
+				outcome = "in_progress"
+			}
+			requirePosts("Q's approval with one write left in the hour", "POST "+outcome+" P "+row.hold)
 			h.Clock.Advance(time.Minute)
 			h.Pass()
 			requirePosts("the retry once the hour frees", "POST success Q "+freeTitle(2))
