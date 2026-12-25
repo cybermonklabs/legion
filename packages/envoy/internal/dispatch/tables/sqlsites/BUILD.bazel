@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:export_data.bzl", "go_export_data")  # keep
+
+go_library(
+    name = "sqlsites",
+    srcs = [
+        "exports.go",
+        "scan.go",
+        "sql.go",
+        "watched.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/sqlsites",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/sqltree",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+# keep
+go_export_data(
+    name = "store_exports",
+    testonly = True,
+    deps = ["//packages/envoy/internal/dispatch/store:go_tree_srcs"],
+)
+
+go_test(
+    name = "sqlsites_test",
+    size = "small",
+    srcs = [
+        "scan_test.go",
+        "sql_test.go",
+        "watched_test.go",
+    ],
+    data = [":store_exports"],  # keep
+    embed = [":sqlsites"],
+    env = {"SQLSITES_EXPORTS": "$(rlocationpath :store_exports)"},  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_x_tools//go/packages",
+    ],
+)

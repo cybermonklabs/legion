@@ -26,6 +26,24 @@ go_library(
     ],
 )
 
+# keep
+filegroup(
+    name = "owner_files",
+    srcs = glob([
+        "baseline/**",
+        "owners/**",
+        "records/**",
+    ]),
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+filegroup(
+    name = "function_baseline",
+    srcs = ["baseline/_functions.txt"],
+    visibility = ["//packages/envoy/internal/dispatch/tables/catalogstore:__pkg__"],
+)
+
 go_test(
     name = "tables_test",
     srcs = [

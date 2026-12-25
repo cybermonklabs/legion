@@ -19,6 +19,12 @@ triggers:
     owner: deploys
     notifies:
       - dispatch_merge_window
+  - name: pull_request_window_unread_causes
+    function: pull_request_window_unread_causes
+    owner: deploys
 functions:
   - merge_window_notify
-written_by: []
+  - pull_request_window_unread_causes
+written_by:
+  - pull_request_event_window_checks_cause
+  - pull_request_window_checks_cause

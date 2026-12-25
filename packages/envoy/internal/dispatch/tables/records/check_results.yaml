@@ -4,6 +4,13 @@ class: log
 lifecycle: lasting
 as_of: shadowed
 triggers:
+  - name: check_states_owe_check_results
+    function: check_states_owe_result
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
   - name: search_coverage_check_results_delete
     function: search_coverage_count_rows
     owner: search
@@ -22,6 +29,8 @@ triggers:
       - search_coverage_deltas
       - search_coverage_issues
 functions:
+  - check_states_owe
+  - check_states_owe_result
   - issue_embedding_spec
   - issue_embedding_text
   - search_coverage_count_rows

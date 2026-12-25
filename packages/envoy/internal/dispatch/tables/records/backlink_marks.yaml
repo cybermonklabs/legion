@@ -1,0 +1,20 @@
+table: backlink_marks
+owner: graph
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: backlink_marks_guard
+    function: backlink_counts_guard
+    owner: graph
+functions:
+  - backlink_counts_guard
+written_by:
+  - backlink_mark_ask_block_refs
+  - backlink_mark_ask_blocks
+  - backlink_mark_block_refs
+  - backlink_mark_comment_block_refs
+  - backlink_mark_graph_tuples
+  - backlink_mark_links
+  - backlink_mark_message_block_refs
+  - backlink_mark_refs

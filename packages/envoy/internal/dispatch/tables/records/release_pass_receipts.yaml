@@ -1,0 +1,8 @@
+table: release_pass_receipts
+owner: platform
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

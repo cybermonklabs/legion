@@ -11,11 +11,27 @@ functions:
   - embeddings_enqueue_window
   - embeddings_label_project_key
   - embeddings_owner_project_key
+  - embeddings_write_counts_append
   - issue_embedding_text
   - issues_search_items_queue
   - issues_search_term_queue
+  - meaning_vectors_embedding_clear_stmt
+  - meaning_vectors_embedding_delete_stmt
+  - meaning_vectors_embedding_insert
+  - meaning_vectors_embedding_truncate
+  - meaning_vectors_embedding_update
+  - meaning_vectors_fill_batch
+  - meaning_vectors_fill_progress
+  - meaning_vectors_owner
+  - meaning_vectors_owner_changed
+  - meaning_vectors_partition_name
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_repair_owner
+  - meaning_vectors_sync
+  - meaning_vectors_sync_owner
   - messages_search_items_queue
   - messages_search_term_queue
+  - search_condition_words
   - search_coverage_artifact_versions_refresh
   - search_coverage_artifacts_refresh
   - search_coverage_count_embeddings
@@ -26,7 +42,14 @@ functions:
   - search_coverage_issues_refresh
   - search_coverage_truncated
   - search_document_text
+  - search_items_bm25_config
+  - search_items_bm25_fieldnorm
+  - search_items_bm25_fingerprint
+  - search_items_bm25_min_bytes
+  - search_items_bm25_terms_of
+  - search_items_bm25_terms_write
   - search_items_queue_by_id
+  - search_items_queue_notify
   - search_text
   - search_vector
   - title_lexemes

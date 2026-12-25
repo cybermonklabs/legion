@@ -142,7 +142,7 @@ go_tagged_inner(
 go_export_data(
     name = "workflow_source_exports",
     testonly = True,
-    dep = ":workflow",
+    deps = [":go_tree_srcs"],
 )
 
 # keep

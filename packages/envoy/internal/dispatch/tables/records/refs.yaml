@@ -4,6 +4,37 @@ class: projection
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
+  - name: backlink_mark_refs_delete
+    function: backlink_mark_refs
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_refs_insert
+    function: backlink_mark_refs
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_refs_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_refs_update
+    function: backlink_mark_refs
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
   - name: refs_excerpts_owed_notify
     function: refs_excerpts_owed_notify
     owner: graph
@@ -15,6 +46,11 @@ triggers:
     writes:
       - refs_forms_owed
 functions:
+  - backlink_ask_of_part
+  - backlink_mark_links
+  - backlink_mark_pending
+  - backlink_mark_refs
+  - backlink_mark_truncate
   - refs_excerpts_owed_notify
   - refs_forms_owe_deleted
 written_by: []

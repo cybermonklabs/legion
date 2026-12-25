@@ -83,6 +83,21 @@ triggers:
   - name: asks_written_version
     function: asks_written_version
     owner: asks
+  - name: meaning_vectors_ask_changed
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_ask_deleted
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_ask_insert
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
   - name: user_threads_ask
     function: user_threads_ask
     owner: asks
@@ -100,6 +115,9 @@ functions:
   - asks_written_version
   - block_grammar_owe
   - item_blocks_owe
+  - meaning_vectors_owner_changed
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_sync_owner
   - question_document_bump
   - question_owner_bump
   - refs_forms_owe

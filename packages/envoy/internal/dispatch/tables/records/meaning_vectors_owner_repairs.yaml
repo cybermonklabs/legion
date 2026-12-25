@@ -1,0 +1,15 @@
+table: meaning_vectors_owner_repairs
+owner: search
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - meaning_vectors_embedding_delete_stmt
+  - meaning_vectors_embedding_insert
+  - meaning_vectors_embedding_update
+  - meaning_vectors_owner_changed
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_sync
+  - meaning_vectors_sync_owner

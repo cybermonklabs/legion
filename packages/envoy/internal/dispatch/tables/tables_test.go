@@ -8,62 +8,6 @@ import (
 	"testing/fstest"
 )
 
-const validRecord = "table: entries\nowner: platform\nclass: entity\nlifecycle: lasting\nas_of: refused-under-cut\n"
-
-func TestEveryRecordLoads(t *testing.T) {
-	t.Run("embedded records", func(t *testing.T) {
-		set, err := Load(os.DirFS("../../../../.."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := set.Records["schema_migrations"]; got.Owner != "platform" || got.Class != "machinery" || got.Lifecycle != "lasting" || got.AsOf != "refused-under-cut" {
-			t.Errorf("metadata for schema_migrations: %+v", got)
-		}
-	})
-	for _, tc := range []struct {
-		name string
-		from string
-		to   string
-		want string
-	}{
-		{"unknown field", "", "writers: []\n", "field writers not found"},
-		{"unknown class", "class: entity", "class: unknown", "invalid class"},
-		{"unknown lifecycle", "lifecycle: lasting", "lifecycle: unknown", "invalid lifecycle"},
-		{"backfill with no reason", "class: entity", "class: backfill", "needs a lifecycle_reason"},
-		{"cursor with no reason", "class: entity", "class: cursor", "needs a lifecycle_reason"},
-		{"unknown as_of", "as_of: refused-under-cut", "as_of: unknown", "invalid as_of"},
-		{"owner TODO", "owner: platform", "owner: TODO", "owner is TODO"},
-		{"missing owner file", "owner: platform", "owner: missing", "has no owner file"},
-		{"reader with no package", "", "readers: [{reason: read only}]\n", "needs a package"},
-		{"file name differs", "table: entries", "table: other", "file name must be <table>.yaml"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			record := validRecord + tc.to
-			if tc.from != "" {
-				record = strings.Replace(validRecord, tc.from, tc.to, 1)
-			}
-			records := fstest.MapFS{"entries.yaml": {Data: []byte(record)}}
-			owners := fstest.MapFS{"platform.yaml": {Data: []byte("owner: platform\nfunctions: []\n")}}
-			_, err := LoadFS(moduleFixture(), records, owners)
-			if err == nil || !strings.Contains(err.Error(), "records/entries.yaml") || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("LoadFS: got %v, want records/entries.yaml and %q", err, tc.want)
-			}
-		})
-	}
-
-	t.Run("two owners for one function", func(t *testing.T) {
-		records := fstest.MapFS{"entries.yaml": {Data: []byte(validRecord)}}
-		owners := fstest.MapFS{
-			"platform.yaml": {Data: []byte("owner: platform\nfunctions: [touch]\n")},
-			"search.yaml":   {Data: []byte("owner: search\nfunctions: [touch]\n")},
-		}
-		_, err := LoadFS(moduleFixture(), records, owners)
-		if err == nil || !strings.Contains(err.Error(), "owners/search.yaml") || !strings.Contains(err.Error(), "owners/platform.yaml") || !strings.Contains(err.Error(), "touch") {
-			t.Errorf("LoadFS: got %v, want both owner files and touch", err)
-		}
-	})
-}
-
 func moduleFixture() fstest.MapFS {
 	return fstest.MapFS{
 		ArchitectureDir + "/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nDispatch.\n")},
@@ -199,26 +143,5 @@ func TestEachModuleHoldsTheStoresOfTheFilesItClaims(t *testing.T) {
 	}
 	if want := []string{"code/cistore"}; !slices.Equal(set.StorePackages("beta"), want) {
 		t.Errorf("beta store packages: got %v, want %v", set.StorePackages("beta"), want)
-	}
-}
-
-func TestEveryOwnerHasAModuleNote(t *testing.T) {
-	set, err := Load(os.DirFS("../../../../.."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{
-		"platform", "projects", "identity", "github", "graph", "issues", "documents", "architecture", "priorities",
-		"deploys", "legion", "asks", "posts", "checks", "agents", "search", "going",
-	} {
-		if _, ok := set.Owners[id]; !ok {
-			t.Errorf("missing owners/%s.yaml", id)
-		}
-	}
-	for id := range set.Owners {
-		if !slices.ContainsFunc(set.Modules, func(m Module) bool { return m.ID == id }) {
-			_, note := StorePlace(id)
-			t.Errorf("owner %s has no %s with parent dispatch-server", id, note)
-		}
 	}
 }

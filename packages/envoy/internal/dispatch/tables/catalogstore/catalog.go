@@ -13,10 +13,7 @@ type DB interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-type Table struct {
-	Name   string
-	Parent string // Empty for a table that is not a partition.
-}
+type Table struct{ Name string }
 
 type Trigger struct {
 	Table       string
@@ -35,15 +32,14 @@ type Function struct {
 	OID      uint32
 }
 
-// ReadTables lists ordinary and partitioned tables in public.
+// ReadTables lists the ordinary and partitioned tables in public. A partition belongs to its parent's
+// record, so it is not one of them.
 func ReadTables(ctx context.Context, db DB) ([]Table, error) {
 	rows, err := db.Query(ctx, `
-		select c.relname, coalesce(parent.relname, '')
+		select c.relname
 		from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		left join pg_catalog.pg_inherits i on i.inhrelid = c.oid and c.relispartition
-		left join pg_catalog.pg_class parent on parent.oid = i.inhparent
-		where n.nspname = 'public' and c.relkind in ('r', 'p')
+		where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
 		order by c.relname`)
 	return collect[Table](rows, err, "tables")
 }

@@ -1,0 +1,8 @@
+table: github_repository_visibility
+owner: github
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []
