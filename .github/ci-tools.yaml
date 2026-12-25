@@ -1372,7 +1372,7 @@ no_second_source:
   # Bazel and the worker image both fetch the archive named by .omp-pin. Update the worker
   # Dockerfile's OMP_SHA256 and this digest when the pin changes.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
+    digest: 9a52cedc08e3ef7107e688e6f9c46e678f30d9de0e3bac233346f1eb1f2516bb
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

@@ -192,7 +192,8 @@ a Secret**, and they meet nowhere:
 - `provider_keys` names variables Oh My Pi or the extension reads that must come from the providers
   Secret. The shim exports each into the Oh My Pi child's environment only, after the pod's own
   variables, so a `provider_keys` name that collides with one of `pod.env` is refused at config load.
-- `pod.env`'s `PI_CONFIG_FILES` names the operator's overlay. Legion writes no overlay of its own.
-  A role's own overlays (`role_config_files`) and those of each experiment arm its unit was drawn
-  into follow it in the list, so each of them outranks it. All of them outrank a repository's
-  `.omp/config.yml`.
+- `pod.env`'s `PI_CONFIG_FILES` names the operator's overlay. The role's own files and its
+  experiment or memory overlays follow it and take precedence. For each Oh My Pi issue role,
+  including a launch in a kept pod, the launcher stages the worker overlay with the generation's
+  files and lists it last. That overlay sets `bash.autoBackground.enabled` and
+  `eval.autoBackground.enabled` to `true`. Every overlay outranks the repository's `.omp/config.yml`.

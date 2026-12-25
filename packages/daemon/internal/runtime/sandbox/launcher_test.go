@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -362,6 +363,24 @@ func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
 	}
 }
 
+func pythonBackgroundAssets(files map[string]string) []string {
+	var enabled []string
+	for name, contents := range files {
+		var config struct {
+			Eval struct {
+				AutoBackground struct {
+					Enabled bool `yaml:"enabled"`
+				} `yaml:"autoBackground"`
+			} `yaml:"eval"`
+		}
+		if yaml.Unmarshal([]byte(contents), &config) == nil && config.Eval.AutoBackground.Enabled {
+			enabled = append(enabled, name)
+		}
+	}
+	slices.Sort(enabled)
+	return enabled
+}
+
 func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -370,6 +389,14 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	}
 	spec := claudeWorkerSpec(t)
 	start := launcherCommand(launchOf(t, r, spec), r)
+	if enabled := pythonBackgroundAssets(start.Files); len(enabled) != 0 {
+		t.Errorf("the Claude launch carries files that enable Oh My Pi Python backgrounding: %q", enabled)
+	}
+	for _, file := range strings.Split(startEnv(start)["PI_CONFIG_FILES"], ":") {
+		if strings.HasPrefix(file, generationDir(start.Generation)+"/") {
+			t.Errorf("the Claude launch reads Oh My Pi settings from a staged generation file: %q", file)
+		}
+	}
 	raw, carried := start.Files[claudeMCPFile]
 	if !carried {
 		t.Fatalf("the start command carries the files %v, want %s among them", slices.Sorted(maps.Keys(start.Files)), claudeMCPFile)
@@ -400,6 +427,9 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 		}
 	}
 	omp := launcherCommand(launchOf(t, r, workerSpec(t)), r)
+	if enabled := pythonBackgroundAssets(omp.Files); len(enabled) != 1 {
+		t.Errorf("the Oh My Pi worker launch stages %d files that enable Python backgrounding, want one", len(enabled))
+	}
 	if _, carried := omp.Files[claudeMCPFile]; carried {
 		t.Errorf("an Oh My Pi launch carries %s: %v", claudeMCPFile, slices.Sorted(maps.Keys(omp.Files)))
 	}

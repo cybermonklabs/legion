@@ -191,6 +191,8 @@ type PaneInputs struct {
 	Variants                                                                 []runtime.Variant
 	LeakCheck, LeakCheckManifestSHA256                                       string
 	DispatchBroker                                                           []string
+
+	stagedWorkerSettings string
 }
 
 func (r *Runtime) paneStateDir() string {
@@ -249,7 +251,11 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
-	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
+	overlays := slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants))
+	if in.stagedWorkerSettings != "" {
+		overlays = append(overlays, in.stagedWorkerSettings)
+	}
+	add("PI_CONFIG_FILES", strings.Join(overlays, ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
 	add(runtime.PersonTradeVariable, runtime.PersonTradeOff)
 	if in.LeakCheck != "" {
@@ -432,6 +438,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	var stagedWorkerSettings string
+	if spec.UsesOMPWorkerSettings() {
+		name := runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile)
+		stagedWorkerSettings, err = runtime.WriteSecretFile(r.stateDir, name, "Oh My Pi worker settings", runtime.OMPWorkerSettingsYAML, r.pane.Modes())
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	}
 	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.pane.Modes())
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -488,7 +502,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
-		DispatchBroker: broker,
+		DispatchBroker:       broker,
+		stagedWorkerSettings: stagedWorkerSettings,
 	}, files)
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
 	if err != nil {

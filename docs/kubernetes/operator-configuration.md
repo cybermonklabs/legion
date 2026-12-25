@@ -75,7 +75,7 @@ each issue's pod (every role of it alike) and the image probe's.
   — but a mount there would still land on what that init container writes, so it is refused here rather than left to fail in a pod).
   `legion config check` runs the same check.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
-  A role's own overlays and its unit's arms' follow the operator's in `PI_CONFIG_FILES` (below), and a kept pod's entries replace them all ("What a role started in a kept pod is told", below).
+  A kept pod uses its recorded overlays, subject to the mount checks below.
   For `OTEL_RESOURCE_ATTRIBUTES` the operator sets the attributes their deployment's spend is billed under (`acme.project=widgets`), and each launch carries them with its own `legion.issue` and `legion.role` after them, last, since the agent's OpenTelemetry detector assigns last-wins.
   A spend row names an arm (`legion.arms`, below), an issue or a role where the collector keeps it.
   The project controller's pod serves no issue and carries the role alone, and the image probe's container, which runs no role either, keeps the operator's value as the operator wrote it.
@@ -314,9 +314,9 @@ each issue's pod (every role of it alike) and the image probe's.
   a pod made with the settings overlays record tells its roles the recorded files under that mount, and a pod made before the record tells none of them until it is replaced ("A kept pod with no record" below).
   A ConfigMap or Secret volume whose `items` list each file, mounted as a directory or by `sub_path`, is one whose files the template shows ("Which files a kept pod holds" below).
 
-- Both runtimes name a role's own files right after the operator's overlays, so each outranks them, and Legion names no overlay of its own anywhere in the list: it writes none.
-  Such a role's `PI_CONFIG_FILES` in a pod its launch builds is therefore the `pod.env` value, then its own files in order, and in a pod a launch keeps it is the entries that pod was made with and holds ("What a role started in a kept pod is told" below);
-  the overlays reach the role with its start command, so its pod's containers and volumes are the ones they would be without the key, and a role the key leaves out is told what it would be told without the key.
+  Both runtimes list a role's own files after the operator's overlays, so the role's files take
+  precedence. The launcher sends the role's settings at startup. Configuring role files leaves
+  the pod's containers and volumes the same and leaves other roles' configured files alone.
   The loader refuses, at `legion config check` too, an unknown role, an empty list, a relative path, a path named twice or one `pod.env`'s `PI_CONFIG_FILES` already names, a role `worker_backends` puts on `claude`, and a file under no `volume_mounts` mount (or, under a whole ConfigMap or Secret volume that lists `items`, a file no item writes), since a pod sees only the image and the operator's mounts.
   Whether the ConfigMap holds the key is the cluster's:
   the image probe is passed `--role-config-files <role>=<files>` for each named role and, in its pod, which mounts what every pod mounts, reads each file of that role's `PI_CONFIG_FILES` (an empty entry skipped, as Oh My Pi skips it), then runs `omp config get retry.modelFallback --json` on each of the role's own files alone and on the whole list.
@@ -341,15 +341,16 @@ each issue's pod (every role of it alike) and the image probe's.
   a deployment that turns fallback on only for some roles, as here, reports the row open, and records that with `capabilities.decided.model-fallback: "<reason>"`.
 
 - **What a role started in a kept pod is told.**
-  When the daemon makes an issue pod or the controller's pod, it records on the pod template that the pod's Sandbox stores, as the annotation `legion.dev/settings-overlays`, the `PI_CONFIG_FILES` entries of each role of the pod
-  — the operator's (`pod.env`), then the role's own (`role_config_files`), in order —
-  and one list of the files of every arm the project declares (`settingsOverlaysAnnotation`, `internal/runtime/sandbox/manifest.go`).
-  A launch that builds the pod tells its role every entry the configuration names, as it always did, and writes that record;
-  a launch that keeps a pod writes none.
-  A launch that keeps a pod with a record tells its role the recorded entries, in the recorded order, then the files of its unit's arms, and leaves out each one that the test in "Which files a kept pod holds" (below) leaves out;
-  that list replaces the `pod.env` value, so a role told none of them is told an empty `PI_CONFIG_FILES`, or no such variable where `pod.env` sets none.
-  It has to be:
-  Oh My Pi refuses to start on an entry whose file is not there, so a role told the configuration's current list could name a file its pod was made too early to hold, and would never start.
+  The daemon records each role's operator and role files and every project's arm files in the
+  pod template's `legion.dev/settings-overlays` annotation when it creates the pod. A kept pod's
+  launch leaves that annotation unchanged. It uses the recorded entries in order, followed by
+  the unit's arm files the pod holds, subject to the mount checks below. The current configuration
+  may name files under mounts that the pod was created too early to have. Passing those paths
+  would prevent Oh My Pi from starting because it refuses a missing overlay.
+  The daemon then sends the worker settings file with each Oh My Pi issue role's launch,
+  including a relaunch in a kept pod whose image predates the setting. The launcher stages the file
+  in the role's private generation directory. When no configured entry survives filtering, the
+  worker settings file is the only entry. The controller can still receive an empty list.
   Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
@@ -435,9 +436,9 @@ each issue's pod (every role of it alike) and the image probe's.
   An operator's spawn whose tree has no issue record reads no random source and records no draw, so a failing random source refuses nothing; the tree runs without memory and no record is invented.
 
 - **What a memory-group role is given.**
-  In a pod its launch builds, its `PI_CONFIG_FILES` is the `pod.env` value, then its own files (`role_config_files`), then the project's memory overlays, which outrank both;
-  in a pod a launch keeps, it is the entries that pod was made with and holds, then the memory overlays that pod holds ("What a role started in a kept pod is told" above);
-  its system prompt, the file its one `--append-system-prompt` names, ends with the memory instructions, after the deployment's own.
+  Memory overlays follow the operator and role files. In a kept pod, the launcher includes only
+  the configured overlays the pod has. The runtime's worker settings file follows the memory overlays.
+  The system prompt, the file `--append-system-prompt` names, ends with the memory instructions, after the deployment's own.
   The controller is in no memory group whatever the mode says, since a memory group is a tree's and the controller runs in none;
   a role of a tree drawn `none` is told exactly what it was told before the block existed; and a block with no `instructions` appends nothing.
   The launch follows the record, not the mode:
@@ -558,8 +559,9 @@ each issue's pod (every role of it alike) and the image probe's.
   A unit whose recorded arm the file no longer names runs as a unit in no experiment does, and its row stays, so naming the arm again gives the unit the arm it was drawn into.
 
 - **What a role of a drawn unit is given.**
-  In a pod its launch builds, its `PI_CONFIG_FILES` is the `pod.env` value, then its own files (`role_config_files`), then the `config_files` of each arm its unit was drawn into whose experiment reaches its role (`roles`), in the order the project's file declares the experiments, which outrank both;
-  in a pod a launch keeps, it is the entries that pod was made with and holds, then the files of those arms that the pod holds ("What a role started in a kept pod is told" above).
+  An arm's `config_files` follow the operator and role files in the order the project declares its
+  experiments. A kept pod receives the configured overlays it has. The runtime lists the worker
+  settings file last.
   Its system prompt, the file its one `--append-system-prompt` names, ends with each such arm's `instructions`, in that same order, after the deployment's own.
   The daemon reads every declared arm's `instructions` at boot, refuses a file it cannot read or that holds nothing, and keeps its own copy under the state directory, so no pod reads the operator's file; it reads each file into that copy again before every launch, so an edit reaches the next launch with no restart and replaces no pod, where the file is in a directory mount rather than a `subPath` one.
   The controller is in no experiment whatever the modes say, since a unit is a tree or an issue and the controller runs in neither.
@@ -871,10 +873,14 @@ each issue's pod (every role of it alike) and the image probe's.
   The pod checks, the image probe, the pod events and the settings answer never print a `provider_keys` variable that holds a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a run of 16 letters and digits, read in any case, as an upper-case token pasted in its place does: the pod checks name it `a variable that holds a token's run`, the image probe and the pod events `a provider_keys variable that holds a token's run`, and the settings answer `provider_keys entry <n>`.
 
 - **Settings order.**
-  Oh My Pi reads `PI_CONFIG_FILES` in order, each overlay outranking the ones before it and all of them outranking a repository's `.omp/config.yml`.
-  Legion writes no overlay at all: the list a role reads is the operator's own overlays, then that role's own (`role_config_files`), then the overlays of each arm its unit was drawn into (the project's memory overlays, `projects.<KEY>.memory.config_files`, where its tree was drawn into the memory group), composed by the runtime that starts the role, and the shim passes it through untouched.
-  In a pod a launch keeps, the list is the entries that pod was made with and holds ("What a role started in a kept pod is told" above).
-  So nothing of Legion's holds a repository's settings off — they reach a pod's agent as they reach any agent session, under the operator's overlay — and nothing of Legion's turns a pinned binary's own defaults off either: background work (`async.enabled`, `bash.autoBackground.enabled`) is on for every role, as it is for `--mode rpc`.
+  Oh My Pi reads `PI_CONFIG_FILES` in order. Later files take precedence over earlier files and
+  all overlay files take precedence over a repository's `.omp/config.yml`.
+  The list starts with the operator's files, then the role's own files, then the unit's experiment
+  or memory overlays. For Oh My Pi issue roles, the runtime stages a worker settings file and lists
+  it last, even on a launch in a kept pod. The file sets `bash.autoBackground.enabled` and
+  `eval.autoBackground.enabled` to `true`, overriding any earlier values. The shim passes the list through.
+  The controller and Claude Code launches receive no worker settings file.
+  Oh My Pi's defaults still govern other unset keys, including `async.enabled`.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`: an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).
   Legion's runtime sets `OMP_SESSION_EXCLUSIVE=1` on every launch that resumes a recorded Oh My Pi session ([Resume](session-store.md#resume)), and an operator's pod may not set it either, since it holds that resume to the session the daemon recorded.

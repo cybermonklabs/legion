@@ -18,6 +18,7 @@ from casecap.bun_timeouts import (
     preload_paths,
     registration_scope,
     stale_source_rows,
+    syntax_inputs,
 )
 
 
@@ -154,6 +155,42 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(inherited_default([], 5_000, paths, {paths[0]: "p"}, scanned), 5_000)
         self.assertEqual(inherited_default(["--parallel=4"], 5_000, (), {paths[0]: "p"}, scanned), 5_000)
         self.assertIn("rose", self.compare(source, source.replace("60000", "60001"))[0])
+
+    def test_candidate_keeps_only_selected_unchanged_legacy_preload_defaults(self):
+        path = "packages/pi-legion/worker-clock.ts"
+        prior = 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);'
+        changed = prior.replace("300000", "400000")
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        )
+        words, preloads = ["--parallel=4"], [path]
+        for candidate, previously_selected, expected in (
+            (prior, True, 300_000),
+            (changed, True, 5_000),
+            (prior, False, 5_000),
+        ):
+            with self.subTest(candidate=candidate, previously_selected=previously_selected):
+                inputs, before, after = syntax_inputs({path}, {path: prior}, {path: candidate})
+                scanned = parse_sources(inputs, compiler)
+                self.assertEqual(inherited_default(words, 5_000, preloads, before, scanned, historical=True), 300_000)
+                self.assertEqual(
+                    inherited_default(
+                        words, 5_000, preloads, after, scanned, base_preload_ids=before if previously_selected else {},
+                    ),
+                    expected,
+                )
+
+    def test_new_or_changed_computed_defaults_still_require_literals(self):
+        imports = 'import {setDefaultTimeout} from "bun:test";'
+        prior = imports + "const bound = 300000; setDefaultTimeout(bound);"
+        self.assertEqual(self.compare(prior, prior), [])
+        for base, head in ((imports, prior), (prior, prior.replace("300000", "400000"))):
+            with self.subTest(base=base, head=head):
+                problems = self.compare(base, head)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("timeout must be a positive integer literal", problems[0])
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"

@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  Legion enables Oh My Pi's native Bash and Python auto-backgrounding for workers.
+  A backgrounded call returns its job ID and Oh My Pi delivers completion.
+  Unmanaged calls stay in the foreground, and Bash keeps its native timeout.

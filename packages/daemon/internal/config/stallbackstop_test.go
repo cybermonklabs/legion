@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -71,12 +72,19 @@ func TestAZeroStallBackstopSwitchesTheBackstopOffForThatRole(t *testing.T) {
 	}
 }
 
+func requireBackstopMinimum(t *testing.T, err error, key, arithmetic string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("Load accepted a backstop below the minimum for %s", key)
+	}
+	if text := err.Error(); !strings.HasPrefix(text, key+" ") || !strings.Contains(text, arithmetic) {
+		t.Fatalf("Load = %v, want field %s and minimum arithmetic %s", err, key, arithmetic)
+	}
+}
+
 func TestAStallBackstopBelowTheLadderIsRefusedWithItsArithmetic(t *testing.T) {
 	_, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4}\n"), noEnv)
-	want := "worker_stall_backstop_hours.implementer (4h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load = %v, want %q", err, want)
-	}
+	requireBackstopMinimum(t, err, "worker_stall_backstop_hours.implementer (4h0m0s)", "4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s")
 
 	ladder := StallCallBoundLong + StallCallGrace + 2*StallStep
 	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4.15}\n"), noEnv)
@@ -93,10 +101,7 @@ func TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline(t *testing.T) {
 	floor := StallDeclaredDeadlineCap + StallCallGrace + 2*StallStep
 
 	_, err := Load(backstopFile(t, "worker_stall_backstop_hours: {tester: 1}\n"), env)
-	want := "worker_stall_backstop_hours.tester (1h0m0s) is below the whole stall ladder the tester's own plugin runs (1h0m0s + 5m0s + 2 × 2m0s = 1h9m0s, where the first number is the hour the host clamps a call's own declared deadline to, longer here than the 30m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load = %v, want %q", err, want)
-	}
+	requireBackstopMinimum(t, err, "worker_stall_backstop_hours.tester (1h0m0s)", "1h0m0s + 5m0s + 2 × 2m0s = 1h9m0s")
 
 	cfg, err := Load(backstopFile(t, ""), env)
 	if err != nil {
@@ -133,10 +138,7 @@ func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.
 	}
 
 	_, err = Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4}\n"), env)
-	want := "worker_stall_backstop_hours.implementer (4h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load with the worker's watch off = %v, want %q", err, want)
-	}
+	requireBackstopMinimum(t, err, "worker_stall_backstop_hours.implementer (4h0m0s)", "4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s")
 }
 
 func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
@@ -147,10 +149,7 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 		"LEGION_STALL_NOT_A_LIMIT_MS": "1",
 	})
 	_, err := Load(backstopFile(t, "worker_stall_backstop_hours: {tester: 5}\n"), env)
-	want := "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (6h0m0s + 10m0s + 2 × 3m0s = 6h16m0s, where the first number is the 6h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Load = %v, want %q", err, want)
-	}
+	requireBackstopMinimum(t, err, "worker_stall_backstop_hours.tester (5h0m0s)", "6h0m0s + 10m0s + 2 × 3m0s = 6h16m0s")
 
 	cfg, err := Load(backstopFile(t, ""), env)
 	if err != nil {
@@ -176,24 +175,54 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 }
 
 func TestTheStallBackstopRefusalNamesANumberOfATokensRunByItsKeyOrVariable(t *testing.T) {
-	const tail = "): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
 	for _, tc := range []struct {
-		name, body, want string
-		env              map[string]string
+		name, body, key string
+		env             map[string]string
+		visible         []string
+		hidden          []string
 	}{
-		{name: "a bound of many places", body: "worker_stall_backstop_hours: {implementer: 1.0123456789}\n",
-			want: "worker_stall_backstop_hours.implementer is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
-		{name: "a grace of many digits", body: "worker_stall_backstop_hours: {implementer: 6}\n", env: map[string]string{"LEGION_STALL_CALL_GRACE_MS": "36000000000"},
-			want: "worker_stall_backstop_hours.implementer (6h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + LEGION_STALL_CALL_GRACE_MS + 2 × 2m0s = their sum, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
-		{name: "a call bound of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "36000000000"},
-			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (LEGION_STALL_CALL_BOUND_MS + 5m0s + 2 × 2m0s = their sum, where the first number is the LEGION_STALL_CALL_BOUND_MS bound a call no deadline judges runs on" + tail},
-		{name: "a step of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_STEP_MS": "36000000000"},
-			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (1h0m0s + 5m0s + 2 × LEGION_STALL_STEP_MS = their sum, where the first number is the 1h0m0s bound a call no deadline judges runs on" + tail},
+		{
+			name: "a bound of many places", body: "worker_stall_backstop_hours: {implementer: 1.0123456789}\n",
+			key:     "worker_stall_backstop_hours.implementer",
+			visible: []string{"4h0m0s", "5m0s", "2m0s", "4h9m0s"},
+			hidden:  []string{"1.0123456789", "1h0m44.44444404s"},
+		},
+		{
+			name: "a grace of many digits", body: "worker_stall_backstop_hours: {implementer: 6}\n",
+			env:     map[string]string{"LEGION_STALL_CALL_GRACE_MS": "36000000000"},
+			key:     "worker_stall_backstop_hours.implementer",
+			visible: []string{"6h0m0s", "4h0m0s", "LEGION_STALL_CALL_GRACE_MS", "2m0s"},
+			hidden:  []string{"36000000000", "10000h0m0s", "10004h4m0s"},
+		},
+		{
+			name: "a call bound of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n",
+			env:     map[string]string{"LEGION_STALL_CALL_BOUND_MS": "36000000000"},
+			key:     "worker_stall_backstop_hours.tester",
+			visible: []string{"5h0m0s", "LEGION_STALL_CALL_BOUND_MS", "2m0s"},
+			hidden:  []string{"36000000000", "10000h0m0s", "10000h9m0s"},
+		},
+		{
+			name: "a step of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n",
+			env:     map[string]string{"LEGION_STALL_STEP_MS": "36000000000"},
+			key:     "worker_stall_backstop_hours.tester",
+			visible: []string{"5h0m0s", "1h0m0s", "LEGION_STALL_STEP_MS"},
+			hidden:  []string{"36000000000", "10000h0m0s", "20001h5m0s"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(backstopFile(t, tc.body), envMap(tc.env))
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("Load = %v, want %q", err, tc.want)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.key+" ") {
+				t.Fatalf("Load = %v, want the refusal to identify %s", err, tc.key)
+			}
+			for _, value := range tc.visible {
+				if !strings.Contains(err.Error(), value) {
+					t.Errorf("Load = %v, want visible field or duration %q", err, value)
+				}
+			}
+			for _, value := range tc.hidden {
+				if strings.Contains(err.Error(), value) {
+					t.Errorf("Load exposed numeric value %q in %v", value, err)
+				}
 			}
 		})
 	}

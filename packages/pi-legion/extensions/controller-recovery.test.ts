@@ -2,12 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { stallSweepMs } from "@legion/pi-shared/stall-limits";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
-import { STALL_WATCH_ENTRY } from "../src/stall-evidence";
 import {
   COLD_PANE_GUARD_MS,
   conversation,
@@ -23,66 +20,85 @@ afterEach(async () => {
 }, COLD_PANE_GUARD_MS);
 
 const CALL_BOUND_MS = 500;
+const HELD_CALL_GUARD_MS = 55_000;
 const RECOVERY_GUARD_MS = 40_000;
-const STUCK_CALL_BOUND_MS = 60_000;
-const STEP_MS = 1_000;
+const HELD_CALL_BOUND_MS = 1_500;
 const STUCK_TOOL = "recovery_stuck_tool";
 const testDirectory = temporaryDirectories("controller-recovery");
 
-const stalledAbortExtension = `
+const heldToolExtension = `
 export default function (pi) {
-  const now = Date.now;
-  let offset = 0;
-  Date.now = () => now() + offset;
-  const tool = Promise.withResolvers();
+  const gate = process.env.TEST_TOOL_GATE;
+  const settlesOnAbort = process.env.TEST_TOOL_SETTLES_ON_ABORT === "true";
   pi.registerTool({
-    name: ${JSON.stringify(STUCK_TOOL)}, label: "Stuck tool", description: "Does not settle on cancellation",
+    name: ${JSON.stringify(STUCK_TOOL)}, label: "Held tool", description: "Waits for a fixture gate",
     parameters: { type: "object", properties: {} },
-    execute: () => tool.promise,
-  });
-  pi.on("tool_execution_start", (event) => {
-    if (event.toolName === ${JSON.stringify(STUCK_TOOL)}) offset = ${STUCK_CALL_BOUND_MS + 1};
-  });
-  pi.on("session_start", (_event, context) => {
-    // Legion's session_start has captured the test clock; leave the host's clock real.
-    Date.now = now;
-    const prototype = Object.getPrototypeOf(context);
-    const abort = context.abort;
-    if (typeof abort !== "function") throw new Error("host has no abort method");
-    Object.defineProperty(prototype, "abort", {
-      configurable: true,
-      value: async function () {
-        await fetch(process.env.TEST_ABORT_GATE);
-        const aborting = abort.call(this);
-        tool.resolve({ content: [{ type: "text", text: "The held tool returned." }], details: {} });
-        await aborting;
-      },
-    });
+    execute: async (id, _input, signal) => {
+      const aborted = Promise.withResolvers();
+      signal.addEventListener("abort", () => {
+        void fetch(new URL("/abort", gate), {
+          method: "POST",
+          body: JSON.stringify({
+            id, name: signal.reason?.name, deadlineMs: signal.reason?.deadlineMs,
+          }),
+        }).catch(() => undefined);
+        if (settlesOnAbort) aborted.reject(signal.reason);
+      }, { once: true });
+      await Promise.race([fetch(new URL("/hold", gate), { method: "POST", body: id }), aborted.promise]);
+      return { content: [{ type: "text", text: "The held tool returned." }], details: {} };
+    },
   });
 }
 `;
 
-test.skipIf(skip)(
-  "TestControllerStuckCallIsCancelledAndSessionResumes",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+test.skipIf(skip).each([
+  ["held", false],
+  ["abort-responsive", true],
+] as const)(
+  "a controller tool that is %s hits its native deadline and the same session continues",
+  async (_kind, settlesOnAbort) => {
+    useRowGuard(HELD_CALL_GUARD_MS);
     let claimed: string | undefined;
     const ready = newHold();
-    const releaseAbort = newHold();
+    const releaseTool = newHold();
+    let toolCallId: string | undefined;
+    const aborts: unknown[] = [];
     const gate = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: async () => {
-        await releaseAbort.wait();
+      fetch: async (request) => {
+        switch (new URL(request.url).pathname) {
+          case "/hold":
+            toolCallId = await request.text();
+            await releaseTool.wait();
+            break;
+          case "/abort":
+            aborts.push(await request.json());
+            break;
+          default:
+            return new Response(null, { status: 404 });
+        }
         return new Response(null, { status: 204 });
       },
     });
     cleanup.push(async () => {
-      releaseAbort.release();
+      releaseTool.release();
       await gate.stop(true);
     });
-    const extension = path.join(testDirectory("extensions"), "stalled-abort.ts");
-    await writeFile(extension, stalledAbortExtension);
+    const writes: string[] = [];
+    const dispatch = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          writes.push(`${request.method} ${new URL(request.url).pathname}`);
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    cleanup.push(() => dispatch.stop(true));
+    const extension = path.join(testDirectory("extensions"), "held-tool.ts");
+    await writeFile(extension, heldToolExtension);
     const session = await startDaemonController(
       {
         ready,
@@ -93,9 +109,11 @@ test.skipIf(skip)(
       {
         extensions: [extension],
         environment: async () => ({
-          LEGION_STALL_CALL_BOUND_MS: String(STUCK_CALL_BOUND_MS),
-          LEGION_STALL_STEP_MS: String(STEP_MS),
-          TEST_ABORT_GATE: gate.url.href,
+          DISPATCH_URL: dispatch.url.href,
+          DISPATCH_TOKEN: "fixture-token",
+          LEGION_STALL_CALL_BOUND_MS: String(HELD_CALL_BOUND_MS),
+          TEST_TOOL_GATE: gate.url.href,
+          TEST_TOOL_SETTLES_ON_ABORT: String(settlesOnAbort),
         }),
       }
     );
@@ -111,38 +129,29 @@ test.skipIf(skip)(
     const first = await session.nextTurn("controller start prompt");
     first.replyBlocks([{ type: "tool_use", name: STUCK_TOOL, input: {} }]);
 
-    await session.until("the watchdog to ask the host to abort", () =>
-      releaseAbort.reached() ? true : undefined
+    await session.until("the foreground tool to reach its gate", () =>
+      releaseTool.reached() ? true : undefined
     );
-    await session.until("the watchdog to record the bounded abort step", async () =>
-      (await session.transcriptLines()).find((line) => {
-        if (!line.includes(STALL_WATCH_ENTRY)) return false;
-        const entry = JSON.parse(line);
-        return entry.data?.kind === "step" && entry.data.step === "abort-turn";
-      })
-    );
-    const exitOpportunity = performance.now() + STEP_MS + 2 * stallSweepMs({ stepMs: STEP_MS });
-    await session.until("the controller to survive the process-exit opportunity", () =>
-      performance.now() >= exitOpportunity ? true : undefined
-    );
-    const held = await session.state();
-    expect(held.sessionId).toBe(before);
-    expect(held.isSettled).toBe(false);
-    releaseAbort.release();
-    const next = await session.nextTurn("the restart message's model request");
+    const next = await session.nextTurn("the native deadline result while the tool is still held");
     expect(conversation(next.request)).toContain(
-      `Your turn was ended because its \`${STUCK_TOOL}\` call`
+      `did not finish within its deadline of ${HELD_CALL_BOUND_MS} ms`
     );
-    await session.until("the watchdog restart message in the transcript", async () =>
-      (await session.transcriptLines()).find((line) => line.includes(STALL_RESTART_MESSAGE))
-    );
+    expect(conversation(next.request)).not.toContain("The held tool returned.");
+    await session.until("the held tool to report its signal abortion", () => aborts[0]);
+    expect(toolCallId).toEqual(expect.any(String));
+    expect(aborts).toEqual([
+      { id: toolCallId, name: "ToolDeadlineExceededError", deadlineMs: HELD_CALL_BOUND_MS },
+    ]);
+    expect((await session.state()).sessionId).toBe(before);
+    releaseTool.release();
     next.reply("I can continue the board review.");
     await session.until("the resumed turn to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
     expect((await session.state()).sessionId).toBe(before);
+    expect(writes).toEqual([]);
   },
-  COLD_PANE_GUARD_MS + RECOVERY_GUARD_MS
+  55_000
 );
 
 test.skipIf(skip)(
@@ -151,11 +160,15 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const record = { key: "LEGION-1", title: `Fresh board item ${randomUUID()}`, status: "todo" };
     let listReads = 0;
+    const writes: string[] = [];
     const dispatch = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch(request) {
         const url = new URL(request.url);
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          writes.push(`${request.method} ${url.pathname}`);
+        }
         if (
           url.pathname === "/api/v1/issues" &&
           url.searchParams.get("label") === "person-request"
@@ -216,6 +229,10 @@ test.skipIf(skip)(
     await session.until("the board check to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
+    expect(writes).toEqual([]);
+    console.error(
+      `Controller session ${String(beforeBash)} received Oh My Pi's ${CALL_BOUND_MS} ms deadline result without a Dispatch write.`
+    );
 
     const summary = "The controller reviewed the project board.";
     const firstCompactionRequest = session.turns.length;
@@ -249,6 +266,7 @@ test.skipIf(skip)(
     await session.restart(["--resume", before]);
     expect((await session.state()).sessionId).toBe(before);
     await verifyPrompt(START_MESSAGE, "first prompt after restarting the controller process");
+    expect(writes).toEqual([]);
   },
   COLD_PANE_GUARD_MS
 );

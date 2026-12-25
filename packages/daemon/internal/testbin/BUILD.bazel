@@ -9,6 +9,7 @@ go_library(
         "natives.go",
         "omp.go",
         "ompdir.go",
+        "omp_worker_settings.go",
         "testbin.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testbin",
@@ -16,6 +17,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
     ],

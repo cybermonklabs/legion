@@ -215,7 +215,8 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if start := launcherCommand(l, r); start.ResumeFile != controllerSession || start.Files[bootTokenKey] != spec.BootToken {
+	start := launcherCommand(l, r)
+	if start.ResumeFile != controllerSession || start.Files[bootTokenKey] != spec.BootToken {
 		t.Errorf("start command resumes %q with boot token %q, want %q and the launch's own", start.ResumeFile, start.Files[bootTokenKey], controllerSession)
 	}
 }

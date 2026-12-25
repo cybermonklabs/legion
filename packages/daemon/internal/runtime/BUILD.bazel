@@ -9,6 +9,7 @@ go_library(
         "gateway_class.go",
         "leakcheck.go",
         "locator.go",
+        "omp_worker_settings.go",
         "outcome.go",
         "paneenv.go",
         "podimage.go",

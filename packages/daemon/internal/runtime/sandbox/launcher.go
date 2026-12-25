@@ -758,6 +758,15 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
+	if l.spec.UsesOMPWorkerSettings() {
+		name := runtime.OMPWorkerSettingsFile
+		files[name] = runtime.OMPWorkerSettingsYAML
+		overlays := dir + "/" + name
+		if configured := shimwire.EnvValue(values, settingsOverlays); configured != "" {
+			overlays = configured + ":" + overlays
+		}
+		values = append(shimwire.WithoutEnv(values, settingsOverlays), settingsOverlays+"="+overlays)
+	}
 	if l.promptArms != "" {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
 		files[name] = l.promptArms
