@@ -3,10 +3,12 @@
 package main
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"go/types"
 	"maps"
 	"os"
 	"path"
@@ -80,7 +82,11 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 			r.finding("dependency", "%s: cannot read it for fixture references: %v", file, err)
 			continue
 		}
-		if found := fixtureRefsOf(file, src); len(found.refs) > 0 {
+		found, ambiguous := r.fixtureRefsOf(r.headTree, file, src)
+		if ambiguous > 0 {
+			r.finding("dependency", "%s:%d: cannot read it for fixture references: %s", file, ambiguous, tsAmbiguity)
+		}
+		if len(found.refs) > 0 {
 			refs[file] = found
 			files = append(files, file)
 		}
@@ -103,7 +109,11 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 		found, ok := baseRefs[file]
 		if !ok {
 			if src, old, ok := r.baseSource(file); ok {
-				found = fixtureRefsOf(old, src)
+				var ambiguous int
+				found, ambiguous = r.fixtureRefsOf(r.baseTree, old, src)
+				if ambiguous > 0 {
+					r.finding("dependency", "the base's %s:%d: cannot read it for fixture references: %s", old, ambiguous, tsAmbiguity)
+				}
 			}
 			baseRefs[file] = found
 		}
@@ -228,9 +238,9 @@ func isTestFile(file string) bool {
 	return isTypeScript(file) && strings.Contains(path.Base(file), ".test.")
 }
 
-func fixtureRefsOf(file string, src []byte) fileRefs {
+func (r *runner) fixtureRefsOf(tree, file string, src []byte) (fileRefs, int) {
 	if !strings.Contains(string(src), "fixtures") {
-		return fileRefs{}
+		return fileRefs{}, 0
 	}
 	test := isTestFile(file)
 	var found fileRefs
@@ -240,7 +250,7 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 		}
 	}
 	if path.Ext(file) == ".go" {
-		found.writer = strings.HasSuffix(file, "_test.go") && producer(file, src)
+		found.writer = strings.HasSuffix(file, "_test.go") && r.producer(tree, file, src)
 		fset := token.NewFileSet()
 		handle := fset.AddFile(file, -1, len(src))
 		var s scanner.Scanner
@@ -264,11 +274,14 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 				}
 			}
 		}
-		return found
+		return found, 0
 	}
-	text := lexTypeScript(src)
+	text, specs, ambiguous := tsRead(src)
+	if ambiguous > 0 {
+		return fileRefs{}, ambiguous
+	}
 	imported := map[tsString]bool{}
-	for _, spec := range tsImports(text) {
+	for _, spec := range specs {
 		imported[tsString{value: spec.spec, line: spec.line}] = true
 		add(tsSpecifier(spec.spec), "import", spec.line)
 	}
@@ -279,43 +292,103 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 			}
 		}
 	}
-	return found
+	return found, 0
 }
 
-func producer(file string, src []byte) bool {
+func (r *runner) producer(tree, file string, src []byte) bool {
 	if !strings.Contains(string(src), "update") {
 		return false
 	}
-	parsed, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, file, src, 0)
 	if err != nil {
 		return false
 	}
-	flagName := ""
-	for _, spec := range parsed.Imports {
+	declares := false
+	var guards []*ast.Ident
+	flagName := flagImportName(parsed)
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.CallExpr:
+			declares = declares || flagName != "" && declaresUpdate(n, flagName)
+		case *ast.IfStmt:
+			if deref, ok := n.Cond.(*ast.StarExpr); ok {
+				if name, ok := deref.X.(*ast.Ident); ok && name.Name == "update" {
+					guards = append(guards, name)
+				}
+			}
+		}
+		return !declares
+	})
+	if declares || len(guards) == 0 {
+		return declares
+	}
+	files := append([]*ast.File{parsed}, packageFiles(fset, tree, file, parsed.Name.Name, 0)...)
+	info := checkOpaque(fset, files, r.packageName)
+	flags := updateFlags(files, info)
+	return slices.ContainsFunc(guards, func(guard *ast.Ident) bool {
+		obj := info.Uses[guard]
+		return obj != nil && flags[obj]
+	})
+}
+
+func flagImportName(file *ast.File) string {
+	name := ""
+	for _, spec := range file.Imports {
 		if importPath, err := strconv.Unquote(spec.Path.Value); err == nil && importPath == "flag" {
-			flagName = "flag"
+			name = "flag"
 			if spec.Name != nil {
-				flagName = spec.Name.Name
+				name = spec.Name.Name
 			}
 		}
 	}
-	found := false
-	ast.Inspect(parsed, func(node ast.Node) bool {
-		if found {
-			return false
-		}
-		switch n := node.(type) {
-		case *ast.CallExpr:
-			found = flagName != "" && declaresUpdate(n, flagName)
-		case *ast.IfStmt:
-			if deref, ok := n.Cond.(*ast.StarExpr); ok {
-				name, ok := deref.X.(*ast.Ident)
-				found = ok && name.Name == "update" && name.Obj == nil
+	return name
+}
+
+func updateFlags(files []*ast.File, info *types.Info) map[types.Object]bool {
+	flags := map[types.Object]bool{}
+	mark := func(expr ast.Expr) {
+		if id, ok := expr.(*ast.Ident); ok {
+			if obj := cmp.Or(info.Defs[id], info.Uses[id]); obj != nil {
+				flags[obj] = true
 			}
 		}
-		return !found
-	})
-	return found
+	}
+	for _, file := range files {
+		flagName := flagImportName(file)
+		if flagName == "" {
+			continue
+		}
+		declared := func(expr ast.Expr) bool {
+			call, ok := expr.(*ast.CallExpr)
+			return ok && declaresUpdate(call, flagName)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.ValueSpec:
+				for i, name := range n.Names {
+					if i < len(n.Values) && declared(n.Values[i]) {
+						mark(name)
+					}
+				}
+			case *ast.AssignStmt:
+				for i, lhs := range n.Lhs {
+					if len(n.Lhs) == len(n.Rhs) && declared(n.Rhs[i]) {
+						mark(lhs)
+					}
+				}
+			case *ast.CallExpr:
+				if !declared(n) {
+					break
+				}
+				if bound, ok := n.Args[0].(*ast.UnaryExpr); ok && bound.Op == token.AND {
+					mark(bound.X)
+				}
+			}
+			return true
+		})
+	}
+	return flags
 }
 
 func declaresUpdate(call *ast.CallExpr, flagName string) bool {

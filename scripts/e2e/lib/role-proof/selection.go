@@ -25,6 +25,7 @@ type extendedRoots struct {
 
 type undeclaredNames struct {
 	from *listing
+	dir  string
 	errs []string
 }
 
@@ -87,7 +88,7 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 			}
 			r.extendedFrom[l.mod][build][dir] = append(r.extendedFrom[l.mod][build][dir], ext)
 			if len(unresolved) > 0 {
-				extended[build].undeclared[dir] = append(extended[build].undeclared[dir], undeclaredNames{from: l, errs: unresolved})
+				extended[build].undeclared[dir] = append(extended[build].undeclared[dir], undeclaredNames{from: l, dir: dir, errs: unresolved})
 			}
 		}
 		for file := range only {
@@ -107,6 +108,7 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots, selected map[string]string) []testEntry {
 	linked, unmade := r.linking(mod, build, "rdeps-extended", slices.Sorted(maps.Values(ext.roots))...)
 	roots, only := map[string]string{}, map[string]bool{}
+	var undeclared []undeclaredNames
 	for _, dir := range slices.Sorted(maps.Keys(ext.roots)) {
 		_, declared := selected[dir]
 		_, links := linked[dir]
@@ -114,9 +116,7 @@ func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots
 			continue
 		}
 		roots[dir] = ext.roots[dir]
-		for _, names := range ext.undeclared[dir] {
-			names.from.incomplete("%s: its test files use names no test file of its package declares: %s", dir, strings.Join(names.errs, "; "))
-		}
+		undeclared = append(undeclared, ext.undeclared[dir]...)
 		for file := range ext.only {
 			if path.Dir(file) == dir {
 				only[file] = true
@@ -126,7 +126,9 @@ func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots
 	if len(roots) == 0 {
 		return nil
 	}
-	return r.inventoryOf(r.list(mod, build, "deps-extended", slices.Sorted(maps.Values(roots))), roots, only)
+	l := r.list(mod, build, "deps-extended", slices.Sorted(maps.Values(roots)))
+	l.undeclared = undeclared
+	return r.inventoryOf(l, roots, only)
 }
 
 func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
@@ -156,7 +158,7 @@ func (r *runner) declaredBuild(file string) (module, goBuild, bool) {
 	if !ok || goToolSkips(mod, file) {
 		return module{}, goBuild{}, false
 	}
-	fb, err := readFileBuild(filepath.Join(r.headTree, filepath.FromSlash(file)), file)
+	fb, err := r.readFileBuild(mod, filepath.Join(r.headTree, filepath.FromSlash(file)), file)
 	if err != nil || fb.ignore || !fb.ok || fb.build == (goBuild{}) {
 		return module{}, goBuild{}, false
 	}

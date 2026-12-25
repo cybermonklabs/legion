@@ -3,12 +3,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -284,6 +286,7 @@ func (r *runner) declaringFiles(l *listing, roots map[string]string) declaration
 
 func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool) []testEntry {
 	if l.unlisted {
+		l.reportUndeclared()
 		return nil
 	}
 	rootIDs := map[string]bool{}
@@ -356,6 +359,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 		}
 		l.report(problems)
 	}
+	l.reportUndeclared()
 	l.reportTypeErrors(rootIDs)
 	started = time.Now()
 	building := r.activity("ssa", l.where(), 0)
@@ -806,7 +810,7 @@ func (r *runner) compareDir(dir string, changed map[string]bool) {
 	base := map[string]*matcher{}
 	var baseErr error
 	for _, file := range goFiles(r.baseTree, dir) {
-		texts, err := readTexts(filepath.Join(r.baseTree, filepath.FromSlash(file)))
+		texts, err := readTexts(r.baseTree, file)
 		if err != nil {
 			if baseErr == nil {
 				baseErr = fmt.Errorf("the base's %s: %w", file, err)
@@ -831,7 +835,7 @@ func (r *runner) compareDir(dir string, changed map[string]bool) {
 		return -1
 	})
 	for _, file := range head {
-		texts, err := readTexts(filepath.Join(r.headTree, filepath.FromSlash(file)))
+		texts, err := readTexts(r.headTree, file)
 		if err == nil && changed[file] {
 			err = baseErr
 		}
@@ -915,9 +919,13 @@ func goFiles(tree, dir string) []string {
 	return out
 }
 
-func readTexts(file string) (*fileTexts, error) {
-	src, err := os.ReadFile(file)
+func readTexts(tree, file string) (*fileTexts, error) {
+	src, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(file)))
 	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
 		return nil, err
 	}
 	fset := token.NewFileSet()

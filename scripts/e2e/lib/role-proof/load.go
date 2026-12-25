@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -64,7 +63,7 @@ func (b goBuild) logPrefix(step string) string {
 	if b == (goBuild{}) {
 		return "go-list-" + step + "-"
 	}
-	return "go-list-" + step + "-" + strings.NewReplacer("=", "-", ",", "-", " ", "-").Replace(strings.ToLower(b.String())) + "-"
+	return "go-list-" + step + "-" + strings.NewReplacer("=", "-", ",", "-", " ", "-").Replace(b.String()) + "-"
 }
 
 const listFields = "ImportPath,Name,Dir,ForTest,Export,Standard,GoFiles,CgoFiles,CompiledGoFiles,IgnoredGoFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors,Incomplete"
@@ -120,17 +119,18 @@ func (b goBuild) excludesBinary(main *listedPkg) bool {
 }
 
 type listing struct {
-	r        *runner
-	mod      module
-	build    goBuild
-	logs     string
-	goarch   string
-	pkgs     map[string]*listedPkg
-	typed    map[string]*typedPkg
-	gc       types.Importer
-	unlisted bool
-	broken   bool
-	problem  string
+	r          *runner
+	mod        module
+	build      goBuild
+	logs       string
+	goarch     string
+	pkgs       map[string]*listedPkg
+	typed      map[string]*typedPkg
+	gc         types.Importer
+	unlisted   bool
+	broken     bool
+	problem    string
+	undeclared []undeclaredNames
 }
 
 type typedPkg struct {
@@ -304,6 +304,12 @@ func (l *listing) report(problems []listProblem) {
 	}
 }
 
+func (l *listing) reportUndeclared() {
+	for _, names := range l.undeclared {
+		names.from.incomplete("%s: its test files use names no test file of its package declares: %s", names.dir, strings.Join(names.errs, "; "))
+	}
+}
+
 func (l *listing) listProblems(roots map[string]bool) []listProblem {
 	var problems []listProblem
 	add := func(text, err string) {
@@ -385,6 +391,63 @@ func (r *runner) treeDir(pkg *listedPkg) (string, bool) {
 type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+func checkOpaque(fset *token.FileSet, files []*ast.File, packageName func(importPath string) string) *types.Info {
+	var selected []string
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if _, ok := sel.X.(*ast.Ident); ok {
+					selected = append(selected, sel.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
+	slices.Sort(selected)
+	selected = slices.Compact(selected)
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{
+		Importer: importerFunc(func(importPath string) (*types.Package, error) {
+			pkg := types.NewPackage(importPath, packageName(importPath))
+			for _, name := range selected {
+				obj := types.NewTypeName(token.NoPos, pkg, name, nil)
+				types.NewNamed(obj, types.NewStruct(nil, nil), nil)
+				pkg.Scope().Insert(obj)
+			}
+			pkg.MarkComplete()
+			return pkg, nil
+		}),
+		Error: func(error) {},
+	}
+	_, _ = conf.Check(files[0].Name.Name, fset, files, info)
+	return info
+}
+
+func packageFiles(fset *token.FileSet, tree, file, name string, mode parser.Mode) []*ast.File {
+	dir := path.Dir(file)
+	entries, err := os.ReadDir(filepath.Join(tree, filepath.FromSlash(dir)))
+	if err != nil {
+		return nil
+	}
+	test := strings.HasSuffix(file, "_test.go")
+	var files []*ast.File
+	for _, entry := range entries {
+		sibling := path.Join(dir, entry.Name())
+		if sibling == file || !entry.Type().IsRegular() || path.Ext(sibling) != ".go" || !test && strings.HasSuffix(sibling, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(sibling)))
+		if err != nil {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, sibling, src, mode|parser.ParseComments)
+		if err == nil && parsed.Name.Name == name && buildConstraint(parsed) != "ignore" {
+			files = append(files, parsed)
+		}
+	}
+	return files
+}
 
 func (l *listing) check(id string) *typedPkg {
 	if t, ok := l.typed[id]; ok {
@@ -577,8 +640,8 @@ func (l *listing) extension(importPath string) (goBuild, string, []string, []str
 		if len(declares) == 0 {
 			continue
 		}
-		fb := fileBuildOf(parsed.file, file)
-		if !fb.ok {
+		fb, err := l.r.readFileBuild(l.mod, filepath.Join(pkg.Dir, file), file)
+		if err != nil || !fb.ok {
 			continue
 		}
 		for _, key := range declares {
@@ -665,7 +728,6 @@ func defaultGOARCH() string {
 
 var (
 	knownOS   = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos")
-	unixOS    = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios linux netbsd openbsd solaris")
 	knownArch = strings.Fields("386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm")
 	otherOS   = strings.Fields("darwin windows linux freebsd openbsd netbsd dragonfly illumos solaris android ios aix plan9 js wasip1 hurd zos nacl")
 	otherArch = strings.Fields("amd64 arm64 386 arm riscv64 ppc64le ppc64 s390x loong64 mips64le mips64 mipsle mips wasm amd64p32 armbe arm64be mips64p32 mips64p32le ppc riscv s390 sparc sparc64")
@@ -691,13 +753,13 @@ func fileNameTags(name string) []string {
 	return nil
 }
 
-func buildFor(expr constraint.Expr, nameTags []string) (goBuild, bool) {
+func buildFor(c build.Context, expr constraint.Expr, name string, src []byte) (goBuild, bool, error) {
 	var custom []string
 	var collect func(constraint.Expr)
 	collect = func(e constraint.Expr) {
 		switch e := e.(type) {
 		case *constraint.TagExpr:
-			if !platformTag(e.Tag) && e.Tag != "ignore" && !slices.Contains(custom, e.Tag) {
+			if !contextTag(c, e.Tag) && e.Tag != "ignore" && !slices.Contains(custom, e.Tag) {
 				custom = append(custom, e.Tag)
 			}
 		case *constraint.NotExpr:
@@ -715,60 +777,57 @@ func buildFor(expr constraint.Expr, nameTags []string) (goBuild, bool) {
 	}
 	slices.Sort(custom)
 	if len(custom) > 10 {
-		return goBuild{}, false
+		return goBuild{}, false, nil
 	}
-	goos, goarch := defaultGOOS(), defaultGOARCH()
 	type platform struct{ goos, goarch string }
-	platforms := []platform{{goos, goarch}}
+	own := platform{c.GOOS, c.GOARCH}
+	platforms := []platform{own}
 	for _, system := range otherOS {
-		platforms = append(platforms, platform{system, goarch})
+		platforms = append(platforms, platform{system, c.GOARCH})
 	}
 	for _, arch := range otherArch {
-		platforms = append(platforms, platform{goos, arch})
+		platforms = append(platforms, platform{c.GOOS, arch})
 		for _, system := range otherOS {
 			platforms = append(platforms, platform{system, arch})
 		}
 	}
-	for _, p := range platforms {
+	for i, p := range platforms {
+		if i > 0 && p == own {
+			continue
+		}
+		at := c
+		at.GOOS, at.GOARCH = p.goos, p.goarch
+		at.CgoEnabled = c.CgoEnabled && p == own
+		if p.goarch != c.GOARCH {
+			at.ToolTags = slices.DeleteFunc(slices.Clone(c.ToolTags), func(tag string) bool { return strings.HasPrefix(tag, c.GOARCH+".") })
+		}
+		at.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
 		for size := 0; size <= len(custom); size++ {
 			for _, tags := range subsets(custom, size) {
-				if satisfies(expr, nameTags, tags, p.goos, p.goarch) {
-					b := goBuild{tags: strings.Join(tags, ",")}
-					if p.goos != goos {
-						b.goos = p.goos
-					}
-					if p.goarch != goarch {
-						b.goarch = p.goarch
-					}
-					return b, true
+				at.BuildTags = append(slices.Clip(c.BuildTags), tags...)
+				match, err := at.MatchFile(".", name)
+				if err != nil {
+					return goBuild{}, false, err
 				}
+				if !match {
+					continue
+				}
+				b := goBuild{tags: strings.Join(tags, ",")}
+				if p.goos != c.GOOS {
+					b.goos = p.goos
+				}
+				if p.goarch != c.GOARCH {
+					b.goarch = p.goarch
+				}
+				return b, true, nil
 			}
 		}
 	}
-	return goBuild{}, false
+	return goBuild{}, false, nil
 }
 
-func satisfies(expr constraint.Expr, nameTags, tags []string, goos, goarch string) bool {
-	ok := func(tag string) bool {
-		switch {
-		case slices.Contains(tags, tag), tag == goos, tag == goarch, tag == "gc":
-			return true
-		case tag == "unix":
-			return slices.Contains(unixOS, goos)
-		case tag == "linux":
-			return goos == "android"
-		case tag == "darwin":
-			return goos == "ios"
-		case tag == "solaris":
-			return goos == "illumos"
-		}
-		return releaseTag(tag)
-	}
-	return !slices.ContainsFunc(nameTags, func(tag string) bool { return !ok(tag) }) && (expr == nil || expr.Eval(ok))
-}
-
-func platformTag(tag string) bool {
-	if slices.Contains(knownOS, tag) || slices.Contains(knownArch, tag) {
+func contextTag(c build.Context, tag string) bool {
+	if slices.Contains(knownOS, tag) || slices.Contains(knownArch, tag) || slices.Contains(c.ToolTags, tag) || slices.Contains(c.ReleaseTags, tag) {
 		return true
 	}
 	switch tag {
@@ -776,23 +835,6 @@ func platformTag(tag string) bool {
 		return true
 	}
 	return strings.HasPrefix(tag, "go1.")
-}
-
-func releaseTag(tag string) bool {
-	minor, ok := strings.CutPrefix(tag, "go1.")
-	if !ok {
-		return false
-	}
-	want, err := strconv.Atoi(minor)
-	if err != nil {
-		return false
-	}
-	version, ok := strings.CutPrefix(runtime.Version(), "go1.")
-	if !ok {
-		return true
-	}
-	have, err := strconv.Atoi(strings.FieldsFunc(version, func(c rune) bool { return c < '0' || c > '9' })[0])
-	return err != nil || want <= have
 }
 
 func subsets(items []string, n int) [][]string {
@@ -815,7 +857,7 @@ type fileBuild struct {
 	ok     bool
 }
 
-func readFileBuild(file, rel string) (fileBuild, error) {
+func (r *runner) readFileBuild(mod module, file, rel string) (fileBuild, error) {
 	src, err := os.ReadFile(file)
 	var header *ast.File
 	if err == nil {
@@ -824,7 +866,46 @@ func readFileBuild(file, rel string) (fileBuild, error) {
 	if err != nil {
 		return fileBuild{}, err
 	}
-	return fileBuildOf(header, path.Base(rel)), nil
+	fb := fileBuild{line: buildConstraint(header)}
+	if fb.line == "ignore" {
+		fb.ignore = true
+		return fb, nil
+	}
+	c := r.defaultContext(mod)
+	if c.problem != "" {
+		return fileBuild{}, errors.New(c.problem)
+	}
+	var expr constraint.Expr
+	if fb.line != "" {
+		expr, _ = constraint.Parse("//go:build " + fb.line)
+	}
+	fb.build, fb.ok, err = buildFor(c.ctx, expr, path.Base(rel), src)
+	return fb, err
+}
+
+var goEnvNames = strings.Fields("GO111MODULE GOFLAGS GOOS GOARCH CGO_ENABLED GOEXPERIMENT GOFIPS140 GOAMD64 GO386 GOARM GOARM64 GOMIPS GOMIPS64 GOPPC64 GORISCV64 GOWASM GOTOOLCHAIN GOVERSION")
+
+func (r *runner) pinGoEnv() error {
+	prefix, root := "go-env-", module{dir: "."}
+	stdout, exit := r.runLogged(root, prefix, []string{"GOWORK=off"}, "go", append([]string{"env", "-json"}, goEnvNames...))
+	if exit != 0 {
+		return fmt.Errorf("go env, which reads the go environment the run pins, exited %d (logs/%s)", exit, r.logName(prefix, root, "err"))
+	}
+	values := map[string]string{}
+	if err := json.Unmarshal(stdout, &values); err != nil {
+		return fmt.Errorf("go env wrote no JSON object of the go environment (logs/%s): %w", r.logName(prefix, root, "out"), err)
+	}
+	r.goEnv = nil
+	for _, name := range goEnvNames {
+		if name != "GOVERSION" {
+			if err := os.Setenv(name, values[name]); err != nil {
+				return fmt.Errorf("the go environment's %s cannot be pinned: %w", name, err)
+			}
+		}
+		r.goEnv = append(r.goEnv, name+"="+values[name])
+	}
+	r.progress("go environment: %s", strings.Join(r.goEnv, " "))
+	return nil
 }
 
 type goContext struct {
@@ -846,9 +927,11 @@ func (r *runner) defaultContext(mod module) *goContext {
 	switch {
 	case exit != 0:
 		c.problem = fmt.Sprintf("go list, which reads the default build's context, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err"))
-		return c
 	case len(fields) != 7:
 		c.problem = fmt.Sprintf("go list wrote no default build's context (logs/%s)", r.logName(prefix, mod, "out"))
+	}
+	if c.problem != "" {
+		r.incompleteAt(buildWhere(mod, goBuild{}), c.problem)
 		return c
 	}
 	tags := func(field string) []string {
@@ -875,20 +958,6 @@ func (r *runner) defaultExcludes(mod module, file string) (bool, string) {
 	return err == nil && !match, ""
 }
 
-func fileBuildOf(file *ast.File, name string) fileBuild {
-	fb := fileBuild{line: buildConstraint(file)}
-	if fb.line == "ignore" {
-		fb.ignore = true
-		return fb
-	}
-	var expr constraint.Expr
-	if fb.line != "" {
-		expr, _ = constraint.Parse("//go:build " + fb.line)
-	}
-	fb.build, fb.ok = buildFor(expr, fileNameTags(name))
-	return fb
-}
-
 func (l *listing) leftOut(dir, importPath string) {
 	pkg := l.pkgs[importPath]
 	if pkg == nil {
@@ -899,7 +968,7 @@ func (l *listing) leftOut(dir, importPath string) {
 			continue
 		}
 		rel := path.Join(dir, name)
-		fb, err := readFileBuild(filepath.Join(pkg.Dir, name), rel)
+		fb, err := l.r.readFileBuild(l.mod, filepath.Join(pkg.Dir, name), rel)
 		switch {
 		case err != nil:
 			l.incomplete("%s: the default build leaves it out, and it cannot be read: %v", rel, err)
