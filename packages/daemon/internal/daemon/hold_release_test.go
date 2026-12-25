@@ -2346,6 +2346,9 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("seed the handed root at its earlier revision: %v", err)
 			}
+			if before := readIssue(t, pool, root); before == nil || before.LastDispatchSeq != 1 || before.Status != rootStatus {
+				t.Fatalf("root before boot = %+v, want %s at the previously applied revision 1", before, rootStatus)
+			}
 			target, err := feed.consumers.DispatchTarget(ctx)
 			if err != nil || target != 0 {
 				t.Fatalf("boot stream target = %d (%v), want the empty stream", target, err)
@@ -2379,8 +2382,8 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 				t.Fatalf("root after applying its update = %+v, want its own tree at revision %d under %s", got, listedRootSeq, epic)
 			}
 			if tc.epicAfterReopen != "" {
-				if got := readIssue(t, pool, root); got.Generation != 2 || got.Status != "todo" {
-					t.Fatalf("root after reopening = %+v, want generation 2 waiting for its slot", got)
+				if got := readIssue(t, pool, root); got.Status != "todo" || got.DispatchStatus != "todo" {
+					t.Fatalf("root after reopening = %+v, want the applied todo waiting for a slot", got)
 				}
 				if parent, err := client.IssueRow(ctx, epic); err != nil || parent.LastSeq != epicSeq || parent.Status != epicStatus ||
 					parent.HandedOver || readIssue(t, pool, epic) != nil {
