@@ -11,15 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/collectors"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -159,12 +157,7 @@ func ServeCatchupMemberProcess() error {
 	if err != nil {
 		return err
 	}
-	registry := prometheus.NewRegistry()
-	if err := registry.Register(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})); err != nil {
-		_ = metricsListener.Close()
-		return err
-	}
-	metrics := &http.Server{Handler: promhttp.HandlerFor(registry, promhttp.HandlerOpts{})}
+	metrics := &http.Server{Handler: http.HandlerFunc(serveProcessCPU)}
 	metricsDone := make(chan error, 1)
 	go func() { metricsDone <- metrics.Serve(metricsListener) }()
 	defer func() { _ = metrics.Close(); <-metricsDone }()
@@ -183,4 +176,18 @@ func ServeCatchupMemberProcess() error {
 	fmt.Println(ProcessReady + string(ready))
 	AwaitStop()
 	return nil
+}
+
+// serveProcessCPU answers process_cpu_seconds_total in Prometheus' text form: the user and system
+// CPU seconds of this process, the quantity Prometheus' process collector reads from /proc.
+func serveProcessCPU(w http.ResponseWriter, _ *http.Request) {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	seconds := float64(usage.Utime.Nano()+usage.Stime.Nano()) / 1e9
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = fmt.Fprintf(w, "# HELP process_cpu_seconds_total Total user and system CPU time spent in seconds.\n"+
+		"# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total %s\n", strconv.FormatFloat(seconds, 'g', -1, 64))
 }
