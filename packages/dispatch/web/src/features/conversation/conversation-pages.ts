@@ -169,6 +169,19 @@ export function useConversationThreadPages(issueKey: string) {
     lastAsk?.last_activity_at === undefined
       ? undefined
       : { at: lastAsk.last_activity_at, id: conversationItemId("ask", lastAsk.id) };
+  const carriedIds = useMemo(() => {
+    const carried = new Set<string>();
+    if (!comments.hasNextPage) return carried;
+    for (const page of comments.data?.pages ?? []) {
+      for (const row of page.threads ?? []) {
+        if (row.carried) {
+          carried.add(row.comment.id);
+          for (const reply of row.replies ?? []) carried.add(reply.id);
+        }
+      }
+    }
+    return carried;
+  }, [comments.data, comments.hasNextPage]);
   const frontier = newestFrontier(
     comments.isFetchNextPageError ? undefined : commentFrontier,
     asks.isFetchNextPageError ? undefined : askFrontier
@@ -186,6 +199,7 @@ export function useConversationThreadPages(issueKey: string) {
   return {
     asksFailed: asks.isError && !asks.isFetchNextPageError,
     askRows,
+    carriedIds,
     commentsComplete: comments.data !== undefined && !comments.hasNextPage,
     commentsFailed: comments.isError && !comments.isFetchNextPageError,
     commentRows,

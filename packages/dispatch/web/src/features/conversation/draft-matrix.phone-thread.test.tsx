@@ -52,6 +52,7 @@ const replyToA: ReplyTarget = {
 };
 
 interface Page {
+  readonly carryCommentAAgain: () => Promise<void>;
   readonly createComment: Mock<typeof api.createComment>;
   readonly omitCommentA: () => Promise<void>;
   readonly deleteCommentA: () => Promise<void>;
@@ -84,6 +85,11 @@ async function openPhone(
   let view = render(tab(NOTHING_READ, true, queryClient));
   await listed();
   return {
+    carryCommentAAgain: async () => {
+      reads.lists.comments = [commentA, commentB, ...older, NEW_THREAD];
+      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+      await waitFor(() => expect(listTurn(NEW_THREAD.id).textContent).toContain("A new thread"));
+    },
     createComment,
     omitCommentA: async () => {
       reads.lists.comments = [commentB];
@@ -474,3 +480,67 @@ for (const held of HELD) {
     }
   });
 }
+
+const NEWER_THREADS = Array.from({ length: 23 }, (_, index) =>
+  conversationComment(
+    `newer-${index}`,
+    `Newer thread ${index}`,
+    `2026-09-22T00:${String(index).padStart(2, "0")}:00Z`,
+    alice
+  )
+);
+
+const NEW_THREAD = conversationComment(
+  "newest-thread",
+  "A new thread",
+  "2026-09-23T00:00:00Z",
+  alice
+);
+
+test(`${HOST} · a parked parent pushed to page two by a new thread, its deletion missed · typed`, async () => {
+  const page = await openPhone(false, true, NEWER_THREADS);
+  try {
+    const form = screen.getByRole("form", { name: "Comment composer" });
+    const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await page.user.click(dockedField);
+    await page.user.paste(DOCKED_DRAFT);
+    const dialog = await holdInThreadA(page, "typed");
+    await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
+    await back(page.user, dialog);
+    await page.carryCommentAAgain();
+    expect(goneIn(form)).toEqual({
+      discard: true,
+      line: `The comment by alice that your reply answered is no longer listed. Your reply is kept here:${BODY}`,
+      pressReply: false,
+      use: false,
+    });
+  } finally {
+    page.restore();
+  }
+});
+
+test(`${HOST} · a loaded tombstone is not read as standing when the messages read fails · typed`, async () => {
+  const messages = spyOn(api, "listIssueMessages").mockRejectedValue(
+    new Error("the messages read failed")
+  );
+  const page = await openPhone(false, true);
+  try {
+    const form = screen.getByRole("form", { name: "Comment composer" });
+    const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await page.user.click(dockedField);
+    await page.user.paste(DOCKED_DRAFT);
+    const dialog = await holdInThreadA(page, "typed");
+    await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
+    await back(page.user, dialog);
+    await page.deleteCommentA();
+    expect(goneIn(form)).toEqual({
+      discard: true,
+      line: `The comment by alice that your reply answered was deleted, so it takes no reply. Your reply is kept here:${BODY}`,
+      pressReply: false,
+      use: false,
+    });
+  } finally {
+    page.restore();
+    messages.mockRestore();
+  }
+});

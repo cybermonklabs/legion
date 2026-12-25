@@ -65,8 +65,8 @@ import {
   compareConversationPositions,
   focusConversation,
   isUnread,
-  listedRepliesSoFar,
   matchesFilter,
+  useListedReplies,
 } from "./conversation-model";
 import {
   conversationAskThreadsKey,
@@ -121,7 +121,7 @@ export const ConversationTab = memo(function ConversationTab({
   const {
     asksFailed,
     askRows,
-    commentsComplete,
+    carriedIds,
     commentsFailed,
     commentRows,
     frontier,
@@ -166,13 +166,7 @@ export const ConversationTab = memo(function ConversationTab({
       }),
     [askRows, commentRows, handoffs.data, messages.data]
   );
-  const listed = useMemo(
-    () =>
-      messages.data === undefined
-        ? undefined
-        : listedRepliesSoFar(messages.data, commentRows, commentsComplete),
-    [commentRows, commentsComplete, messages.data]
-  );
+  const listed = useListedReplies(issueKey, messages.data, commentRows, carriedIds);
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const phone = usePhoneThread({
@@ -313,7 +307,7 @@ export const ConversationTab = memo(function ConversationTab({
     phone.parked === undefined;
   let parkedNotice: ReactNode;
   if (phone.parked !== undefined && phone.replyTo !== null) {
-    const parkedFor = listed === undefined ? "standing" : listed.get(phone.replyTo.id);
+    const parkedFor = listed.get(phone.replyTo.id);
     parkedNotice =
       parkedFor === "standing" ? (
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">

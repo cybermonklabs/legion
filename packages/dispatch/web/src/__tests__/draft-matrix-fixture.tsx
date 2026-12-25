@@ -226,13 +226,21 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
     })),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
     spyOn(api, "listCommentThreads").mockImplementation(async (_key, query = {}) => {
-      const rows = commentThreadPage(lists.comments ?? []).threads ?? [];
+      const rows = [...(commentThreadPage(lists.comments ?? []).threads ?? [])].sort(
+        (left, right) =>
+          right.last_activity_at.localeCompare(left.last_activity_at) ||
+          left.comment.id.localeCompare(right.comment.id)
+      );
       const cursor = (row: { last_activity_at: string; comment: { id: string } }) =>
         `${row.last_activity_at},${row.comment.id}`;
-      const from =
-        query.before === undefined ? 0 : rows.findIndex((row) => cursor(row) === query.before) + 1;
-      const threads = rows.slice(from, from + (query.limit ?? rows.length));
-      const remaining = rows.length - from - threads.length;
+      const [at, id] = (query.before ?? "").split(",");
+      const qualifies = (row: { last_activity_at: string; comment: { id: string } }) =>
+        query.before === undefined ||
+        row.last_activity_at < (at ?? "") ||
+        (row.last_activity_at === at && row.comment.id > (id ?? ""));
+      const after = rows.filter(qualifies);
+      const threads = after.slice(0, query.limit ?? after.length);
+      const remaining = after.length - threads.length;
       const last = threads.at(-1);
       return {
         before: remaining > 0 && last !== undefined ? cursor(last) : null,

@@ -1,3 +1,4 @@
+import { useMemo, useRef } from "react";
 import type {
   CommentDelivery,
   CommentWithTrees,
@@ -9,6 +10,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";
+
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import type { ListedReplies, ListedReply } from "./composer-model";
 import {
@@ -314,7 +316,7 @@ export function sameConversation(left: Conversation, right: Conversation): boole
 export function listedReplies(
   messages: readonly MessageRead[],
   comments: readonly ({ readonly id: string } & DeletablePost)[] = []
-): ListedReplies {
+): Map<string, ListedReply> {
   const listed = new Map<string, ListedReply>();
   const list = (post: { readonly id: string } & DeletablePost) =>
     listed.set(post.id, postDeletion(post) === null ? "standing" : "deleted");
@@ -326,19 +328,31 @@ export function listedReplies(
   return listed;
 }
 
-class RepliesWhilePagesLoad extends Map<string, ListedReply> {
-  override get(id: string): ListedReply {
-    return super.get(id) ?? "standing";
-  }
-}
-
-export function listedRepliesSoFar(
-  messages: readonly MessageRead[],
+export function useListedReplies(
+  issueKey: string,
+  messages: readonly MessageRead[] | undefined,
   comments: readonly ({ readonly id: string } & DeletablePost)[],
-  complete: boolean
+  stale: ReadonlySet<string> = new Set()
 ): ListedReplies {
-  const listed = listedReplies(messages, comments);
-  return complete ? listed : new RepliesWhilePagesLoad(listed);
+  const listed = useMemo(() => {
+    const answered = listedReplies(messages ?? [], comments);
+    for (const id of stale) answered.delete(id);
+    return answered;
+  }, [comments, messages, stale]);
+  const deleted = useRef({ ids: new Set<string>(), issueKey });
+  if (deleted.current.issueKey !== issueKey) {
+    deleted.current = { ids: new Set<string>(), issueKey };
+  }
+  const kept = deleted.current.ids;
+  return useMemo(() => {
+    for (const [id, state] of listed) {
+      if (state === "deleted") kept.add(id);
+    }
+    if (kept.size === 0) return listed;
+    const held = new Map(listed);
+    for (const id of kept) held.set(id, "deleted");
+    return held;
+  }, [kept, listed]);
 }
 
 export function matchesFilter(conversation: Conversation, filter: ConversationFilter): boolean {
