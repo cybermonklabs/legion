@@ -68,15 +68,6 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 	return background || nextReminder.After(now)
 }
 
-const WaitSilenceBound = 24 * time.Hour
-
-func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
-	if issue.ReleasedForWaitAt != nil {
-		return WaitSilenceBound
-	}
-	return configured
-}
-
 func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
@@ -87,7 +78,7 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 	if ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now) {
 		return false
 	}
-	return PastBound(c.Step.LastStep(), SilenceBound(issue, bound), now)
+	return PastBound(c.Step.LastStep(), bound, now)
 }
 
 func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,

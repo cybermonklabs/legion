@@ -36,7 +36,6 @@ type Pods interface {
 	PauseOfWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, mark int64) (held, stopping int64, err error)
 	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (newest int64, closed bool, err error)
 	FirePodBackstop(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
-	PodBackstopArmedAt(ctx context.Context, tx pgx.Tx, id int64) (time.Time, bool, error)
 	VolumeNoticeCounts(ctx context.Context, tx pgx.Tx, issue, podUID, trimmer string, episode int) (store.VolumeNoticeCounts, error)
 	RecordVolumeNotice(ctx context.Context, tx pgx.Tx, issue, podUID, trimmer string, episode int, at time.Time) (int, error)
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error)
@@ -713,14 +712,16 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 	if _, stands, err := StandingWait(ctx, e.store, tx, *issue, fact.Claim); err != nil || stands {
 		return stands, err
 	}
-	if issue.ReleasedForWaitAt == nil {
+	if issue.ReleasedForWaitAt != nil {
+		return true, nil
+	}
+	slots, err := e.store.Slots(ctx, tx)
+	if err != nil {
 		return false, err
 	}
-	armed, open, err := e.cfg.Pods.PodBackstopArmedAt(ctx, tx, fact.ID)
-	if err != nil || !open {
-		return false, err
-	}
-	return !PastBound(armed, WaitSilenceBound, e.now()), nil
+	return slices.ContainsFunc(slots, func(slot record.Slot) bool {
+		return slot.Issue == issue.Key && slot.WaitsSince != nil
+	}), nil
 }
 
 func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim, kind, detail, waitID string) (bool, error) {

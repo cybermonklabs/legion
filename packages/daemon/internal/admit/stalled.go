@@ -227,7 +227,8 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
 		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
+		if !facts.Waits[worker.issue.Key].Waits() &&
+			workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}

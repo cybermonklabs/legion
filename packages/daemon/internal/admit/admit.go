@@ -843,7 +843,8 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	for _, held := range workers {
 		run := runs[held.token]
 		gate := facts.Gates[held.issue.Tree]
-		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
+		stepped := !facts.Waits[held.issue.Key].Waits() &&
+			workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
 		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerBackground, now)
 		if !stepped && !background {
 			continue

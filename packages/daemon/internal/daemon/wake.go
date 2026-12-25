@@ -120,7 +120,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 		issues = append(issues, due[i].Issue)
 	}
 	slices.Sort(issues)
-	waiting, err := w.idleStore.IssuesReleasedForWait(ctx, slices.Compact(issues))
+	waiting, err := w.idleStore.IssuesThatWait(ctx, slices.Compact(issues))
 	if err != nil {
 		w.log.Warn("wake: could not read the issues waiting on another issue; every due backstop is applied", "error", err)
 	}
@@ -128,7 +128,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		if waiting[backstop.Issue] && !workflow.PastBound(backstop.ArmedAt, workflow.WaitSilenceBound, now) {
+		if waiting[backstop.Issue] {
 			continue
 		}
 		fact := intake.PodBackstopDue{ID: backstop.ID, Issue: backstop.Issue, Claim: backstop.Claim, Role: backstop.Role}

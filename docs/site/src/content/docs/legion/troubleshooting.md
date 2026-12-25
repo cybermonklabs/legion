@@ -1621,9 +1621,8 @@ A plugin that runs reports each reminder it arms, which explains the quiet until
 The same rule and bound decide which workers the stalled-tree measure behind `stalled_tree_notice_hours` counts as no work under way, and the backstop of a released pod's architect reads the bound too ([An acceptance waits and its architect says nothing](#an-acceptance-waits-and-its-architect-says-nothing)).
 Neither the list nor the measure sends the worker anything.
 
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`, so the tick names its worker only past the 24 hours.
-At the first tick after the issue takes a slot again the normal bound applies.
-The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
+An issue that waits on another issue — an unfinished Dispatch blocker, an open child, or a declared wait — is not judged by `worker_silence_minutes` while the wait stands: the tick never names its worker silent, and the stalled-tree measure does not count that worker as quiet.
+The idle backstop of that issue's released pod does not fire while the wait stands; it fires at the first wake pass after the wait ends.
 
 For a worker the tick names, resume the agent where the operator or the controller suspended it, or have the architect message the role and the controller start its session again with `fresh_session`.
 Under your own suspension, the daemon refuses the controller's `fresh_session` with `409 SUSPENDED_BY_OPERATOR`, so lift that hold first with your own `legion claims resume`.
