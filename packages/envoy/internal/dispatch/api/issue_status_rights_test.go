@@ -243,6 +243,16 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
 	})
 
+	t.Run("a child the controller put in backlog before anyone asked for its work", func(t *testing.T) {
+		controller := rig.provenSession(t, childStatusController)
+		child := rig.issue(t, nil, root, "triage")
+		requireTaken(t, "the controller puts the never-run child in backlog",
+			patch.write(t, rig, controller, child, "backlog", false), http.StatusOK)
+		requireTaken(t, "the managing architect sets it to todo",
+			patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
+	})
+
 	t.Run("a child the controller stopped in backlog stays stopped", func(t *testing.T) {
 		controller := rig.provenSession(t, childStatusController)
 		for _, prior := range []string{"todo", "in_progress"} {
