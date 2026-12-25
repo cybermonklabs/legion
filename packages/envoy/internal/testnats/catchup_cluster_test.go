@@ -501,12 +501,11 @@ func holdsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T, image string)
 }
 
 // catchupClusterSources runs body as two subtests: "process" on a cluster in this process, which
-// links the module's nats-server and its replace, and "image" on one of HubImage's containers,
-// which needs Docker.
+// links the module's nats-server and its replace, and "image" on one of HubImage's containers
+// (LoadedHubImage), which needs Docker.
 func catchupClusterSources(t *testing.T, body func(t *testing.T, image string)) {
-	for _, source := range []struct{ name, image string }{{"process", ""}, {"image", HubImage}} {
-		t.Run(source.name, func(t *testing.T) { body(t, source.image) })
-	}
+	t.Run("process", func(t *testing.T) { body(t, "") })
+	t.Run("image", func(t *testing.T) { body(t, LoadedHubImage(t)) })
 }
 
 // exportThreshold is the response threshold with which member i of cluster holds the store
