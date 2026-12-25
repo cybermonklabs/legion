@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type laterRoleLookup struct {
@@ -22,6 +26,21 @@ func (r *laterRoleLookup) RoleClaim(ctx context.Context, role string) (envoystor
 		return envoystore.RoleClaim{}, errors.New("the role claim store is unavailable")
 	}
 	return r.standInRoles.RoleClaim(ctx, role)
+}
+
+type laterHolderLookup struct {
+	standInRoles
+	failing bool
+}
+
+func (r *laterHolderLookup) Holder(ctx context.Context, id string) (session.SessionEntry, error) {
+	if id != laterEdited {
+		return r.standInRoles.Holder(ctx, id)
+	}
+	if r.failing {
+		return session.SessionEntry{}, errors.New("the holder session store is unavailable")
+	}
+	return session.SessionEntry{UpdatedAt: r.Now().Add(-2 * session.GoneHorizon).UnixMilli()}, nil
 }
 
 func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
@@ -52,6 +71,13 @@ func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 				update message_deliveries set created_at = now() - interval '73 hours', claimed_at = null
 				where message_id = $1 and state = 'pending'
 			`, post)
+			var following model.Event
+			if path == "legacy copy" {
+				following = appendEvent(t, db, rig.broker, model.Event{
+					IssueKey: new(relayIssue), Type: "issue.updated", Actor: laterAuthor,
+					Payload: map[string]any{"title": "A later event on the same owner"},
+				})
+			}
 			destination := contracts.RoleTopicPrefix + "later-lookup-route"
 			if path == "fallback role forward" {
 				laterExec(t, db, "the published event's held role copy", `
@@ -82,6 +108,24 @@ func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 			if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 0 {
 				t.Errorf("failed role lookup sent %d event-key copies to %s, want none until its holder is known", count, laterHeld)
 			}
+			if path == "legacy copy" {
+				topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created")
+				if count := publisher.copies(topic, event); count != 1 {
+					t.Errorf("unresolved mention published %d independent owner-topic copies, want exactly one", count)
+				}
+				owed, next, attempts, _ := eventRecord(t, db, event)
+				if !slices.Contains(owed, model.OwedAnySession) || next == nil || attempts != 1 {
+					t.Errorf("unresolved mention owes %v, next=%v attempts=%d, want unknown-session obligations and one retry", owed, next, attempts)
+				}
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 0 {
+					t.Errorf("later event overtook the unresolved mention with %d session copies, want none", count)
+				}
+				dueNow(t, db, following.ID)
+				outbox.scan(ctx, unfenced{})
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 0 {
+					t.Errorf("persisted incomplete-recipient obligations allowed %d later session copies during back-off, want none", count)
+				}
+			}
 			lookup.failing = false
 			if path == "fallback role forward" {
 				laterExec(t, db, "the held copy's next attempt", `update comment_fallback_copies set next_attempt_at = now() where comment_id = $1`, post)
@@ -91,6 +135,9 @@ func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 				}
 			} else {
 				dueNow(t, db, event)
+				if following.ID != 0 {
+					dueNow(t, db, following.ID)
+				}
 				outbox.scan(ctx, unfenced{})
 				if publishedAt(t, db, event) == nil {
 					t.Error("event still unpublished after the role lookup recovered")
@@ -102,6 +149,32 @@ func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 			if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != 0 {
 				t.Errorf("sent %d copies to the later release's holder, want none", count)
 			}
+			if path == "legacy copy" {
+				if publishedAt(t, db, following.ID) == nil {
+					t.Errorf("later event %d remained unpublished after lookup recovery", following.ID)
+				}
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 1 {
+					t.Errorf("recovered ordering delivered %d later session copies, want exactly one", count)
+				}
+				topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created")
+				if count := publisher.copies(topic, event); count != 1 {
+					t.Errorf("recovery published %d earlier owner-topic copies, want no duplicate", count)
+				}
+				publisher.mu.Lock()
+				earlierTopic, laterSession := -1, -1
+				for index, item := range publisher.items {
+					if item.Topic == topic && item.EventID == envelopeKey(event) && earlierTopic == -1 {
+						earlierTopic = index
+					}
+					if item.Topic == contracts.LegacyAgentSubject(laterHeld) && item.EventID == envelopeKey(following.ID) {
+						laterSession = index
+					}
+				}
+				publisher.mu.Unlock()
+				if earlierTopic < 0 || laterSession <= earlierTopic {
+					t.Errorf("earlier owner topic was publish %d and later session copy %d, want the owner topic first", earlierTopic, laterSession)
+				}
+			}
 			if sends := rig.listener.allSends(); len(sends) != 0 {
 				t.Errorf("listener took relay sends %+v, want none", sends)
 			}
@@ -110,21 +183,119 @@ func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 			}
 		})
 	}
+	laterPartialHolderRows(t)
 	laterBaseMessageIntentRow(t)
 	laterSameGroupHistoricalKeyRow(t)
 	laterHistoricalMentionKeys(t)
+}
+
+func laterPartialHolderRows(t *testing.T) {
+	const routeRole = "later-partial-holder-route"
+	for _, path := range []string{"intent copy", "legacy copy", "fallback role forward"} {
+		t.Run("a partial holder session lookup retries the "+path, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			rig := newRelayRig(t, newStandInListener(t, nil, map[string]string{routeRole: laterEdited}))
+			db := rig.database
+			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "the independent role route", `update issues set route = $2 where key = $1`, relayIssue, "role:"+routeRole)
+			claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterHeld})
+			thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
+			var post string
+			var event int64
+			if path == "intent copy" {
+				post, event = thread, seedLaterEdit(t, db, rig, thread)
+			} else {
+				post, event = seedLaterMirroredPair(t, db, rig, thread, laterEdited)
+			}
+			destination := contracts.RoleTopicPrefix + routeRole
+			if path == "fallback role forward" {
+				laterExec(t, db, "the published event's held role copy", `
+					with published as (update events set published_at = now() where id = $3)
+					insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+					values ($1, $2, $3, 's-former-holder')
+				`, post, destination, event)
+			}
+			reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
+			before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
+			deps := rig.deps(t)
+			lookup := &laterHolderLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
+			deps.Sessions = lookup
+			publisher := &laterRolePublisher{lanePublisher: rig.published}
+			deps.Publisher = publisher
+			outbox := holding(t, deps)
+			if path == "fallback role forward" {
+				outbox.publishFallbackCopies(ctx, unfenced{})
+				held := readHeldCopy(t, db, post, destination)
+				if held.settled || held.published || held.attempts != 1 || held.due == nil {
+					t.Errorf("partial holder lookup left held copy %+v, want an unsettled failed read scheduled for retry", held)
+				}
+			} else {
+				outbox.scan(ctx, unfenced{})
+				_, next, attempts, _ := eventRecord(t, db, event)
+				if publishedAt(t, db, event) != nil || attempts != 1 || next == nil {
+					t.Errorf("partial holder lookup published=%v attempts=%d next=%v, want the role copy retried", publishedAt(t, db, event), attempts, next)
+				}
+			}
+			if count := publisher.copies(contracts.LegacyAgentSubject(laterEdited), event); count != 0 {
+				t.Errorf("partial holder lookup sent %d copies to the release-1 addressee, want none", count)
+			}
+			if kept := publisher.keeps(); len(kept) != 0 {
+				t.Errorf("partial holder lookup kept %d copies before its session was known, want none", len(kept))
+			}
+			lookup.failing = false
+			if path == "fallback role forward" {
+				laterExec(t, db, "the held copy's retry", `update comment_fallback_copies set next_attempt_at = now() where comment_id = $1`, post)
+				outbox.publishFallbackCopies(ctx, unfenced{})
+				held := readHeldCopy(t, db, post, destination)
+				if !held.settled || !held.published || held.attempts != 1 {
+					t.Errorf("gone holder recovery left held copy %+v, want a published keep after its one failed read", held)
+				}
+			} else {
+				dueNow(t, db, event)
+				outbox.scan(ctx, unfenced{})
+				if publishedAt(t, db, event) == nil {
+					t.Error("the event stayed unpublished after its route holder resolved gone")
+				}
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 1 {
+					t.Errorf("unrelated claimant received %d copies across retry, want exactly one", count)
+				}
+			}
+			if kept := publisher.keeps(); len(kept) != 1 || kept[0].subject != bus.KeptRoleSubject(routeRole) || kept[0].item.EventID != envelopeKey(event) {
+				t.Errorf("gone holder recovery kept %+v, want one event copy for the independent route role's next holder", kept)
+			}
+			if count := publisher.copies(contracts.LegacyAgentSubject(laterEdited), event); count != 0 {
+				t.Errorf("gone holder recovery sent %d copies to the release-1 addressee, want none", count)
+			}
+			if sends := rig.listener.allSends(); len(sends) != 0 {
+				t.Errorf("listener took relay sends %+v, want none", sends)
+			}
+			if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(before, after) {
+				t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
+			}
+		})
+	}
 }
 
 func laterBaseMessageIntentRow(t *testing.T) {
 	for _, ownership := range []string{"only a base message intent", "an adoptable message attempt and no intent"} {
 		t.Run("a carried mirror with "+ownership+" keeps its actual outcome", func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
-			rig := newRelayRig(t, newStandInListener(t, nil, nil))
+			ctx := testwait.Context(t)
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored}, nil))
 			db := rig.database
 			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
 			post := seedLaterCarriedMessageOwed(t, db)
 			target := "session:" + laterMoved
+			event := seedLaterEdit(t, db, rig, post)
+			laterExec(t, db, "the competing mention's session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
+			reads := []string{
+				`select 'competing comment attempt', to_jsonb(d)::text from comment_deliveries d
+				 where comment_id = any($1::uuid[]) and target = 'session:s-edited' and attempt = 1`,
+				`select 'competing comment intent', to_jsonb(i)::text from delivery_intents i
+				 where post_id = any($1::uuid[]) and post_kind = 'comment' and target = 'session:s-edited' and attempt = 1`,
+			}
+			before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
 			if ownership == "only a base message intent" {
 				laterExec(t, db, "the base's sole message intent", `
 					insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
@@ -135,14 +306,58 @@ func laterBaseMessageIntentRow(t *testing.T) {
 				`, post, target, relayIssue, model.MessageIdempotencyKey(post, "steer"))
 			}
 			var laterOnly bool
-			if err := db.Pool.QueryRow(ctx, `select `+model.LaterReleaseSendsAloneSQL("d")+` from comment_deliveries d where comment_id = $1`, post).Scan(&laterOnly); err != nil {
+			if err := db.Pool.QueryRow(ctx, `select `+model.LaterReleaseSendsAloneSQL("d")+` from comment_deliveries d where comment_id = $1 and target = $2`, post, target).Scan(&laterOnly); err != nil {
 				t.Fatal(err)
 			}
 			if laterOnly {
 				t.Error("the carried mirror is marked later-release-only although this build owns its message attempt")
 			}
-			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, laterMoved, []string{target}, true); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
 				t.Errorf("pending base-owned mirror copy skip=%v key=%q err=%v, want a wait on its actual pending attempt", skip, key, err)
+			}
+			publisher := &laterRolePublisher{lanePublisher: rig.published}
+			deps := rig.deps(t)
+			deps.Publisher = publisher
+			outbox := holding(t, deps)
+			adoption, lost, err := outbox.adoptOldBuildAttempts(ctx, unfenced{})
+			wantAdopted := 0
+			if ownership == "an adoptable message attempt and no intent" {
+				wantAdopted = 1
+			}
+			if err != nil || lost || adoption.took != wantAdopted {
+				t.Errorf("base message adoption took=%d lost=%v err=%v, want took=%d despite the competing target's equal attempt", adoption.took, lost, err, wantAdopted)
+			}
+			for range 2 {
+				if _, failed, fenced, _ := outbox.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+					t.Errorf("base message relay failed=%v fenced=%v, want neither", failed, fenced)
+				}
+			}
+			key := model.MessageIdempotencyKey(post, "steer")
+			if sends := rig.listener.allSends(); len(sends) != 1 || sends[0].session != laterMoved || sends[0].attempt != 1 || sends[0].key != key {
+				t.Errorf("listener took %+v, want A's latest owed attempt 1 sent once under original key %q and no send to B", sends, key)
+			}
+			if state := laterString(t, db, "the base-owned message attempt's outcome", `select state from message_deliveries where message_id = $1 and attempt = 1`, post); state != "sent" {
+				t.Errorf("base-owned attempt state=%q, want sent", state)
+			}
+			outbox.scan(ctx, unfenced{})
+			if publishedAt(t, db, event) == nil {
+				t.Error("the competing mention's event remained unpublished")
+			}
+			if count := publisher.copies(contracts.LegacyAgentSubject(laterEdited), event); count != 0 {
+				t.Errorf("the competing mention received %d base copies, want none", count)
+			}
+			if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(before, after) {
+				t.Errorf("the competing target's release-1 attempt or intent changed:\n%s", storetest.LaterReleaseDiff(before, after))
+			}
+			post = seedLaterCarriedMessageOwed(t, db)
+			if ownership == "only a base message intent" {
+				laterExec(t, db, "the historical mirror's sole base message intent", `
+					insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+					                              dedupe_id, claimed_at, created_at)
+					select 'message', message_id, $2, attempt, 'issue:' || $3, session_id, 'direct', delivery,
+					       $4, claimed_at, created_at
+					from message_deliveries where message_id = $1
+				`, post, target, relayIssue, model.MessageIdempotencyKey(post, "steer"))
 			}
 			seedDelivery(t, db, post, target, laterMoved, "failed")
 			deliveries, err := mentionDeliveriesOf(ctx, db.Pool, post)

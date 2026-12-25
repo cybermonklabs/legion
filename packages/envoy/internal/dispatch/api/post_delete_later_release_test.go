@@ -70,11 +70,26 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 
 	t.Run("message", func(t *testing.T) {
 		message := sweepRig{t: t, database: database}.mirroredPendingPair(issue)
+		rig := sweepRig{t: t, database: database}
+		rig.exec(`
+			insert into comment_mentions (comment_id, target, delivery)
+			values ($1, 'session:s2', 'btw')
+		`, message)
+		rig.exec(`
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+			values ($1, 'session:s2', 1, 'btw', 's2', 'pending', now() - interval '5 minutes', now() - interval '5 minutes')
+		`, message)
+		rig.exec(`
+			insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
+			values ('comment', $1, 'session:s2', 1, 'issue:' || $2, 's2', 'mention', 'btw', $3)
+		`, message, issue, model.CommentMentionIdempotencyKey(message, "session:s2", "btw"))
 		answer := deleteBesideTheLaterRelease[model.Message](t, handler, database, "/api/v1/messages/", message,
 			`select 'message attempt 2', coalesce(string_agg(to_jsonb(d)::text, E'\n'), '') from message_deliveries d
 			 where d.message_id = any($1::uuid[]) and d.attempt = 2`,
-			`select 'its comment intent', coalesce(string_agg(to_jsonb(i)::text, E'\n'), '') from delivery_intents i
-			 where i.post_id = any($1::uuid[]) and i.post_kind = 'comment' and i.attempt = 2`)
+			`select 'its comment intents', coalesce(string_agg(to_jsonb(i)::text, E'\n' order by i.target, i.attempt), '') from delivery_intents i
+			 where i.post_id = any($1::uuid[]) and i.post_kind = 'comment'`,
+			`select 'the other target attempt', coalesce(string_agg(to_jsonb(d)::text, E'\n'), '') from comment_deliveries d
+			 where d.comment_id = any($1::uuid[]) and d.target = 'session:s2'`)
 		alice := &model.Actor{Kind: "user", ID: "alice"}
 		if got, want := attemptsJSON(t, answer.Deliveries), attemptsJSON(t, []model.MessageDelivery{
 			{MessageID: message, Attempt: 1, Delivery: "steer", SessionID: "s1", State: "failed", Error: &cause, RequestedBy: alice},

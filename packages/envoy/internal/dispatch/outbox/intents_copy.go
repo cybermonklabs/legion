@@ -43,7 +43,7 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // statements of the batches running beside it, and on an issue with N followers all but one or
 // two of those reads could match no row.
 func decidePostIntentCopy(
-	ctx context.Context, deps Deps, commentID, sessionID string, targets []string,
+	ctx context.Context, deps Deps, commentID, sessionID string, targets []string, recipientResolved bool,
 ) (skip bool, dedupeKey string, err error) {
 	named := intentCopyTargets(sessionID, targets)
 	if len(named) == 0 {
@@ -84,7 +84,7 @@ func decidePostIntentCopy(
 		if model.DeliveryTaken(read.state) {
 			taken = true
 		}
-		if read.laterRelease {
+		if read.laterRelease && recipientResolved {
 			reaches, err := laterReleaseSendsTo(ctx, deps, read, sessionID)
 			if err != nil {
 				return false, "", err
@@ -202,8 +202,10 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		return unsent, nil
 	}
 	sessionID := ""
+	recipientResolved := true
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
+		recipientResolved = send.dest.forward.heldState != heldStateUnresolved
 	} else if id, ok := strings.CutPrefix(send.dest.subject, contracts.AgentTopicPrefix); ok {
 		sessionID = id
 	}
@@ -211,7 +213,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = true
 		return unsent, nil
 	}
-	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
+	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets, recipientResolved)
 	switch {
 	case errors.Is(err, errIntentCopyWaits):
 		return waiting, nil

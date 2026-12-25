@@ -75,6 +75,7 @@ type destination struct {
 	liveMention   bool
 	waiting       bool
 	heldAsARow    bool
+	suppressed    bool
 	forward       *roleForward
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
@@ -469,6 +470,12 @@ func planChains(events []*batchEvent) []*chain {
 		}
 		for _, dest := range event.destinationsOf {
 			if _, ok := event.delivered[dest.subject]; ok {
+				continue
+			}
+			if dest.suppressed {
+				if event.due {
+					event.sends = append(event.sends, &chainSend{event: event, dest: dest, state: skipped})
+				}
 				continue
 			}
 			if dest.heldAsARow {

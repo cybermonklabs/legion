@@ -76,6 +76,7 @@ func (s *server) relayIntent(
 	case err != nil:
 		return model.IntentOutcome{}, err
 	}
+	send, outcome := s.prepareDeliveryAudience(ctx, send)
 	now, err := s.relayNow(ctx)
 	if err != nil {
 		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
@@ -86,7 +87,9 @@ func (s *server) relayIntent(
 	if !now.Before(state.deadline(intent, attempt.createdAt(), now)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
 	}
-	outcome := s.sendResolvedDelivery(ctx, send)
+	if outcome.failure == "" {
+		outcome = s.sendResolvedDelivery(ctx, send)
+	}
 	fence.Answered()
 
 	if intentMayRetry(outcome) {

@@ -561,16 +561,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Delivery rows of a later build.**
   The delivery senders leave to the later build each row it writes for a comment with no issue and no document, or for a message it carries into comments: the sweep, the adoption, the intent pass, its claim renewal, the comment and message relays and a post's delete send, settle, fail, claim and renew none of them, and none holds back a row of this build on its lane (`model.LaterReleaseIntentSQL`, `LaterReleaseCommentAttemptSQL`, `LaterReleaseMessageAttemptSQL`).
   Each relay reads that rule again in a statement of its own once it holds the attempt's lock, before it claims, settles or defers, so an attempt that a later build's intent comes to name after the relay's due read and before the relay's own read of the rule is neither claimed nor sent, and the relay leaves its own intent of that attempt untouched.
+  An intent names an attempt only when post id, target and attempt number match; a message attempt takes its target from the message row.
+  Another target's equal attempt number does not transfer ownership of a base delivery.
   The two Retry routes' own reads and writes, and an attempt's addressee's own reply, accept and error callbacks, keep their existing rules.
   The callbacks also keep the existing live-role-holder rule, and a pending attempt that names no session can take its addressee from either side's intent.
   The publisher adds no relay copy for such an intent, and sends no copy of a post to a session whose attempt of it only the later build will send, holding none behind that attempt: the later build delivers the post when it relays the attempt, and no copy waits on it or is kept as a fallback copy (`selectEventDestinations`, `decidePostIntentCopy`, `model.LaterReleaseSendsAloneSQL`).
   An attempt of a role that names no session decides only the copy for the holder this read resolves; copies for other sessions still go out.
   Where that role has no holder, its own route copy is not kept beside the later build's pending delivery.
   Leaving a copy to the later build records no historical delivery and supplies no mention dedupe key; actual sent and failed attempts keep their existing key rules.
-  A failed role-holder read retries the copy instead of treating an unreadable role as unrelated or vacant.
+  A failed role-holder read retries copies that need that identity instead of treating an unreadable role as unrelated or vacant.
+  Independent owner-topic delivery and keeps for separately resolved unclaimed roles continue while that identity is unreadable, and unresolved session obligations keep later session deliveries in order.
   A mirrored message attempt that no comment intent names stays this build's to send or adopt, so its copies keep their actual-state rules.
   The outbox's pass over ended role copies records the end of such a comment's copy in `kept_delivery_expiries`, the row that build reads to settle the attempts the copy carried, with no owner lock and no settle of its own, and the prune keeps that row past its retention (`settleKeptDelivery`, `Outbox.pruneKeptDeliveryExpiries`, `model.LaterReleasePostSQL`).
   That build relays an intent of this build only once no process of this build is live or 48 hours after its commit, so an intent a relay did not try within a day of its commit stays in the relay's due read until `contracts.DeliveryDuplicateWindow` after the earlier of its commit and its attempt's creation, and past that bound it is failed with no send (`model.DeliveryIntent.WindowBound`, `RetryDeadline`).
+  Audience database preparation finishes before the relay's final bound check and listener handoff.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.

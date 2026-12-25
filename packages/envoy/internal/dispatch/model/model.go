@@ -3282,19 +3282,21 @@ const (
 	messageIntentKindsSQL = `('message', 'broadcast')`
 )
 
-func intentNamesSQL(kinds, post, attempt string) string {
+func intentNamesSQL(kinds, post, target, attempt string) string {
 	return `coalesce((select true from delivery_intents later_intent
 		where later_intent.post_kind in ` + kinds + ` and later_intent.post_id = ` + post + `
-		  and later_intent.attempt = ` + attempt + ` limit 1), false)`
+		  and later_intent.target = ` + target + ` and later_intent.attempt = ` + attempt + ` limit 1), false)`
 }
 
 // LaterReleaseIntentSQL is true of the delivery_intents row named row when it is a comment intent
 // of a post the later release wrote (LaterReleasePostSQL), or an intent whose attempt an intent of
-// the post's other side names (intentNamesSQL): a message or broadcast intent whose attempt a
-// comment intent names, which a Retry of this build in the attempt's own mode commits over a
-// pending attempt of that release, and a comment intent whose attempt a message or broadcast intent
-// names, which that release's Retry commits over its mirror of an attempt of this build. Such an
-// attempt is that release's to send, so this build relays neither intent of the pair.
+// the post's other side names (intentNamesSQL): an intent names an attempt only where post, target
+// and attempt number all match, a message attempt's target being its message's. That is a message or
+// broadcast intent whose attempt a comment intent names, which a Retry of this build in the
+// attempt's own mode commits over a pending attempt of that release, and a comment intent whose
+// attempt a message or broadcast intent names, which that release's Retry commits over its mirror
+// of an attempt of this build. Such an attempt is that release's to send, so this build relays
+// neither intent of the pair.
 //
 // An intent this is true of still makes its event one with intents, and its target still decides
 // the event's copies: the publisher adds no relay destination for it (internal/dispatch/outbox,
@@ -3303,8 +3305,8 @@ func intentNamesSQL(kinds, post, attempt string) string {
 // an owed delivery supplies no historical delivered key.
 func LaterReleaseIntentSQL(row string) string {
 	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
-			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))
-		or (` + row + `.post_kind in ` + messageIntentKindsSQL + ` and ` + intentNamesSQL(commentIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))`
+			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.target`, row+`.attempt`) + `))
+		or (` + row + `.post_kind in ` + messageIntentKindsSQL + ` and ` + intentNamesSQL(commentIntentKindsSQL, row+`.post_id`, row+`.target`, row+`.attempt`) + `))`
 }
 
 // LaterReleaseCommentAttemptSQL is true of the comment_deliveries row named row when its comment
@@ -3313,13 +3315,15 @@ func LaterReleaseIntentSQL(row string) string {
 // to the comment side, and this build's message relay sends it under that intent.
 func LaterReleaseCommentAttemptSQL(row string) string {
 	return `(` + LaterReleasePostSQL(row+`.comment_id`) + `
-		or ` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `)`
+		or ` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `)`
 }
 
 // LaterReleaseMessageAttemptSQL is true of the message_deliveries row named row when a comment
-// intent names its attempt (intentNamesSQL), whether or not its claim has lapsed.
+// intent names its attempt (intentNamesSQL), whether or not its claim has lapsed. A message with no
+// target names no comment intent's attempt.
 func LaterReleaseMessageAttemptSQL(row string) string {
-	return intentNamesSQL(commentIntentKindsSQL, row+`.message_id`, row+`.attempt`)
+	return intentNamesSQL(commentIntentKindsSQL, row+`.message_id`,
+		`(select later_message.target from messages later_message where later_message.id = `+row+`.message_id)`, row+`.attempt`)
 }
 
 // LaterReleaseSendsAloneSQL is true of the pending comment_deliveries row named row that only the
@@ -3332,13 +3336,13 @@ func LaterReleaseMessageAttemptSQL(row string) string {
 // keep. Actual sent and failed attempts keep their rules.
 func LaterReleaseSendsAloneSQL(row string) string {
 	return `(` + row + `.state = 'pending' and ((` + LaterReleasePostSQL(row+`.comment_id`) + `
-		and not (not ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `
+		and not (not ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `
 			and exists (select 1 from messages base_message
 				join message_deliveries base_attempt on base_attempt.message_id = base_message.id
 				where base_message.id = ` + row + `.comment_id and base_message.target = ` + row + `.target
 				  and base_attempt.attempt = ` + row + `.attempt)))
-		or (` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `
-			and ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `)))`
+		or (` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `
+			and ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `)))`
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was

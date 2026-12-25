@@ -3,12 +3,14 @@ package outbox
 import (
 	"context"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -97,12 +99,63 @@ func TestALaterReleasesRoleMentionDecidesOnlyItsAddresseesCopy(t *testing.T) {
 			}
 			reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
 			before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
+			if !row.edit && !row.unrelated {
+				if claims := claimTuples(t, db, routeRole); len(claims) != 0 {
+					t.Fatalf("the role already has holder observations %+v, want this legacy event to be its first observation", claims)
+				}
+				var earlier bool
+				if err := db.Pool.QueryRow(context.Background(), `
+					select exists (select 1 from events where issue_key = $1 and id < $2 and published_at is null)
+				`, relayIssue, event).Scan(&earlier); err != nil {
+					t.Fatal(err)
+				}
+				if earlier {
+					t.Fatal("an earlier unpublished event could resolve the role first, want the suppressed legacy event first in its batch")
+				}
+			}
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
 			deps := rig.deps(t)
 			deps.Publisher = publisher
-			stop, atRest := runResting(t, New(deps), clocktest.New(time.Time{}))
-			t.Cleanup(stop)
-			atRest("the role route's later-release-only mention")
+			var lookup *laterRoleLookup
+			if row.unrelated && !row.edit {
+				lookup = &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
+				deps.RoleClaims = lookup
+			}
+			if lookup != nil {
+				outbox := holding(t, deps)
+				outbox.scan(context.Background(), unfenced{})
+				if publishedAt(t, db, event) != nil {
+					t.Error("event published while the later-release mention's role lookup failed, want its session copies retried")
+				}
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 0 {
+					t.Errorf("unresolved mention sent %d claimant copies, want none until its holder is known", count)
+				}
+				if kept := publisher.keeps(); len(kept) != 1 || kept[0].subject != bus.KeptRoleSubject(routeRole) || kept[0].item.EventID != envelopeKey(event) {
+					t.Errorf("unresolved unrelated mention kept %+v, want exactly one copy for the independently unclaimed route role", kept)
+				}
+				owed, next, attempts, _ := eventRecord(t, db, event)
+				if !slices.Contains(owed, model.OwedAnySession) || next == nil || attempts != 1 {
+					t.Errorf("unresolved mention owes %v, next=%v attempts=%d, want unknown-session obligations and one retry despite its independent keep", owed, next, attempts)
+				}
+				outbox.scan(context.Background(), unfenced{})
+				owedAgain, nextAgain, attemptsAgain, _ := eventRecord(t, db, event)
+				if !slices.Contains(owedAgain, model.OwedAnySession) || nextAgain == nil || next == nil || !nextAgain.Equal(*next) || attemptsAgain != attempts {
+					t.Errorf("backed-off event owes %v, next=%v attempts=%d, want its pending session obligations and original retry schedule", owedAgain, nextAgain, attemptsAgain)
+				}
+				if kept := publisher.keeps(); len(kept) != 1 {
+					t.Errorf("continued lookup failure kept %d copies, want the independent keep exactly once", len(kept))
+				}
+				lookup.failing = false
+				dueNow(t, db, event)
+				outbox.scan(context.Background(), unfenced{})
+				if count := publisher.copies(contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created"), event); count != 1 {
+					t.Errorf("lookup recovery published %d owner-topic copies, want exactly one across retries", count)
+				}
+			} else {
+				stop, atRest := runResting(t, New(deps), clocktest.New(time.Time{}))
+				t.Cleanup(stop)
+				atRest("the role route's later-release-only mention")
+			}
 			if publishedAt(t, db, event) == nil {
 				t.Errorf("event %d is unpublished, want no wait on the later release's attempt", event)
 			}
@@ -111,6 +164,25 @@ func TestALaterReleasesRoleMentionDecidesOnlyItsAddresseesCopy(t *testing.T) {
 			}
 			if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 1 {
 				t.Errorf("event %d reached unrelated claimant %s %d times, want exactly one copy", event, laterHeld, count)
+			}
+			if !row.edit && !row.unrelated {
+				recorded, _ := publishedDestinations(t, db, event)
+				if slices.Contains(recorded, contracts.RoleTopicPrefix+routeRole) {
+					t.Errorf("published destinations %v record the suppressed role route as delivered, want no role-topic destination", recorded)
+				}
+				if deliveries := roleDeliveries(t, db, routeRole); len(deliveries) != 0 {
+					t.Errorf("suppressed role route has delivered_to facts %+v, want none", deliveries)
+				}
+				if !row.unclaimed {
+					if holder := currentHolder(t, db, routeRole); holder != laterPaired {
+						t.Errorf("role holder observation=%q, want resolved holder %q despite suppression", holder, laterPaired)
+					}
+					claims := claimTuplesUnder(t, db, routeRole, event)
+					if len(claims) != 1 || !claims[0].Asserted || claims[0].ToID != laterPaired {
+						t.Errorf("legacy event's holder observations %+v, want one assertion naming %s", claims, laterPaired)
+					}
+				}
+				requireTuple(t, db, graphstore.KindComment, post, graphstore.TupleDeliveredTo, graphstore.KindSession, laterHeld, true)
 			}
 			kept := publisher.keeps()
 			wantKeeps := 0
@@ -179,6 +251,12 @@ func laterHeldRoleOutcomeRows(t *testing.T) {
 				insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
 				values ($1, $2, $3, $4)
 			`, post, destination, event, laterPaired)
+			if row.keep && row.unrelated {
+				laterExec(t, db, "the held session copy beside the independent role keep", `
+					insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+					values ($1, $2, $3, $4)
+				`, post, contracts.LegacyAgentSubject(laterHeld), event, laterHeld)
+			}
 			laterExec(t, db, "the held copy's event, already published", `update events set published_at = now() where id = $1`, event)
 			if !row.keep {
 				holder := laterPaired
@@ -193,6 +271,11 @@ func laterHeldRoleOutcomeRows(t *testing.T) {
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
 			deps := rig.deps(t)
 			deps.Publisher = publisher
+			var lookup *laterRoleLookup
+			if row.keep && row.unrelated {
+				lookup = &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
+				deps.RoleClaims = lookup
+			}
 			outbox := holding(t, deps)
 			_, failed, lost := outbox.publishFallbackCopies(context.Background(), unfenced{})
 			if failed || lost {
@@ -223,6 +306,33 @@ func laterHeldRoleOutcomeRows(t *testing.T) {
 					if len(copy.item.MentionDedupeKeys) != 0 {
 						t.Errorf("fallback keep has historical mention keys %v, want none", copy.item.MentionDedupeKeys)
 					}
+				}
+			}
+			if lookup != nil {
+				sessionDestination := contracts.LegacyAgentSubject(laterHeld)
+				if pending := readHeldCopy(t, db, post, sessionDestination); pending.settled || pending.published || pending.attempts != 1 || pending.due == nil {
+					t.Errorf("unresolved mention left session copy %+v, want an unsettled copy with one failed read scheduled for retry", pending)
+				}
+				outbox.publishFallbackCopies(context.Background(), unfenced{})
+				if copies := publisher.keeps(); len(copies) != 1 {
+					t.Errorf("continued mention lookup failure kept %d role copies, want the independent keep exactly once", len(copies))
+				}
+				lookup.failing = false
+				laterExec(t, db, "the held copies' retry after mention lookup recovery", `
+					update comment_fallback_copies set next_attempt_at = now() where comment_id = $1 and settled_at is null
+				`, post)
+				outbox.publishFallbackCopies(context.Background(), unfenced{})
+				if kept := readHeldCopy(t, db, post, destination); !kept.settled || !kept.published || kept.attempts != 0 {
+					t.Errorf("recovery left independent role copy %+v, want its original keep settled with no failed attempts", kept)
+				}
+				if copies := publisher.keeps(); len(copies) != 1 || copies[0].subject != bus.KeptRoleSubject(routeRole) || copies[0].item.EventID != envelopeKey(event) {
+					t.Errorf("recovery kept %+v, want the independent role's event copy exactly once across retries", copies)
+				}
+				if pending := readHeldCopy(t, db, post, sessionDestination); !pending.settled || !pending.published || pending.attempts != 1 {
+					t.Errorf("recovery left held session copy %+v, want its copy published after one failed read", pending)
+				}
+				if count := publisher.copies(sessionDestination, event); count != 1 {
+					t.Errorf("recovered lookup sent %d held session copies, want exactly one", count)
 				}
 			}
 			if sends := listener.allSends(); len(sends) != 0 {

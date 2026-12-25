@@ -457,9 +457,9 @@ func (o mentionOutcomes) state(key string) mentionState {
 // the owner's later events can reach that holder before it: that is what the bound gives up for
 // it (holdsTheForwardAsARow, unnamedForwardBound, copyHolder).
 type unpinnedRoleMentions struct {
-	roles             map[string]unpinnedRole
-	holders           map[string]mentionState
-	laterReleaseError error
+	roles    map[string]unpinnedRole
+	holders  map[string]mentionState
+	resolved map[string]roleResolution
 	// unnamedLive is that an attempt whose role this reading could name no holder for is live,
 	// unnamedResending that one is past the lease, and unnamedWithinBound that one of either
 	// is within unnamedForwardBound of its creation, which is the wait a role route's forward
@@ -491,6 +491,18 @@ func newUnpinnedRoleMentions() *unpinnedRoleMentions {
 		roles:   map[string]unpinnedRole{},
 		holders: map[string]mentionState{},
 	}
+}
+
+func (u *unpinnedRoleMentions) laterReleaseError() error {
+	if u == nil {
+		return nil
+	}
+	for role, unpinned := range u.roles {
+		if err := u.resolved[role].err; unpinned.state == mentionLaterRelease && err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // record names target's role as one an attempt of the comment in state and naming no session
@@ -623,14 +635,6 @@ func (u *unpinnedRoleMentions) owedPastTheForwardsBound() bool {
 // role resolves to waits for that mention instead, mode and all, and a session the comment's
 // thread names is one no mention of it is on its way to (destinations.addSession,
 // resolveUnpinnedRoleMentions).
-//
-// It is "" for a comment with no unpinned attempt still to be sent and for one whose unpinned
-// attempts target two or more roles, live or past the lease alike: one key cannot serve two
-// mentions, since each carries a target of its own, and a copy keyed by one of them would stand
-// beside the other. Those copies wait instead, for as long as a send of one of those attempts
-// is owed, live or past that lease, and a role route's forward only while that attempt is
-// within the bound such a wait runs to, a row of the role's topic taking the copy over past it
-// (mentionHolds.waitsForAnUnnamedMention, unnamedForwardBound, holdsTheForwardAsARow).
 func (u *unpinnedRoleMentions) keyFor(sessionID string) string {
 	if u == nil || sessionID == "" {
 		return ""
@@ -1614,11 +1618,13 @@ func decideFallbackCopy(
 	// reads it for its own events (resolveUnpinnedRoleMentions): this row's destination is one
 	// of those copies when the key it names is such a holder.
 	resolveUnpinnedRoleMentions(ctx, deps, deliveries)
-	if deliveries.unpinned != nil && deliveries.unpinned.laterReleaseError != nil {
-		return 0, fallbackSend{}, deliveries.unpinned.laterReleaseError
-	}
+	lookupErr := deliveries.unpinned.laterReleaseError()
 	holds, keys := deliveries.of(held.kind)
 	state := holds.state(held.key)
+	if lookupErr != nil && (!strings.HasPrefix(held.destination, contracts.RoleTopicPrefix) ||
+		(state != mentionFailed && state != mentionLaterRelease)) {
+		return 0, fallbackSend{}, lookupErr
+	}
 	if state == mentionAbandoned {
 		comment := mentionComment{ctx: ctx, deps: deps, event: event.event, id: held.commentID}
 		if state, err = comment.settleAbandoned(held.kind, held.key); err != nil {
@@ -1654,6 +1660,9 @@ func decideFallbackCopy(
 		return 0, fallbackSend{}, fmt.Errorf("validate envelope: %w", err)
 	}
 	forward := fallbackRoleForward(ctx, deps, item, held.destination)
+	if lookupErr != nil && (forward == nil || forward.keptFor == "") {
+		return 0, fallbackSend{}, lookupErr
+	}
 	if forward != nil {
 		if deliveries.holds().leftToLaterRelease(forward) {
 			return fallbackSettles, fallbackSend{}, nil

@@ -775,7 +775,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
 			continue
 		}
-		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
+		if dest.suppressed || dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
 			continue
 		}
 		key := dest.key()
@@ -1522,9 +1522,6 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 				return d, err
 			}
-			if d.mentions.unpinned != nil && d.mentions.unpinned.laterReleaseError != nil {
-				return d, d.mentions.unpinned.laterReleaseError
-			}
 		}
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
@@ -1534,6 +1531,15 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	routing := item.routing
+	if err := d.mentions.unpinned.laterReleaseError(); err != nil {
+		if event.Notify && !targeted && routing.route != nil {
+			if route, parseErr := model.ParseRoute(*routing.route); parseErr == nil && route.Kind == "role" &&
+				!suppressesCurrentRoute(event.Payload, routing.route, d) {
+				d.addRole(route.ID, "publish route", *routing.route)
+			}
+		}
+		return d, &unansweredRecipients{err: err}
+	}
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
 	// relays and that is not waiting under D2's newest rule, BEFORE any other copy of the event so
 	// that on any shared session chain the intent goes first and other copies follow behind it (D4).

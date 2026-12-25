@@ -181,9 +181,9 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 //     the session's own copy is kept as a fallback row whose key the pass that publishes it
 //     reads from the attempts then (publishFallbackCopies), and this forward goes under
 //     whatever key the comment's settled mentions name, or waits on where no one key stands
-//     for the mention - the comment whose unpinned attempts target two or more roles - there
-//     being no key to carry and no row that keeps the owner's order to a role's holder,
-//     until that attempt reaches unnamedForwardBound, where a row of the role's own topic
+//     for the mention, there being no key to carry and no row that keeps the owner's order
+//     to a role's holder, until that attempt reaches unnamedForwardBound, where a row of
+//     the role's own topic
 //     takes the copy over and that order is given up (unpinnedRoleMentions.keyFor,
 //     mentionHolds.waitsForAnUnnamedMention, holdsTheForwardAsARow). A holder a mention of
 //     the comment delivered to is the exception: its forward carries that mention's own key,
@@ -292,8 +292,12 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 				// its holder's chain behind the intent and decides its skip/key in sendChains.
 				continue
 			}
+			if dest.forward.keptFor == "" && dest.forward.skip == "" && dest.mentionStates.unpinned.laterReleaseError() != nil {
+				dest.waiting = true
+				continue
+			}
 			if dest.mentionStates.leftToLaterRelease(dest.forward) {
-				dest.forward = &roleForward{skip: "the later release delivers the mention"}
+				dest.suppressed = true
 				continue
 			}
 			if roleCopyWaitsForAMention(event, *dest) {
@@ -312,6 +316,9 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 }
 
 func (h mentionHolds) leftToLaterRelease(forward *roleForward) bool {
+	if forward.heldState == heldStateUnresolved {
+		return false
+	}
 	if forward.keptFor != "" {
 		return h.targets.state("role:"+forward.keptFor) == mentionLaterRelease
 	}
@@ -435,11 +442,10 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 // TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice,
 // TestAnUnnamedRoleMentionPinnedToAPrimaryDocumentAuthorShowsItTheCommentTwice).
 //
-// One key serves one mention, so a comment whose unpinned attempts target two or more roles
-// keys no copy: each mention carries a target of its own, a copy under either key stands
-// beside the other, and the copies the unnamed hold covers, and the forwards that would carry a
-// key, wait instead (mentionHolds.waitsForAnUnnamedMention). Such a forward waits on past that
-// attempt's lease, for as long as a resend of it is owed and the attempt it is owed on is
+// One key serves one mention: a copy under either of two mention keys stands beside the other,
+// and the copies the unnamed hold covers, and the forwards that would carry a key, wait instead
+// (mentionHolds.waitsForAnUnnamedMention). Such a forward waits on past that attempt's lease,
+// for as long as a resend of it is owed and the attempt it is owed on is
 // younger than unnamedForwardBound: that send may yet be pinned to this holder, no key can
 // stand in for two mentions, and a row costs the owner's order to a role's holder what it
 // saves the comment's response, nothing else delivering a role copy. One key does stand in
@@ -475,9 +481,9 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 		if deliveries.unpinned == nil {
 			continue
 		}
+		deliveries.unpinned.resolved = resolved
 		for role, unpinned := range deliveries.unpinned.roles {
 			if result := resolved[role]; unpinned.state == mentionLaterRelease && result.err != nil {
-				deliveries.unpinned.laterReleaseError = result.err
 				continue
 			}
 			if holder := resolved[role].resolution.Holder; holder != "" {
@@ -522,8 +528,7 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 //
 // A forward waits for one mention more: an attempt of the comment that names no session yet and
 // whose role this read could name no holder for, while a send of it is still owed - live, or
-// past the lease the outbox waits a send out for - and no one key stands for that mention,
-// which is the comment whose unpinned attempts target two or more roles
+// past the lease the outbox waits a send out for - and no one key stands for that mention
 // (mentionHolds.waitsForAnUnnamedMention). Such a mention may be pinned to this very holder,
 // and where one key does stand for it the forward carries that key and goes in this pass
 // instead of waiting (unpinnedRoleMentions.keyFor, roleFallbackKey). That is the one wait here
@@ -633,12 +638,12 @@ func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, de
 // (contracts.RoleForwardDedupeKey carries an agent send key of the holder's own as it is).
 // What it costs that holder, if the mention is pinned to it, is the mention's mode: the comment
 // arrives as this copy rather than as a steer. The holder this read can name is not keyed this
-// way and waits for its mention instead, mode and all (roleCopyWaitsForAMention), and a comment
-// whose unpinned attempts target two or more roles keys no copy, one key serving one mention:
-// its forward waits for those mentions instead, for as long as a send of one is owed and the
-// attempt it is owed on is within unnamedForwardBound, and is held as a row of the role's own
-// topic past that bound (unpinnedRoleMentions.keyFor, mentionHolds.waitsForAnUnnamedMention,
-// holdsTheForwardAsARow). Where the holder's own settled mention delivered the comment, that
+// way and waits for its mention instead, mode and all (roleCopyWaitsForAMention). A forward
+// with no one key to carry waits for those mentions instead, for as long as a send of one
+// is owed and the attempt it is owed on is within unnamedForwardBound, and is held as a
+// row of the role's own topic past that bound (unpinnedRoleMentions.keyFor,
+// mentionHolds.waitsForAnUnnamedMention, holdsTheForwardAsARow).
+// Where the holder's own settled mention delivered the comment, that
 // key is this choice's first arm and the wait within the bound is not taken: the key is one the
 // holder's host claimed when the send landed, so the copy is dropped there whatever an unnamed
 // mention is later pinned to (mentionHolds.keyedByADeliveredMention, roleCopyWaitsForAMention).
