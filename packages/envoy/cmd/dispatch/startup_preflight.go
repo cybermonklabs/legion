@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -14,11 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// setDefaultLogger makes every log line of the process, slog's and the standard log package's
+// (slog.SetDefault routes that package into the handler), one JSON object on w in the form Cloud
+// Logging reads (logging.NewCloudHandler). Every other logger of the process writes through this
+// handler or another logging.NewCloudHandler, so the log has one form. main calls it with stderr
+// before anything logs, a subcommand included.
+func setDefaultLogger(w io.Writer) {
+	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+}
+
 func prepareStartup() *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	setDefaultLogger(os.Stderr)
 	env := processSettings()
 	if len(os.Args) > 1 {
 		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
