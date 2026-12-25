@@ -135,6 +135,9 @@ The three share one module, which pins their dependency versions, and one image;
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, the subjects a listener writes it on, and takes the stored subject everywhere else, so a publisher's own header proves nothing.
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), so the header proves where a message was first published only against publishers that are not listeners.
 
+- The listener stores a copy of a message it already accepted again only through `bus.Client.StoreCopy` or `StartCopy`, which write every listener header and measure the whole store against the max payload before they publish.
+  A copy too large to store ends through the one end in `cmd/listener/copy_end.go`, a dead letter, Dispatch's expiry notice or the unaccounted ERROR, and never as a message on a holder's subject; the `copystore` analyzer holds the listener's copy paths to that call and that end.
+
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must have canonical CRLF lines and exactly one `Nats-Msg-Id`: bare CR or LF, bytes after the first empty line, duplicate id fields and direct-get headers are refused.
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.

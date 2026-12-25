@@ -44,8 +44,8 @@ const (
 	hourExpired         = `test_role_kept_expired{kept_by="listener",stale="false"}`
 	hourExpiredStale    = `test_role_kept_expired{kept_by="listener",stale="true"}`
 	hourExpiredOutbox   = `test_role_kept_expired{kept_by="dispatch_outbox",stale="false"}`
-	hourLettersStored   = `test_role_dead_letters{result="stored"}`
-	hourLettersRefused  = `test_role_dead_letters{result="refused"}`
+	hourLettersStored   = `test_role_dead_letters{result="stored",reason="expired"}`
+	hourLettersRefused  = `test_role_dead_letters{result="refused",reason="expired"}`
 	hourUndecodable     = "test_role_kept_undecodable"
 	hourExpiryExplained = "No session held the role in the hour that Envoy kept the message."
 )
@@ -961,8 +961,9 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if lines := rig.lines(hourModeLine, map[string]any{"role": role, "event_id": refused.item.EventID}); len(lines) != 1 {
 			t.Fatalf("the first copy's drop is logged %d times, want once: %v", len(lines), lines)
 		}
-		if refusedCount, storedCount := rig.count(hourLettersRefused), rig.count(hourLettersStored); refusedCount != 1 || storedCount != 0 {
-			t.Fatalf("envoy_role_dead_letters_total counts %d refused and %d stored, want one refused", refusedCount, storedCount)
+		modeRefused, modeStored := `test_role_dead_letters{result="refused",reason="delivery_mode"}`, `test_role_dead_letters{result="stored",reason="delivery_mode"}`
+		if refusedCount, storedCount := rig.count(modeRefused), rig.count(modeStored); refusedCount != 1 || storedCount != 0 {
+			t.Fatalf("envoy_role_dead_letters_total counts %d refused and %d stored for the delivery mode, want one refused", refusedCount, storedCount)
 		}
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
@@ -1572,7 +1573,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	if body := string(counts.Text("test_messages_delivered")); !strings.Contains(body, `test_messages_delivered{delivery_status="failed"} 1`+"\n") {
 		t.Fatalf("want one failed delivery: %s", body)
 	}
-	if body := string(counts.Text(hourExpiredUnaccounted)); !strings.Contains(body, hourExpiredUnaccounted+" 1\n") {
+	if body := string(counts.Text(hourExpiredUnaccounted)); !strings.Contains(body, hourExpiredUnaccounted+`{reason="key_conflict",kind="no_sender"} 1`+"\n") {
 		t.Fatalf("want one unaccounted kept copy ended by conflict: %s", body)
 	}
 }

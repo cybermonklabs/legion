@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -356,9 +357,21 @@ func (s *roleSend) unresolved(err error) {
 }
 
 func (s *roleSend) refused(err error) {
+	countRoleSendTooLarge(s.d.delivery.roleSendTooLarge, "publish", err)
 	s.record.holder = s.holder
 	s.record.refuseBusUnavailable(s.w, s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err))
 	s.settle(sendFailed)
+}
+
+func countRoleSendTooLarge(counter *metrics.Counter, route string, err error) {
+	if !errors.Is(err, bus.ErrTooLarge) {
+		return
+	}
+	reason, copied := copyTooLargeReason(err)
+	if !copied {
+		reason = deadLetterTooLarge
+	}
+	counter.Inc([2]string{"route", route}, [2]string{"reason", string(reason)})
 }
 
 func (s *roleSend) shownForwardError(line string, err error) error {

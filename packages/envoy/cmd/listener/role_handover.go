@@ -274,46 +274,24 @@ func messageToSession(frame roleFrame, subject, session string) bool {
 
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, message bus.StoredMessage) error {
 	item := frame.envelope()
+	if item.EventID == "" {
+		item.EventID = handedOverEventID(previous, message.Sequence)
+	}
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, message.Sequence)
-	if handed.EventID == "" {
-		handed.EventID = handedOverEventID(previous, message.Sequence)
+	msgID := handedOverMsgID(successor, handed.EventID)
+	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		return cfg.client.StoreCopy(ctx, handed.Topic, handed, msgID, bus.ForwardKeep(message.Keep.Origin, bus.Keep{}), cfg.keepPublish)
+	})
+	direct := endingCopy{target: copyTarget{session: previous}, id: takenIdentity(message.Sequence, msgID, message.Keep), item: item}
+	if ended, endErr := endCopyTooLarge(ctx, cfg, direct, err); ended {
+		err = endErr
 	}
-	store := func(body contracts.Envelope, msgID string) error {
-		_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-			return cfg.keepPublish(ctx, handed.Topic, body, msgID, bus.ForwardKeep(message.Keep.Origin, bus.Keep{}))
-		})
-		return err
-	}
-	err := store(handed, handedOverMsgID(successor, handed.EventID))
-	var tooLarge *bus.MessageTooLargeError
-	if !errors.As(err, &tooLarge) {
-		if err != nil {
-			return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
-		}
-		return nil
-	}
-	notice, err := handedOverTooLargeNotice(ctx, cfg, successor, handed, message, tooLarge)
-	if err == nil {
-		err = store(notice, bus.ForwardMsgID(notice.DedupeKey, handed.Topic))
-	}
-	if err != nil && !forwardRefused(err) {
-		return fmt.Errorf("hand %s's message %s over to %s as the notice of a copy too large to store: %w", previous, handed.EventID, successor, err)
-	}
-	cfg.logger.Warn("listener handed over a notice in place of a message too large to hand over",
-		slog.String("previous_session_id", previous), slog.String("session_id", successor), slog.String("event_id", handed.EventID),
-		slog.String("notice_event_id", notice.EventID), slog.Uint64("sequence", message.Sequence), slog.Any("error", err))
-	return nil
-}
-
-func handedOverTooLargeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, successor string, handed contracts.Envelope, message bus.StoredMessage, refusal *bus.MessageTooLargeError) (contracts.Envelope, error) {
-	eventID, err := keptTooLargeNoticeID(ctx, cfg.client, message.Sequence)
 	if err != nil {
-		return contracts.Envelope{}, err
+		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}
-	return tooLargeNotice(eventID, tooLargeCopy{item: handed, subject: message.Subject, data: message.Data, sequence: message.Sequence,
-		recipient: successor, origin: message.Keep.Origin}, refusal)
+	return nil
 }
 
 func handedOverMsgID(successor, eventID string) string {

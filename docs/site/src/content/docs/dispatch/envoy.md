@@ -526,9 +526,13 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and
-`envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
-kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+inside its hour because the live holder does not take the message's delivery mode, and when a copy
+it keeps, forwards or hands over is past the server's payload limit with the headers it writes on
+it. `envoy_role_dead_letters_total` counts each by `result` and `reason` (`expired`,
+`delivery_mode`, `key_conflict`, `too_large`, or `origin_too_large` where only the
+`Envoy-Origin-Subject` header takes the copy past the limit). A kept message is dropped one hour
+after it was first kept, also when a takeover copied it from a holder that did not read it: the
+copy keeps that time.
 A Legion daemon's role publish under its own session also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, which is the message
 delivered into that session, the listener stores an Envoy message on the daemon's report subject,
@@ -783,7 +787,13 @@ those headers can take (264 bytes beside the subject the message is stored on), 
 and the answer names the message's size, its delivery's size and the limit. A message past the
 limit itself is answered `413` naming its size with its headers and the limit, whoever holds the
 role it names and with or without a keep, and a GitHub or Slack delivery past either bound is
-refused `422`. A message stored another way can still be in that band, such as a message Dispatch's
+refused `422`. A role message whose kept or forwarded copy, with the headers the listener writes
+on it, is past the limit is answered `413` too. The answer names the `Envoy-Origin-Subject` header
+only where the message fits the limit without that header, its forward's relay frame included,
+and is past it with the header; nothing of it is kept, and `envoy_role_send_too_large_total`
+counts it by `route` (`publish` or `send`) and `reason` (`origin_too_large`, or `too_large` for
+any other size refusal). A message
+stored another way can still be in that band, such as a message Dispatch's
 outbox sends, a role message kept for the role's next holder, or one stored under a larger limit.
 The session gets a notice in its place: a message from Envoy (`source` `envoy`) on the message's
 own topic, under the same headers and reply subject, whose summary begins

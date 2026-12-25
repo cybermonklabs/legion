@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestALiveHolderForwardTooLargeOnlyForItsOriginLineReachesTheHolderAsANoticeAndTheNextForwardFollows(t *testing.T) {
+func TestALiveHolderForwardTooLargeOnlyForItsOriginLineEndsWithOneDeadLetterAndTheNextForwardFollows(t *testing.T) {
 	t.Parallel()
 	const limit = 8 << 10
 	const role, holder, sender = "live-forward-size", "ses_live_forward_size_holder", "ses_live_forward_size_sender"
@@ -65,21 +64,6 @@ func TestALiveHolderForwardTooLargeOnlyForItsOriginLineReachesTheHolderAsANotice
 	another.attemptCache = dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(another.dedupeCache.Stop)
 	t.Cleanup(another.attemptCache.Stop)
-	var noticeAcks []bus.StoredAck
-	forward := another.forwardRole
-	another.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
-		if err != nil || item.Source != "envoy" {
-			return wait, err
-		}
-		return func() (bus.StoredAck, error) {
-			ack, err := wait()
-			if err == nil {
-				noticeAcks = append(noticeAcks, ack)
-			}
-			return ack, err
-		}, nil
-	}
 	letterPublishes := 0
 	publishLetter := another.publishDeadLetter
 	another.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {
@@ -91,29 +75,16 @@ func TestALiveHolderForwardTooLargeOnlyForItsOriginLineReachesTheHolderAsANotice
 	deliver(listener.config, next)
 
 	frames := sentTo(t, listener.client, holder)
-	if len(frames) != 2 {
-		t.Fatalf("the holder's subject holds %+v, want the notice of %s once, then %s", frames, large.EventID, next.EventID)
+	if len(frames) != 1 || frames[0].EventID != next.EventID || frames[0].PayloadSummary != next.PayloadSummary {
+		t.Fatalf("the holder's subject holds %+v, want the next role message %s alone, whole", frames, next.EventID)
 	}
-	notice := frames[0]
-	var payload relayTooLargePayload
-	if err := json.Unmarshal([]byte(notice.Payload), &payload); err != nil || notice.Source != "envoy" || payload.Reason != "too_large" ||
-		payload.EventID != large.EventID || payload.OriginalTopic != topic || payload.MaxPayload != limit || payload.FrameSize != int64(refused) {
-		t.Fatalf("the holder's first message = %+v, payload %+v (%v); want envoy's notice that %s on %s took %d bytes against the limit of %d",
-			notice, payload, err, large.EventID, topic, refused, limit)
-	}
-	if frames[1].EventID != next.EventID || frames[1].PayloadSummary != next.PayloadSummary {
-		t.Fatalf("the holder's second message = %+v, want the next role message %s whole", frames[1], next.EventID)
-	}
-	requireOrigin(t, "the holder's notice", originsOf(t, listener.client, agent, notice.EventID), topic)
-
 	letters := sentTo(t, listener.client, sender)
 	if len(letters) != 1 || letters[0].Source != "envoy" || letters[0].SourceEventID != large.EventID ||
-		!strings.HasPrefix(letters[0].DedupeKey, deadLetterKeyPrefix) || !strings.Contains(letters[0].Payload, "too large") {
-		t.Fatalf("the sender's subject holds %+v, want one dead letter saying %s was too large", letters, large.EventID)
+		!strings.HasPrefix(letters[0].DedupeKey, deadLetterKeyPrefix) || !strings.Contains(letters[0].Payload, originWire) {
+		t.Fatalf("the sender's subject holds %+v, want one dead letter naming the origin header that took %s past the limit", letters, large.EventID)
 	}
-	if len(noticeAcks) != 1 || !noticeAcks[0].Duplicate || letterPublishes != 1 {
-		t.Fatalf("a listener that had not seen the forward stored its notice with acks %+v and published %d dead letters; want one notice store the stream takes as a duplicate and one dead letter publish",
-			noticeAcks, letterPublishes)
+	if letterPublishes != 1 {
+		t.Fatalf("a listener that had not seen the forward published %d dead letters, want one, under the first letter's key", letterPublishes)
 	}
 	noException(t, exceptions)
 }

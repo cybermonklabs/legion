@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -106,7 +102,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
 		msgID := forward.msgID(subject)
-		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), msgID, listenerLaneForwardTimeout, bus.ForwardKeep(forward.origin, bus.Keep{}))
+		wait, err := f.cfg.client.StartCopy(context.Background(), subject, forward.forwarded(), msgID, forward.keep(), listenerLaneForwardTimeout, f.cfg.forwardRole)
 		if err != nil {
 			f.finish(forward, msgID, err)
 			continue
@@ -144,99 +140,28 @@ func (f *roleForwarder) release() {
 
 func (f *roleForwarder) finish(forward roleForward, msgID string, err error) {
 	defer f.release()
-	var tooLarge *bus.MessageTooLargeError
-	if errors.As(err, &tooLarge) {
-		if err = endTooLargeRoleForward(f.cfg, forward, msgID, tooLarge); err == nil {
-			return
-		}
+	if err != nil && endLaneCopyTooLarge(f.cfg, forward.ending(msgID), err) {
+		f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+		return
 	}
 	finishRoleForward(f.cfg, forward, err)
 }
 
-const (
-	roleForwardTooLargeLine           = "listener ended a role forward too large to store with its holder's notice"
-	roleForwardDeadLetterStoredLine   = "listener stored a dead letter for a role forward too large to store"
-	roleForwardDeadLetterRefusedLine  = "listener could not send the dead letter of a role forward too large to store"
-	roleForwardTooLargeNoticeIDPrefix = "role-forward-too-large\x00"
-)
-
-func endTooLargeRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, msgID string, refusal *bus.MessageTooLargeError) error {
-	role, _ := roleOfLaneTopic(forward.item.Topic)
-	subject := contracts.LegacyAgentSubject(forward.sessionID)
-	forwarded := forward.forwarded()
-	data, err := json.Marshal(forwarded)
-	if err != nil {
-		return fmt.Errorf("%w; encode the forward for its holder's notice: %w", refusal, err)
-	}
-	forwardID := keyedEventID(roleForwardTooLargeNoticeIDPrefix + msgID)
-	notice, err := tooLargeNotice(forwardID, tooLargeCopy{item: forwarded, subject: subject, data: data,
-		recipient: forward.sessionID, origin: forward.origin, role: role}, refusal)
-	if err == nil {
-		_, err = cfg.forwardAndWait(context.Background(), subject, notice, bus.ForwardMsgID(notice.DedupeKey, subject), roleForwardBound(), bus.ForwardKeep(forward.origin, bus.Keep{}))
-	}
-	if err != nil && !forwardRefused(err) {
-		return fmt.Errorf("%w; store the holder's notice in its place: %w", refusal, err)
-	}
-	item := forward.item
-	attrs := []slog.Attr{slog.String("role", role), slog.String("notice_event_id", forwardID), slog.String("error", refusal.Error())}
-	if err != nil {
-		attrs = append(attrs, slog.String("notice_error", err.Error()))
-	}
-	applyDeliveryOutcome(cfg, item, deliveryOutcome{
-		sessionID:    forward.sessionID,
-		metricStatus: "failed",
-		log: func(logger *logging.Logger) {
-			logger.DeliveryLog(slog.LevelWarn, roleForwardTooLargeLine, forward.sessionID, item.Topic, item.EventID, "failed", attrs...)
-		},
-		recordDedupe: true,
-	})
-	if bus.ClassifyKeptCopy(item) == bus.KeptCopySession {
-		sendRoleForwardDeadLetter(cfg, role, forwardID, item)
-	}
-	return nil
+func (f roleForward) keep() bus.Keep {
+	return bus.ForwardKeep(f.origin, bus.Keep{})
 }
 
-func sendRoleForwardDeadLetter(cfg listenerDeliveryHandlerConfig, role, forwardID string, item contracts.Envelope) {
-	dropped := cfg.now()
-	key := deadLetterKeyPrefix + role + "." + forwardID
-	drop := keptRoleDrop{reason: deadLetterTooLarge}
-	letter := contracts.Envelope{
-		EventID:        keyedEventID(key),
-		Source:         "envoy",
-		SourceEventID:  item.EventID,
-		Topic:          contracts.LegacyAgentSubject(item.SourceSession),
-		DedupeKey:      key,
-		IssuedAt:       dropped.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to role " + role + ": " + drop.summary() + ".",
-		Payload: strings.Join([]string{
-			"Envoy dropped a message that you published to role " + role + ".",
-			"The event ID of the message is " + item.EventID + ".",
-			keptCopyNamed(item),
-			"Envoy dropped the message at " + dropped.UTC().Format(time.RFC3339) + ".",
-			drop.explanation(),
-			"The key of the message is " + sendersKey(item.DedupeKey) + ". " + deadLetterNewKey,
-		}, "\n"),
-		TraceID: id.New(),
+func (f roleForward) ending(msgID string) endingCopy {
+	role, _ := roleOfLaneTopic(f.item.Topic)
+	return endingCopy{target: copyTarget{role: role}, id: unstoredIdentity(msgID, f.keep()), item: f.item}
+}
+
+func forwardCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+	wait, err := cfg.client.StartCopy(ctx, subject, item, msgID, keep, roleForwardBound(), cfg.forwardRole)
+	if err != nil {
+		return bus.StoredAck{}, err
 	}
-	refused := deadLetterRefusal(item.SourceSession, letter)
-	if refused == nil {
-		ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleForwardBound())
-		refused = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
-		cancel()
-	}
-	reportKeptCopyEnd(cfg, keptCopyVerdict{}, keptCopyEndReport{
-		counter:     cfg.roleDeadLetters,
-		deadLetter:  true,
-		storedLine:  roleForwardDeadLetterStoredLine,
-		refusedLine: roleForwardDeadLetterRefusedLine,
-		attrs: []slog.Attr{
-			slog.String("role", role),
-			slog.String("event_id", item.EventID),
-			slog.String("source_session", item.SourceSession),
-			slog.String("reason", string(drop.reason)),
-			slog.String("dead_letter_event_id", letter.EventID),
-		},
-	}, refused)
+	return wait()
 }
 
 func (f *roleForwarder) outstanding() int {

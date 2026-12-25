@@ -88,8 +88,8 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // letters and expiry notices of the second walk and of the walks after the fault are tallied as
 // they answer. Skipped is read from the stream: a copy on the lane before the fault is skipped
 // when the holder's agent subject holds no forward of it and no dead letter or expiry notice told
-// of it, the two ways a walk ends a copy it does not forward (endKeptCopyWithDeadLetter,
-// endKeptCopyWithExpiryNotice). Effects are the cursor's copies, whether the second walk's write
+// of it, the two ways a walk ends a copy it does not forward (keptCopyDeadLetterEnd,
+// keptCopyExpiryEnd). Effects are the cursor's copies, whether the second walk's write
 // moved it back, what the second walk forwarded, where the walk after the fault started, and what
 // it forwarded again.
 //

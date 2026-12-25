@@ -21,7 +21,7 @@ type oneWriteEnd struct {
 }
 
 var (
-	untoldEnd  = oneWriteEnd{line: hourDropLine, series: []string{hourExpired, hourExpiredUnaccounted}}
+	untoldEnd  = oneWriteEnd{line: hourDropLine, series: []string{hourExpired, hourUntoldExpired}}
 	refusedEnd = oneWriteEnd{sender: "ses.not-one-token", line: hourRefusedLine, series: []string{hourLettersRefused, hourExpired}}
 )
 

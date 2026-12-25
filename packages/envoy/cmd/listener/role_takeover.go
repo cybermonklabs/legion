@@ -526,12 +526,15 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		switch kind {
 		case takenRoleCopy:
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
-			if err := keepTakenCopy(ctx, cfg, frame.role, record.Previous, frame.envelope(), message); err != nil {
+			_, ended, err := keepTakenCopy(ctx, cfg, frame.role, frame.envelope(), message.Sequence, message.Time, message.Keep)
+			if err != nil {
 				return stop(err)
 			}
-			copied++
-			if frame.role != record.Role && !slices.Contains(others, frame.role) {
-				others = append(others, frame.role)
+			if !ended {
+				copied++
+				if frame.role != record.Role && !slices.Contains(others, frame.role) {
+					others = append(others, frame.role)
+				}
 			}
 		case takenDirectCopy:
 			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message); err != nil {
@@ -653,12 +656,16 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 
 func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
 	kept, msgID, keep := takenCopyOf(role, item, seq, keep)
+	return storeTakenCopy(ctx, cfg, role, kept, msgID, keep)
+}
+
+func storeTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, kept contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
+		return cfg.client.StoreCopy(ctx, subject, kept, msgID, keep, cfg.keepPublish)
 	})
 	if err != nil {
-		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
+		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, kept.EventID, err)
 	}
 	return ack, nil
 }
@@ -675,29 +682,13 @@ func takenCopyOf(role string, item contracts.Envelope, seq uint64, keep bus.Keep
 	return kept, takenFrameMsgID(key, role, seq), keep
 }
 
-func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string, item contracts.Envelope, message bus.StoredMessage) error {
-	keep := takenFrameKeep(message.Keep, item, message.Time)
-	_, err := keepTakenRoleFrame(ctx, cfg, role, item, message.Sequence, keep)
-	var tooLarge *bus.MessageTooLargeError
-	if !errors.As(err, &tooLarge) {
-		return err
+func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, storedAt time.Time, stored bus.Keep) (bus.StoredAck, bool, error) {
+	kept, msgID, keep := takenCopyOf(role, item, seq, takenFrameKeep(stored, item, storedAt))
+	ack, err := storeTakenCopy(ctx, cfg, role, kept, msgID, keep)
+	if ended, endErr := endCopyTooLarge(ctx, cfg, takenEnding(role, kept, msgID, keep, seq), err); ended {
+		return bus.StoredAck{}, true, endErr
 	}
-	kept, msgID, keep := takenCopyOf(role, item, message.Sequence, keep)
-	taken := message
-	taken.MsgID, taken.Keep = msgID, keep
-	holder, epoch, err := readRoleClaimHolder(ctx, cfg, role)
-	if err != nil {
-		return fmt.Errorf("read role %s's claim to tell its holder of a copy too large to keep: %w", role, err)
-	}
-	if holder != "" && holder != previous {
-		forward := roleForward{item: kept, sessionID: holder, holderEpoch: epoch}.forwarded()
-		keptAt := keptCopyStart(taken).UnixMilli()
-		forward.KeptAt = &keptAt
-		if err := publishKeptTooLargeNotice(ctx, cfg, role, holder, taken, forward, tooLarge); err != nil && !forwardRefused(err) {
-			return err
-		}
-	}
-	return endUnkeptCopy(ctx, cfg, role, taken, keptEndVerdict(&cfg, role, taken, kept, cfg.now(), false, deadLetterTooLarge))
+	return ack, false, err
 }
 
 func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) bus.Keep {
@@ -840,7 +831,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its role's claim could not be read", err)
 	}
 	item := frame.envelope()
-	if err := relayCopyFrame(ctx, m.cfg, role, sessionID, item, msg); err != nil {
+	if err := relayCopyFrame(ctx, m.cfg, role, item, msg); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
 	ended := true
@@ -872,7 +863,7 @@ func relayClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	return holder, err
 }
 
-func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, sessionID string, item contracts.Envelope, msg bus.SessionMessage) error {
+func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, msg bus.SessionMessage) error {
 	if refuse := cfg.takeoverFaults.faults().relayCopy; refuse != nil {
 		if err := refuse(role, msg.StreamSeq); err != nil {
 			return err
@@ -880,6 +871,6 @@ func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	}
 	copyCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepPublishWindow)
 	defer cancel()
-	return keepTakenCopy(copyCtx, cfg, role, sessionID, item, bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Sequence: msg.StreamSeq,
-		Time: msg.StoredAt, Keep: bus.KeepOf(msg.Subject, msg.Header)})
+	_, _, err := keepTakenCopy(copyCtx, cfg, role, item, msg.StreamSeq, msg.StoredAt, bus.KeepOf(msg.Subject, msg.Header))
+	return err
 }

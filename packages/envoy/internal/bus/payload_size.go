@@ -70,12 +70,24 @@ func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
 	return payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
+// RelayFrameTooLarge answers whether a forward of item to subject under msgID and keep is past the
+// max payload. A forward that a bound refuses even without its Envoy-Origin-Subject header, the
+// store with its headers first and then the relay frame, gets that bound's refusal, as a forward
+// without the header would; only a forward that the header alone takes past the max gets
+// *CopyTooLargeError naming it.
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
-	size, maxPayload, measured := c.measured(item)
-	if !measured {
+	sizes, ok := copySizesOf(item, msgID, keep)
+	maxPayload := c.payloadLimit()
+	if !ok || maxPayload <= 0 {
 		return nil
 	}
-	return ownTopicTooLarge(size, forwardHeader(msgID, keep), subject, maxPayload)
+	if err := payloadTooLarge(sizes.withoutOrigin, maxPayload); err != nil {
+		return err
+	}
+	if err := relayFrameTooLarge(sizes.data, subject, maxPayload); err != nil {
+		return err
+	}
+	return sizes.past(maxPayload)
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {

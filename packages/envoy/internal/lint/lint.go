@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
+	"github.com/sjawhar/envoy/internal/lint/copystore"
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
 	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
@@ -76,6 +77,7 @@ var Analyzers = []*analysis.Analyzer{
 	cirecordwriters.Analyzer,
 	copylockorder.Analyzer,
 	copyrule.Analyzer,
+	copystore.Analyzer,
 	decisionblock.Analyzer,
 	decisionsdoc.Analyzer,
 	deletedwriters.Analyzer,
