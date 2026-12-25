@@ -583,10 +583,6 @@ type Store interface {
 
 	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)
 
-	OweMembers(ctx context.Context, tx pgx.Tx, key string) error
-
-	ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) error
-
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
 
 	OpenTreeLifecycle(ctx context.Context, tx pgx.Tx, project, tree string, authority treelifecycle.Authority) (treelifecycle.Lifecycle, error)

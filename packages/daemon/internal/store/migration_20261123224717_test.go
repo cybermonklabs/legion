@@ -106,9 +106,7 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	writeAsTheReleaseBefore(t, store, record.DesignGate{Issue: "LEGION-31", Step: record.DesignStepCriteria, ArtifactID: "criteria-LEGION-31",
 		LatestVersion: 1})
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the members' mark: %v", err)
-	}
+	migrateThrough(t, store, membersOwedVersion)
 	const owed = `select key || ' ' || members_owed::text from issues order by key`
 	want := []string{"LEGION-1 true", "LEGION-2 false", "LEGION-3 true", "LEGION-31 true", "LEGION-4 true", "LEGION-5 false",
 		"LEGION-6 false", "LEGION-62 false", "LEGION-7 false", "LEGION-8 false", "LEGION-9 false"}
@@ -124,9 +122,7 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	if got := append(rowsAsText(t, store, column), rowsAsText(t, store, version)...); !reflect.DeepEqual(got, []string{"0", "0"}) {
 		t.Fatalf("after the way back the column and the version row = %v, want neither", got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	migrateThrough(t, store, membersOwedVersion)
 	if got := rowsAsText(t, store, owed); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the roll-forward = %v, want %v", got, want)
 	}

@@ -481,7 +481,9 @@ The order takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue, and a blocked issue holds up no
 issue behind it.
 An issue that already holds its slot needs no free slot.
-The members of a re-admitted tree stay out of the line until the daemon promotes its root.
+The members of a re-admitted tree stay out of the line until the daemon admits its root again,
+which waits in the line by Dispatch's eligibility and order even where its tree still runs; that
+admission starts each member that stood in the middle of a phase again, on its own task and claim.
 Every issue the workflow records carries `priority` in `legion state --json`, its own Dispatch
 priority (0 for P0 to 3 for P3, or null for none).
 It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 3 or null, absent

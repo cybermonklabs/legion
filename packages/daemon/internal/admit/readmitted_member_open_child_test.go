@@ -117,16 +117,10 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 				t.Fatalf("the member after its child closes = phase %s, starts %+v, slots %+v; want implementing with its start waiting for a slot",
 					member.Phase, starts, slots(t, pool))
 			}
-			if !issue(t, pool, rmRoot).MembersOwed {
-				t.Fatal("catch-up must still hold the root's member return")
-			}
 			if row.fileWhileHeld {
 				moveChild(t, pool, admission, "new-child", newChild, rmImplementing, "backlog", 1)
 				if member := issue(t, pool, rmImplementing); member.Phase != phase.AwaitingChildren {
 					t.Fatalf("the member with a new child while its root is held = phase %s, want awaiting_children", member.Phase)
-				}
-				if !issue(t, pool, rmRoot).MembersOwed {
-					t.Fatal("stopping the member must not bring back the root's members")
 				}
 			} else {
 				seedMirrorChild(t, pool, newChild, "backlog", rmImplementing)
@@ -145,9 +139,6 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 			noWorkerLaunch(t, pool, rmImplementing, claim.RoleImplementer)
 			if starts := memberStarts(t, pool, rmImplementing); len(starts) != 0 {
 				t.Fatalf("the member after releasing catch-up has starts %+v, want no role brought back while it waits", starts)
-			}
-			if issue(t, pool, rmRoot).MembersOwed {
-				t.Fatal("the root's return should have cleared its mark")
 			}
 		})
 	}
@@ -288,8 +279,8 @@ func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass
 			if row.child {
 				seedMirrorChild(t, pool, rmOpenChild, "backlog", rmImplementing)
 			}
-			if root := issue(t, pool, rmRoot); !root.MembersOwed || !holdsSlot(t, pool, rmRoot) {
-				t.Fatalf("the root the earlier release promoted = %#v, slots %+v; want it still marked and holding its slot: the case's premise", root, slots(t, pool))
+			if !holdsSlot(t, pool, rmRoot) {
+				t.Fatalf("the root the earlier release promoted holds no slot (%+v), want its slot: the case's premise", slots(t, pool))
 			}
 			if member, starts := issue(t, pool, rmImplementing), memberStarts(t, pool, rmImplementing); member.Phase != phase.Implementing || len(starts) != 0 {
 				t.Fatalf("the member %s before the pass = phase %s with starts %+v; want implementing with its start delivered: the case's premise", rmImplementing, member.Phase, starts)
@@ -298,9 +289,6 @@ func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass
 
 			spPass(t, pool, admission)
 
-			if issue(t, pool, rmRoot).MembersOwed {
-				t.Fatal("the root the earlier release promoted still owes its members' return after the pass, want its stale mark cleared")
-			}
 			member := issue(t, pool, rmImplementing)
 			ended := pwPayloads[record.PhaseEnded](t, pool, rmImplementing)
 			if !row.child {

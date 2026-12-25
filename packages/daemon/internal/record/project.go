@@ -862,7 +862,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
-	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
+	if _, awaits := unopened[issue.Tree]; awaits || (issue.Readmitted() != nil && !issue.HandedOver) {
 		return false
 	}
 	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
@@ -894,24 +894,19 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 }
 
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, gate) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
-func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
+func ran(issue Issue, gate TreeGate) bool {
+	gateSaysRan := gate.EverOpened() && issue.Readmitted() == nil && !OnNextChange(issue)
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 
 func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate, holds bool) bool {
 	return QueuedRoot(root, lifecycle, gate) && !(holds && root.HandedOverFrom == "")
-}
-
-func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
-		TreeRuns(root, lifecycle, gate)
 }
 
 func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {

@@ -7,6 +7,7 @@ body: >-
   `GET /legion/v1/state` carries `admission.rank.revision`, the revision of Dispatch's committed order the daemon last took, and `legion state` prints it (`rank: Dispatch's committed order, revision N`, or `none yet`); `admission.rank.readAt` and `admission.rank.unread` are retired, and a caller below the contract that ends them is served them null.
   A row of `admission.blocked` for an issue that waits on blockers Dispatch reports unfinished carries no `blockedBy`, and `legion state` prints it as `<issue> waits on blockers Dispatch reports unfinished`; a row of a parent's wait still names its open children. No row carries `cycle` any more, at any contract, since the daemon no longer sees the blocker keys that named one.
   A child that Dispatch reports eligible after a wait starts with a notice that says its blockers are done, naming none.
+  A re-admitted root waits in the line until its own admission, even where its tree still runs, and that admission starts its mid-phase members again on their own tasks and claims; no admission pass brings the members back before it. The mark `issues.members_owed` is dropped (migration `20261225055545`, whose way back sets it again on each re-admitted root still waiting).
   Deploy Dispatch first: until Dispatch reports an issue eligible, the daemon holds that issue.
 time: 2026-12-25T06:16:28Z
 custom:

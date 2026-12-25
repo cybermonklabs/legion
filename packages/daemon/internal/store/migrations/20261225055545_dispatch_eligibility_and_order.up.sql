@@ -4,13 +4,19 @@
 -- Dispatch's committed delivery-rank order at `order_revision`. The daemon keeps no copy of an
 -- issue's blocker keys: the copied `blocked_by` lists are dropped here, and the earlier release
 -- refills them from its boot listing. The blocker merge evidence and the delivery-rank decision go
--- with the reads that fed them.
+-- with the reads that fed them. `issues.members_owed` goes too: a re-admitted root waits in the line
+-- by its readmission generation until its own admission starts its members, and no pass brings the
+-- members back before that.
 --
 -- Run the way back only when every daemon sharing the database rolls back past this release. The
 -- earlier daemon refills the copied lists from its boot listing and reads a new rank decision.
 --
 -- begin;
 -- alter table dispatch_issues drop column order_place, drop column order_revision;
+-- alter table issues add column members_owed boolean not null default false;
+-- update issues set members_owed = true
+--  where key = tree and generation > 1 and readmitted_generation = generation and status = 'todo' and phase = 'admitted'
+--    and linger_until is null and released_for_wait_at is null and not exists (select 1 from slots where slots.issue = issues.key);
 -- alter table dispatch_issues drop column eligible, drop column eligible_seq;
 -- alter table dispatch_issues add column blockers text[] not null default '{}', add column blockers_seq bigint not null default 0 check (blockers_seq >= 0);
 -- insert into dispatch_issue_refills (project) select distinct project from dispatch_issues where project <> ''
@@ -39,3 +45,5 @@ alter table dispatch_issues
 drop table if exists blocker_merge_acceptances;
 drop table if exists blocker_merge_reads;
 drop table if exists admission_rank;
+
+alter table issues drop column members_owed;
