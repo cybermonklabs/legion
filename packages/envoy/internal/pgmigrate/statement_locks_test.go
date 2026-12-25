@@ -1382,6 +1382,8 @@ func TestStatementLocksKeepsCommitSettingsPrecise(t *testing.T) {
 		{"reset", `reset synchronous_commit;`, nil, true},
 		{"builtin", `select pg_catalog.set_config('synchronous_commit','off',true);`, nil, false},
 		{"builtin_mixed_case", `select pg_catalog.set_config('Synchronous_Commit','remote_write',false);`, nil, false},
+		{"save_statement_timeout", `select pg_catalog.set_config('dispatch.statement_timeout_before',current_setting('statement_timeout'),true);`, nil, false},
+		{"restore_statement_timeout", `select pg_catalog.set_config('statement_timeout',current_setting('dispatch.statement_timeout_before'),true);`, nil, false},
 		{"function_configuration", `select configured_commit();`, []string{"target"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1435,6 +1437,8 @@ func TestStatementLocksKeepsCommitSettingsPrecise(t *testing.T) {
 		{"text_setting_stays_unknown", `set local standard_conforming_strings=off;`},
 		{"unknown_setting_stays_unknown", `set local reader.unknown='off';`},
 		{"unknown_set_config_stays_unknown", `select pg_catalog.set_config('reader.unknown','off',true);`},
+		{"other_dispatch_setting_stays_unknown", `select pg_catalog.set_config('dispatch.other_setting','off',true);`},
+		{"computed_dispatch_setting_stays_unknown", `select pg_catalog.set_config('dispatch.' || 'statement_timeout_before','off',true);`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sql := tc.before + `set local synchronous_commit = off; select * from target`
@@ -1788,5 +1792,80 @@ func TestStatementLocksKeepsActiveFallbackAfterAnInactiveForeignKeyPath(t *testi
 		if !slices.Equal(slices.Compact(rows), want) || len(s.Reasons) == 0 {
 			t.Errorf("statement %d: row effects = %+v, reasons = %v; want %v with the dynamic fallback recorded", i, s.RowEffects, s.Reasons, want)
 		}
+	}
+}
+
+func TestStatementLocksAttributesViewRowsToBaseRelations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table source(id int primary key, note text);
+		create view source_view as select id,note from source;
+		create view nested_view as select id,note from source_view;
+		create table first_sink(id int);
+		create table second_sink(id int);
+		create view triggered_view as select id,note from source;
+		create function write_sinks() returns trigger language plpgsql as $$
+			begin
+				insert into first_sink values(new.id);
+				insert into second_sink values(new.id);
+				return new;
+			end $$;
+		create trigger write_sinks instead of update on triggered_view for each row execute function write_sinks();
+		create view ruled_view as select id,note from source;
+		create rule redirect as on update to ruled_view do instead insert into first_sink values(new.id);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql, view, mode string
+		writes, rowLocks      []string
+		potential             []string
+	}{
+		{"update", `update source_view set note='filled'`, "source_view", "RowExclusiveLock",
+			[]string{"source"}, nil, []string{"source", "source_view"}},
+		{"row_lock", `select * from source_view for update`, "source_view", "RowShareLock",
+			nil, []string{"source"}, []string{"source", "source_view"}},
+		{"nested_update", `update nested_view set note='filled'`, "nested_view", "RowExclusiveLock",
+			[]string{"source"}, nil, []string{"nested_view", "source", "source_view"}},
+		{"nested_row_lock", `select * from nested_view for share`, "nested_view", "RowShareLock",
+			nil, []string{"source"}, []string{"nested_view", "source", "source_view"}},
+		{"instead_of_trigger", `update triggered_view set note='filled'`, "triggered_view", "RowExclusiveLock",
+			[]string{"first_sink", "second_sink", "source"}, nil, []string{"first_sink", "second_sink", "source", "triggered_view"}},
+		{"rule_action", `update ruled_view set note='filled'`, "ruled_view", "RowExclusiveLock",
+			[]string{"first_sink"}, nil, []string{"first_sink", "ruled_view", "source"}},
+		{"row_lock_runs_no_rule", `select * from ruled_view for update`, "ruled_view", "RowShareLock",
+			nil, []string{"source"}, []string{"ruled_view", "source"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := statements[0]
+			if !slices.Equal(s.RowEffects.Writes, tc.writes) || !slices.Equal(s.RowEffects.RowLocks, tc.rowLocks) || len(s.Reasons) != 0 {
+				t.Errorf("row effects = %+v, reasons = %v; want writes %v, row locks %v without fallback",
+					s.RowEffects, s.Reasons, tc.writes, tc.rowLocks)
+			}
+			potential := s.Writes
+			if tc.rowLocks != nil {
+				potential = s.RowLocks
+			}
+			if !slices.Equal(potential, tc.potential) {
+				t.Errorf("potential row relations = %v, want %v", potential, tc.potential)
+			}
+			_, request, found := MatchStatementLock(statements, tc.view, tc.mode)
+			if !found || request.Created || !request.Direct || !request.Timeout.Known || request.Timeout.Duration != LockTimeout {
+				t.Errorf("view request = %+v, found %t; want its direct existing-relation request with the runner's bound", request, found)
+			}
+			reading, err := RelationsRead(ctx, conn, tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, tc.potential) || len(reading.Reasons) != 0 {
+				t.Errorf("selected relations = %v, reasons = %v; want %v without fallback", reading.Relations, reading.Reasons, tc.potential)
+			}
+		})
 	}
 }

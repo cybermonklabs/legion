@@ -1,29 +1,21 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const lockNotAvailable = "55P03"
 
-const observationWindow = 5 * time.Second
+var proofRuns = make(chan struct{}, maxConcurrentProofs)
 
 type releasePolicy int
 
@@ -60,16 +52,18 @@ func attemptPhase(reason string) string {
 }
 
 type runOptions struct {
-	Kind              string
-	Relation          relationInfo
-	Holders           []string
-	Probes            bool
-	Policy            releasePolicy
-	ReleaseAfter      time.Duration
-	IndexBuildTimeout time.Duration
-	RetryBudget       time.Duration
-	ExpectRetries     bool
-	ExpectPhase       string
+	Kind                  string
+	Relation              relationInfo
+	Holders               []string
+	Probes                bool
+	Policy                releasePolicy
+	ReleaseAfter          time.Duration
+	IndexBuildTimeout     time.Duration
+	RetryBudget           time.Duration
+	LockingTimeoutForTest time.Duration
+	ExpectRetries         bool
+	ExpectPhase           string
+	ObserveForTest        func(context.Context, *pgx.Conn, string, []int32, uint32) (observation, error)
 }
 
 func (o runOptions) budget() time.Duration {
@@ -85,137 +79,6 @@ func (o runOptions) label() string {
 	return o.Kind + " " + o.Relation.Name
 }
 
-type childAttempt struct {
-	Key         string
-	Name        string
-	Attempt     int
-	LockTimeout string
-	Reason      string
-	Phase       string
-	Message     string
-	Spent       time.Duration
-	Budget      time.Duration
-	Pause       time.Duration
-	BudgetValid bool
-}
-
-type childRun struct {
-	Label             string
-	Application       string
-	IndexBuildTimeout time.Duration
-	RetryBudget       time.Duration
-	Exit              int
-	Elapsed           time.Duration
-	Interrupted       string
-	Attempts          []childAttempt
-	Error             string
-	Output            string
-}
-
-func (c childRun) budget() time.Duration {
-	return cmp.Or(c.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
-}
-
-func (c childRun) settings() string {
-	whose := "production's settings"
-	if c.IndexBuildTimeout != 0 || c.RetryBudget != 0 {
-		whose = "the proof's settings"
-	}
-	return fmt.Sprintf("%s (lock_timeout %s, concurrent index bound %s, retry budget %s)",
-		whose, pgmigrate.LockTimeout, cmp.Or(c.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout), c.budget())
-}
-
-func (c childRun) migrationAttempts(name string) []childAttempt {
-	var attempts []childAttempt
-	for _, a := range c.Attempts {
-		if a.Key == "migration" && a.Name == name && !slices.ContainsFunc(attempts, func(previous childAttempt) bool {
-			return previous.Attempt == a.Attempt
-		}) {
-			attempts = append(attempts, a)
-		}
-	}
-	return attempts
-}
-
-const (
-	retryPauseMessage     = "pgmigrate: a migration gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget"
-	retryBudgetMessage    = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the next pause would take the run's timed-out attempts and pauses past its retry budget, so the runner fails"
-	retryOvershootMessage = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the pause after it took the run's timed-out attempts and pauses past its retry budget, so the runner fails"
-)
-
-func (c childRun) exhaustedAttempts(name string) bool {
-	attempts := c.migrationAttempts(name)
-	if c.Exit <= 0 || c.Interrupted != "" || len(attempts) < 3 || len(c.Attempts) == 0 {
-		return false
-	}
-	last := c.Attempts[len(c.Attempts)-1]
-	if last.Key != "migration" || last.Name != name ||
-		!strings.HasSuffix(c.Error, fmt.Sprintf("after %d attempts: %s", last.Attempt, last.Reason)) {
-		return false
-	}
-	pause := pgmigrate.LockTimeoutRetryPause
-	var spent time.Duration
-	number := 0
-	for i, a := range c.Attempts {
-		bound, err := time.ParseDuration(a.LockTimeout)
-		reason := a.Reason
-		if a.Key != "migration" || a.Name != name || !a.BudgetValid ||
-			a.Budget != c.budget() || a.Spent < spent ||
-			err != nil || bound <= 0 || !strings.Contains(reason, "migration "+name+" gave up waiting for ") {
-			return false
-		}
-		lockFailure := strings.Contains(reason, "SQLSTATE "+lockNotAvailable)
-		if !lockFailure {
-			lockFailure = strings.Contains(reason, "when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of "+a.Budget.String()) &&
-				strings.Contains(reason, "the run's retry budget is spent") && strings.Contains(reason, "SQLSTATE 57014")
-		}
-		if !lockFailure {
-			return false
-		}
-		terminal := i == len(c.Attempts)-1
-		if a.Attempt == number {
-			if !terminal || a.Message != retryOvershootMessage || i == 0 {
-				return false
-			}
-			previous := c.Attempts[i-1]
-			if previous.Message != retryPauseMessage || a.Reason != previous.Reason ||
-				a.LockTimeout != previous.LockTimeout || a.Spent < a.Budget {
-				return false
-			}
-		} else {
-			if a.Attempt != number+1 {
-				return false
-			}
-			number = a.Attempt
-			switch a.Message {
-			case retryPauseMessage:
-				if terminal || a.Pause != pause || a.Spent+pause > a.Budget {
-					return false
-				}
-			case retryBudgetMessage:
-				if !terminal || a.Spent+pause < a.Budget {
-					return false
-				}
-			default:
-				return false
-			}
-			pause = min(2*pause, pgmigrate.LockTimeoutRetryPauseMax)
-		}
-		spent = a.Spent
-	}
-	return number == len(attempts)
-}
-
-func attemptPhases(attempts []childAttempt) []string {
-	var phases []string
-	for _, a := range attempts {
-		if !slices.Contains(phases, a.Phase) {
-			phases = append(phases, a.Phase)
-		}
-	}
-	return phases
-}
-
 type runResult struct {
 	Options      runOptions
 	Started      time.Time
@@ -223,6 +86,7 @@ type runResult struct {
 	Database     string
 	Children     []childRun
 	Polls        int
+	Stages       []string
 	Transactions []observedTransaction
 	Audit        []auditRow
 	Probes       []probeResult
@@ -233,13 +97,14 @@ type runResult struct {
 }
 
 type target struct {
-	Migration    pgmigrate.Migration
-	Set          string
-	Template     string
-	Statements   []pgmigrate.StatementLock
-	Catalog      catalog
-	Dropped      relationInfo
-	VersionModes map[string]bool
+	Migration      pgmigrate.Migration
+	Set            string
+	Template       string
+	Statements     []pgmigrate.StatementLock
+	Catalog        catalog
+	Dropped        relationInfo
+	PreservedBuild *preservedBuild
+	VersionModes   map[string]bool
 }
 
 func (t *target) concurrentDrop() pgmigrate.ConcurrentIndexDrop {
@@ -255,378 +120,6 @@ func (t *target) absentDropWithoutEffects() bool {
 	}
 	s := t.Statements[0]
 	return len(s.Requests) == 0 && len(s.Functions) == 0 && len(s.CreatedRelations) == 0 && len(s.Reasons) == 0
-}
-
-type child struct {
-	done chan struct{}
-	run  childRun
-}
-
-func (c *checker) startChild(ctx context.Context, label, database, application, set string, o runOptions) (*child, error) {
-	cmd := exec.CommandContext(ctx, c.applyBinary, "--set", set,
-		"--index-build-timeout", o.IndexBuildTimeout.String(), "--retry-budget", o.RetryBudget.String())
-	cmd.Env = append(os.Environ(), databaseURLVariable+"="+c.server.databaseURL(database, "application_name="+application))
-	output := &bytes.Buffer{}
-	cmd.Stdout, cmd.Stderr = output, output
-	cmd.WaitDelay = 10 * time.Second
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
-	}
-	started := time.Now()
-	ch := &child{done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: o.IndexBuildTimeout, RetryBudget: o.RetryBudget}}
-	go func() {
-		err := cmd.Wait()
-		ch.run.Elapsed = time.Since(started)
-		if ctx.Err() != nil {
-			ch.run.Interrupted = ctx.Err().Error()
-		}
-		ch.run.Exit = cmd.ProcessState.ExitCode()
-		if err != nil && ch.run.Exit == 0 {
-			ch.run.Exit = -1
-		}
-		ch.run.Output = output.String()
-		ch.run.Attempts, ch.run.Error = readChildLog(ch.run.Output)
-		if ch.run.Exit != 0 && ch.run.Error == "" {
-			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
-		}
-		close(ch.done)
-	}()
-	return ch, nil
-}
-
-func readChildLog(output string) ([]childAttempt, string) {
-	var attempts []childAttempt
-	var final string
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		var line struct {
-			Message     string          `json:"msg"`
-			Error       string          `json:"error"`
-			Migration   string          `json:"migration"`
-			Table       string          `json:"table"`
-			Attempt     int             `json:"attempt"`
-			LockTimeout string          `json:"lock_timeout"`
-			Reason      string          `json:"reason"`
-			Spent       json.RawMessage `json:"spent"`
-			Budget      json.RawMessage `json:"budget"`
-			Pause       json.RawMessage `json:"pause"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &line) != nil {
-			continue
-		}
-		if line.Message == applyFailed {
-			final = line.Error
-			continue
-		}
-		if line.Attempt <= 0 {
-			continue
-		}
-		a := childAttempt{Attempt: line.Attempt, LockTimeout: line.LockTimeout, Reason: line.Reason,
-			Phase: attemptPhase(line.Reason), Message: line.Message}
-		if line.Migration != "" {
-			a.Key, a.Name = "migration", line.Migration
-		} else if line.Table != "" {
-			a.Key, a.Name = "table", line.Table
-		}
-		var spent, budget, pause time.Duration
-		if len(line.Spent) > 0 && json.Unmarshal(line.Spent, &spent) == nil &&
-			len(line.Budget) > 0 && json.Unmarshal(line.Budget, &budget) == nil {
-			a.Spent, a.Budget = spent, budget
-			a.BudgetValid = a.Spent > 0 && a.Budget > 0
-		}
-		if len(line.Pause) > 0 && json.Unmarshal(line.Pause, &pause) == nil {
-			a.Pause = pause
-		}
-		attempts = append(attempts, a)
-	}
-	if scanner.Err() != nil {
-		return attempts, ""
-	}
-	return attempts, final
-}
-
-type holders struct {
-	conns    []*pgx.Conn
-	kinds    []string
-	roles    []string
-	released bool
-}
-
-func holderStatement(kind string, relation relationInfo) (string, bool) {
-	switch kind {
-	case holdRead:
-		return "select from " + relation.Name + " limit 0", true
-	case holdWrite:
-		switch relation.Kind {
-		case "r", "p", "f", "v":
-			return "lock table " + relation.Name + " in row exclusive mode", true
-		case "S":
-			return fmt.Sprintf("select nextval(%d::oid::regclass)", relation.OID), true
-		}
-		return "", false
-	case holdAccessExclusive:
-		switch relation.Kind {
-		case "r", "p", "f", "v":
-			return "lock table " + relation.Name + " in access exclusive mode", true
-		case "m":
-			return "refresh materialized view " + relation.Name + " with no data", true
-		case "S":
-			return "alter sequence " + relation.Name + " owner to " + pgx.Identifier{relation.OwnerRole}.Sanitize(), true
-		}
-		return "", false
-	case holdCatalogRow:
-		switch relation.Kind {
-		case "i", "I":
-			return fmt.Sprintf("select from pg_catalog.pg_class where oid = %d for update", relation.OID), true
-		}
-		return "", false
-	}
-	return "", false
-}
-
-func startHolders(ctx context.Context, s *server, database string, relation relationInfo, kinds []string) (*holders, error) {
-	h := &holders{}
-	for _, kind := range kinds {
-		statement, ok := holderStatement(kind, relation)
-		if !ok {
-			continue
-		}
-		conn, err := s.connect(ctx, database, "application_name="+s.prefix+"_holder")
-		if err != nil {
-			h.release()
-			return nil, err
-		}
-		h.conns, h.kinds = append(h.conns, conn), append(h.kinds, kind)
-		if _, err := conn.Exec(ctx, "begin isolation level read committed"); err != nil {
-			h.release()
-			return nil, fmt.Errorf("begin the %s holder on %s: %w", kind, relation.Name, err)
-		}
-		var role string
-		if err := conn.QueryRow(ctx, "select current_user::text").Scan(&role); err != nil {
-			h.release()
-			return nil, fmt.Errorf("read the role of the %s holder on %s: %w", kind, relation.Name, err)
-		}
-		h.roles = append(h.roles, role)
-		if _, err := conn.Exec(ctx, statement); err != nil {
-			h.release()
-			return nil, fmt.Errorf("the %s holder on %s, as role %s: %s: %w", kind, relation.Name, role, statement, err)
-		}
-	}
-	return h, nil
-}
-
-func (h *holders) pids() []uint32 {
-	pids := make([]uint32, len(h.conns))
-	for i, conn := range h.conns {
-		pids[i] = conn.PgConn().PID()
-	}
-	return pids
-}
-
-func (h *holders) release() {
-	if h == nil || h.released {
-		return
-	}
-	h.released = true
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	for _, conn := range h.conns {
-		_, _ = conn.Exec(ctx, "rollback")
-		_ = conn.Close(ctx)
-	}
-}
-
-type probeRun struct {
-	result     probeResult
-	pid        int32
-	start, end time.Time
-	terminal   bool
-}
-
-type probes struct {
-	ctx            context.Context
-	server         *server
-	database       string
-	relation       relationInfo
-	run            string
-	reader         time.Duration
-	mu             sync.Mutex
-	running        map[int32]bool
-	runs           []probeRun
-	all            sync.WaitGroup
-	sent, inFlight int
-}
-
-func (p *probes) pids() []int32 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	pids := make([]int32, 0, len(p.running))
-	for pid := range p.running {
-		pids = append(pids, pid)
-	}
-	slices.Sort(pids)
-	return pids
-}
-
-func (p *probes) kinds() []string {
-	kinds := []string{holdRead}
-	if _, ok := holderStatement(holdWrite, p.relation); ok {
-		kinds = append(kinds, holdWrite)
-	}
-	return kinds
-}
-
-func (p *probes) startQueued(tx transactionKey) {
-	for _, kind := range p.kinds() {
-		p.mu.Lock()
-		p.sent++
-		p.inFlight++
-		p.mu.Unlock()
-		p.all.Add(1)
-		go func() {
-			defer p.all.Done()
-			defer func() {
-				p.mu.Lock()
-				p.inFlight--
-				p.mu.Unlock()
-			}()
-			conn, err := p.connect()
-			if err != nil {
-				p.record(probeRun{result: p.failed(kind, "queued", tx, err)})
-				return
-			}
-			defer func() { _ = conn.Close(context.Background()) }()
-			_, _ = p.probe(conn, kind, "queued", tx, false)
-		}()
-	}
-}
-
-func (p *probes) queuedRecorded() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.sent > 0 && p.inFlight == 0
-}
-
-func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
-	for _, kind := range p.kinds() {
-		p.all.Add(1)
-		go func() {
-			defer p.all.Done()
-			conn, err := p.connect()
-			if err != nil {
-				p.record(probeRun{result: p.failed(kind, "granted", tx, err)})
-				return
-			}
-			defer func() { _ = conn.Close(context.Background()) }()
-			p.loop(conn, kind, tx, ended)
-		}()
-	}
-}
-
-func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-chan struct{}) {
-	lastTimedOut := false
-	for {
-		if p.ctx.Err() != nil {
-			return
-		}
-		terminal := false
-		select {
-		case <-ended:
-			if !lastTimedOut {
-				return
-			}
-			terminal = true
-		default:
-		}
-		timedOut, err := p.probe(conn, kind, "granted", tx, terminal)
-		if err != nil || terminal {
-			return
-		}
-		lastTimedOut = timedOut
-	}
-}
-
-func (p *probes) connect() (*pgx.Conn, error) {
-	return p.server.connect(p.ctx, p.database, "application_name="+p.server.prefix+"_probe")
-}
-
-func (p *probes) timeout(kind string) time.Duration {
-	if kind == holdRead {
-		return p.reader
-	}
-	return writeBound
-}
-
-func (p *probes) failed(kind, trigger string, tx transactionKey, err error) probeResult {
-	return probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: p.timeout(kind), Err: err.Error()}
-}
-
-func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey, terminal bool) (bool, error) {
-	statement, _ := holderStatement(kind, p.relation)
-	timeout := p.timeout(kind)
-	if _, err := conn.Exec(p.ctx, fmt.Sprintf("begin isolation level read committed; set local lock_timeout = %d", timeout.Milliseconds())); err != nil {
-		result := p.failed(kind, trigger, tx, err)
-		p.record(probeRun{result: result, terminal: terminal})
-		return false, err
-	}
-	pid := int32(conn.PgConn().PID())
-	p.mu.Lock()
-	p.running[pid] = true
-	p.mu.Unlock()
-	start := time.Now()
-	_, err := conn.Exec(p.ctx, statement)
-	took := time.Since(start)
-	p.mu.Lock()
-	delete(p.running, pid)
-	p.mu.Unlock()
-	_, rollbackErr := conn.Exec(context.WithoutCancel(p.ctx), "rollback")
-	result := probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: timeout, Took: took}
-	var pgErr *pgconn.PgError
-	switch {
-	case err == nil:
-	case errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable:
-		result.TimedOut = true
-	case p.ctx.Err() != nil:
-		return result.TimedOut, p.ctx.Err()
-	default:
-		result.Err = err.Error()
-	}
-	if rollbackErr != nil {
-		err = errors.Join(err, rollbackErr)
-		result.Err = err.Error()
-	}
-	p.record(probeRun{result: result, pid: pid, start: start, end: start.Add(took), terminal: terminal})
-	if result.Err != "" {
-		return result.TimedOut, err
-	}
-	return result.TimedOut, nil
-}
-
-func (p *probes) record(run probeRun) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.runs = append(p.runs, run)
-}
-
-func (p *probes) results(polls []observation) []probeResult {
-	p.all.Wait()
-	results := make([]probeResult, len(p.runs))
-	for i, run := range p.runs {
-		results[i] = run.result
-		if run.pid != 0 {
-			for _, o := range polls {
-				if !o.Client.Before(run.start) && !o.Client.After(run.end.Add(pollInterval)) && slices.Contains(o.WaitingProbes, run.pid) {
-					results[i].ObservedWaiting = true
-					break
-				}
-			}
-		}
-		if run.terminal && (results[i].ObservedWaiting || results[i].TimedOut || results[i].Err != "") {
-			results[i].Transaction = ""
-		}
-	}
-	return results
 }
 
 type watched struct {
@@ -666,7 +159,12 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	queuedFor := map[transactionKey]bool{}
 	loops := map[transactionKey]chan struct{}{}
 	identities := transactionIdentities{}
-	attemptOver := false
+	readObservation := observe
+	if o.ObserveForTest != nil {
+		readObservation = o.ObserveForTest
+	}
+	var previousPoll time.Time
+	var longestPollGap, longestRead time.Duration
 	for exited := false; !exited; {
 		select {
 		case <-ch.done:
@@ -683,11 +181,11 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		if p != nil {
 			pids = p.pids()
 		}
-		poll, err := observe(ctx, observer, application, pids, t.Dropped.OID)
+		poll, err := readObservation(ctx, observer, application, pids, t.Dropped.OID)
 		samples := [2]observation{poll}
 		count := 1
 		if err == nil && unconfirmedDropHold(poll, t.Dropped.OID) {
-			samples[1], err = observe(ctx, observer, application, pids, t.Dropped.OID)
+			samples[1], err = readObservation(ctx, observer, application, pids, t.Dropped.OID)
 			if err != nil {
 				w.polls = append(w.polls, poll)
 			}
@@ -700,12 +198,16 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			break
 		}
 		for _, sample := range samples[:count] {
+			if !previousPoll.IsZero() {
+				longestPollGap = max(longestPollGap, sample.Start.Sub(previousPoll))
+			}
+			previousPoll = sample.Start
+			longestRead = max(longestRead, sample.End.Sub(sample.Start))
 			w.polls = append(w.polls, sample)
 			waits := slices.ContainsFunc(sample.Locks, func(row lockRow) bool { return !row.Granted })
 			if waits && w.waitAt.IsZero() {
 				w.waitAt = time.Now()
 			}
-			attemptOver = !w.waitAt.IsZero() && !waits
 			if p == nil {
 				continue
 			}
@@ -739,14 +241,17 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			}
 		}
 		if h != nil && !h.released {
+			attemptOver := exited || o.Policy == releaseAfterAttempt && ch.completedAttempt(t.Migration.Name)
 			switch {
-			case o.Policy == releaseAfterAttempt && (attemptOver || p.queuedRecorded() || w.waitAt.IsZero() && time.Since(started) > observationWindow):
+			case o.Policy == releaseAfterAttempt && (attemptOver || p != nil && p.queuedRecorded()):
 				h.release()
-				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the child started: the first attempt's wait was over (%t), the probes queued behind it were recorded (%t), or it had waited for nothing for %s",
-					label, time.Since(started).Round(time.Millisecond), attemptOver, p.queuedRecorded(), observationWindow))
+				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the child started: the child or its first failed attempt ended (%t), or the probes queued behind its observed wait were recorded (%t)",
+					label, time.Since(started).Round(time.Millisecond), attemptOver, p != nil && p.queuedRecorded()))
 			case o.Policy == releaseAfterWait && !w.waitAt.IsZero() && time.Since(w.waitAt) >= o.ReleaseAfter:
+				releaseStarted := time.Now()
 				h.release()
 				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the first observed wait", label, time.Since(w.waitAt).Round(time.Millisecond)))
+				w.notes = append(w.notes, fmt.Sprintf("%s: holder release from %s to %s", label, releaseStarted.UTC().Format(runTime), time.Now().UTC().Format(runTime)))
 			case o.Policy == releaseAtExit && time.Since(started) > patience:
 				h.release()
 				w.watchdog = true
@@ -764,6 +269,24 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	if p != nil {
 		w.probes = p.results(w.polls)
 	}
+	w.notes = append(w.notes, fmt.Sprintf("%s: observer's longest database sample gap %s, longest database read %s", label, longestPollGap, longestRead))
+	for _, kind := range []string{holdRead, holdWrite} {
+		var first, last time.Time
+		for _, probe := range w.probes {
+			if probe.Kind != kind || probe.Started.IsZero() {
+				continue
+			}
+			if first.IsZero() || probe.Started.Before(first) {
+				first = probe.Started
+			}
+			if probe.Ended.After(last) {
+				last = probe.Ended
+			}
+		}
+		if !first.IsZero() {
+			w.notes = append(w.notes, fmt.Sprintf("%s: %s probes from %s to %s", label, kind, first.UTC().Format(runTime), last.UTC().Format(runTime)))
+		}
+	}
 	return w
 }
 
@@ -778,7 +301,25 @@ func holderPatience(statements []pgmigrate.StatementLock, runner time.Duration, 
 func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {
 	result = runResult{Options: o, Started: time.Now()}
 	defer func() { result.Ended = time.Now() }()
+	if o.ExpectRetries {
+		select {
+		case proofRuns <- struct{}{}:
+			defer func() { <-proofRuns }()
+		case <-ctx.Done():
+			result.Failures = append(result.Failures, o.label()+": retry proof did not start: "+ctx.Err().Error())
+			return result
+		}
+		result.Started = time.Now()
+	}
 	label := o.label()
+	stageAt := time.Now()
+	stage := func(name string) {
+		now := time.Now()
+		text := fmt.Sprintf("%s from %s to %s (%s)", name, stageAt.UTC().Format(runTime), now.UTC().Format(runTime), now.Sub(stageAt).Round(time.Millisecond))
+		result.Stages = append(result.Stages, text)
+		c.say("run stages %s: %s", label, text)
+		stageAt = now
+	}
 	fail := func(format string, args ...any) {
 		result.Failures = append(result.Failures, label+": "+fmt.Sprintf(format, args...))
 	}
@@ -788,10 +329,13 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("%v", err)
 		return result
 	}
+	stage("FILE_COPY")
 	defer func() {
+		stage("holder and control cleanup")
 		if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
 			result.Notes = append(result.Notes, label+": "+err.Error())
 		}
+		stage("drop")
 	}()
 	control, err := c.server.connect(ctx, database, "application_name="+c.server.prefix+"_control")
 	if err != nil {
@@ -830,6 +374,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		}
 		result.Notes = append(result.Notes, fmt.Sprintf("%s: holders %s on %s in READ COMMITTED, granted before the child started (pids %v)", label, strings.Join(held, " and "), o.Relation.Name, h.pids()))
 	}
+	stage("audit and holders")
 	var p *probes
 	if o.Probes {
 		p = &probes{ctx: ctx, server: c.server, database: database, relation: o.Relation, run: label,
@@ -837,6 +382,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	}
 	var polls []observation
 	first := c.watch(ctx, t, database, label, p, h, o)
+	stage("child and observation")
 	polls = append(polls, first.polls...)
 	result.Children = append(result.Children, first.child)
 	result.Probes = append(result.Probes, first.probes...)
@@ -852,7 +398,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	switch {
 	case first.child.Interrupted != "":
 		fail("the child was interrupted, not exhausted: %s", first.child.Interrupted)
-	case first.watchdog && o.ExpectRetries:
+	case first.watchdog:
 		fail("the holder watchdog ended the holders on %s before the runner exhausted its retry budget", o.Relation.Name)
 	case first.child.Exit == 0 && o.ExpectRetries:
 		fail("the holders (%s on %s) did not block the migration: the child applied it on its first attempts", strings.Join(o.Holders, ", "), o.Relation.Name)
@@ -871,6 +417,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		result.Notes = append(result.Notes, retry.note(label))
 		c.restart(ctx, t, &result, control, before, h, &polls)
 	}
+	stage("retry and restart")
 	if len(result.Failures) == 0 && result.Children[len(result.Children)-1].Exit == 0 {
 		c.checkApplied(ctx, t, &result, control)
 		if t.absentDropWithoutEffects() {
@@ -896,11 +443,14 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		committed := slices.ContainsFunc(audit, func(a auditRow) bool {
 			return a.Version == int64(t.Migration.Version) && a.LockType == "relation"
 		})
-		built := build && slices.ContainsFunc(audit, func(a auditRow) bool { return a.LockType == "index target" })
-		if committed && (!build || built) {
+		buildRequired := build && t.PreservedBuild == nil
+		built := buildRequired && slices.ContainsFunc(audit, func(a auditRow) bool { return a.LockType == "index target" })
+		if committed && (!buildRequired || built) {
 			read := "the commit audit"
-			if build {
+			if buildRequired {
 				read += " and the index build's event audit"
+			} else if t.PreservedBuild != nil {
+				read += fmt.Sprintf(" and the preserved index catalog: original oid %d, definition and validity unchanged", t.PreservedBuild.OID)
 			} else if drop.Absent {
 				read += fmt.Sprintf(" and the catalog: initially absent IF EXISTS target %s is absent after the fresh child; the retry holder blocked the statement's other SQL effects on %s", drop.Name, o.Relation.Name)
 			} else if drop.Name != "" {
@@ -908,13 +458,14 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 			}
 			result.Notes = append(result.Notes, fmt.Sprintf("%s: the fresh child ran the migration's SQL on the same database and committed version %d (read by %s)", label, t.Migration.Version, read))
 		} else {
-			fail("the fresh child's completion proof is missing: commit audit of version %d=%t, finished build required=%t, finished build=%t", t.Migration.Version, committed, build, built)
+			fail("the fresh child's completion proof is missing: commit audit of version %d=%t, finished build required=%t, finished build=%t", t.Migration.Version, committed, buildRequired, built)
 			result.Retried = false
 		}
 	}
 	result.Audit = audit
 	result.Polls = len(polls)
 	result.Transactions = nameTransactions(label, reduceTimeline(polls, audit, t.Migration.SQL), t.Catalog, auditOIDs, t.VersionModes, t.Dropped.OID)
+	stage("verification and reduction")
 	return result
 }
 
@@ -1058,6 +609,12 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 			return
 		}
 	}
+	if t.PreservedBuild != nil {
+		if err := t.PreservedBuild.verify(ctx, control); err != nil {
+			fail("verify the preserved index before releasing the retry holder: %v", err)
+			return
+		}
+	}
 	if len(result.Failures) != failures {
 		return
 	}
@@ -1077,6 +634,8 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 	left := "no change of the schema"
 	if drop.Name != "" && !drop.Absent {
 		left = fmt.Sprintf("the original concurrent-drop target %s (oid %d) present, possibly INVALID", drop.Name, t.Dropped.OID)
+	} else if t.PreservedBuild != nil {
+		left = fmt.Sprintf("the original valid index %s (oid %d), with its definition unchanged", t.PreservedBuild.Name, t.PreservedBuild.OID)
 	} else if drop.Absent {
 		left = fmt.Sprintf("its called-code state for the fresh child to retry (IF EXISTS target %s was initially absent)", drop.Name)
 	} else if t.Migration.NonTransactional {
@@ -1097,6 +656,17 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 	if rows != 1 || complete != 1 {
 		result.Failures = append(result.Failures, fmt.Sprintf("%s: the version table holds %d rows of version %d, %d of them complete (recording %s, applied text sha256:%s); want exactly one complete row",
 			label, rows, t.Migration.Version, complete, recorded, t.Migration.Checksum))
+	}
+	if t.PreservedBuild != nil {
+		if err := t.PreservedBuild.verify(ctx, control); err != nil {
+			result.Failures = append(result.Failures, fmt.Sprintf("%s: verify the preserved index after the fresh child: %v", label, err))
+		}
+		var definition string
+		if err := control.QueryRow(ctx, "select pg_get_indexdef($1)", t.PreservedBuild.OID).Scan(&definition); err != nil {
+			result.Failures = append(result.Failures, fmt.Sprintf("%s: read the completed preserved index's definition: %v", label, err))
+		} else if definition != t.PreservedBuild.Definition {
+			result.Failures = append(result.Failures, fmt.Sprintf("%s: the preserved index's definition changed from %q to %q", label, t.PreservedBuild.Definition, definition))
+		}
 	}
 	if !t.Migration.NonTransactional {
 		return

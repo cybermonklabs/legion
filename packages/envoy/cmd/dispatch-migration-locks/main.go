@@ -1,12 +1,13 @@
 // Command dispatch-migration-locks applies one set of Dispatch's migrations to one database, as a
 // deployed runner does, and logs as JSON to standard error:
 //
-//	dispatch-migration-locks --set <dir> [--index-build-timeout <duration>] [--retry-budget <duration>]
+//	dispatch-migration-locks --set <dir> [--index-build-timeout <duration>] [--retry-budget <duration>] [--test-lock-timeout <duration>]
 //
 // This package's tests start it as the runner whose locks they judge
 // (internal/dispatch/store/README.md); it is no command to run by hand. The database is the one that
-// DISPATCH_MIGRATION_LOCKS_DATABASE_URL names, and the set is <dir>/migrations. The two durations
-// are options of this one run; zero keeps production's.
+// DISPATCH_MIGRATION_LOCKS_DATABASE_URL names, and the set is <dir>/migrations. Index-build and retry
+// durations are options of this one run; the test-only lock timeout changes its newly opened store.
+// Zero keeps production's settings.
 package main
 
 import (
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -30,10 +32,11 @@ func main() {
 	var options store.MigrateOptions
 	flag.DurationVar(&options.IndexBuildTimeout, "index-build-timeout", 0, "the lock bound of a concurrent index build or drop; zero keeps production's")
 	flag.DurationVar(&options.RetryBudget, "retry-budget", 0, "the budget of the run's timed-out attempts and pauses; zero keeps production's")
+	lockingTimeoutForTest := flag.Duration("test-lock-timeout", 0, "test-only lock timeout of the child store; zero keeps production's")
 	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	err := apply(ctx, *set, options)
+	err := apply(ctx, *set, options, *lockingTimeoutForTest)
 	stop()
 	if err != nil {
 		slog.Error(applyFailed, "error", err.Error())
@@ -41,11 +44,14 @@ func main() {
 	}
 }
 
-func apply(ctx context.Context, set string, options store.MigrateOptions) error {
+func apply(ctx context.Context, set string, options store.MigrateOptions, lockingTimeoutForTest time.Duration) error {
 	database, err := store.Open(ctx, os.Getenv(databaseURLVariable))
 	if err != nil {
 		return err
 	}
 	defer database.Pool.Close()
+	if lockingTimeoutForTest != 0 {
+		database.SetLockingTimeoutForTest(lockingTimeoutForTest)
+	}
 	return database.MigrateSet(ctx, os.DirFS(set), options)
 }

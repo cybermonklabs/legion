@@ -42,7 +42,8 @@ type ConcurrentIndexDrop struct {
 }
 
 // StatementRowEffects separates writes from row locks so consumers can judge either effect.
-// It excludes only automatic FK paths proved inactive by a plain top-level UPDATE's columns;
+// Rule-free ordinary views contribute their base relations, not row storage of their own.
+// Automatic FK paths proved inactive by a plain top-level UPDATE's columns are excluded;
 // conditional and unknown effects remain evidence, whether or not the database holds rows.
 type StatementRowEffects struct {
 	Writes, RowLocks []string
@@ -65,12 +66,6 @@ type StatementLock struct {
 	ConcurrentDrop   ConcurrentIndexDrop
 }
 
-// StatementLocks reads without executing any migration statement. A zero runnerTimeout means
-// LockTimeout, as in Locking. Use one call per migration transaction.
-func StatementLocks(ctx context.Context, q Querier, sql string, runnerTimeout time.Duration) ([]StatementLock, error) {
-	return NewRelationResolver(q).StatementLocks(ctx, sql, runnerTimeout)
-}
-
 // MatchStatementLock attributes an observed relation AND mode to its first possible request.
 // An unexplained request is explicitly unknown; callers must not borrow another mode's bound.
 func MatchStatementLock(statements []StatementLock, relation, mode string) (StatementLock, RelationLockRequest, bool) {
@@ -89,7 +84,9 @@ func unknownLockTimeout(reason string) EffectiveLockTimeout {
 	return EffectiveLockTimeout{Reason: reason}
 }
 
-func (r *RelationResolver) StatementLocks(ctx context.Context, sql string, runnerTimeout time.Duration) ([]StatementLock, error) {
+// StatementLocks reads without executing any migration statement. A zero runnerTimeout means
+// LockTimeout, as in Locking. Use one call per migration transaction.
+func StatementLocks(ctx context.Context, q Querier, sql string, runnerTimeout time.Duration) ([]StatementLock, error) {
 	if !pinnable(runnerTimeout) {
 		return nil, errUnpinnableTimeout
 	}
@@ -100,7 +97,12 @@ func (r *RelationResolver) StatementLocks(ctx context.Context, sql string, runne
 	if runnerTimeout == 0 {
 		runnerTimeout = LockTimeout
 	}
-	state := newRelationWalk(r, ctx)
+	state := newRelationWalk(q, ctx)
+	if q != nil {
+		if err := q.QueryRow(ctx, "select current_setting('session_replication_role')").Scan(&state.replicationRole); err != nil {
+			return nil, fmt.Errorf("read trigger session mode: %w", err)
+		}
+	}
 	bound := EffectiveLockTimeout{Known: true, Duration: runnerTimeout}
 	result := make([]StatementLock, 0, len(statements))
 	for _, s := range statements {
@@ -169,6 +171,9 @@ type rawRelationRequest struct {
 	moves                bool
 	direct, inactive     bool
 	updatedColumns       []string
+	triggerColumns       []string
+	defaults             defaultUse
+	refresh              bool
 }
 
 type functionCall struct {
@@ -342,15 +347,22 @@ func rawStatementLocks(s statement) rawLockEffects {
 				w |= updatesRows
 			}
 			add(n.GetRelation(), "RowExclusiveLock", w, false, false, false, partitionChildren)
+			out.requests[len(out.requests)-1].defaults = insertDefaultUse(n)
 		case *pg_query.UpdateStmt:
 			add(n.GetRelation(), "RowExclusiveLock", updatesRows, false, false, false, allChildren)
+			out.requests[len(out.requests)-1].defaults = updateDefaultUse(n.GetTargetList())
+			out.requests[len(out.requests)-1].triggerColumns = targetColumns(n.GetTargetList())
 		case *pg_query.DeleteStmt:
 			add(n.GetRelation(), "RowExclusiveLock", deletesRows, false, false, false, allChildren)
 		case *pg_query.MergeStmt:
 			add(n.GetRelation(), "RowExclusiveLock", insertsRows|updatesRows|deletesRows, false, false, false, allChildren)
 		case *pg_query.CopyStmt:
+			if n.GetRelation() == nil {
+				break
+			}
 			if n.GetIsFrom() {
 				add(n.GetRelation(), "RowExclusiveLock", insertsRows, false, false, false, partitionChildren)
+				out.requests[len(out.requests)-1].defaults = defaultUse{known: true, insert: true, supplied: stringNodes(n.GetAttlist())}
 			}
 		case *pg_query.SelectStmt:
 			if n.GetIntoClause() != nil {
@@ -376,7 +388,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 					markStored(cmd.GetDef())
 				case pg_query.AlterTableType_AT_EnableTrig, pg_query.AlterTableType_AT_DisableTrig, pg_query.AlterTableType_AT_EnableAlwaysTrig, pg_query.AlterTableType_AT_EnableReplicaTrig, pg_query.AlterTableType_AT_EnableTrigAll, pg_query.AlterTableType_AT_DisableTrigAll, pg_query.AlterTableType_AT_EnableTrigUser, pg_query.AlterTableType_AT_DisableTrigUser:
 					required = 6
-				case pg_query.AlterTableType_AT_ValidateConstraint:
+				case pg_query.AlterTableType_AT_ValidateConstraint, pg_query.AlterTableType_AT_SetStatistics, pg_query.AlterTableType_AT_SetOptions, pg_query.AlterTableType_AT_ResetOptions:
 					required = 4
 				case pg_query.AlterTableType_AT_AddConstraint:
 					if cmd.GetDef().GetConstraint().GetPktable() != nil {
@@ -436,6 +448,13 @@ func rawStatementLocks(s statement) rawLockEffects {
 			for _, v := range n.GetRelations() {
 				add(v.GetRangeVar(), lockModeName(n.GetMode()), 0, false, false, false, allChildren)
 			}
+		case *pg_query.RefreshMatViewStmt:
+			mode := "AccessExclusiveLock"
+			if n.GetConcurrent() {
+				mode = "ExclusiveLock"
+			}
+			add(n.GetRelation(), mode, insertsRows, false, false, false, noChildren)
+			out.requests[len(out.requests)-1].refresh = !n.GetSkipData()
 		case *pg_query.RenameStmt:
 			mode := "AccessExclusiveLock"
 			if n.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX {
