@@ -344,6 +344,8 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
     }
     declared_data = [":" + verdict, "//bazel/go:test2json"] + lean_faults + go_tests.values()
     for fault, given in go_faults.items():
+        if not given.get("baseline") or not given.get("patch"):
+            fail("%s: Go fault %s names no patch and baseline; go_fault_binaries takes the go_test of its baseline" % (name, fault))
         patch = native.package_relative_label(given["patch"])
         entry = {
             "patch": "/".join([part for part in [patch.package, patch.name] if part]),
