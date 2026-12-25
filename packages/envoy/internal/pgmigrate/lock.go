@@ -542,7 +542,12 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
 	}
+	childPhase("re-pinned", migration.Name, false)
 	return nil
+}
+
+func childPhase(phase, migration string, first bool) {
+	slog.Info("childphase", "phase", phase, "migration", migration, "first", first, "at", time.Now().UTC().Format(time.RFC3339Nano))
 }
 
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
@@ -629,7 +634,9 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	cut, cuts := l.budgetCut()
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, opts...)
 	err := fn(ctx)
+	childPhase("sql-return", bound.Migration, bound.FirstLock)
 	wait, cancelled, watchErr := watch.stop()
+	childPhase("watch-stopped", bound.Migration, bound.FirstLock)
 	if err == nil {
 		return nil
 	}

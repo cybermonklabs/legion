@@ -65,7 +65,11 @@ func TestReaderProbeRejectsUnresolvedRequestBounds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			sql := "set local lock_timeout = '500ms';\nsavepoint before_lock;\nlock table things in access exclusive mode;\nrollback to before_lock;\nset local lock_timeout = '" + row.second + "';\nlock table things in access exclusive mode;\nselect pg_sleep(0.8);\n"
 			c, target := runtimeTarget(t, row.name, sql)
-			run := c.timedRun(judgingContext(t), target, runOptions{Kind: "unheld", Relation: target.Catalog.byName["things"], Probes: true})
+			options := runOptions{Kind: "unheld", Relation: target.Catalog.byName["things"], Probes: true}
+			if row.name == "different_bounds" {
+				options.ObserveForTest = loaderBurstObserver(t, target)
+			}
+			run := c.timedRun(judgingContext(t), target, options)
 			r := runtimeReport(t, target, run)
 			if !slices.ContainsFunc(run.Probes, func(p probeResult) bool {
 				return p.Kind == holdRead && p.ObservedWaiting && p.Took > 600*time.Millisecond && p.Took <= time.Second && !p.TimedOut && p.Err == "" && p.LockTimeout == 2*time.Second

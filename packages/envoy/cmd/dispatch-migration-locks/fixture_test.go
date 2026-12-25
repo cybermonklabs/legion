@@ -31,7 +31,9 @@ func TestMain(m *testing.M) {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	os.Exit(cmdtest.Run(func() int {
+		stopStall := startStallDiagnostic()
 		code := testwait.Run(m)
+		stopStall()
 		for _, shared := range []*sharedBase{&fixtureBase, &controlBase} {
 			if err := shared.close(); err != nil {
 				fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: remove a shared base: %v\n", err)
