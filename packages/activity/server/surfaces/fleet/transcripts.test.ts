@@ -1,11 +1,15 @@
 import { expect, setSystemTime, test } from "bun:test";
 import type { Params, StoreReader } from "../../sources/store";
 import type { FleetPlacement } from "./runtime";
+import { maxTreeDepth } from "./transcript-sql";
 import {
-  type FleetStoredNode,
   FleetStoreRowError,
+  type FleetTranscripts,
+  membersPerRead,
   readFleetTranscripts,
+  readHistoryDay,
   sessionKey,
+  spendBucketMs,
 } from "./transcripts";
 
 const cut = { from: 10_000, to: 20_000, observedAt: 21_000, previous: null };
@@ -54,13 +58,40 @@ function member(id: string, fields: Record<string, unknown> = {}) {
     host: "box",
     id,
     title: null,
-    parentId: null,
+    parentId: null as string | null,
     startedAt: "1000",
     endedAt: "19000",
-    batch: 1,
-    recordReset: 0,
     ...fields,
   };
+}
+
+// A refresh, then history days until nothing is left, as the writer's wait runs them.
+async function filled(store: StoreReader, result: FleetTranscripts): Promise<FleetTranscripts> {
+  const out = { ...result, prices: [...result.prices], firsts: [...result.firsts] };
+  const read = new Set(result.firsts.flatMap(({ members }) => members.map(sessionKey)));
+  for (;;) {
+    const day = await readHistoryDay(
+      store,
+      cut,
+      result.sessions,
+      out.progress,
+      read,
+      readSignal,
+      Number.POSITIVE_INFINITY
+    );
+    if (!day) return out;
+    if (day.prices) out.prices.push(day.prices);
+    if (day.firsts) out.firsts.push(day.firsts);
+    out.progress = day.progress;
+  }
+}
+
+// The first record this refresh read for a member: undefined when it was not read, null when the
+// store holds none or it has no time.
+function firstOf({ firsts }: FleetTranscripts, id: string) {
+  const read = firsts.find(({ members }) => members.some((member) => member.id === id));
+  if (!read) return undefined;
+  return read.rows.find((row) => row.id === id)?.first ?? null;
 }
 
 function source(
@@ -86,19 +117,11 @@ const ids = (params: Params, name: string) =>
   (Array.isArray(params[name]) ? params[name] : []) as readonly unknown[];
 const live = (params: Params, id: string) => ids(params, "ids").includes(id);
 
-// Answers the walk from member rows: one level of children by parent id, and details by key.
+// Answers the walk from member rows: one level of children by parent id, with their details.
 function tree(members: ReturnType<typeof member>[], read: string, params: Params) {
-  if (read === "children") {
-    const parents = ids(params, "parents");
-    return members
-      .filter(({ parentId }) => parentId !== null && parents.includes(parentId))
-      .map(({ host, id, parentId }) => ({ host, id, parentId }));
-  }
-  if (read === "metadata") {
-    const wanted = new Set(ids(params, "members").map((entry) => JSON.stringify(entry)));
-    return members.filter(({ host, id }) => wanted.has(JSON.stringify([host, id])));
-  }
-  return undefined;
+  if (read !== "children") return undefined;
+  const parents = ids(params, "parents");
+  return members.filter(({ parentId }) => parentId !== null && parents.includes(parentId));
 }
 
 test("reads the tree's first events for every member, and records and calls only for live sessions", async () => {
@@ -146,7 +169,13 @@ test("reads the tree's first events for every member, and records and calls only
     }
     return [];
   });
-  const { sessions } = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
+  const refreshed = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
+  // A first refresh reads the live session's first record; the history fill reads the others.
+  expect(refreshed.firsts.flatMap(({ members }) => members.map(({ id }) => id))).toEqual([
+    "session",
+  ]);
+  const result = await filled(store, refreshed);
+  const { sessions } = result;
   expect(sessions.map(({ id }) => id).sort()).toEqual(["child", "parent", "session"]);
   expect(files).toEqual([["box", "session", nativePath]]);
   // The walk starts from the live session and its ancestors, then goes one level at a time.
@@ -154,26 +183,14 @@ test("reads the tree's first events for every member, and records and calls only
   const byId = new Map(sessions.map((row) => [row.id, row]));
   expect(byId.get("session")).toMatchObject({
     parentId: "parent",
-    first: { at: 3000, kind: "thinking", starter: null },
     activity: { at: 15000, kind: "tool_result" },
     reads: { records: true, calls: true },
   });
-  expect(byId.get("child")).toMatchObject({
-    activity: null,
-    first: { at: 4000, kind: "user", starter: "agent" },
-  });
-  expect(byId.get("parent")?.first).toEqual({ at: 2000, kind: "user", starter: null });
-});
-
-test("a live session takes the member read's batch, which counts its resets", async () => {
-  const store = source((read, params) => {
-    if (read === "sessions" && live(params, "session")) return [session("session", { batch: 1 })];
-    if (read === "metadata") return [member("session", { batch: 3 })];
-    return [];
-  });
-  const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
-  expect(result.sessions[0]?.batch).toBe(3);
-  expect(result.spend.members).toEqual([{ host: "box", id: "session", batch: 3 }]);
+  expect(byId.get("child")?.activity).toBeNull();
+  expect(firstOf(result, "session")).toEqual({ at: 3000, kind: "thinking", starter: null });
+  expect(firstOf(result, "child")).toEqual({ at: 4000, kind: "user", starter: "agent" });
+  expect(firstOf(result, "parent")).toEqual({ at: 2000, kind: "user", starter: null });
+  expect(result.progress).toEqual({ pricesFrom: 0, firstsFrom: 0 });
 });
 
 test("keeps and prices every recorded member, also one whose session row ended before the window", async () => {
@@ -194,7 +211,10 @@ test("keeps and prices every recorded member, also one whose session row ended b
     if (read === "spend") priced.push(...ids(params, "members"));
     return [];
   });
-  const result = await readFleetTranscripts(store, cut, [placement("root")], readSignal);
+  const result = await filled(
+    store,
+    await readFleetTranscripts(store, cut, [placement("root")], readSignal)
+  );
   expect(result.sessions.map(({ id }) => id).sort()).toEqual([
     "ended",
     "ended-leaf",
@@ -224,11 +244,11 @@ test("says when a launch tree is deeper than the walk", async () => {
       [placement("root")],
       readSignal
     );
-  const deepest = await read(64);
-  expect(deepest.sessions).toHaveLength(65);
+  const deepest = await read(maxTreeDepth);
+  expect(deepest.sessions).toHaveLength(maxTreeDepth + 1);
   expect(deepest.coverage.map(({ source }) => source)).not.toContain("Fleet launch trees");
-  const deeper = await read(65);
-  expect(deeper.sessions).toHaveLength(65);
+  const deeper = await read(maxTreeDepth + 1);
+  expect(deeper.sessions).toHaveLength(maxTreeDepth + 1);
   expect(deeper.coverage).toContainEqual(
     expect.objectContaining({ source: "Fleet launch trees", host: null, state: "partial" })
   );
@@ -335,7 +355,7 @@ test("keeps the last call's argument shape and returns spend for the members rea
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
     const walked = tree(
-      [member("session"), member("child", { parentId: "session", batch: 4 })],
+      [member("session"), member("child", { parentId: "session" })],
       read,
       params
     );
@@ -360,7 +380,9 @@ test("keeps the last call's argument shape and returns spend for the members rea
       ];
     return [];
   });
-  const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
+  const refreshed = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
+  expect(refreshed.prices).toEqual([]);
+  const result = await filled(store, refreshed);
   expect(result.sessions.find(({ id }) => id === "session")?.call).toEqual({
     at: 12001,
     tool: "bash",
@@ -368,177 +390,189 @@ test("keeps the last call's argument shape and returns spend for the members rea
     repeats: 1,
     arguments: { kind: "object", fields: 2 },
   });
-  expect(result.spend).toEqual({
-    members: [
-      { host: "box", id: "session", batch: 1 },
-      { host: "box", id: "child", batch: 4 },
-    ],
-    buckets: [
-      { host: "box", id: "session", bucket: 0, usd: 0.35, responses: 2 },
-      { host: "box", id: "child", bucket: 0, usd: 0, responses: 1 },
-    ],
-  });
+  // The history fill reads one day of every member's prices, which here holds the whole window.
+  expect(result.prices).toEqual([
+    {
+      members: null,
+      from: 0,
+      to: cut.to,
+      buckets: [
+        { host: "box", id: "session", bucket: 0, usd: 0.35, responses: 2 },
+        { host: "box", id: "child", bucket: 0, usd: 0, responses: 1 },
+      ],
+    },
+  ]);
 });
 
-test("reads details, prices and first events only for members an import changed since the stored preparation", async () => {
-  const statements: string[] = [];
+test("reads prices and first records again only for live, new and changed members", async () => {
+  const reads: [string, unknown][] = [];
   const members = [
-    member("session", { batch: 2, recordReset: 1 }),
+    member("session"),
     member("child", { parentId: "session" }),
+    member("changed", { parentId: "session" }),
+    member("new", { parentId: "session" }),
   ];
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "changed") {
       expect(params.since).toBe(15_000);
-      return [{ host: "box", id: "session" }];
+      return [{ host: "box", id: "changed" }];
     }
-    for (const name of ["metadata", "spend", "firsts"])
-      if (read === name) expect(params.members).toEqual([["box", "session"]]);
+    if (read === "spend" || read === "firsts")
+      reads.push([read, ids(params, "members").map((pair) => (pair as string[])[1])]);
     return tree(members, read, params) ?? [];
-  }, statements);
-  const node: FleetStoredNode = {
-    title: "Stored",
-    parentId: null,
-    startedAt: 1_000,
-    endedAt: 19_000,
-    batch: 1,
-    recordReset: 0,
-  };
-  const both = (value: number) =>
-    new Map([
-      [sessionKey({ host: "box", id: "session" }), value],
-      [sessionKey({ host: "box", id: "child" }), value],
-    ]);
+  });
   const stored = {
-    nodes: new Map([
-      [sessionKey({ host: "box", id: "session" }), node],
-      [sessionKey({ host: "box", id: "child" }), { ...node, parentId: "session" }],
-    ]),
-    priced: both(1),
-    firsts: both(0),
+    members: new Set(["session", "child", "changed"].map((id) => sessionKey({ host: "box", id }))),
+    progress: { pricesFrom: 0, firstsFrom: 0 },
     since: 15_000,
   };
   const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
     stored,
   });
-  expect(result.spend.members).toEqual([{ host: "box", id: "session", batch: 2 }]);
-  expect(result.firsts).toEqual([{ host: "box", id: "session", recordReset: 1 }]);
-  expect(result.sessions.find(({ id }) => id === "child")).toMatchObject({
-    title: "Stored",
-    batch: 1,
-  });
+  expect(result.restart).toBe(false);
+  expect(reads.sort()).toEqual([
+    ["firsts", ["session", "changed", "new"]],
+    ["spend", ["session", "changed", "new"]],
+  ]);
   expect(
-    statements.filter((name) => ["metadata", "spend", "firsts"].includes(name)).sort()
-  ).toEqual(["firsts", "metadata", "spend"]);
-
-  const current = {
-    ...stored,
-    nodes: new Map([
-      ...stored.nodes,
-      [sessionKey({ host: "box", id: "session" }), { ...node, batch: 2, recordReset: 1 }],
-    ]),
-    priced: new Map([...stored.priced, [sessionKey({ host: "box", id: "session" }), 2]]),
-    firsts: new Map([...stored.firsts, [sessionKey({ host: "box", id: "session" }), 1]]),
-  };
-  const idle: string[] = [];
-  const unchanged = source((read, params) => {
-    if (read === "sessions" && live(params, "session")) return [session("session")];
-    return tree(members, read, params) ?? [];
-  }, idle);
-  const quiet = await readFleetTranscripts(unchanged, cut, [placement("session")], readSignal, {
-    stored: current,
-  });
-  expect(quiet.spend.members).toEqual([]);
-  expect(quiet.sessions.find(({ id }) => id === "session")?.batch).toBe(2);
-  for (const name of ["metadata", "spend", "firsts"]) expect(idle).not.toContain(name);
+    result.prices.map(({ members, from, to }) => [members?.map(({ id }) => id), from, to])
+  ).toEqual([
+    [["session", "changed", "new"], Math.floor(cut.from / spendBucketMs) * spendBucketMs, cut.to],
+  ]);
+  expect(result.progress).toEqual(stored.progress);
 });
 
-test("a fill larger than one budget reads live sessions first, then the newest, and leaves the rest", async () => {
-  const start = Date.parse("2026-12-25T00:00:00Z");
-  setSystemTime(new Date(start));
-  try {
-    const old = Array.from({ length: 1_600 }, (_, i) =>
-      member(`old-${String(i).padStart(4, "0")}`, {
-        parentId: "session",
-        endedAt: String(2_000 + i),
-      })
-    );
-    const parts: (readonly unknown[])[] = [];
-    const store = source((read, params) => {
-      if (read === "sessions" && live(params, "session")) return [session("session")];
-      const walked = tree([member("session", { endedAt: null }), ...old], read, params);
-      if (walked) return walked;
-      if (read === "spend") {
-        parts.push(ids(params, "members"));
-        setSystemTime(new Date(start + 60_000));
-      }
-      return [];
-    });
-    const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
-      fillUntil: start + 30_000,
-    });
-    expect(parts).toHaveLength(1);
-    expect(parts[0]?.[0]).toEqual(["box", "session"]);
-    expect(parts[0]?.[1]).toEqual(["box", "old-1599"]);
-    expect(parts[0]).toHaveLength(1_500);
-    expect(result.spend.members).toHaveLength(1_500);
-    expect(result.coverage).toContainEqual(
-      expect.objectContaining({ source: "Fleet recorded spend", state: "partial" })
-    );
-  } finally {
-    setSystemTime();
-  }
-});
-
-test("a fill starts a part only when one as slow as the slowest so far ends in time", async () => {
-  const start = Date.parse("2026-12-25T00:00:00Z");
-  setSystemTime(new Date(start));
-  try {
-    const old = Array.from({ length: 1_600 }, (_, i) =>
-      member(`old-${i}`, { parentId: "session" })
-    );
-    let now = start;
-    const parts: unknown[] = [];
-    const store = source((read, params) => {
-      if (read === "sessions" && live(params, "session")) return [session("session")];
-      const walked = tree([member("session"), ...old], read, params);
-      if (walked) return walked;
-      if (read === "spend") {
-        parts.push(ids(params, "members").length);
-        now += 20_000;
-        setSystemTime(new Date(now));
-      }
-      return [];
-    });
-    await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
-      fillUntil: start + 30_000,
-    });
-    expect(parts).toEqual([1_500]);
-    // With less time left than an unmeasured part may take, no part starts.
-    parts.length = 0;
-    const late = await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
-      fillUntil: now + 10_000,
-    });
-    expect(parts).toEqual([]);
-    expect(late.spend.members).toEqual([]);
-  } finally {
-    setSystemTime();
-  }
-});
-
-test("a failed price read keeps the roster, reads no prices and marks spend partial", async () => {
+test("more changes than one refresh reads start the stored facts over", async () => {
+  const many = Array.from({ length: 15_001 }, (_, i) => member(`m-${i}`, { parentId: "session" }));
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
-    if (read === "metadata") return [member("session")];
+    if (read === "changed") return many.map(({ host, id }) => ({ host, id }));
+    return tree([member("session"), ...many], read, params) ?? [];
+  });
+  const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
+    stored: { members: new Set(), progress: { pricesFrom: 0, firstsFrom: 0 }, since: 15_000 },
+  });
+  expect(result.restart).toBe(true);
+  expect(result.progress).toEqual({ pricesFrom: cut.to, firstsFrom: cut.to });
+  expect(result.firsts.flatMap(({ members }) => members.map(({ id }) => id))).toEqual(["session"]);
+});
+
+// A store whose reads take time: reads started together see the same clock, and each moves it on
+// when it ends.
+function timed(
+  rows: (read: string, params: Params) => unknown[],
+  costs: Record<string, number>
+): StoreReader {
+  return async function* <T>(sql: string, params: Params, decode: (raw: unknown) => T) {
+    const name = /^-- fleet: (\w+)/.exec(sql)?.[1] ?? "";
+    await new Promise((resolve) => setImmediate(resolve));
+    setSystemTime(new Date(Date.now() + (costs[name] ?? 0)));
+    for (const row of rows(name, params)) yield decode(row);
+  };
+}
+
+test("a history day reads one UTC day, newest first, and the window's first day completes the first records", async () => {
+  const day = 86_400_000;
+  const days = { from: 2 * day + 1_000, to: 4 * day - 1_000, observedAt: 4 * day, previous: null };
+  const members = [
+    { host: "box", id: "today", startedAt: 3 * day + 5 },
+    { host: "box", id: "yesterday", startedAt: 2 * day + 5 },
+    { host: "box", id: "old", startedAt: 5 },
+  ];
+  const reads: [string, unknown][] = [];
+  const store = timed((read, params) => {
+    if (read === "spend") reads.push(["spend", [Number(params.from), Number(params.to)]]);
+    if (read === "firsts")
+      reads.push(["firsts", ids(params, "members").map((pair) => (pair as string[])[1])]);
+    return [];
+  }, {});
+  const first = await readHistoryDay(
+    store,
+    days,
+    members,
+    { pricesFrom: days.to, firstsFrom: days.to },
+    new Set(),
+    readSignal,
+    Number.POSITIVE_INFINITY
+  );
+  expect(first?.progress).toEqual({ pricesFrom: 3 * day, firstsFrom: 3 * day });
+  const second = await readHistoryDay(
+    store,
+    days,
+    members,
+    first!.progress,
+    new Set(),
+    readSignal,
+    Number.POSITIVE_INFINITY
+  );
+  expect(second?.progress).toEqual({ pricesFrom: 2 * day, firstsFrom: 0 });
+  expect(reads).toEqual([
+    ["spend", [3 * day, days.to]],
+    ["firsts", ["today"]],
+    ["spend", [2 * day, 3 * day]],
+    ["firsts", ["yesterday", "old"]],
+  ]);
+  expect(
+    await readHistoryDay(
+      store,
+      days,
+      members,
+      second!.progress,
+      new Set(),
+      readSignal,
+      Number.POSITIVE_INFINITY
+    )
+  ).toBeNull();
+});
+
+test("a history day whose reads cannot all start before its deadline is not kept", async () => {
+  const start = Date.parse("2026-12-25T00:00:00Z");
+  setSystemTime(new Date(start));
+  try {
+    const members = Array.from({ length: 6 * membersPerRead }, (_, i) => ({
+      host: "box",
+      id: `old-${i}`,
+      startedAt: 1_000,
+    }));
+    let reads = 0;
+    const store = timed(
+      (read) => {
+        if (read === "spend") reads++;
+        return [];
+      },
+      { spend: 20_000 }
+    );
+    const day = await readHistoryDay(
+      store,
+      cut,
+      members,
+      { pricesFrom: cut.to, firstsFrom: cut.to },
+      new Set(),
+      readSignal,
+      start + 10_000
+    );
+    expect(reads).toBe(4);
+    expect(day).toBeNull();
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a failed price read fails the refresh, so the page keeps its last kept data", async () => {
+  const store = source((read, params) => {
+    if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "spend") throw new Error("Spend source unavailable");
     return [];
   });
-  const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
-  expect(result.spend).toEqual({ members: [], buckets: [] });
-  expect(result.sessions).toHaveLength(1);
-  expect(result.coverage).toContainEqual(
-    expect.objectContaining({ source: "Fleet recorded spend", state: "partial" })
-  );
+  const stored = {
+    members: new Set([sessionKey({ host: "box", id: "session" })]),
+    progress: { pricesFrom: 0, firstsFrom: 0 },
+    since: 15_000,
+  };
+  await expect(
+    readFleetTranscripts(store, cut, [placement("session")], readSignal, { stored })
+  ).rejects.toThrow("Spend source unavailable");
 });
 
 test("rejects unsafe store data instead of publishing it under a valid cut", async () => {
@@ -556,8 +590,6 @@ test("names a starter only from an explicit attribution of a timed first input",
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "agent"))
       return ["agent", "scheduled", "person", "untimed"].map((id) => session(id));
-    if (read === "metadata")
-      return ["agent", "scheduled", "person", "untimed"].map((id) => member(id));
     if (read === "firsts")
       return [
         { host: "box", id: "agent", firstAt: "3000", firstKind: "user", firstRole: "user:agent" },
@@ -573,17 +605,20 @@ test("names a starter only from an explicit attribution of a timed first input",
       ];
     return [];
   });
-  const { sessions } = await readFleetTranscripts(
+  const result = await readFleetTranscripts(
     store,
     cut,
     ["agent", "scheduled", "person", "untimed"].map((id) => placement(id)),
     readSignal
   );
   const starters = Object.fromEntries(
-    sessions.map(({ id, first }) => [id, first?.starter ?? null])
+    ["agent", "scheduled", "person", "untimed"].map((id) => [
+      id,
+      firstOf(result, id)?.starter ?? null,
+    ])
   );
   expect(starters).toEqual({ agent: "agent", scheduled: "scheduled", person: null, untimed: null });
-  expect(sessions.find(({ id }) => id === "untimed")?.first).toBeNull();
+  expect(firstOf(result, "untimed")).toBeNull();
 });
 
 test("a failed record or call read marks the session's read as failed, not as an older value", async () => {

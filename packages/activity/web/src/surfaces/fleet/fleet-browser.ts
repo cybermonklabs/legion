@@ -50,7 +50,6 @@ const stale: FleetRow = {
   parent: { host, id, title },
   importHost: host,
   tree: true,
-  treeUnread: 3,
 };
 const boxRow: FleetRow = {
   host: "build-box",
@@ -71,11 +70,10 @@ const boxRow: FleetRow = {
   parent: null,
   importHost: "build-box",
   tree: false,
-  treeUnread: 0,
 };
 const missing: FleetRow = {
   ...boxRow,
-  host: "pod-unknown",
+  host: "pod-two",
   id: "session-903",
   title: "Read missing import",
   kind: "pod",
@@ -131,6 +129,19 @@ const selectedNode: FleetTreeRow = {
   firstEvent: null,
   starter: null,
   hasChildren: false,
+};
+const pricedSpend: FleetTree["spend"] = {
+  usd: 0,
+  pricedMembers: 1,
+  members: 4,
+  responses: 3,
+  window: { from, to },
+};
+const unpricedSpend: FleetTree["spend"] = {
+  ...pricedSpend,
+  usd: null,
+  pricedMembers: 0,
+  responses: 0,
 };
 const requests: URL[] = [];
 const evidence = process.argv[2];
@@ -192,8 +203,14 @@ function respond(url: URL): { status: number; body: unknown } {
       repeatWindow: { from, to },
       rosterState: "complete",
       counts: empty
-        ? { sessions: 0, noSession: 0, noTranscript: 0, unlinked: 0 }
-        : { sessions: all ? 50 : 3, noSession: 1, noTranscript: 1, unlinked: 0 },
+        ? { sessions: 0, noSession: 0, noTranscript: 0, unlinked: 0, partial: 0 }
+        : {
+            sessions: all ? 50 : 3,
+            noSession: 1,
+            noTranscript: 1,
+            unlinked: 0,
+            partial: all ? 1 : 0,
+          },
       hosts: empty
         ? []
         : [
@@ -238,9 +255,7 @@ function respond(url: URL): { status: number; body: unknown } {
   const body: FleetTree = {
     receipt,
     root,
-    spend: project
-      ? { usd: null, pricedMembers: 0, members: 4, unread: 1, responses: 0, window: { from, to } }
-      : { usd: 0, pricedMembers: 1, members: 4, unread: 0, responses: 3, window: { from, to } },
+    spend: project ? unpricedSpend : pricedSpend,
     children: branchId
       ? {
           rows: cursor ? [{ ...leaf, id: "leaf-902", title: "Fleet fixture last helper" }] : [leaf],
@@ -301,40 +316,129 @@ try {
   await browser("set", "viewport", "1280", "800");
   await browser("open", `${origin}/fleet?root=TEST-1&related=TEST-2&${base}`);
   await browser("wait", "h1");
-  assert.equal(await evaluate('document.querySelector("main h1").textContent'), "Live fleet");
   await text(stale.title);
   assert.equal(treeRequests().length, 0, "No tree fetch before opening a row");
   const table = "document.querySelector('table[aria-label=\"Live sessions\"]')";
   const row = (title: string) =>
     `[...${table}.querySelectorAll('tr.fleet-row')].find(row => row.textContent.includes(${JSON.stringify(title)}))`;
-  const roster = (title: string) => evaluate(`${row(title)}.textContent`);
+  const waitFor = (script: string) => browser("wait", "--timeout", "10000", "--fn", script);
+  // A row's states, read from its data attributes rather than its words.
+  const state = async (title: string) =>
+    evaluate(`(() => {
+      const r = ${row(title)};
+      const q = (attribute) => r.querySelector('[' + attribute + ']')?.getAttribute(attribute) ?? null;
+      return {
+        record: q('data-record'),
+        recordAt: r.querySelector('[data-record-at] time')?.getAttribute('datetime') ?? null,
+        issues: [...r.querySelectorAll('.fleet-issues li')].map((item) => item.textContent),
+        placement: q('data-placement'),
+        host: q('data-host'),
+        importHost: q('data-import-host'),
+        node: q('data-node'),
+        cpu: q('data-cpu'),
+        memory: q('data-memory'),
+        call: q('data-call'),
+        repeats: q('data-repeats'),
+        arguments: q('data-arguments'),
+        parent: q('data-parent'),
+        first: q('data-first'),
+        starter: q('data-starter'),
+        launch: q('data-launch'),
+        dashes: [...r.querySelectorAll('[data-dash]')].map((dash) => dash.dataset.dash),
+      };
+    })()`);
+  const nothing = {
+    record: null,
+    recordAt: null,
+    issues: [],
+    placement: null,
+    host: null,
+    importHost: null,
+    node: null,
+    cpu: null,
+    memory: null,
+    call: null,
+    repeats: null,
+    arguments: null,
+    parent: null,
+    first: null,
+    starter: null,
+    launch: null,
+    dashes: [],
+  };
+  assert.deepEqual(await state(stale.title), {
+    ...nothing,
+    record: stale.activity?.kind,
+    recordAt: stale.activity?.at,
+    issues: stale.issueKeys,
+    placement: stale.kind,
+    host: stale.host,
+    importHost: stale.importHost,
+    node: stale.node,
+    cpu: stale.cpu,
+    memory: stale.memory,
+    call: stale.call?.tool,
+    repeats: String(stale.call?.repeats),
+    arguments: stale.call?.arguments.kind,
+    parent: stale.parent?.id,
+    first: stale.firstEvent?.kind,
+  });
+  // The architect's wording for a row's record.
+  assert.match(String(await evaluate(`${row(stale.title)}.textContent`)), /Last imported record/);
+  assert.deepEqual(await state(boxRow.title), {
+    ...nothing,
+    record: boxRow.activity?.kind,
+    recordAt: boxRow.activity?.at,
+    issues: boxRow.issueKeys,
+    placement: boxRow.kind,
+    host: boxRow.host,
+    call: "none",
+    launch: "none",
+  });
+  assert.deepEqual(await state(missing.title), {
+    ...nothing,
+    record: "no-transcript",
+    issues: missing.issueKeys,
+    placement: missing.kind,
+    host: missing.host,
+    dashes: ["no-record", "no-record"],
+  });
+  assert.deepEqual(await state(podOnly.title), {
+    ...nothing,
+    record: "no-session",
+    issues: podOnly.issueKeys,
+    placement: podOnly.kind,
+    host: podOnly.host,
+    node: podOnly.node,
+    cpu: podOnly.cpu,
+    memory: podOnly.memory,
+    dashes: ["no-record", "no-record"],
+  });
+  // The architect's wording for a pod with no session.
   assert.match(
-    String(await roster(stale.title)),
-    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Recorded parent: Fleet fixture ancestor.*First recorded event: Assistant output/s
+    String(await evaluate(`${row(podOnly.title)}.textContent`)),
+    /No live session registered/
   );
-  assert.equal(String(await roster(stale.title)).includes("Started by"), false);
-  assert.match(
-    String(await roster(boxRow.title)),
-    /Assistant output.*Last imported record.*No launch record/s
-  );
-  assert.match(
-    String(await roster(missing.title)),
-    /No imported transcript.*old-check.*Repeat count unknown/s
-  );
-  assert.match(
-    String(await roster(podOnly.title)),
-    /No live session registered.*Session pod with no live session.*Node worker-3 · CPU 2 · 4Gi.*No call recorded/s
-  );
-  await text("3 observed sessions · 1 pod with no live session · 1 with no imported transcript");
-  assert.match(
-    String(await evaluate(`${row(stale.title)}?.querySelector('[data-tree-unread]')?.textContent`)),
-    /\b3\b/,
-    "A launch tree that is not read whole says how many members are left"
+  const counts = () =>
+    evaluate(`(() => { const p = document.querySelector('[data-sessions]');
+      return [p.dataset.sessions, p.dataset.noSession, p.dataset.noTranscript, p.dataset.unlinked].map(Number); })()`);
+  assert.deepEqual(await counts(), [3, 1, 1, 0], "The summary counts the scope's rows");
+  assert.equal(
+    await evaluate("document.querySelector('[data-dash-rows]')?.dataset.dashRows"),
+    "2",
+    "One sentence says what a dash means and how many rows have one"
   );
   assert.equal(
-    await evaluate(`${row(stale.title)}?.querySelector('[data-arguments="text"]') !== null`),
-    true,
-    "The call's command text is not shown"
+    await evaluate(
+      "/unknown/i.test(document.querySelector('table[aria-label=\"Live sessions\"]').textContent)"
+    ),
+    false,
+    "No row says unknown"
+  );
+  assert.equal(
+    await evaluate("/\\d{2}:\\d{2}:\\d{2}/.test(document.querySelector('main').textContent)"),
+    false,
+    "Times show to the minute"
   );
   assert.equal(
     await evaluate(
@@ -348,37 +452,26 @@ try {
     false,
     "The explainer starts collapsed"
   );
-  await text("Data from archive-host may be behind.");
-  assert.equal(
-    await evaluate("document.querySelectorAll('.fleet-behind').length"),
-    1,
-    "One notice per host that may be behind"
+  assert.deepEqual(
+    await evaluate(
+      "[...document.querySelectorAll('.fleet-behind')].map((note) => note.dataset.host)"
+    ),
+    ["archive-host"],
+    "One notice for the one host that may be behind"
   );
   assert.equal(
     await evaluate(
-      `(() => { const t = document.querySelector('main').textContent; const h = t.indexOf('How far each host'); const r = t.indexOf(${JSON.stringify(stale.title)}); return h >= 0 && r >= 0 && h < r; })()`
+      `!!(document.querySelector('.fleet-freshness').compareDocumentPosition(${table}) & Node.DOCUMENT_POSITION_FOLLOWING)`
     ),
     true,
     "The host section comes before the roster"
   );
   await click("Newest record first");
-  await browser(
-    "wait",
-    "--timeout",
-    "10000",
-    "--fn",
-    `${row(boxRow.title)}?.getAttribute('aria-rowindex') === '2'`
-  );
+  await waitFor(`${row(boxRow.title)}?.getAttribute('aria-rowindex') === '2'`);
   assert.equal(await evaluate('new URLSearchParams(location.search).get("order")'), "latest");
   assert.equal(requests.at(-1)?.searchParams.get("order"), "latest");
   await click("Furthest behind first");
-  await browser(
-    "wait",
-    "--timeout",
-    "10000",
-    "--fn",
-    `${row(stale.title)}?.getAttribute('aria-rowindex') === '2'`
-  );
+  await waitFor(`${row(stale.title)}?.getAttribute('aria-rowindex') === '2'`);
   assert.equal(await evaluate('new URLSearchParams(location.search).has("order")'), false);
   const open = `Open launch tree for ${stale.title}`;
   const close = `Close launch tree for ${stale.title}`;
@@ -386,16 +479,26 @@ try {
   await text(branch.title);
   assert.equal(
     await evaluate(
-      `[...document.querySelectorAll('.fleet-tree .fleet-member-heading')].find(h => h.textContent.includes('Selected session'))?.querySelector('strong')?.textContent ?? null`
+      "document.querySelector('.fleet-tree [data-selected]')?.closest('.fleet-member-heading')?.querySelector('strong')?.textContent ?? null"
     ),
-    stale.title
+    stale.title,
+    "The selected session is titled as on the roster"
   );
   assert.equal(
     await evaluate(`document.body.textContent.includes(${JSON.stringify(selectedNode.title)})`),
     false
   );
-  await text("1 of 4 sessions priced · 3 priced responses");
-  await text("$0.00");
+  const spend = () =>
+    evaluate(`(() => { const p = document.querySelector('[data-priced-members]');
+      return { price: document.querySelector('[data-price]')?.dataset.price ?? null,
+        priced: Number(p.dataset.pricedMembers), members: Number(p.dataset.members), responses: Number(p.dataset.responses) }; })()`);
+  await waitFor("document.querySelector('[data-priced-members]') !== null");
+  assert.deepEqual(await spend(), {
+    price: String(pricedSpend.usd),
+    priced: pricedSpend.pricedMembers,
+    members: pricedSpend.members,
+    responses: pricedSpend.responses,
+  });
   assert.equal(treeRequests().length, 1, "Opening a row loads only the initial level");
   await click(`Expand ${branch.title}`);
   await text(leaf.title);
@@ -409,7 +512,7 @@ try {
   assert.equal(
     await evaluate(`document.querySelectorAll('.fleet-tree [data-launch="unread"]').length`),
     1,
-    "A member whose first record is not read yet says so"
+    "A member whose launch record is not read yet says so"
   );
   assert.equal(treeRequests().at(-1)?.searchParams.get("branchHost"), branch.host);
   assert.equal(treeRequests().at(-1)?.searchParams.get("branchSession"), branch.id);
@@ -431,11 +534,24 @@ try {
   assert.equal(treeRequests().length, 3, "Reopening the launch tree reuses its cached response");
   assert.equal(treeRequests()[0]?.searchParams.get("root"), "TEST-1");
   await click("All fleet");
-  await text("50 observed sessions");
-  assert.match(
-    String(await roster("Roster fixture 0")),
-    /unknown.*unknown/is,
+  await waitFor("document.querySelector('[data-sessions]')?.dataset.sessions === '50'");
+  assert.deepEqual(
+    await state("Roster fixture 0").then((value) => {
+      const { record, call } = value as { record: string; call: string };
+      return { record, call };
+    }),
+    { record: "unknown", call: "unknown" },
     "A partly read transcript shows the record and the call as unknown, not as absent"
+  );
+  assert.equal(
+    await evaluate(`/unknown/i.test(${row("Roster fixture 0")}.textContent)`),
+    false,
+    "A value this page could not read is a dash, not the word unknown"
+  );
+  assert.equal(
+    await evaluate("document.querySelector('[data-dash-rows]')?.dataset.dashRows"),
+    "3",
+    "The dash sentence counts the partly read row too"
   );
   assert.equal(await evaluate('new URLSearchParams(location.search).get("scope")'), "all");
   assert.equal(
@@ -446,17 +562,19 @@ try {
   );
   // Rows measured while the page scrolls move the button, so bring it to the middle first.
   await evaluate(
-    "(() => { [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Load more sessions').scrollIntoView({ block: 'center' }); return true; })()"
+    "(() => { document.querySelector('[data-roster-more]').scrollIntoView({ block: 'center' }); return true; })()"
   );
   await browser("wait", "500");
-  await click("Load more sessions");
+  await evaluate(
+    "(() => { document.querySelector('[data-roster-more]').click(); return true; })()"
+  );
   await text("Roster fixture 46");
   const more = requests.find((url) => url.searchParams.get("cursor") === "session-page-2");
   assert.equal(more?.searchParams.get("generation"), generation);
   assert.equal(await evaluate("window.scrollY > 0"), true, "The roster scrolls the page");
   await browser("scroll", "up", "10000");
   await click("Tree scope");
-  await text("3 observed sessions");
+  await waitFor("document.querySelector('[data-sessions]')?.dataset.sessions === '3'");
   assert.equal(await evaluate('new URLSearchParams(location.search).get("related")'), "TEST-2");
   await browser("set", "viewport", "390", "844");
   await browser("open", `${origin}/fleet?project=TEST&${base}`);
@@ -466,11 +584,22 @@ try {
     true,
     "No phone horizontal scroll"
   );
+  assert.deepEqual(
+    await evaluate(
+      `['tool', 'launch'].map((column) => getComputedStyle(${row(missing.title)}.querySelector('td.fleet-column-' + column)).display)`
+    ),
+    ["none", "none"],
+    "A row with no record leaves its empty cells out on the phone"
+  );
   await click(open);
   await text(branch.title);
-  await text("No price recorded");
-  await text("0 of 4 sessions priced");
-  await text("1 session not read yet");
+  await waitFor("document.querySelector('[data-priced-members]') !== null");
+  assert.deepEqual(await spend(), {
+    price: "none",
+    priced: unpricedSpend.pricedMembers,
+    members: unpricedSpend.members,
+    responses: unpricedSpend.responses,
+  });
   assert.equal(
     await evaluate("document.documentElement.scrollWidth === innerWidth"),
     true,
@@ -478,12 +607,12 @@ try {
   );
   if (evidence) await browser("screenshot", join(evidence, "fleet-phone.png"));
   await click("All fleet");
-  await text("50 observed sessions");
+  await waitFor("document.querySelector('[data-sessions]')?.dataset.sessions === '50'");
   await click("Project scope");
-  await text("3 observed sessions");
+  await waitFor("document.querySelector('[data-sessions]')?.dataset.sessions === '3'");
   assert.equal(await evaluate('new URLSearchParams(location.search).get("project")'), "TEST");
   await browser("open", `${origin}/fleet?root=TEST-999&${base}`);
-  await text("No live sessions observed in this scope");
+  await waitFor("document.querySelector('[data-sessions]')?.dataset.sessions === '0'");
   assert.equal(await evaluate(`${table} === null`), true, "An empty scope does not mount a roster");
   console.log(
     "Fleet browser: roster evidence, scope, native scrolling, tree paging and cached opens passed at both widths."

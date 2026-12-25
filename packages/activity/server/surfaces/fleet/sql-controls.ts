@@ -325,11 +325,6 @@ const controls = {
   GROUP BY host, raw_file`,
     assertion: "A price-only reset keeps records",
   },
-  "member-reset": {
-    find: "greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch",
-    replace: "l.m.5 AS batch",
-    assertion: "Member batch and record reset",
-  },
   "ended-path": {
     find: "WHERE parent_session IN {parents:Array(String)} AND started_at <",
     replace:
@@ -340,12 +335,12 @@ const controls = {
     find: `  UNION ALL
   SELECT host, session_id FROM transcripts.resets WHERE (host, batch) IN (SELECT host, batch FROM fresh)`,
     replace: "",
-    assertion: "Later detail reads",
+    assertion: "Later price reads",
   },
   "changed-since": {
     find: "WHERE (host, batch) IN (SELECT host, batch FROM fresh)",
     replace: "WHERE (host, batch) IN (SELECT host, batch FROM fresh) AND 0",
-    assertion: "Later detail reads",
+    assertion: "Later price reads",
   },
   "newest-record": {
     fixture: true,

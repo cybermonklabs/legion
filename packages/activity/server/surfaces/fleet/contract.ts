@@ -54,8 +54,6 @@ export const fleetRowSchema = z.strictObject({
   parent: referenceSchema.nullable(),
   importHost: key.nullable(),
   tree: z.boolean(),
-  // Members of the session's launch tree that a later refresh reads (details, price or first event).
-  treeUnread: z.int().nonnegative(),
 });
 
 export const fleetSchema = z.strictObject({
@@ -69,6 +67,8 @@ export const fleetSchema = z.strictObject({
     noSession: z.int().nonnegative(),
     noTranscript: z.int().nonnegative(),
     unlinked: z.int().nonnegative(),
+    // Sessions whose transcript was read only in part.
+    partial: z.int().nonnegative(),
   }),
   repeatWindow: windowSchema,
   hosts: z.array(
@@ -100,7 +100,6 @@ export const treeSchema = z.strictObject({
     usd: z.number().nonnegative().nullable(),
     pricedMembers: z.int().nonnegative(),
     members: z.int().nonnegative(),
-    unread: z.int().nonnegative(),
     responses: z.int().nonnegative(),
     window: windowSchema,
   }),

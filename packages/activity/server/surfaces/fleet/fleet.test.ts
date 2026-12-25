@@ -7,7 +7,8 @@ import { routes } from "./index";
 import type { FleetPlacement, FleetRuntime } from "./runtime";
 import { migrations, prepareFleetWrite, readStored, staleMs } from "./storage";
 import {
-  type FleetSpend,
+  type FleetFirst,
+  type FleetSpendBucket,
   type FleetTranscript,
   type FleetTranscripts,
   spendBucketMs,
@@ -99,7 +100,9 @@ function placement(
   };
 }
 
-function session(id: string, fields: Partial<FleetTranscript> = {}): FleetTranscript {
+// A session given a `first` has its first record read in this refresh: null when none was found.
+type Member = FleetTranscript & { first?: FleetFirst };
+function session(id: string, fields: Partial<Member> = {}): Member {
   return {
     host,
     id,
@@ -107,8 +110,6 @@ function session(id: string, fields: Partial<FleetTranscript> = {}): FleetTransc
     parentId: null,
     startedAt: cut.from,
     endedAt: null,
-    batch: 1,
-    recordReset: 0,
     activity: { at: older, kind: "assistant" },
     call: null,
     reads: { records: true, calls: true },
@@ -116,20 +117,34 @@ function session(id: string, fields: Partial<FleetTranscript> = {}): FleetTransc
   };
 }
 
-const noSpend = { members: [], buckets: [] } satisfies FleetSpend;
 const freshImport = [{ host, importStarted: cut.to, newestRecord: recent }];
-// A session given a `first` counts as read for its first event in this refresh.
-const transcripts = (fields: Partial<FleetTranscripts>): FleetTranscripts => ({
-  sessions: [],
-  spend: noSpend,
-  imports: freshImport,
-  unlinked: [],
-  coverage: [],
-  ...fields,
-  firsts: (fields.sessions ?? [])
-    .filter(({ first }) => first !== undefined)
-    .map(({ host, id, recordReset }) => ({ host, id, recordReset })),
-});
+const allTime = { from: 0, to: 8_640_000_000_000_000 };
+interface Read extends Partial<Omit<FleetTranscripts, "sessions">> {
+  sessions?: Member[];
+  // Prices read in this refresh for the listed members, over every bucket.
+  spend?: { members: { host: string; id: string }[]; buckets: FleetSpendBucket[] };
+}
+const transcripts = ({ sessions = [], spend, ...fields }: Read): FleetTranscripts => {
+  const read = sessions.filter(({ first }) => first !== undefined);
+  return {
+    restart: false,
+    prices: spend ? [{ ...allTime, ...spend }] : [],
+    firsts: read.length
+      ? [
+          {
+            members: read,
+            rows: read.flatMap(({ host, id, first }) => (first ? [{ host, id, first }] : [])),
+          },
+        ]
+      : [],
+    progress: { pricesFrom: 0, firstsFrom: 0 },
+    imports: freshImport,
+    unlinked: [],
+    coverage: [],
+    ...fields,
+    sessions: sessions.map(({ first: _first, ...member }) => member),
+  };
+};
 
 async function publish(
   model: Model,
@@ -223,7 +238,13 @@ test("a row shows its last imported record, and its host shows its newest record
         call: { tool: "bash", repeats: 2, arguments: { kind: "text", fields: 0 } },
       });
       expect(rows.get("no-copy")).toMatchObject({ transcript: "none", activity: null });
-      expect(page.counts).toEqual({ sessions: 4, noSession: 0, noTranscript: 1, unlinked: 0 });
+      expect(page.counts).toEqual({
+        sessions: 4,
+        noSession: 0,
+        noTranscript: 1,
+        unlinked: 0,
+        partial: 0,
+      });
       const latest = await roster(fetch, "&order=latest");
       expect(latest.sessions.rows.map(({ id }) => id)).toEqual([
         "recent",
@@ -312,7 +333,9 @@ test("a failed read shows the record or call as unknown, never an older value", 
       ],
     }),
     async (fetch) => {
-      const rows = new Map((await roster(fetch)).sessions.rows.map((row) => [row.id, row]));
+      const page = await roster(fetch);
+      expect(page.counts.partial).toBe(2);
+      const rows = new Map(page.sessions.rows.map((row) => [row.id, row]));
       expect(rows.get("records-failed")).toMatchObject({ activity: null, transcript: "partial" });
       expect(rows.get("records-failed")?.call).not.toBeNull();
       expect(rows.get("calls-failed")).toMatchObject({ call: null, transcript: "partial" });
@@ -356,7 +379,13 @@ test("a pod with no session and a copy that cannot be linked each say so", async
         registration: "unresponsive",
         transcript: "matched",
       });
-      expect(page.counts).toEqual({ sessions: 2, noSession: 1, noTranscript: 0, unlinked: 1 });
+      expect(page.counts).toEqual({
+        sessions: 2,
+        noSession: 1,
+        noTranscript: 0,
+        unlinked: 1,
+        partial: 0,
+      });
     }
   );
 });
@@ -391,43 +420,35 @@ test("roster pages keep the generation, do not carry trees and never substitute 
   });
 });
 
-test("a partial roster keeps the stored prices of trees it did not see; a complete one drops them", async () => {
+test("prices and first records of a session that left every tree are dropped", async () => {
   const model = openModel(":memory:", migrations);
   using lease = { [Symbol.dispose]: () => model.close() };
+  const count = (table: string) =>
+    (model.db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
   await publish(
     model,
     cut,
     [placement("parent")],
     transcripts({
-      sessions: [session("parent", { first: null })],
+      sessions: [session("parent", { first: { at: cut.from, kind: "user", starter: null } })],
       spend: {
-        members: [{ host, id: "parent", batch: 1 }],
+        members: [{ host, id: "parent" }],
         buckets: [{ host, id: "parent", bucket: bucket(older), usd: 3, responses: 3 }],
       },
     })
   );
-  const stored = () => readStored(model.db, null);
+  expect([count("fleet_member_spend"), count("fleet_member_first")]).toEqual([1, 1]);
   const next = { from: cut.from + spendBucketMs, to: cut.to + spendBucketMs };
   await publish(model, next, [], transcripts({}), "partial");
-  expect(stored().priced.size).toBe(1);
-  expect(stored().firsts.size).toBe(1);
-  await publish(
-    model,
-    { from: next.from + spendBucketMs, to: next.to + spendBucketMs },
-    [],
-    transcripts({})
-  );
-  expect(stored().priced.size).toBe(0);
-  expect(stored().firsts.size).toBe(0);
+  expect([count("fleet_member_spend"), count("fleet_member_first")]).toEqual([0, 0]);
 });
 
-test("a refresh that fails keeps the members already written, and a raised batch makes a member unread again", async () => {
+test("a refresh that starts the facts over drops every stored price and first record first", async () => {
   const model = openModel(":memory:", migrations);
   using lease = { [Symbol.dispose]: () => model.close() };
-  const members = [
-    session("parent", { first: { at: cut.from, kind: "user", starter: "agent" } }),
-    session("child", { parentId: "parent" }),
-  ];
+  const count = (table: string) =>
+    (model.db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+  const members = [session("parent", { first: null }), session("child", { parentId: "parent" })];
   await publish(
     model,
     cut,
@@ -435,9 +456,43 @@ test("a refresh that fails keeps the members already written, and a raised batch
     transcripts({
       sessions: members,
       spend: {
-        members: [{ host, id: "parent", batch: 1 }],
+        members,
+        buckets: [{ host, id: "child", bucket: bucket(older), usd: 3, responses: 3 }],
+      },
+    })
+  );
+  expect([count("fleet_member_spend"), count("fleet_member_first")]).toEqual([1, 1]);
+  await publish(
+    model,
+    { from: cut.from + spendBucketMs, to: cut.to + spendBucketMs },
+    [placement("parent")],
+    transcripts({
+      sessions: [session("parent"), session("child", { parentId: "parent" })],
+      restart: true,
+      progress: { pricesFrom: cut.to, firstsFrom: cut.to },
+    })
+  );
+  expect([count("fleet_member_spend"), count("fleet_member_first")]).toEqual([0, 0]);
+});
+
+test("a refresh that fails keeps what is stored and says how old it is; an unread first record says so", async () => {
+  const model = openModel(":memory:", migrations);
+  using lease = { [Symbol.dispose]: () => model.close() };
+  await publish(
+    model,
+    cut,
+    [placement("parent")],
+    transcripts({
+      sessions: [
+        session("parent", { first: { at: cut.from, kind: "user", starter: "agent" } }),
+        session("child", { parentId: "parent" }),
+      ],
+      spend: {
+        members: [{ host, id: "parent" }],
         buckets: [{ host, id: "parent", bucket: bucket(older), usd: 3, responses: 3 }],
       },
+      // The child started before the first records read so far.
+      progress: { pricesFrom: 0, firstsFrom: cut.from + 1 },
     })
   );
   const kept = model.current()?.id;
@@ -454,68 +509,44 @@ test("a refresh that fails keeps the members already written, and a raised batch
   );
   expect(failed.id).not.toBe(kept);
   expect(surfacePreparation(model.db, "fleet")).toMatchObject({ generation: kept });
-  expect([...readStored(model.db, null).priced.entries()]).toEqual([
-    [JSON.stringify([host, "parent"]), 1],
-  ]);
+  expect(readStored(model.db, cut.to)?.members.size).toBe(2);
   const handle = createHandler(routes({ model }));
-  const read = async (generation: string) =>
-    treeSchema.parse(
-      await (
-        await handle(
-          new Request(
-            `${address}/api/fleet/tree?${bounds}&host=${host}&session=parent&generation=${generation}`,
-            { headers }
-          )
-        )
-      ).json()
-    );
+  const get = async (path: string) =>
+    (await handle(new Request(`${address}${path}`, { headers }))).json();
   const current = model.current()?.id ?? "";
-  const before = await read(current);
-  expect(before.receipt.surfaceData).toMatchObject({
+  const tree = treeSchema.parse(
+    await get(`/api/fleet/tree?${bounds}&host=${host}&session=parent&generation=${current}`)
+  );
+  expect(tree.receipt.surfaceData).toMatchObject({
     dataFrom: expect.any(String),
     reason: expect.any(String),
   });
-  expect(before.spend).toMatchObject({ members: 2, pricedMembers: 1, unread: 1 });
-  expect(before.root).toMatchObject({ launchRead: true, starter: { kind: "agent" } });
-  expect(before.children.rows[0]).toMatchObject({ launchRead: false, firstEvent: null });
-  const rosterPage = async (generation: string) =>
-    fleetSchema.parse(
-      await (
-        await handle(
-          new Request(`${address}/api/fleet?${bounds}&generation=${generation}`, { headers })
-        )
-      ).json()
-    );
-  const rosterRow = async (generation: string) =>
-    (await rosterPage(generation)).sessions.rows.find(({ id }) => id === "parent");
-  expect((await rosterPage(current)).receipt.surfaceData).toMatchObject({
-    reason: expect.any(String),
-  });
-  expect((await rosterRow(current))?.treeUnread).toBe(1);
-  const raised = await publish(
+  expect(tree.spend).toMatchObject({ members: 2, pricedMembers: 1, usd: 3 });
+  expect(tree.root).toMatchObject({ launchRead: true, starter: { kind: "agent" } });
+  expect(tree.children.rows[0]).toMatchObject({ launchRead: false, firstEvent: null });
+  const page = fleetSchema.parse(await get(`/api/fleet?${bounds}&generation=${current}`));
+  expect(page.receipt.surfaceData).toMatchObject({ reason: expect.any(String) });
+
+  // A later refresh that reads the child's first record, and finds none, says so.
+  const later = await publish(
     model,
     { from: cut.from + 2 * spendBucketMs, to: cut.to + 2 * spendBucketMs },
     [placement("parent")],
     transcripts({
-      sessions: [
-        session("parent", { batch: 2, recordReset: 2 }),
-        session("child", { parentId: "parent" }),
-      ],
+      sessions: [session("parent"), session("child", { parentId: "parent", first: null })],
+      progress: { pricesFrom: 0, firstsFrom: cut.from + 1 },
     })
   );
-  const after = await read(raised.id);
-  expect(after.spend).toMatchObject({ members: 2, pricedMembers: 0, unread: 2 });
-  expect(after.root).toMatchObject({ launchRead: false, starter: null, firstEvent: null });
-  expect((await rosterRow(raised.id))?.treeUnread).toBe(2);
+  const after = treeSchema.parse(
+    await get(`/api/fleet/tree?${bounds}&host=${host}&session=parent&generation=${later.id}`)
+  );
+  expect(after.root).toMatchObject({ launchRead: true, starter: { kind: "agent" } });
+  expect(after.children.rows[0]).toMatchObject({ launchRead: true, firstEvent: null });
 });
 
 test("loads the selected tree's immediate children with the recorded price and member counts", async () => {
   const otherHost = "other-box";
-  const members = ["parent", "child", "grandchild", "unrelated"].map((id) => ({
-    host,
-    id,
-    batch: 1,
-  }));
+  const members = ["parent", "child", "grandchild", "unrelated"].map((id) => ({ host, id }));
   await serve(
     [
       placement("parent"),
@@ -535,7 +566,7 @@ test("loads the selected tree's immediate children with the recorded price and m
         session("unrelated"),
       ],
       spend: {
-        members: [...members, { host: otherHost, id: "child", batch: 1 }],
+        members: [...members, { host: otherHost, id: "child" }],
         buckets: [
           { host, id: "parent", bucket: bucket(cut.from), usd: 183.4066172, responses: 1317 },
           { host, id: "child", bucket: bucket(older), usd: 24.724324, responses: 206 },
@@ -550,14 +581,21 @@ test("loads the selected tree's immediate children with the recorded price and m
       const response = await fetch(base);
       expect(response.status).toBe(200);
       const tree = treeSchema.parse(await response.json());
+      // Spend counts whole five-minute buckets, so the window widens to their grid.
       expect(tree.spend).toEqual({
         usd: expect.closeTo(208.1309412, 9),
         members: 3,
         pricedMembers: 3,
-        unread: 0,
         responses: 1524,
-        window: { from: iso(cut.from), to: iso(cut.to) },
+        window: {
+          from: iso(bucket(cut.from) * spendBucketMs),
+          to: iso(Math.ceil(cut.to / spendBucketMs) * spendBucketMs),
+        },
       });
+      // A narrower window sums only its own buckets.
+      const later = `from=${encodeURIComponent(iso(cut.from + 3_600_000))}&to=${encodeURIComponent(iso(cut.to))}`;
+      const narrow = treeSchema.parse(await (await fetch(base.replace(bounds, later))).json());
+      expect(narrow.spend).toMatchObject({ usd: expect.closeTo(24.724324, 9), pricedMembers: 2 });
       expect(tree.root.starter).toEqual({ at: iso(cut.from), kind: "scheduled" });
       expect(tree.children.rows).toEqual([
         {
@@ -582,26 +620,22 @@ test("loads the selected tree's immediate children with the recorded price and m
   );
 });
 
-test("a refresh replaces only the members it read, counts a changed member it did not read as unread, and a full pass drops buckets before the window", async () => {
+test("a price read replaces its members' buckets in the range it read, and buckets before the window go", async () => {
   const model = openModel(":memory:", migrations);
   using lease = { [Symbol.dispose]: () => model.close() };
-  const tree = (batches: Record<string, number>) => [
-    session("parent", { batch: batches.parent }),
-    session("child", { parentId: "parent", batch: batches.child }),
-    session("grandchild", { parentId: "child", batch: batches.grandchild }),
+  const tree = [
+    session("parent"),
+    session("child", { parentId: "parent" }),
+    session("grandchild", { parentId: "child" }),
   ];
   await publish(
     model,
     cut,
     [placement("parent")],
     transcripts({
-      sessions: tree({ parent: 1, child: 1, grandchild: 1 }),
+      sessions: tree,
       spend: {
-        members: [
-          { host, id: "parent", batch: 1 },
-          { host, id: "child", batch: 1 },
-          { host, id: "grandchild", batch: 1 },
-        ],
+        members: tree,
         buckets: [
           { host, id: "parent", bucket: bucket(older), usd: 1, responses: 1 },
           { host, id: "child", bucket: bucket(older), usd: 2, responses: 2 },
@@ -615,31 +649,47 @@ test("a refresh replaces only the members it read, counts a changed member it di
     model.db.query("SELECT count(*) AS n FROM fleet_member_spend").get() as { n: number };
   expect(stored().n).toBe(3);
   const next = { from: cut.from + spendBucketMs, to: cut.to + spendBucketMs };
-  const generation = await publish(
-    model,
-    next,
-    [placement("parent")],
-    transcripts({
-      sessions: tree({ parent: 1, child: 2, grandchild: 2 }),
-      spend: {
-        members: [{ host, id: "child", batch: 2 }],
-        buckets: [{ host, id: "child", bucket: bucket(recent), usd: 8, responses: 8 }],
-      },
+  const spend = async (read: FleetTranscripts) => {
+    const generation = await publish(model, next, [placement("parent")], read);
+    const handle = createHandler(routes({ model }));
+    const window = `from=${encodeURIComponent(iso(next.from))}&to=${encodeURIComponent(iso(next.to))}`;
+    const response = await handle(
+      new Request(
+        `${address}/api/fleet/tree?${window}&host=${host}&session=parent&generation=${generation.id}`,
+        { headers }
+      )
+    );
+    expect(response.status).toBe(200);
+    return treeSchema.parse(await response.json()).spend;
+  };
+  // The child's prices from the window's start are read again: its older bucket is replaced.
+  expect(
+    await spend({
+      ...transcripts({ sessions: tree }),
+      prices: [
+        {
+          members: [{ host, id: "child" }],
+          from: bucket(next.from) * spendBucketMs,
+          to: next.to,
+          buckets: [{ host, id: "child", bucket: bucket(recent), usd: 8, responses: 8 }],
+        },
+      ],
     })
-  );
-  const handle = createHandler(routes({ model }));
-  const window = `from=${encodeURIComponent(iso(next.from))}&to=${encodeURIComponent(iso(next.to))}`;
-  const response = await handle(
-    new Request(
-      `${address}/api/fleet/tree?${window}&host=${host}&session=parent&generation=${generation.id}`,
-      {
-        headers,
-      }
-    )
-  );
-  expect(response.status).toBe(200);
-  const { spend } = treeSchema.parse(await response.json());
-  expect(spend).toMatchObject({ usd: 9, members: 3, pricedMembers: 2, unread: 1, responses: 9 });
+  ).toMatchObject({ usd: 13, members: 3, pricedMembers: 3, responses: 13 });
+  // A day read for every member replaces every member's buckets in that day only.
+  expect(
+    await spend({
+      ...transcripts({ sessions: tree }),
+      prices: [
+        {
+          members: null,
+          from: bucket(older) * spendBucketMs,
+          to: (bucket(older) + 1) * spendBucketMs,
+          buckets: [{ host, id: "grandchild", bucket: bucket(older), usd: 32, responses: 1 }],
+        },
+      ],
+    })
+  ).toMatchObject({ usd: 40, members: 3, pricedMembers: 2, responses: 9 });
 });
 
 test("another host's copy supplies a placement's record only through the reader's placement link", async () => {

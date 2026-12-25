@@ -344,3 +344,13 @@
     padding-inline: 8px;
   }
 }
+
+.fleet-dash {
+  color: var(--color-text-muted);
+}
+
+@media (width < 680px) {
+  .fleet-row > td[data-empty] {
+    display: none;
+  }
+}

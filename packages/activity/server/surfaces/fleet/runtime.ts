@@ -319,7 +319,13 @@ export async function readFleetRuntimeFrom(
       const sessions = registered.get(host);
       if (!sessions?.size) {
         // An unreadable record or a subagent session may be this pod's, so it is not called empty.
-        if (unreadable || occupied.has(host)) continue;
+        // A pod that holds only subagent sessions is running, but its top-level session is not
+        // registered, so the population is not complete.
+        if (unreadable) continue;
+        if (occupied.has(host)) {
+          missing++;
+          continue;
+        }
         placements.set(JSON.stringify([host, host]), {
           ...machine,
           id: host,

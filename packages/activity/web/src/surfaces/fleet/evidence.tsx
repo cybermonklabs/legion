@@ -1,13 +1,13 @@
 import type { Fleet, FleetRow } from "../../../../server/surfaces/fleet/contract";
 import type { Window } from "../../../../shared/contract";
 
+// Times show to the minute; the element's title keeps the full time.
 const utc = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
   year: "numeric",
   hour: "2-digit",
   minute: "2-digit",
-  second: "2-digit",
   timeZone: "UTC",
 });
 
@@ -18,6 +18,22 @@ export function Utc({ at }: { at: string }) {
     </time>
   );
 }
+
+// A value this page does not have. The sentence above the roster says what a dash means.
+export function Dash({ state }: { state: string }) {
+  return (
+    <span className="fleet-dash" data-dash={state} title="Not in the store's records, or not read">
+      —
+    </span>
+  );
+}
+
+// True when the row has an imported transcript to show records from.
+export const hasRecord = ({
+  registration,
+  transcript,
+}: Pick<FleetRow, "registration" | "transcript">) =>
+  registration !== "none" && transcript !== "none" && transcript !== "unlinked";
 
 export function WindowBounds({ window }: { window: Window }) {
   return (
@@ -76,7 +92,7 @@ export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedA
         <p className="fleet-muted">No session in this scope has an imported transcript.</p>
       )}
       {stale.map(({ host, importStarted, newestRecord }) => (
-        <p key={host} className="fleet-behind" role="note">
+        <p key={host} className="fleet-behind" role="note" data-host={host}>
           Data from <strong>{host}</strong> may be behind.{" "}
           {newestRecord !== null && (
             <>
@@ -110,21 +126,41 @@ const recordLabel = (kind: string) => recordLabels[kind] ?? kind.replaceAll("_",
 export function ActivityEvidence({ row }: { row: FleetRow }) {
   const { activity, transcript, registration } = row;
   if (registration === "none")
-    return <div className="fleet-evidence">No live session registered</div>;
+    return (
+      <div className="fleet-evidence" data-record="no-session">
+        No live session registered
+      </div>
+    );
   if (transcript === "unlinked")
     return (
-      <div className="fleet-evidence">
+      <div className="fleet-evidence" data-record="unlinked">
         The store holds this session, but no copy can be linked to this placement
       </div>
     );
-  if (transcript === "none") return <div className="fleet-evidence">No imported transcript</div>;
+  if (transcript === "none")
+    return (
+      <div className="fleet-evidence" data-record="no-transcript">
+        No imported transcript
+      </div>
+    );
   if (!activity && transcript === "partial")
-    return <div className="fleet-evidence">Last record unknown</div>;
-  if (!activity) return <div className="fleet-evidence">No record in the imported transcript</div>;
+    return (
+      <div className="fleet-evidence" data-record="unknown">
+        <Dash state="unknown" />
+      </div>
+    );
+  if (!activity)
+    return (
+      <div className="fleet-evidence" data-record="none">
+        No record in the imported transcript
+      </div>
+    );
   return (
     <>
-      <div className="fleet-primary">{recordLabel(activity.kind)}</div>
-      <div className="fleet-evidence">
+      <div className="fleet-primary" data-record={activity.kind}>
+        {recordLabel(activity.kind)}
+      </div>
+      <div className="fleet-evidence" data-record-at>
         Last imported record <Utc at={activity.at} />
       </div>
     </>
@@ -143,7 +179,7 @@ export function SessionEvidence({ row }: { row: FleetRow }) {
           ))}
         </ul>
       )}
-      <div className="fleet-evidence">
+      <div className="fleet-evidence" data-placement={kind} data-host={host}>
         {kind === "pod" ? "Pod" : "Box"} · {host} · <abbr title={id}>…{id.slice(-6)}</abbr>
       </div>
       {registration === "unresponsive" && (
@@ -152,10 +188,17 @@ export function SessionEvidence({ row }: { row: FleetRow }) {
         </div>
       )}
       {importHost !== null && importHost !== host && (
-        <div className="fleet-evidence">Import host: {importHost}</div>
+        <div className="fleet-evidence" data-import-host={importHost}>
+          Import host: {importHost}
+        </div>
       )}
       {(node || cpu || memory) && (
-        <div className="fleet-evidence">
+        <div
+          className="fleet-evidence"
+          data-node={node ?? undefined}
+          data-cpu={cpu ?? undefined}
+          data-memory={memory ?? undefined}
+        >
           {[node && `Node ${node}`, cpu && `CPU ${cpu}`, memory].filter(Boolean).join(" · ")}
         </div>
       )}
@@ -170,36 +213,56 @@ const argumentLabels: Record<string, string | null> = {
   text: "Command text not read; repeats compare by hash",
 };
 
-export function ToolEvidence({ row }: { row: Pick<FleetRow, "call" | "transcript"> }) {
+export function ToolEvidence({
+  row,
+  since,
+}: {
+  row: Pick<FleetRow, "call" | "transcript" | "registration">;
+  since: string;
+}) {
   const { call, transcript } = row;
+  if (!hasRecord(row)) return <Dash state="no-record" />;
   if (call === null && transcript === "partial")
-    return <span className="fleet-muted">Last call unknown</span>;
-  if (call === null) return <span className="fleet-muted">No call recorded</span>;
+    return (
+      <span className="fleet-muted" data-call="unknown">
+        <Dash state="unknown" />
+      </span>
+    );
+  if (call === null)
+    return (
+      <span className="fleet-muted" data-call="none">
+        No call recorded
+      </span>
+    );
   const argumentsLabel =
     call.arguments.kind === "object" && call.arguments.fields === 0
       ? "No arguments"
       : argumentLabels[call.arguments.kind];
   return (
     <>
-      <strong className="fleet-primary">{call.tool}</strong>
+      <strong className="fleet-primary" data-call={call.tool}>
+        {call.tool}
+      </strong>
       <div className="fleet-evidence">
         <Utc at={call.at} />
       </div>
-      <div className="fleet-evidence">
+      <div className="fleet-evidence" data-repeats={call.repeats ?? "unknown"}>
         {call.repeats === null ? (
-          "Repeat count unknown"
+          <>
+            <Dash state="unknown" /> repeats since <Utc at={since} />
+          </>
         ) : (
           <>
             <strong>
               {call.repeats} {call.repeats === 1 ? "repeat" : "repeats"}
             </strong>{" "}
-            in window
+            since <Utc at={since} />
           </>
         )}
       </div>
       {call.firstAt && (
         <div className="fleet-evidence">
-          First match in window: <Utc at={call.firstAt} />
+          First identical call: <Utc at={call.firstAt} />
         </div>
       )}
       {argumentsLabel && (
@@ -228,7 +291,7 @@ export function LaunchEvidence({
   return (
     <>
       {parent && (
-        <div className="fleet-evidence">
+        <div className="fleet-evidence" data-parent={parent.id}>
           Recorded parent: <strong title={`${parent.host} · ${parent.id}`}>{parent.title}</strong>
         </div>
       )}
@@ -238,13 +301,13 @@ export function LaunchEvidence({
         </div>
       )}
       {firstEvent && (
-        <div className="fleet-evidence">
+        <div className="fleet-evidence" data-first={firstEvent.kind}>
           First recorded event: {recordLabel(firstEvent.kind)} · <Utc at={firstEvent.at} />
         </div>
       )}
       {!launchRead && (
         <div className="fleet-muted" data-launch="unread">
-          First record not read yet
+          Launch record not read yet
         </div>
       )}
     </>

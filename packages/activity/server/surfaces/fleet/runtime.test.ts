@@ -338,6 +338,12 @@ test("does not call a pod empty when its registration may be unreadable or is a 
     runSignal
   );
   expect(subagent.placements).toEqual([]);
+  expect(subagent.state).toBe("partial");
+  expect(
+    subagent.coverage.find(({ source }) => source === `fleet-pod-roster:${podContext}`)
+  ).toMatchObject({
+    state: "partial",
+  });
 });
 
 test("reports unconfigured pod contexts as an unread population without treating kubectl's current context as the fleet", async () => {

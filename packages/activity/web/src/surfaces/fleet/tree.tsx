@@ -42,7 +42,11 @@ function TreeMember({
       <div className="fleet-member" style={{ paddingInlineStart: `min(${depth * 16}px, 12%)` }}>
         <div className="fleet-member-heading">
           <strong>{selected ? tree.placement.title : node.title}</strong>
-          {selected && <span className="fleet-status">Selected session</span>}
+          {selected && (
+            <span className="fleet-status" data-selected>
+              Selected session
+            </span>
+          )}
           {!root && node.hasChildren && (
             <Button
               variant="secondary-compact"
@@ -125,25 +129,21 @@ function TreeLevel({
               <header className="fleet-tree-summary">
                 <div>
                   <h3>Recorded price estimate</h3>
-                  <strong className="fleet-price">
+                  <strong className="fleet-price" data-price={first.spend.usd ?? "none"}>
                     {first.spend.usd === null ? (
                       "No price recorded"
                     ) : (
                       <data value={first.spend.usd}>{dollars.format(first.spend.usd)}</data>
                     )}
                   </strong>
-                  <p>
+                  <p
+                    data-priced-members={first.spend.pricedMembers}
+                    data-members={first.spend.members}
+                    data-responses={first.spend.responses}
+                  >
                     {whole.format(first.spend.pricedMembers)} of {whole.format(first.spend.members)}{" "}
-                    sessions priced · {whole.format(first.spend.responses)} priced responses
-                  </p>
-                  {first.spend.unread > 0 && (
-                    <p className="fleet-evidence" data-stale>
-                      {first.spend.unread} {first.spend.unread === 1 ? "session" : "sessions"} not
-                      read yet
-                    </p>
-                  )}
-                  <p className="fleet-muted">
-                    Responses from <WindowBounds window={first.spend.window} />
+                    sessions priced · {whole.format(first.spend.responses)} priced responses from{" "}
+                    <WindowBounds window={first.spend.window} />
                   </p>
                 </div>
                 <CoverageNotice receipt={first.receipt} />

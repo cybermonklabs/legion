@@ -1,16 +1,19 @@
 import type { Database } from "bun:sqlite";
-import type { Migration, RefreshStep, WriteGeneration } from "../../model";
+import type { Migration, PartialWrite, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import type { FleetRow, FleetTree, FleetTreeRow } from "./contract";
 import { type FleetRuntime, readFleetRuntime } from "./runtime";
 import {
+  type FleetFirstRead,
+  type FleetMember,
+  type FleetPriceRead,
+  type FleetProgress,
   type FleetStored,
-  type FleetStoredNode,
   type FleetTranscript,
   type FleetTranscripts,
-  nothingStored,
   readFleetTranscripts,
+  readHistoryDay,
   sessionKey,
   spendBucketMs,
 } from "./transcripts";
@@ -20,41 +23,40 @@ import {
 export const staleMs = 60 * 60_000;
 const unranked = Number.MAX_SAFE_INTEGER;
 
-// fleet_spend_members, fleet_member_spend and fleet_member_first outlive a generation: each refresh
-// reads prices and first events only for members whose stored copy is older than the member.
+// Every row is a fact as of the store time of the last kept preparation. fleet_member_spend and
+// fleet_member_first outlive a generation: a member's first record has a row once it is read, with no
+// kind when the store holds none. fleet_snapshot says how far the backlog has gone: every member's
+// prices from prices_from, and the first record of every member started at or after firsts_from.
 export const migrations: readonly Migration[] = [
   {
     id: "fleet.001",
     sql: `
     CREATE TABLE fleet_snapshot (generation TEXT PRIMARY KEY, observed_at INTEGER NOT NULL,
       roster_state TEXT NOT NULL, coverage TEXT NOT NULL, imports TEXT NOT NULL,
-      call_from INTEGER NOT NULL, call_to INTEGER NOT NULL) STRICT;
+      call_from INTEGER NOT NULL, call_to INTEGER NOT NULL, prices_from INTEGER NOT NULL,
+      firsts_from INTEGER NOT NULL) STRICT;
     CREATE TABLE fleet_nodes (
-      host TEXT NOT NULL, id TEXT NOT NULL, batch INTEGER NOT NULL, record_reset INTEGER NOT NULL,
-      title TEXT, parent_session TEXT, started_at INTEGER NOT NULL, ended_at INTEGER,
-      parent_host TEXT, parent_id TEXT, root_host TEXT NOT NULL, root_id TEXT NOT NULL,
-      display TEXT NOT NULL, PRIMARY KEY (host, id)
+      host TEXT NOT NULL, id TEXT NOT NULL, started_at INTEGER NOT NULL, parent_host TEXT,
+      parent_id TEXT, root_host TEXT NOT NULL, root_id TEXT NOT NULL, display TEXT NOT NULL,
+      PRIMARY KEY (host, id)
     ) WITHOUT ROWID, STRICT;
     CREATE INDEX fleet_children ON fleet_nodes (parent_host, parent_id, host, id);
     CREATE INDEX fleet_members ON fleet_nodes (root_host, root_id);
     CREATE TABLE fleet_placements (
       host TEXT NOT NULL, id TEXT NOT NULL, source_host TEXT, registration TEXT NOT NULL,
       transcript TEXT NOT NULL, silence_rank INTEGER NOT NULL, latest_rank INTEGER NOT NULL,
-      tree_unread INTEGER NOT NULL, display TEXT NOT NULL, PRIMARY KEY (host, id)
+      display TEXT NOT NULL, PRIMARY KEY (host, id)
     ) WITHOUT ROWID, STRICT;
     CREATE INDEX fleet_roster_silence ON fleet_placements (silence_rank, host, id);
     CREATE INDEX fleet_roster_latest ON fleet_placements (latest_rank, host, id);
     CREATE INDEX fleet_placement_session ON fleet_placements (id, coalesce(source_host, host));
-    CREATE TABLE fleet_spend_members (
-      host TEXT NOT NULL, id TEXT NOT NULL, batch INTEGER NOT NULL, PRIMARY KEY (host, id)
-    ) WITHOUT ROWID, STRICT;
     CREATE TABLE fleet_member_spend (
       host TEXT NOT NULL, id TEXT NOT NULL, bucket INTEGER NOT NULL, usd REAL NOT NULL,
       responses INTEGER NOT NULL, PRIMARY KEY (host, id, bucket)
     ) WITHOUT ROWID, STRICT;
     CREATE TABLE fleet_member_first (
-      host TEXT NOT NULL, id TEXT NOT NULL, record_reset INTEGER NOT NULL, at INTEGER, kind TEXT,
-      starter TEXT, PRIMARY KEY (host, id)
+      host TEXT NOT NULL, id TEXT NOT NULL, at INTEGER, kind TEXT, starter TEXT,
+      PRIMARY KEY (host, id)
     ) WITHOUT ROWID, STRICT;
   `,
   },
@@ -145,10 +147,7 @@ export function prepareFleetWrite(
       : -Infinity;
     const newest = record ? (newestByHost.get(record.host) ?? null) : null;
     const { startedAt: _started, ...fields } = placement;
-    const row: Omit<
-      FleetRow,
-      "issueKeys" | "firstEvent" | "starter" | "launchRead" | "treeUnread"
-    > = {
+    const row: Omit<FleetRow, "issueKeys" | "firstEvent" | "starter" | "launchRead"> = {
       ...fields,
       title:
         placement.title?.trim() ||
@@ -177,22 +176,19 @@ export function prepareFleetWrite(
     return {
       row,
       sourceHost: record?.host ?? null,
-      recordReset: record?.recordReset ?? 0,
       // Measured from the host's newest imported record, so a host whose imports lag does not
       // fill the top of the roster.
       silenceRank: known && newest !== null ? latest - newest : unranked,
       latestRank: known ? -latest : unranked,
     };
   });
-  const { spend, firsts } = transcripts;
-  const firstOf = new Map(transcripts.sessions.map((record) => [sessionKey(record), record.first]));
   return (db, generation) => {
     db.exec("DELETE FROM fleet_placements; DELETE FROM fleet_nodes; DELETE FROM fleet_snapshot;");
-    const insertNode = db.query(
-      "INSERT INTO fleet_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    );
+    if (transcripts.restart)
+      db.exec("DELETE FROM fleet_member_spend; DELETE FROM fleet_member_first;");
+    const insertNode = db.query("INSERT INTO fleet_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     const insertPlacement = db.query(
-      "INSERT INTO fleet_placements VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)"
+      "INSERT INTO fleet_placements VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     );
     for (const { record, parent, root, title, hasChildren } of nodes.values()) {
       const row: Omit<FleetTreeRow, "firstEvent" | "starter" | "launchRead"> = {
@@ -206,12 +202,7 @@ export function prepareFleetWrite(
       insertNode.run(
         record.host,
         record.id,
-        record.batch,
-        record.recordReset,
-        record.title,
-        record.parentId,
         record.startedAt,
-        record.endedAt,
         parent?.record.host ?? null,
         parent?.record.id ?? null,
         root.record.host,
@@ -219,7 +210,7 @@ export function prepareFleetWrite(
         JSON.stringify(row)
       );
     }
-    for (const { row, sourceHost, recordReset, silenceRank, latestRank } of roster) {
+    for (const { row, sourceHost, silenceRank, latestRank } of roster) {
       insertPlacement.run(
         row.host,
         row.id,
@@ -228,147 +219,188 @@ export function prepareFleetWrite(
         row.transcript,
         silenceRank,
         latestRank,
-        JSON.stringify({ ...row, recordReset })
+        JSON.stringify(row)
       );
     }
-    const clear = db.query("DELETE FROM fleet_member_spend WHERE host = ? AND id = ?");
-    const mark = db.query("INSERT OR REPLACE INTO fleet_spend_members VALUES (?, ?, ?)");
-    for (const { host, id, batch } of spend.members) {
-      clear.run(host, id);
-      mark.run(host, id, batch);
-    }
-    const insertSpend = db.query("INSERT INTO fleet_member_spend VALUES (?, ?, ?, ?, ?)");
-    for (const { host, id, bucket, usd, responses } of spend.buckets)
-      insertSpend.run(host, id, bucket, usd, responses);
-    const storeFirst = db.query(
-      "INSERT OR REPLACE INTO fleet_member_first VALUES (?, ?, ?, ?, ?, ?)"
-    );
-    for (const { host, id, recordReset } of firsts) {
-      const first = firstOf.get(sessionKey({ host, id })) ?? null;
-      storeFirst.run(
-        host,
-        id,
-        recordReset,
-        first?.at ?? null,
-        first?.kind ?? null,
-        first?.starter ?? null
-      );
-    }
+    writeFacts(db, transcripts.prices, transcripts.firsts);
     db.query("DELETE FROM fleet_member_spend WHERE bucket < ?").run(
       Math.floor(cut.from / spendBucketMs)
     );
-    // A roster with an unread source misses whole trees; their stored members stay for its return.
-    if (runtime.state === "complete")
-      db.exec(`
-        DELETE FROM fleet_spend_members WHERE (host, id) NOT IN (SELECT host, id FROM fleet_nodes);
-        DELETE FROM fleet_member_spend WHERE (host, id) NOT IN (SELECT host, id FROM fleet_nodes);
-        DELETE FROM fleet_member_first WHERE (host, id) NOT IN (SELECT host, id FROM fleet_nodes);
-      `);
-    // Members of each placement's tree whose details, price or first event a later refresh reads.
     db.exec(`
-      WITH unread AS (
-        SELECT n.root_host, n.root_id, count(*) AS members FROM fleet_nodes n
-        LEFT JOIN fleet_spend_members k ON (k.host, k.id) = (n.host, n.id)
-        LEFT JOIN fleet_member_first f ON (f.host, f.id) = (n.host, n.id)
-        WHERE k.batch IS NOT n.batch OR f.record_reset IS NOT n.record_reset
-        GROUP BY n.root_host, n.root_id
-      )
-      UPDATE fleet_placements AS p SET tree_unread = u.members
-      FROM fleet_nodes n JOIN unread u ON (u.root_host, u.root_id) = (n.root_host, n.root_id)
-      WHERE (n.host, n.id) = (p.source_host, p.id);
+      DELETE FROM fleet_member_spend WHERE (host, id) NOT IN (SELECT host, id FROM fleet_nodes);
+      DELETE FROM fleet_member_first WHERE (host, id) NOT IN (SELECT host, id FROM fleet_nodes);
     `);
-    db.query("INSERT INTO fleet_snapshot VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    db.query("INSERT INTO fleet_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
       generation,
       runtime.observedAt,
       runtime.state,
       JSON.stringify([...runtime.coverage, ...transcripts.coverage]),
       JSON.stringify(transcripts.imports),
       cut.from,
-      cut.to
+      cut.to,
+      transcripts.progress.pricesFrom,
+      transcripts.progress.firstsFrom
     );
   };
 }
 
-// `since` is when the store was read for the preparation these tables hold.
-export function readStored(db: Database, since: number | null): FleetStored {
-  const marks = (sql: string) =>
-    new Map(
-      db
-        .query<{ host: string; id: string; value: number }, []>(sql)
-        .all()
-        .map(({ host, id, value }) => [sessionKey({ host, id }), value])
-    );
-  const nodes = db
-    .query<FleetStoredNode & Key, []>(`SELECT host, id, title, parent_session AS parentId,
-      started_at AS startedAt, ended_at AS endedAt, batch, record_reset AS recordReset FROM fleet_nodes`)
-    .all();
+// Writes price and first-record reads: each replaces what is stored for its members in its range.
+function writeFacts(
+  db: Database,
+  prices: readonly FleetPriceRead[],
+  firsts: readonly FleetFirstRead[]
+) {
+  const clearAll = db.query("DELETE FROM fleet_member_spend WHERE bucket >= ? AND bucket < ?");
+  const clearOne = db.query(
+    "DELETE FROM fleet_member_spend WHERE host = ? AND id = ? AND bucket >= ? AND bucket < ?"
+  );
+  const insertSpend = db.query("INSERT INTO fleet_member_spend VALUES (?, ?, ?, ?, ?)");
+  for (const { members, from, to, buckets } of prices) {
+    const first = Math.floor(from / spendBucketMs);
+    const last = Math.ceil(to / spendBucketMs);
+    if (members === null) clearAll.run(first, last);
+    else for (const { host, id } of members) clearOne.run(host, id, first, last);
+    for (const { host, id, bucket, usd, responses } of buckets)
+      if (bucket >= first && bucket < last) insertSpend.run(host, id, bucket, usd, responses);
+  }
+  const clearFirst = db.query("DELETE FROM fleet_member_first WHERE host = ? AND id = ?");
+  const insertFirst = db.query("INSERT INTO fleet_member_first VALUES (?, ?, ?, ?, ?)");
+  for (const { members, rows } of firsts) {
+    const found = new Map(rows.map((row) => [sessionKey(row), row]));
+    for (const member of members) {
+      clearFirst.run(member.host, member.id);
+      const first = found.get(sessionKey(member))?.first ?? null;
+      insertFirst.run(
+        member.host,
+        member.id,
+        first?.at ?? null,
+        first?.kind ?? null,
+        first?.starter ?? null
+      );
+    }
+  }
+}
+
+// What the tables hold, true as of `since` (the store time of the last kept preparation). Prices
+// before the last cut's start were dropped with it.
+export function readStored(db: Database, since: number | null): FleetStored | null {
+  const snapshot = db
+    .query<{ callFrom: number; pricesFrom: number; firstsFrom: number }, []>(
+      "SELECT call_from AS callFrom, prices_from AS pricesFrom, firsts_from AS firstsFrom FROM fleet_snapshot"
+    )
+    .get();
+  if (!snapshot || since === null) return null;
+  const members = db.query<Key, []>("SELECT host, id FROM fleet_nodes").all();
   return {
-    nodes: new Map(nodes.map(({ host, id, ...node }) => [sessionKey({ host, id }), node])),
-    priced: marks("SELECT host, id, batch AS value FROM fleet_spend_members"),
-    firsts: marks("SELECT host, id, record_reset AS value FROM fleet_member_first"),
-    since: nodes.length ? since : null,
+    members: new Set(members.map(sessionKey)),
+    progress: {
+      pricesFrom: Math.max(snapshot.pricesFrom, snapshot.callFrom),
+      firstsFrom: snapshot.firstsFrom,
+    },
+    since,
   };
 }
 
-// Spend counts whole buckets, so the window widens to the bucket grid, inside what the refresh read.
+// Spend counts whole buckets, so the window widens to the bucket grid. How far the stored prices
+// reach is the receipt's to say.
 export function readTreeSpend(
   db: Database,
   root: Key,
   from: number,
-  to: number,
-  read: { from: number; to: number }
+  to: number
 ): FleetTree["spend"] {
   const first = Math.floor(from / spendBucketMs);
   const last = Math.ceil(to / spendBucketMs);
   const totals = db
     .query<
-      {
-        members: number;
-        unread: number;
-        pricedMembers: number;
-        usd: number | null;
-        responses: number;
-      },
+      { members: number; pricedMembers: number; usd: number | null; responses: number },
       [string, string, number, number]
     >(`
     WITH members AS (
-      SELECT n.host, n.id, coalesce(k.batch = n.batch, 0) AS prepared FROM fleet_nodes n
-      LEFT JOIN fleet_spend_members k ON (k.host, k.id) = (n.host, n.id)
-      WHERE (n.root_host, n.root_id) = (?1, ?2)
+      SELECT host, id FROM fleet_nodes WHERE (root_host, root_id) = (?1, ?2)
     ), priced AS (
       SELECT s.host, s.id, sum(s.usd) AS usd, sum(s.responses) AS responses
       FROM members m JOIN fleet_member_spend s ON (s.host, s.id) = (m.host, m.id)
-      WHERE m.prepared AND s.bucket >= ?3 AND s.bucket < ?4 GROUP BY s.host, s.id
+      WHERE s.bucket >= ?3 AND s.bucket < ?4 GROUP BY s.host, s.id
     )
     SELECT (SELECT count(*) FROM members) AS members,
-      (SELECT count(*) FROM members WHERE NOT prepared) AS unread,
       count(*) AS pricedMembers, sum(usd) AS usd, coalesce(sum(responses), 0) AS responses FROM priced
   `)
     .get(root.host, root.id, first, last)!;
   return {
     ...totals,
     usd: totals.pricedMembers > 0 ? totals.usd : null,
-    window: {
-      from: atIso(Math.max(first * spendBucketMs, read.from)),
-      to: atIso(Math.min(last * spendBucketMs, read.to)),
-    },
+    window: { from: atIso(first * spendBucketMs), to: atIso(last * spendBucketMs) },
   };
 }
 
-// Time kept for the reads after the fill and for the write.
-const writeReserveMs = 15_000;
+// Time kept for a history part's write.
+const historyWriteMs = 5_000;
 
-export function refresh(store: StoreReader): readonly RefreshStep[] {
+// Data is complete from where the stored prices reach, and complete once they reach the window's
+// start, since that day also reads every older member's first record.
+const checkpoint = (
+  write: WriteGeneration,
+  progress: FleetProgress,
+  cut: ReadCut,
+  invalidates: boolean
+) =>
+  progress.pricesFrom > Math.floor(cut.from / spendBucketMs) * spendBucketMs ||
+  progress.firstsFrom > 0
+    ? {
+        write,
+        completeFrom: progress.pricesFrom,
+        ...(invalidates ? { invalidates: true as const } : {}),
+      }
+    : write;
+
+export function refresh(
+  store: StoreReader,
+  readRuntime: (signal: AbortSignal) => Promise<FleetRuntime> = readFleetRuntime
+): readonly RefreshStep[] {
   return [
     {
       surface: "fleet",
-      async prepare(cut, signal, { db, last, budgetEndsAt }) {
-        const roster = await readFleetRuntime(signal);
+      async prepare(cut, signal, { db, last }): Promise<WriteGeneration | PartialWrite> {
+        const roster = await readRuntime(signal);
         const transcripts = await readFleetTranscripts(store, cut, roster.placements, signal, {
           stored: readStored(db, last?.observedAt ?? null),
-          fillUntil: budgetEndsAt - writeReserveMs,
         });
-        return prepareFleetWrite(cut, roster, transcripts);
+        const write = prepareFleetWrite(cut, roster, transcripts);
+        return checkpoint(write, transcripts.progress, cut, transcripts.restart);
+      },
+      // One UTC day of the backlog for every stored member, newest first.
+      async prepareHistory(cut, signal, { db, budgetEndsAt }) {
+        const snapshot = db
+          .query<{ callFrom: number; pricesFrom: number; firstsFrom: number }, []>(
+            "SELECT call_from AS callFrom, prices_from AS pricesFrom, firsts_from AS firstsFrom FROM fleet_snapshot"
+          )
+          .get();
+        if (!snapshot) return null;
+        const progress = { pricesFrom: snapshot.pricesFrom, firstsFrom: snapshot.firstsFrom };
+        const members = db
+          .query<FleetMember, []>("SELECT host, id, started_at AS startedAt FROM fleet_nodes")
+          .all();
+        const read = new Set(
+          db.query<Key, []>("SELECT host, id FROM fleet_member_first").all().map(sessionKey)
+        );
+        const day = await readHistoryDay(
+          store,
+          cut,
+          members,
+          progress,
+          read,
+          signal,
+          budgetEndsAt - historyWriteMs
+        );
+        if (!day) return null;
+        const write: WriteGeneration = (target) => {
+          writeFacts(target, day.prices ? [day.prices] : [], day.firsts ? [day.firsts] : []);
+          target
+            .query("UPDATE fleet_snapshot SET prices_from = ?, firsts_from = ?")
+            .run(day.progress.pricesFrom, day.progress.firstsFrom);
+        };
+        return checkpoint(write, day.progress, cut, false);
       },
     },
   ];

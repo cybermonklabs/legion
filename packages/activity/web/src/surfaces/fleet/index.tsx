@@ -16,10 +16,13 @@ import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import {
   ActivityEvidence,
+  Dash,
   HostData,
+  hasRecord,
   LaunchEvidence,
   SessionEvidence,
   ToolEvidence,
+  Utc,
   WindowBounds,
 } from "./evidence";
 import { LaunchTree } from "./tree";
@@ -52,11 +55,11 @@ function Roster({
       {
         id: "tool",
         header: "Last recorded tool",
-        cell: ({ row }) => <ToolEvidence row={row.original} />,
+        cell: ({ row }) => <ToolEvidence row={row.original} since={first.repeatWindow.from} />,
       },
       { id: "launch", header: "Launch evidence" },
     ],
-    []
+    [first.repeatWindow.from]
   );
   const table = useReactTable({
     data,
@@ -123,7 +126,17 @@ function Roster({
           <tbody key={item.key} data-index={item.index} ref={virtual.measureElement}>
             <tr className="fleet-row" aria-rowindex={rowIndex} data-open={open || undefined}>
               {row.getVisibleCells().map((cell) => (
-                <td key={cell.id} className={`fleet-cell fleet-column-${cell.column.id}`}>
+                <td
+                  key={cell.id}
+                  className={`fleet-cell fleet-column-${cell.column.id}`}
+                  // A cell with nothing to say is left out on the phone.
+                  data-empty={
+                    (!hasRecord(row.original) &&
+                      (cell.column.id === "tool" ||
+                        (cell.column.id === "launch" && !row.original.tree))) ||
+                    undefined
+                  }
+                >
                   {cell.column.id === "tool" && (
                     <div aria-hidden="true" className="fleet-mobile-column">
                       Last recorded tool
@@ -134,12 +147,16 @@ function Roster({
                       <div aria-hidden="true" className="fleet-mobile-column">
                         Launch evidence
                       </div>
-                      <LaunchEvidence
-                        parent={row.original.parent}
-                        starter={row.original.starter}
-                        firstEvent={row.original.firstEvent}
-                        launchRead={row.original.launchRead}
-                      />
+                      {hasRecord(row.original) ? (
+                        <LaunchEvidence
+                          parent={row.original.parent}
+                          starter={row.original.starter}
+                          firstEvent={row.original.firstEvent}
+                          launchRead={row.original.launchRead}
+                        />
+                      ) : (
+                        <Dash state="no-record" />
+                      )}
                       {row.original.tree && (
                         <Button
                           variant="secondary-compact"
@@ -152,12 +169,6 @@ function Roster({
                         >
                           {open ? "Close launch tree" : "Open launch tree"}
                         </Button>
-                      )}
-                      {row.original.tree && row.original.treeUnread > 0 && (
-                        <div className="fleet-evidence" data-stale data-tree-unread>
-                          Launch tree not complete: {row.original.treeUnread}{" "}
-                          {row.original.treeUnread === 1 ? "session" : "sessions"} not read yet
-                        </div>
                       )}
                     </>
                   ) : (
@@ -229,6 +240,12 @@ function FleetView({
   );
   const stale = isStaleGeneration(query.error);
   const reload = () => void query.refetch();
+  const dashRows = first
+    ? first.counts.noSession +
+      first.counts.noTranscript +
+      first.counts.unlinked +
+      first.counts.partial
+    : 0;
 
   return (
     <main className="fleet-page">
@@ -270,11 +287,18 @@ function FleetView({
         <>
           <HostData hosts={first.hosts} observedAt={first.observedAt} />
           <div className="fleet-summary">
-            <p>
+            <p
+              data-sessions={first.counts.sessions}
+              data-no-session={first.counts.noSession}
+              data-no-transcript={first.counts.noTranscript}
+              data-unlinked={first.counts.unlinked}
+              data-roster={first.rosterState}
+            >
               <strong>
-                {first.counts.sessions} observed{" "}
+                {first.counts.sessions} running{" "}
                 {first.counts.sessions === 1 ? "session" : "sessions"}
-              </strong>
+              </strong>{" "}
+              at <Utc at={first.observedAt} />
               {first.rosterState === "partial" && <> · part of the roster could not be read</>}
               {first.counts.noSession > 0 && (
                 <>
@@ -291,6 +315,12 @@ function FleetView({
               )}
               {focused && <> · {first.receipt.label}</>}
             </p>
+            {dashRows > 0 && (
+              <p className="fleet-muted" data-dash-rows={dashRows}>
+                A dash (—) marks a value the store does not hold for a session or this page could
+                not read; {dashRows} {dashRows === 1 ? "row has" : "rows have"} one.
+              </p>
+            )}
             <CoverageNotice receipt={first.receipt} />
           </div>
           <details className="fleet-explainer">
@@ -357,7 +387,11 @@ function FleetView({
           )}
           {query.hasNextPage && !query.isFetchNextPageError && (
             <div className="fleet-paging">
-              <Button pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+              <Button
+                data-roster-more
+                pending={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
+              >
                 Load more sessions
               </Button>
             </div>

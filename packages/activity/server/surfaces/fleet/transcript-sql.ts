@@ -33,17 +33,14 @@ export const sessionRow = z.strictObject({
   batch: count,
   lines: count,
 });
-export const childRow = z.strictObject({ ...identity, parentId: key });
-export const changedRow = z.strictObject(identity);
-export const metadataRow = z.strictObject({
+export const childRow = z.strictObject({
   ...identity,
+  parentId: key,
   title: z.string().nullable(),
-  parentId: nullableKey,
   startedAt: time,
   endedAt: time.nullable(),
-  batch: count,
-  recordReset: count,
 });
+export const changedRow = z.strictObject(identity);
 export const firstRow = z.strictObject({
   ...identity,
   firstAt: time.nullable(),
@@ -78,7 +75,7 @@ export const importRow = z.strictObject({
 });
 
 export type SessionRow = z.infer<typeof sessionRow>;
-export type MetadataRow = z.infer<typeof metadataRow>;
+export type ChildRow = z.infer<typeof childRow>;
 
 const upper = "fromUnixTimestamp64Milli({to:Int64})";
 const lower = "fromUnixTimestamp64Milli({from:Int64})";
@@ -129,37 +126,23 @@ const wanted = `wanted AS (
 const isWanted = `session_id IN (SELECT session_id FROM wanted)
     AND (toString(host), session_id) IN (SELECT host, session_id FROM wanted)`;
 
-// One level of the walk: the recorded children of the listed parents, with no window bound. A
-// session's newest row can end long before its newest records, so its end time does not say whether
-// it was active in the window. A recursive statement reads every edge again at each level and passed
-// the store's 30 s limit; a level read of a few thousand parents takes well under a second.
+// One level of the walk: the recorded children of the listed parents started before the window's
+// end, with no lower bound, each with its newest title, start and end. A session's newest row can end
+// long before its newest records, so its end time does not say whether it was active in the window.
+// A recursive statement reads every edge again at each level and passed the store's 30 s limit; a
+// level read of a few thousand parents takes well under a second.
 export const childrenSql = `-- fleet: children
 WITH committed AS (${committed})
-SELECT DISTINCT toString(host) AS host, session_id AS id, parent_session AS parentId
-FROM transcripts.sessions
-WHERE parent_session IN {parents:Array(String)} AND started_at < ${upper} AND ${isCommitted}`;
-
-// A member's batch is the newest that wrote or reset it: any change to its records or prices raises
-// it. Its record reset is the newest reset that is not of prices alone; only that changes its first
-// record.
-export const metadataSql = `-- fleet: metadata
-WITH committed AS (${committed}), ${wanted}, latest AS (
+SELECT toString(host) AS host, session_id AS id, m.1 AS parentId, m.2 AS title,
+  toUnixTimestamp64Milli(assumeNotNull(m.3)) AS startedAt,
+  toUnixTimestamp64Milli(if(m.4 < ${upper}, m.4, NULL)) AS endedAt
+FROM (
   SELECT host, session_id,
-    argMax(tuple(${title}, parent_session, started_at, ended_at, batch), tuple(batch, n_lines, path)) AS m
-  FROM transcripts.sessions WHERE ${isWanted} AND ${isCommitted}
+    argMax(tuple(parent_session, ${title}, started_at, ended_at), tuple(batch, n_lines, path)) AS m
+  FROM transcripts.sessions
+  WHERE parent_session IN {parents:Array(String)} AND started_at < ${upper} AND ${isCommitted}
   GROUP BY host, session_id
-), reset AS (
-  SELECT host, session_id, max(batch) AS reset_batch,
-    maxIf(batch, ifNull(scope, '') != 'usage') AS record_reset
-  FROM transcripts.resets WHERE ${isWanted} AND ${isCommitted}
-  GROUP BY host, session_id
-)
-SELECT toString(l.host) AS host, l.session_id AS id, l.m.1 AS title,
-  nullIf(l.m.2, '') AS parentId, toUnixTimestamp64Milli(assumeNotNull(l.m.3)) AS startedAt,
-  toUnixTimestamp64Milli(if(l.m.4 < ${upper}, l.m.4, NULL)) AS endedAt,
-  greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch, ifNull(x.record_reset, 0) AS recordReset
-FROM latest AS l LEFT JOIN reset AS x ON x.host = l.host AND x.session_id = l.session_id
-WHERE l.m.3 < ${upper}`;
+)`;
 
 // Sessions that an import committed since {since} wrote, reset or re-priced. The import's session
 // batches do not list a batch that only imports a file's prices again; its reset row does.

@@ -3,8 +3,5 @@ title: Activity
 parent: legion
 paths:
   - packages/activity
-depends_on:
-  - design
-  - envoy-client
-  - contracts
+depends_on: {design: build, envoy-client: build, contracts: build}
 ---
