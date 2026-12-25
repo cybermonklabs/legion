@@ -118,6 +118,28 @@ func TestPodReadsTheNamedPod(t *testing.T) {
 	}
 }
 
+func TestASandboxReadIsAbsentOnlyWhenTheAPIServerSaysNotFound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body string
+		want       error
+	}{
+		{name: "the API server's NotFound status", body: `{"kind":"Status","code":404,"reason":"NotFound"}`, want: podperson.ErrPodNotFound},
+		{name: "a route the API server does not serve", body: "404 page not found", want: podperson.ErrClusterUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := apiServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(row.body))
+			})
+			if _, err := server.Sandbox(t.Context(), "engineering", "ada-session"); !errors.Is(err, row.want) {
+				t.Fatalf("Sandbox(engineering/ada-session) answered 404 %q = %v, want %v", row.body, err, row.want)
+			}
+		})
+	}
+}
+
 func TestTheAPIServersRefusalsAreUnavailable(t *testing.T) {
 	followed := false
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))
