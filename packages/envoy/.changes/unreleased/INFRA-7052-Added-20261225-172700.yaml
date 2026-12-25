@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-infra hold bootstrap` writes a stack's first hold row, then reads the row and prints its
+  generation, phase and that it verifies. A row that was there before is read too, so the command can
+  be run again after a cut run. It takes no hold and no `--nats`, and exits 0 only for a released row
+  that verifies. `--inputs` supplies its broker flags and `--list-inputs` prints them.
+  `hold restore --bootstrap` still refuses an existing row.
+time: 2026-12-25T17:27:00Z
+custom:
+  Issue: INFRA-7052

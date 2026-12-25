@@ -278,6 +278,10 @@ PARTS = [
     [
         "TestHeldDeleteARerunSetsAHoldThatItsKilledRunPrepared",
     ],
+    [
+        "TestHoldBootstrapWritesTheFirstRowAndReadsIt",
+        "TestHoldBootstrapPassesNoRowItCannotTrust",
+    ],
 ]
 
 SUBTESTS = [

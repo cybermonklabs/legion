@@ -17,6 +17,7 @@ envoy-infra hold set           (--hold ID | --workflow W) --reason R
 envoy-infra hold abort         --hold ID --reason R --nats URL...
 envoy-infra hold release       --hold ID --reason R --nats URL...
 envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
+envoy-infra hold bootstrap     [--inputs F | --list-inputs]
 envoy-infra hold prove         --hold ID --restored T=D...
 envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
 envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
@@ -24,6 +25,10 @@ envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-
 
 Every command that begins a hold, `hold prepare`, `hold set --workflow` and a `buckets`, `streams` or `store` command with no `--hold`, first reads which plugin and version each live session runs.
 It is refused, with the row still `released`, while a session runs a `claude-envoy` or `codex-envoy` channel server that a refused dial ends for good, but for the workflows that recover from a loss ([The live sessions' builds](../writerhold/README.md#the-live-sessions-builds)).
+`hold bootstrap` writes a stack's first released row with no hold and no NATS connection, then reads the row even if it was there before.
+It prints the generation, phase and that it verifies; only a released row that verifies exits 0.
+`hold restore --bootstrap` still refuses an existing row.
+
 Deploy the broker of the same release first: the read is a row of the operator's `released` grant, which the broker's auth service answers, and without that row each hold but a recovery is UNKNOWN.
 
 

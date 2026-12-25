@@ -67,6 +67,7 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 | `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below), and a hub-restore abort reconciles the daemon stores on the hub. |
 | `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
+| `hold bootstrap` | Writes the first hold row into an empty log, then reads the row, whether it was there before or not. Prints its generation, phase and that it verifies. Takes no hold and no `--nats`; exits 0 only for a released row that verifies. |
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
 | `hold measure --reason R --nats URL...` | Prints the largest message `ENVOY_NOTIFICATIONS` holds, as the stream's `max_msg_size` counts one. It prepares a hold of its own, reads the stream in it and aborts it. See "Measuring the largest message" below. |
 | `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key and prints its public half. |
@@ -531,7 +532,10 @@ decides, not the journal.
   of it is left to end: restore with no `--hold`. After a `prepare` entry the broker stores
   `released` only with that entry's hold id (409 `hold_mismatch` otherwise), and the refusal names
   the hold the route's 409 names, with the `--hold` that restores it.
-- `--bootstrap` writes the first row, and only into an empty log.
+- `--bootstrap` writes the first row, and only into an empty log. It still refuses an existing row.
+  `hold bootstrap` instead reads an existing row and exits 0 where it is released and verifies, so
+  it is safe to run again after a bootstrap whose answer was lost. Both refuse a lost row in a log
+  that has entries: restore that row with `hold restore`.
 - A restore the broker refuses 409 `clock_skew` (this machine's clock and the broker's differ by
   more than the allowance, or the row would be signed before the latest row the broker accepted)
   or 409 `below_floor` (a log entry or journal it judges by does not verify, was signed by a key it

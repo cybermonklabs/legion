@@ -126,16 +126,21 @@ type HubFlags struct {
 
 // Register defines the flags on flags, with the hub's names as their defaults.
 func (h *HubFlags) Register(flags *flag.FlagSet) {
+	h.registerBroker(flags)
 	h.Namespace, h.StatefulSet, h.ConfigMap = DefaultNamespace, DefaultStatefulSet, DefaultConfigMap
-	flags.StringVar(&h.BrokerURL, "broker-url", "", "the secrets broker's base URL")
-	flags.StringVar(&h.TokenFile, "token-file", "", "the operator's ServiceAccount token")
-	flags.StringVar(&h.VerifyKeys, "verify-keys", "", "BROKER_NATS_HOLD_SIGNING_KEYS")
-	flags.StringVar(&h.KeySecret, "signing-key-secret", "", "projects/<project>/secrets/"+SigningKeySecret)
 	flags.Var((*flagerr.StringList)(&h.NATS), "nats", "a hub client URL, repeatable")
 	flags.StringVar(&h.ProbeTokenFile, "probe-token-file", "", "the hold probe's platform token")
 	flags.StringVar(&h.Namespace, "kube-namespace", h.Namespace, "the hub's namespace")
 	flags.StringVar(&h.StatefulSet, "statefulset", h.StatefulSet, "the hub's StatefulSet")
 	flags.StringVar(&h.ConfigMap, "configmap", h.ConfigMap, "the hub's ConfigMap")
+}
+
+// registerBroker defines the flags by which a command that writes the hold reaches the broker alone.
+func (h *HubFlags) registerBroker(flags *flag.FlagSet) {
+	flags.StringVar(&h.BrokerURL, "broker-url", "", "the secrets broker's base URL")
+	flags.StringVar(&h.TokenFile, "token-file", "", "the operator's ServiceAccount token")
+	flags.StringVar(&h.VerifyKeys, "verify-keys", "", "BROKER_NATS_HOLD_SIGNING_KEYS")
+	flags.StringVar(&h.KeySecret, "signing-key-secret", "", "projects/<project>/secrets/"+SigningKeySecret)
 }
 
 // HubFlagNames are the names of the flags Register defines.

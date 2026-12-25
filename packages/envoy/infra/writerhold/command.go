@@ -38,7 +38,7 @@ const (
 	actionMeasure     = "measure"
 )
 
-const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|measure|keygen|broker-check [options]
+const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|bootstrap|prove|measure|keygen|broker-check [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
   prepare  --workflow W --reason R --nats URL...   (and the writer's options below)
@@ -47,6 +47,8 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   abort    --hold ID --reason R --nats URL...
   release  --hold ID --reason R --nats URL...
   restore  [--bootstrap | --hold ID] --reason R
+  bootstrap  writes a stack's first hold row and reads it, whether or not a row was there
+           (hold bootstrap --help)
   prove    --hold ID --restored T=D...
   measure  --reason R --nats URL...   the largest message ENVOY_NOTIFICATIONS holds, in bytes as
            its max_msg_size counts one: it prepares a hold of its own, which refuses no writer,
@@ -104,6 +106,9 @@ type KeyStore interface {
 // hub-restore's abort runs (the census's own, CensusReaders), and the other readers are the
 // census's alone.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
+	if len(args) > 0 && args[0] == actionBootstrap {
+		return bootstrapCommand(ctx, args[1:], stdout, stderr, d)
+	}
 	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionMeasure, actionKeygen, actionBrokerCheck}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
