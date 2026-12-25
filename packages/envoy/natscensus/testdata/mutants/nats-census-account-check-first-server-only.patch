@@ -4,8 +4,8 @@
 # must fail: TestARestartedServerWithANewAccountRefuses
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -363,7 +363,7 @@
- // so that a refusal marked ErrServerSilent never stands in for one that is not.
+@@ -367,7 +367,7 @@
+ // beside $SYS and $G.
  func (r reader) undeclared(server string, accounts []string) error {
  	for _, account := range accounts {
 -		if account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {

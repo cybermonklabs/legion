@@ -53,10 +53,12 @@ var names = []string{"n-1", "n-2", "n-10"}
 // destination names.
 const clusterName = "census"
 
-// The accounts a census cluster declares besides $SYS and $G.
+// The accounts of a census cluster besides $SYS and $G: alpha and beta, which every census declares,
+// and gamma, which a test adds to a server's configuration or to the declaration.
 const (
 	alpha = "ALPHA"
 	beta  = "BETA"
+	gamma = "GAMMA"
 )
 
 // wait is Options.Wait in every census here but TestTheCensusKeepsAConnectionStillAuthenticating's.
@@ -465,6 +467,14 @@ func paged(o natscensus.Options) natscensus.Options {
 	return o
 }
 
+// patient is o with a wait in which every running server of the test process answers even on a
+// loaded machine, for a test whose census must hear every server that runs: one that missed the
+// wait would leave a silent server's refusal where the test requires another.
+func patient(o natscensus.Options) natscensus.Options {
+	o.Wait = time.Second
+	return o
+}
+
 // Every connection of every declared server is listed, as its server holds it, and no other: the
 // census asks each server's CONNZ of it by name with exact_match, so n-1's is not also answered by
 // n-10, whose name holds n-1's.
@@ -700,11 +710,36 @@ func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 			return
 		}
 		acted = true
-		c.restart(t, restarted, censusConfig("", "\n  GAMMA {}"))
+		c.restart(t, restarted, censusConfig("", "\n  "+gamma+" {}"))
 	}})
 	_, err := natscensus.Read(testwait.Context(t), c.census, o)
 	require.True(t, acted)
-	requirePartial(t, err, "n-2", "GAMMA")
+	requirePartial(t, err, "n-2", gamma)
+}
+
+// n-2 restarts with GAMMA, which the declaration does not name, and is stopped before the first
+// CONNZ page of its restarted pass: the census refuses GAMMA from the account list that pass starts
+// from, before n-2 could fall silent in it.
+func TestARestartedServerWithANewAccountRefusesBeforeItFallsSilent(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	restarted := c.member("n-2")
+	firstPages := 0
+	o := natscensus.WithSeam(patient(c.options()), natscensus.Seam{BeforePage: func(server string, page int, _ []natscensus.Connection) {
+		if server != restarted.name || page != 0 {
+			return
+		}
+		firstPages++
+		switch firstPages {
+		case 1:
+			c.restart(t, restarted, censusConfig("", "\n  "+gamma+" {}"))
+		case 2:
+			c.stop(t, restarted)
+		}
+	}})
+	_, err := natscensus.Read(testwait.Context(t), c.census, o)
+	require.Equal(t, 1, firstPages, "the passes of n-2 that reached a first page")
+	requirePartial(t, err, "n-2", gamma)
 }
 
 // n-2 reloads before its first CONNZ page with GAMMA, an account the census declares, and a client
@@ -713,7 +748,6 @@ func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 // n-2's account list, which names GAMMA, and the census holds the client and GAMMA's graph on n-2.
 func TestAConnectionInAnUnlistedAccountRestartsThePass(t *testing.T) {
 	t.Parallel()
-	const gamma = "GAMMA"
 	c := startCensusCluster(t, nil)
 	reloaded := c.member("n-2")
 	restarts := map[string]int{}
@@ -826,8 +860,9 @@ func TestADoubleAnswerRefusesAsNoSilentServer(t *testing.T) {
 // answer is the one from gives when the client sends body to that endpoint of from alone.
 func forge(t *testing.T, c *censusCluster, subject, asked string, from *member, body string) {
 	t.Helper()
+	const serverRequests = "$SYS.REQ.SERVER."
 	ctx := testwait.Context(t)
-	_, endpoint, ok := strings.Cut(subject, ".PING.")
+	endpoint, ok := strings.CutPrefix(subject, serverRequests+"PING.")
 	require.True(t, ok && endpoint != "" && !strings.Contains(endpoint, "."), "%s is no server PING subject", subject)
 	forger := connect(t, c.members[0], nats.UserInfo(observerUser, fixturePassword), nats.Name("forger"))
 	_, err := forger.Subscribe(subject, func(msg *nats.Msg) {
@@ -837,7 +872,7 @@ func forge(t *testing.T, c *censusCluster, subject, asked string, from *member, 
 		if json.Unmarshal(msg.Data, &request) != nil || request.Name != asked {
 			return
 		}
-		answer, err := forger.RequestWithContext(ctx, "$SYS.REQ.SERVER."+from.srv.ID()+"."+endpoint, []byte(body))
+		answer, err := forger.RequestWithContext(ctx, serverRequests+from.srv.ID()+"."+endpoint, []byte(body))
 		if err == nil {
 			_ = msg.Respond(answer.Data)
 		}
@@ -936,7 +971,7 @@ func TestAnUndeclaredAccountRefuses(t *testing.T) {
 // census completes and holds GAMMA's graph, with that import, on n-10 alone.
 func TestAnExtraAccountOnOneServerRefuses(t *testing.T) {
 	t.Parallel()
-	const live, gamma = "n-10", "GAMMA"
+	const live = "n-10"
 	c := startCensusCluster(t, gammaOn(live))
 	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
 	requirePartial(t, err, live, gamma)
@@ -972,9 +1007,9 @@ func gammaOn(server string) func(name string) string {
 			return censusConfig("", "")
 		}
 		return censusConfig("", fmt.Sprintf(`
-  GAMMA {
+  %s {
     imports = [ { stream: { account: %s, subject: "events.beta.>" } } ]
-  }`, beta))
+  }`, gamma, beta))
 	}
 }
 
@@ -984,8 +1019,8 @@ func TestAnUndeclaredAccountRefusesBesideASilentServer(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, gammaOn("n-1"))
 	c.stop(t, c.member("n-10"))
-	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
-	requirePartial(t, err, "n-1", "GAMMA")
+	_, err := natscensus.Read(testwait.Context(t), c.census, patient(c.options()))
+	requirePartial(t, err, "n-1", gamma)
 }
 
 // n-10 runs GAMMA, and n-2 is stopped before its CONNZ is asked: the census refuses n-10's
@@ -995,7 +1030,7 @@ func TestAnUndeclaredAccountRefusesBeforeAServerFallsSilentInItsPass(t *testing.
 	t.Parallel()
 	c := startCensusCluster(t, gammaOn("n-10"))
 	stopped := c.member("n-2")
-	o := natscensus.WithSeam(c.options(), natscensus.Seam{
+	o := natscensus.WithSeam(patient(c.options()), natscensus.Seam{
 		BeforePage: func(server string, page int, _ []natscensus.Connection) {
 			if server == stopped.name && page == 0 {
 				c.stop(t, stopped)
@@ -1003,7 +1038,7 @@ func TestAnUndeclaredAccountRefusesBeforeAServerFallsSilentInItsPass(t *testing.
 		},
 	})
 	_, err := natscensus.Read(testwait.Context(t), c.census, o)
-	requirePartial(t, err, "n-10", "GAMMA")
+	requirePartial(t, err, "n-10", gamma)
 }
 
 // The census reads the graph of each declared account, and of $SYS and $G, on every server.

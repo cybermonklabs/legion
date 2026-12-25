@@ -3,7 +3,7 @@
 # must fail: TestARestartedServerWithANewAccountRefuses
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -255,9 +255,11 @@
+@@ -289,9 +289,11 @@
  		if restarts == restartLimit {
  			return nil, nil, fmt.Errorf("%w: %q's pass started again %d times, the last as %v", ErrPartial, server, restarts, err)
  		}
@@ -12,6 +12,6 @@
  			return nil, nil, err
  		}
 +		p.accounts = accounts
- 	}
- }
- 
+ 		if err := r.undeclared(server, p.accounts); err != nil {
+ 			return nil, nil, err
+ 		}

@@ -5,12 +5,12 @@
 # must fail: TestAnExtraServersAnswerDoesNotStandInForAMissingOne
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -240,7 +240,7 @@
+@@ -245,7 +245,7 @@
  		}
  		passes[name] = pass{id: a.Server.ID, accounts: accounts}
  	}
 -	loud := len(problems) > 0
 +	loud := false
  	for _, server := range r.o.Servers {
- 		if _, ok := passes[server]; !ok {
- 			problems = append(problems, strconv.Quote(server)+" did not answer")
+ 		p, ok := passes[server]
+ 		switch {
