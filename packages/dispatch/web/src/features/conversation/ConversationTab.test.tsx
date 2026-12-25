@@ -1284,7 +1284,7 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
   try {
     await screen.findByText("An open thread");
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Ship it?")).toBeTruthy();
+    expect(await screen.findByText("Ship it?")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Open" }));
     expect(screen.queryByText("Ship it?")).not.toBeInTheDocument();
@@ -1299,7 +1299,7 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
     try {
       await screen.findByText("An open thread");
       expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByText("Ship it?")).toBeTruthy();
+      expect(await screen.findByText("Ship it?")).toBeTruthy();
     } finally {
       revisit.unmount();
     }
