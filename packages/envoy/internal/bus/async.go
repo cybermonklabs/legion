@@ -25,7 +25,7 @@ const publishAcknowledgementTimeout = 5 * time.Second
 // NATS answered it, so whether it landed is unknown. NATS giving no answer on a connection that
 // stayed current is ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and
 // a Request under a MsgId are stored once by the stream, and the receiver of a Request drops a
-// repeat by its dedupe key.
+// repeat by its dedupe key, so a second send of it lands once.
 var ErrUnavailable = errors.New("NATS is unreachable")
 
 // ErrNotAcknowledged is wrapped by the outcome of a window's send that did not get a JetStream
