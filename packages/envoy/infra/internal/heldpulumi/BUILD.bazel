@@ -1,0 +1,48 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+ci_tools_excerpt(
+    name = "pulumi_cli_rows",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = [
+        "pulumi-cli",
+        "pulumi-cli-aarch64",
+    ],
+)
+
+go_library(
+    name = "heldpulumi",
+    srcs = ["heldpulumi.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/heldpulumi",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/redact",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource/urn",
+    ],
+)
+
+go_test(
+    name = "heldpulumi_test",
+    size = "small",  # keep
+    srcs = [
+        "export_test.go",
+        "heldpulumi_test.go",
+    ],
+    data = [":pulumi_cli_rows"],  # keep
+    deadline = 60,  # keep
+    embed = [":heldpulumi"],
+    tags = ["block-network"],  # keep
+    tools = [
+        "git",
+        "pulumi",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource/urn",
+        "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
