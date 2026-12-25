@@ -30,10 +30,10 @@ func releaseDurable(t *testing.T, client *bus.Client, name string) string {
 
 func bindCounting(t *testing.T, client *bus.Client, consumer string, count *atomic.Int32) *natsgo.Subscription {
 	t.Helper()
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
 		count.Add(1)
 		_ = msg.Ack()
-	}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -289,12 +289,12 @@ func TestDrainSubscriptionWhileTheDrainIsInFlightLeavesNoPushBindingBehind(t *te
 	letGo := sync.OnceFunc(func() { close(held) })
 	defer letGo()
 	var stopped atomic.Int32
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
 		stopped.Add(1)
 		_ = msg.Ack()
 		handling <- struct{}{}
 		<-held
-	}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -359,7 +359,7 @@ func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 	letGo := sync.OnceFunc(func() { close(held) })
 	defer letGo()
 	var hold sync.Once
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
 		if meta, err := msg.Metadata(); err == nil {
 			handedMu.Lock()
 			handed[meta.Sequence.Stream] = true
@@ -370,7 +370,7 @@ func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 			<-held
 		})
 		_ = msg.Ack()
-	}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -435,10 +435,10 @@ func TestDrainSubscriptionOfAReplacedSubscriptionKeepsTheReplacement(t *testing.
 
 func subscribeAbsent(t *testing.T, client *bus.Client, name string, count *atomic.Int32) {
 	t.Helper()
-	sub, err := client.Subscribe("", func(msg *natsgo.Msg) {
+	sub, err := client.Subscribe("", bus.Stream, name, func(msg *natsgo.Msg) {
 		count.Add(1)
 		_ = msg.Ack()
-	}, natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err == nil {
 		t.Fatalf("bound the durable %s before it existed (%v); the test proves nothing", name, sub)
 	}
@@ -564,7 +564,7 @@ func TestReleaseFailedKeepsASubscriptionThatBound(t *testing.T) {
 		t.Fatal("ReleaseFailed gave up a later Subscribe's bound subscription")
 	}
 	const other = "notifications.github.test.other"
-	if _, err := client.Subscribe(other, func(*natsgo.Msg) {}); !errors.Is(err, bus.ErrSubscriptionHeld) {
+	if _, err := client.Subscribe(other, bus.Stream, consumer, func(*natsgo.Msg) {}); !errors.Is(err, bus.ErrSubscriptionHeld) {
 		t.Fatalf("subscribe on another subject: %v, want %v", err, bus.ErrSubscriptionHeld)
 	}
 	client.ReleaseFailed(other)

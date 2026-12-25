@@ -81,6 +81,33 @@ func (l *Lines) RequireSessionEnds(t testing.TB, sessionID, what string, want ma
 	}
 }
 
+// APIError is what one JetStream API error line (envoy.jetstream_api_error) names: the API
+// family of the request, the function that handled the answer, and the answer's error code.
+type APIError struct {
+	Family, Caller string
+	Code           int
+}
+
+// APIErrors is each JetStream API error line the Log has written so far, in the order it wrote
+// them; t fails on such a line without a family, a caller or a code.
+func (l *Lines) APIErrors(t testing.TB) []APIError {
+	t.Helper()
+	var lines []APIError
+	for _, entry := range l.Entries(t) {
+		if entry["event"] != "envoy.jetstream_api_error" {
+			continue
+		}
+		family, hasFamily := entry["family"].(string)
+		caller, hasCaller := entry["caller"].(string)
+		code, hasCode := entry["code"].(float64)
+		if !hasFamily || !hasCaller || !hasCode {
+			t.Fatalf("the Log wrote the API error line %v, want a family, a caller and a code", entry)
+		}
+		lines = append(lines, APIError{Family: family, Caller: caller, Code: int(code)})
+	}
+	return lines
+}
+
 // Install installs, for t, a Log of program and replica that marks every markEvery, as Start
 // would, its first mark included, and answers the lines it writes. When t ends the Log has ended,
 // its mark loop stopped and its queue written, and the Log installed before it is the process's

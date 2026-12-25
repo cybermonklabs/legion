@@ -1138,8 +1138,8 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 		t.Fatalf("take the newer build's hold: hold %v, error %v", hold, err)
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	held, err := newerBuild.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() },
-		natsgo.Bind(bus.Stream, bus.DispatchDeliveryDurable), natsgo.ManualAck())
+	held, err := newerBuild.Subscribe("", bus.Stream, bus.DispatchDeliveryDurable, func(msg *natsgo.Msg) { _ = msg.Ack() },
+		natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the newer build's process: %v", err)
 	}
@@ -1209,10 +1209,10 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, previousBuild) })
 	var received atomic.Int32
-	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, func(msg *natsgo.Msg) {
+	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, bus.Stream, bus.DispatchDeliveryDurable, func(msg *natsgo.Msg) {
 		received.Add(1)
 		_ = msg.Ack()
-	}, natsgo.Bind(bus.Stream, bus.DispatchDeliveryDurable), natsgo.ManualAck())
+	}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the previous build's process: %v", err)
 	}
