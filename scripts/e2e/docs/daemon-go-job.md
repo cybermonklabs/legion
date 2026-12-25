@@ -113,7 +113,7 @@ The Job does not run a test if all its selected Bazel targets require Docker, an
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_before_starting_state`, `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_replicas`, or `clickhouse_volume`.
 On the current Bazel targets, all tests in `packages/envoy/internal/dispatch/files` are CI only because those targets require `seaweedfs`.
 This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
