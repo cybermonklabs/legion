@@ -52,6 +52,8 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 	switch key {
 	case "project":
 		return of.key, true
+	case "reader":
+		return sightControl, true
 	case "issue", "key", "parent", "ref":
 		return of.issue, true
 	case "session":

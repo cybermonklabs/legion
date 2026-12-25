@@ -84,12 +84,21 @@ func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted 
 	return cache.held, len(cache.items), cache.evicted
 }
 
+func commentListSight(t *testing.T, served *server, login string) string {
+	t.Helper()
+	ctx := served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(login)))
+	if _, err := served.requestViewer(ctx); err != nil {
+		t.Fatalf("resolve the comment list reader %s: %v", login, err)
+	}
+	return listAnswerSight(ctx)
+}
+
 func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		key := commentListKey{owner: issue, trees: variant.trees}
+		key := commentListKey{owner: issue, trees: variant.trees, sight: commentListSight(t, served, "alice")}
 		before := served.commentLists.get(key)
 		kept := commentListBody(t, listRead(t, handler, target, variant), what)
 		if variant.gzip {
@@ -110,7 +119,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true}
+	key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, world.served, "alice")}
 	before := world.served.commentLists.get(key)
 	read := commentListBody(t, listRead(t, world.handler, target, browserListRead), "GET "+target+" "+what)
 	switch shared := sharesRows(before, world.served.commentLists.get(key)); {
@@ -694,7 +703,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
 			commentListBody(t, listRead(t, world.handler, list.target, listReadOptions{trees: true}), "GET "+list.target+" plain")
-			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true}) != nil {
+			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true, sight: commentListSight(t, world.served, "alice")}) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
 			}
 			if held := world.served.listAnswers.Held(); held != 0 {

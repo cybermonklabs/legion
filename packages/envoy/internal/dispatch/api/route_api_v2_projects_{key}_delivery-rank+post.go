@@ -47,7 +47,7 @@ type deliveryRankRequest struct {
 const deliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
 func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
-	viewer, err := access.Resolve(ctx, tx, actor)
+	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, actor), tx)
 	if err != nil {
 		return deliveryrank.Readable{}, err
 	}

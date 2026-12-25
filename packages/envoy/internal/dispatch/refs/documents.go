@@ -4,22 +4,25 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
-	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
-		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
-	}
-	if _, err := q.Exec(ctx, `
+func ForgetDocument(ctx context.Context, q pgx.Tx, artifactID string) error {
+	return store.AsOwner(ctx, q, store.OwnerWritesTextReferences, func(q pgx.Tx) error {
+		if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
+			return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
+		}
+		if _, err := q.Exec(ctx, `
 		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
 		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
 		owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid)
 		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
 	`, artifactID); err != nil {
-		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
-	}
-	if _, err := q.Exec(ctx, `
+			return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
+		}
+		if _, err := q.Exec(ctx, `
 		-- kept for one release: store-forms-ref-repair
 		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
 		-- kept for one release: result-forms-ref-repair
@@ -34,14 +37,16 @@ func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 		decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
 		delete from reference_excerpt_backoff where artifact_id = $1::uuid
 	`, artifactID); err != nil {
-		return fmt.Errorf("settle the relayed forms index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
-	}
-	return nil
+			return fmt.Errorf("settle the relayed forms index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
+		}
+		return nil
+	})
 }
 
 func DocumentIsCited(ctx context.Context, q store.Queryer, artifactID, refKey string) (bool, error) {
 	var cited bool
-	if err := q.QueryRow(ctx, `
+	err := store.AsOwnerIn(ctx, q, store.OwnerChecksDocumentRemoval, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select exists(select 1 from refs r
 		              where ((r.to_kind = 'artifact' and r.to_id = $3) or (r.to_kind = 'block' and r.to_id like $4))
 		                and not (r.from_kind = 'artifact' and r.from_id = $2))
@@ -50,7 +55,9 @@ func DocumentIsCited(ctx context.Context, q store.Queryer, artifactID, refKey st
 		                   and b.artifact_id <> $1)
 		       or exists(select 1 from ask_block_refs a
 		                 where (a.to_kind = 'artifact' and a.to_id = $3) or (a.to_kind = 'block' and a.to_id like $4))
-	`, artifactID, artifactID, refKey, refKey+"#%").Scan(&cited); err != nil {
+		`, artifactID, artifactID, refKey, refKey+"#%").Scan(&cited)
+	})
+	if err != nil {
 		return false, fmt.Errorf("read what cites the document %s: %w", artifactID, err)
 	}
 	return cited, nil

@@ -286,6 +286,8 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	// HeldTo is the credential's single project scope, empty when it has none.
+	HeldTo string
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its

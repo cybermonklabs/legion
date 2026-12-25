@@ -568,7 +568,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -582,8 +582,12 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.CommentNotFound, "comment not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if comment.DeletedAt != nil {
@@ -743,11 +747,7 @@ func (s *server) planCommentReply(
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, clock_timestamp()`).Scan(&plan.id, &plan.createdAt); err != nil {
 		return plan, err
 	}
-	replyProject, replyParties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
-	if err != nil {
-		return plan, err
-	}
-	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, graphstore.VisibilityProject, nil, comment.ArtifactID, replyProject, replyParties); err != nil {
+	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, graphstore.VisibilityProject, nil, comment.ArtifactID, "", nil); err != nil {
 		return plan, err
 	}
 	plan.changes, plan.write, err = s.planPendingItem(ctx, tx, who, refs.ItemComment, plan.id, body, refs.PendingSource{
@@ -900,8 +900,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
 	`, comment.ID, target, input.Attempt))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(attempt.Target, deref(attempt.SessionID), attempt.State, actor.ID) {
@@ -977,12 +981,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		updated, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1025,21 +1034,20 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	turn := plan.thread.replyTurn(actor, nil)
 	var reply model.Comment
+	var replyProject string
+	var replyParties []string
 	nodeKind, nodeAddress := plan.stored.rowNode()
 	quote, occurrence := replyQuote(plan.replyBlock)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
-		if !plan.stored.unprojected {
-			graphstore.QueueNodes(b, plan.stored.written)
-		}
 		b.Queue("", `
 			insert into comments (id, issue_key, artifact_id, author, body, reply_to, ask_id, turn, replies_to_block,
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-			returning `+inboxsql.CommentColumns+`
+			returning `+inboxsql.CommentColumns+`, coalesce(project_key, ''), coalesce(parties, '{}'::text[])
 		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
 			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
-			reply, err = scanComment(row)
+			reply, err = scanComment(row, &replyProject, &replyParties)
 			return err
 		})
 		return nil
@@ -1047,9 +1055,18 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if !plan.stored.unprojected {
+		plan.stored.written.Nodes[0].Project = replyProject
+		plan.stored.written.Nodes[0].Parties = replyParties
+	}
 	reply.ReplyBlock = plan.replyBlock
 	waitingOn := plan.thread.waitingOnAfter(turn)
-	if err := store.RunWrite(r.Context(), tx, plan.write); err != nil {
+	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		if !plan.stored.unprojected {
+			graphstore.QueueNodes(b, plan.stored.written)
+		}
+		return plan.write(b)
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1135,10 +1152,12 @@ func queueAnsweredDelivery(
 	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
 		return nil
 	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
+	store.QueueAsOwner(b, store.OwnerRecordsReachedSession, func(b *store.WriteBatch) {
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+			FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+			ToKind: graphstore.KindSession, ToID: session,
+			At: at, Who: actor, SourceEvent: event, Asserted: true,
+		}})
+	})
 	return nil
 }

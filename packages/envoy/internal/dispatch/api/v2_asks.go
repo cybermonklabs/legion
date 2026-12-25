@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -575,13 +574,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var questions *referenceQuestions
 	var rows []askV2
 	var asOf time.Time
-	ctx := r.Context()
+	ctx := withRequestViewer(r.Context(), actor)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
+	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
+		_, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -599,7 +598,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			}
 			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		}
-		read.where(inboxsql.InboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 		var page *pageQuery
 		if questions == nil {
 			if err := tx.QueryRow(ctx, `select count(*),

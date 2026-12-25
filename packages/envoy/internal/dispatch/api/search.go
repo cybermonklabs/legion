@@ -321,7 +321,8 @@ select p.total, p.reachable, p.kind, p.owner_kind,
        p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score::float8,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
-       %[10]s, p.capped
+       %[10]s, p.capped, p.source_project, p.source_owner, p.source_parties, p.source_targets,
+       p.source_owner_required, p.source_target_parties
   from (
 select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        r.issue_key, r.issue_title, r.issue_status,
@@ -329,9 +330,28 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
        r.id, r.block_id, hit.block_id as hit_block_id, r.score,
        %[6]s, t.capped,
-       r.own_lead, r.updated_at
+       r.own_lead, r.updated_at, protection.project as source_project, protection.owner as source_owner,
+       protection.parties as source_parties, protection.targets as source_targets,
+       coalesce(protection.owner_required, false) as source_owner_required, protection.target_parties as source_target_parties
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
+  left join lateral (
+    select i.project_key as project, null::text as owner, null::text[] as parties, '{}'::text[] as targets,
+           false as owner_required, '{}'::text[] as target_parties
+      from public.issues i where r.kind = 'issue' and i.key = r.id
+    union all
+    select a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[]
+      from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
+    union all
+    select c.project_key, c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties
+      from public.comments c where r.kind = 'comment' and c.id = ` + store.CanonicalUUID("r.id") + `
+    union all
+    select k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[]
+      from public.asks k where r.kind = 'ask' and k.id = ` + store.CanonicalUUID("r.id") + `
+    union all
+    select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties
+      from public.messages m where r.kind = 'message' and m.id = ` + store.CanonicalUUID("r.id") + `
+  ) protection on true
 %[2]s  -- The window of the text the headline is cut from: the %[9]d characters from 1500 before the
   -- query's first term, or the text's head. It is selected beside the headline as well, so the
   -- scan has the very text ts_headline read and can set the headline back into it
@@ -2079,9 +2099,9 @@ const (
 
 const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 
-const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
+const embeddingProjectKeysFilledQuery = `select public.dispatch_embedding_project_keys_filled()`
 
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
+const searchLabelFillDone = `(select public.dispatch_embedding_project_keys_filled())`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
@@ -2129,6 +2149,12 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&headlineParts,
 			&textParts,
 			&response.TotalCapped,
+			&result.Protection.Project,
+			&result.Protection.Owner,
+			&result.Protection.Parties,
+			&result.Protection.TargetProjectKeys,
+			&result.Protection.TargetOwnerRequired,
+			&result.Protection.TargetParties,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
 		}

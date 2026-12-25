@@ -132,6 +132,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[defineInput](r)
+	ctx := withRequestViewer(r.Context(), caller)
+	if err := s.requireDefinitionSource(ctx, input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if s.deps.RewriteDefine == nil {
 		writeError(w, r, apicode.DefineNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
@@ -148,7 +153,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := withRequestViewer(r.Context(), caller)
 	where, err := s.defineSubject(ctx, input, person.ID, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -229,6 +233,31 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	s.detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
+}
+
+func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
+	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
+	if (askID == "") == (document == "") {
+		return nil
+	}
+	var statement, id string
+	var missing error
+	if askID != "" {
+		statement, id = `select true from asks where id = $1::uuid`, askID
+		missing = errorf(apicode.NotFound, "no ask has the id %s", askID)
+	} else {
+		statement, id = `select true from artifacts where id = $1::uuid`, document
+		missing = errorf(apicode.ArtifactNotFound, "artifact not found")
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		return nil
+	}
+	var held bool
+	err := s.deps.Store.Pool.QueryRow(ctx, statement, id).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return missing
+	}
+	return err
 }
 
 func defineFailure(failed *reviewer.ModelError) string {
@@ -941,19 +970,30 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
-	var defined bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select from definitions where id = $1::uuid)`, id).Scan(&defined); err != nil {
+	actor, ok := s.actingReader(w, r)
+	if !ok {
+		return true
+	}
+	var writer, question, answer string
+	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, '')
+		from definitions where id = $1::uuid
+	`, id).Scan(&writer, &question, &answer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if !defined {
-		return false
-	}
-	var kept definitionAnswerRead
-	if err := json.Unmarshal(stored, &kept); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
+	if question == "" || writer != actor.ID {
+		writeError(w, r, apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
 		return true
 	}
-	WriteJSON(w, status, kept)
+	state := definitionAgentWaiting
+	if answer != "" {
+		state = definitionAgentAnswered
+	}
+	WriteJSON(w, status, definitionAnswerRead{ID: id, State: state, Body: answer})
 	return true
 }

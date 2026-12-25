@@ -209,9 +209,33 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	excluded := point.Excluded
-	if excluded == nil {
-		excluded = []broadcastExclusion{}
+	excluded := make([]broadcastExclusion, 0, len(point.Excluded))
+	if len(point.Excluded) != 0 {
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		ids := make([]string, len(point.Excluded))
+		for i, item := range point.Excluded {
+			ids[i] = item.SessionID
+		}
+		seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		titles, err := s.visibleSessionTitles(ctx, ids)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		for _, item := range point.Excluded {
+			if seen[item.SessionID] {
+				item.Title = titles[item.SessionID]
+				excluded = append(excluded, item)
+			}
+		}
 	}
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
@@ -322,6 +346,14 @@ func (s *server) writeBroadcast(
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
 		messageID := uuid.NewString()
+		message, err := scanMessage(tx.QueryRow(ctx, `
+			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
+			values ($1, null, $2, $3, $4, $5, $6)
+			returning `+messageColumns+`
+		`, messageID, author, body, target, sent.ID, position))
+		if err != nil {
+			return broadcastRead{}, nil, err
+		}
 		messageNode, err := planMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
 			return broadcastRead{}, nil, err
@@ -330,14 +362,6 @@ func (s *server) writeBroadcast(
 			graphstore.QueueNodes(b, messageNode)
 			return nil
 		}); err != nil {
-			return broadcastRead{}, nil, err
-		}
-		message, err := scanMessage(tx.QueryRow(ctx, `
-			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
-			values ($1, null, $2, $3, $4, $5, $6)
-			returning `+messageColumns+`
-		`, messageID, author, body, target, sent.ID, position))
-		if err != nil {
 			return broadcastRead{}, nil, err
 		}
 		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.deps.Origins, message.CreatedAt, nil, nil); err != nil {
