@@ -58,3 +58,35 @@ func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
 		t.Fatalf("HeldReasonOf(a merging issue) = %s, want at_work", word)
 	}
 }
+
+func TestTheMemberOfALabelOffRootIsHeldLabelOffNamingTheTree(t *testing.T) {
+	t.Parallel()
+	const root, member = "LEGION-810", "LEGION-811"
+	child := Issue{Key: member, Tree: root, Parent: new(root), Project: "LEGION", Phase: phase.Admitted, Generation: 1, Status: "todo"}
+	for _, tc := range []struct {
+		name         string
+		recorded     bool
+		handedOver   bool
+		wantLabelOff bool
+	}{
+		{"under a recorded root whose label is off", true, false, true},
+		{"under a recorded root that is handed over", true, true, false},
+		{"under a root the record does not hold", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			byKey := map[string]Issue{member: child}
+			if tc.recorded {
+				byKey[root] = Issue{Key: root, Tree: root, Project: "LEGION", Phase: phase.Admitted, Generation: 1,
+					Status: "in_progress", HandedOver: tc.handedOver}
+			}
+			word, heldBy := HeldReasonOf(child, HeldFacts{ByKey: byKey})
+			switch {
+			case tc.wantLabelOff && (word != HeldLabelOff || !reflect.DeepEqual(heldBy, []string{root})):
+				t.Fatalf("HeldReasonOf(%s) = %s %v, want label_off naming the tree %s", member, word, heldBy, root)
+			case !tc.wantLabelOff && word == HeldLabelOff:
+				t.Fatalf("HeldReasonOf(%s) = %s %v, want another word", member, word, heldBy)
+			}
+		})
+	}
+}
