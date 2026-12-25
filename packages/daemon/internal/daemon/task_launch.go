@@ -332,6 +332,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if err := w.endReleasedTaskLaunch(ctx, live); err != nil {
 				return err
 			}
+			// The end path of a task another issue's team took proves its process scope ended but leaves
+			// the claim's process live, and the attempt starts only once the claim's process has ended.
+			if err := m.StopTaskProcess(ctx, live.ProcessGeneration); err != nil {
+				return err
+			}
 			c = m.View().Claim
 		} else {
 			binding.Session = c.Session
