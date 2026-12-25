@@ -79,6 +79,7 @@ func bootReadsTestSettings() map[string]string {
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	settings["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
+	settings["DISPATCH_TEST_HORIZON_WARN_EVERY"] = "1s"
 	return settings
 }
 
