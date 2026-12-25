@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -42,17 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An agent's browser presents a person's own agent token as `Authorization: Bearer` on every
-// request to the page, its identity read and its document socket, and gets exactly the authority
-// the API gives that token: the identity read names the token's owner, the document socket opens
-// read-write for a token that writes and read-only for a read-only one, a page write passes the
-// login check when the owner pressed it, a token without the person scope opens neither, a cookie
-// beside the bearer decides nothing, a revoked token's sockets close at their next heartbeat, a
-// broker token's spent proof is refused as everywhere else, a document of a project the owner
-// cannot see is refused to the bearer as to the owner's cookie, and a socket of either closes at
-// its next heartbeat once the owner loses the document's project. The people sign in as production
-// signs them in, through the sign-in issuer's code flow, and the tokens are minted through the
-// route a person mints one on.
+// Sign people in through the issuer's code flow so the token and cookie exercise production admission.
 func TestAnAgentBearerInThePage(t *testing.T) {
 	t.Parallel()
 
@@ -113,25 +104,30 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 
 		peer, scope := rig.openDocument(t, bearerHeader(token.Token))
 		rig.roomState(t, peer)
-		typeParagraph(t, peer, "Typed through a read-only socket.")
-		if room := rig.roomState(t, peer); strings.Contains(room, "Typed through a read-only socket.") {
-			t.Fatalf("the room holds %q: the read-only bearer's update is not stored, want it dropped (the socket answered %q)", room, scope)
+		beforeText, beforeVersion := rig.storedDocument(t)
+		const marker = "Typed through a read-only socket."
+		typeParagraph(t, peer, marker)
+		// The resync follows the edit on this socket and waits for any accepted update to commit.
+		room := rig.roomState(t, peer)
+		if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
+			t.Errorf("the update is not stored (read-only bearer): PostgreSQL holds version %d with %q, want version %d with %q", version, text, beforeVersion, beforeText)
 		}
-		if text := rig.documentText(t); strings.Contains(text, "Typed through a read-only socket.") {
-			t.Fatalf("the document reads %q: the read-only bearer's update is not stored, want it dropped", text)
+		if strings.Contains(room, marker) {
+			t.Fatalf("the room holds %q after a read-only bearer typed, want its update dropped (the socket answered %q)", room, scope)
 		}
 		if scope != "readonly" {
 			t.Fatalf("the document socket under a read-only bearer answered %q, want readonly", scope)
 		}
 
+		const httpMarker = "Written under a read-only token."
 		edit := rig.bearerRequest(http.MethodPost, "/api/v1/artifacts/"+rig.artifactID+"/edits", token.Token,
-			map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The spec.", "with": "Written under a read-only token."}}})
+			map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The spec.", "with": httpMarker}}})
 		edit.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
 		if refused := rig.serve(edit); refused.Code != http.StatusForbidden || refusalCode(refused) != contracts.DispatchReadOnlyToken {
 			t.Fatalf("a text write under a read-only bearer answered %d %s, want 403 %s", refused.Code, refused.Body.String(), contracts.DispatchReadOnlyToken)
 		}
-		if text := rig.documentText(t); strings.Contains(text, "Written under a read-only token.") {
-			t.Fatalf("the document reads %q after a refused text write", text)
+		if text := rig.documentText(t); strings.Contains(text, marker) || strings.Contains(text, httpMarker) {
+			t.Fatalf("the document reads %q after the read-only bearer's socket and HTTP write attempts", text)
 		}
 	})
 
@@ -183,8 +179,8 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 	t.Run("Revoke", func(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
-		opened := fake.Now()
-		rig := newAgentBearerRig(t, fake)
+		checks := make(chan struct{}, 2)
+		rig := newAgentBearerRig(t, bearerCheckClock{Fake: fake, waiting: checks})
 		token := rig.mint(t, "the agent's page", "person")
 
 		peer, scope := rig.openDocument(t, bearerHeader(token.Token))
@@ -193,13 +189,17 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 		live := openBearerLiveSocket(t, rig.server.URL, token.Token)
 
-		first := opened.Add(agentBearerHeartbeat)
-		awaitBothArmed(t, fake, first)
-		fake.Set(first)
-		awaitBothArmed(t, fake, first.Add(agentBearerHeartbeat))
-		fake.Set(first.Add(agentBearerHeartbeat))
-		next := first.Add(2 * agentBearerHeartbeat)
-		awaitBothArmed(t, fake, next)
+		awaitBothChecks := func() {
+			t.Helper()
+			for range 2 {
+				testwait.Receive(t, "a socket to wait for its next credential check", checks)
+			}
+		}
+		for range 2 {
+			awaitBothChecks()
+			fake.Advance(agentBearerHeartbeat)
+		}
+		awaitBothChecks()
 		select {
 		case <-peer.Ended:
 			t.Fatal("the document socket closed while its bearer resolved")
@@ -211,7 +211,27 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		if revoked := rig.cookieRequest(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.ID, nil); revoked.Code >= http.StatusMultipleChoices {
 			t.Fatalf("revoke the bearer: %d %s", revoked.Code, revoked.Body.String())
 		}
-		closeByTheNextHeartbeat(t, fake, next, peer.Ended, live.ended)
+		revokedAt := fake.Now()
+		fake.Advance(agentBearerHeartbeat)
+		deadline, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		documentEnded, liveEnded := peer.Ended, live.ended
+		for documentEnded != nil || liveEnded != nil {
+			select {
+			case <-documentEnded:
+				documentEnded = nil
+			case <-liveEnded:
+				liveEnded = nil
+			case <-checks:
+				t.Fatal("a revoked bearer's socket waited for a second credential check after revocation")
+			case <-deadline.Done():
+				t.Fatalf("sockets still open after the first credential check since revocation: document=%t, live=%t", documentEnded != nil, liveEnded != nil)
+			}
+		}
+		if elapsed := fake.Now().Sub(revokedAt); elapsed != agentBearerHeartbeat {
+			t.Fatalf("the sockets closed after %s of fake time since revocation, want exactly one credential tick (%s)", elapsed, agentBearerHeartbeat)
+		}
+		requireBearerDocumentSocketClosed(t, "the revoked bearer's document socket", peer)
 		if !gws.IsCloseError(live.err, gws.ClosePolicyViolation) {
 			t.Fatalf("the live socket of a revoked bearer ended with %v, want 1008", live.err)
 		}
@@ -448,6 +468,9 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		for _, socket := range sockets {
 			select {
 			case <-socket.peer.Ended:
+				if dropped, _ := socket.peer.DroppedWithoutCloseFrame(); !dropped {
+					t.Errorf("%s: project denial did not drop the transport without a close frame: %s", socket.name, socket.peer.Ending())
+				}
 			case <-deadline.Done():
 				t.Errorf("%s stayed open after its first project read was due", socket.name)
 			}
@@ -457,6 +480,9 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 		for _, socket := range sockets {
 			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer, "Typed after the loss through "+socket.name+".")))
+		}
+		if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
+			t.Errorf("the attempts after project-loss closure changed PostgreSQL version %d with %q to version %d with %q", beforeVersion, beforeText, version, text)
 		}
 		if text := rig.documentTextAs(t, rig.other, rig.artifactID); strings.Contains(text, "Typed after the loss") {
 			t.Fatalf("the document reads %q: an edit sent after the owner lost the project was applied", text)
@@ -683,12 +709,12 @@ type agentBearerRig struct {
 	artifactID string
 }
 
-func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
+func newAgentBearerRig(t *testing.T, clk clock.Clock) *agentBearerRig {
 	t.Helper()
-	return newAgentBearerRigWithCheck(t, fake, agentBearerHeartbeat)
+	return newAgentBearerRigWithCheck(t, clk, agentBearerHeartbeat)
 }
 
-func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.Duration) *agentBearerRig {
+func newAgentBearerRigWithCheck(t *testing.T, clk clock.Clock, check time.Duration) *agentBearerRig {
 	t.Helper()
 	database := storetest.Open(t)
 	issuer := oidctest.New(t)
@@ -704,8 +730,8 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		t.Fatal(err)
 	}
 	var now func() time.Time
-	if fake != nil {
-		now = fake.Now
+	if clk != nil {
+		now = clk.Now
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL:      broker.Server.URL,
@@ -737,8 +763,8 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 	}
 	logged := &logtest.Buffer{}
 	ctx.apiDeps.Logger = slog.New(slog.NewTextHandler(logged, nil))
-	if fake != nil {
-		ctx.apiDeps.Clock = fake
+	if clk != nil {
+		ctx.apiDeps.Clock = clk
 		ctx.apiDeps.CredentialCheck = check
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
@@ -1089,9 +1115,40 @@ func openBearerLiveSocket(t *testing.T, serverURL, token string) *bearerLiveSock
 	return socket
 }
 
-func awaitBothArmed(t *testing.T, fake *clocktest.Fake, at time.Time) {
+func requireBearerDocumentSocketClosed(t *testing.T, name string, peer *documentPeer) {
 	t.Helper()
-	awaitArmed(t, fake, at, 2)
+	dropped, _ := peer.DroppedWithoutCloseFrame()
+	if peer.CloseFrame() == 0 && !dropped {
+		t.Errorf("%s did not observe a server close or transport drop: %s", name, peer.Ending())
+	}
+}
+
+type bearerCheckClock struct {
+	*clocktest.Fake
+	waiting chan<- struct{}
+}
+
+func (c bearerCheckClock) NewTimer(interval time.Duration) clock.Timer {
+	timer := c.Fake.NewTimer(interval)
+	if interval == agentBearerHeartbeat {
+		return bearerCheckTimer{Timer: timer, waiting: c.waiting}
+	}
+	return timer
+}
+
+type bearerCheckTimer struct {
+	clock.Timer
+	waiting chan<- struct{}
+}
+
+func (t bearerCheckTimer) C() <-chan time.Time {
+	// A timer resets before its credential check runs. Returning to the select
+	// means the check completed without closing the socket.
+	select {
+	case t.waiting <- struct{}{}:
+	default:
+	}
+	return t.Timer.C()
 }
 
 func awaitArmed(t *testing.T, fake *clocktest.Fake, at time.Time, n int) {

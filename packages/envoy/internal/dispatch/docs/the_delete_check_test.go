@@ -40,7 +40,11 @@ func capablePage(count string) url.Values {
 }
 
 func earlierPage(count string) url.Values {
-	query := page(pmdoc.SchemaVersion(), -1)
+	return deleteCheckPage(pmdoc.SchemaVersion(), -1, count)
+}
+
+func deleteCheckPage(version, creatable int, count string) url.Values {
+	query := page(version, creatable)
 	if count != "" {
 		query.Set(deleteCountParameter, count)
 	}
@@ -50,17 +54,19 @@ func earlierPage(count string) url.Values {
 func requireEarlierPageRefused(t *testing.T, serverURL, artifactID string, query url.Values, when string) {
 	t.Helper()
 	connection, response, err := dialPage(t, serverURL, artifactID, query)
-	if err == nil {
+	if connection != nil {
 		_ = connection.Close()
-		t.Fatalf("an earlier page's socket %s was upgraded, want the upgrade is refused with 409 EARLIER_PAGE_REFUSED", when)
+		t.Fatalf("an earlier page's socket %s (%s) was upgraded, want the upgrade is refused with 409 EARLIER_PAGE_REFUSED", when, query.Encode())
 	}
-	if response == nil || response.StatusCode != http.StatusConflict {
-		t.Fatalf("an earlier page's socket %s: response=%#v err=%v, want the upgrade is refused with 409", when, response, err)
+	if err == nil || response == nil {
+		t.Fatalf("an earlier page's socket %s (%s): response=%#v err=%v, want the upgrade is refused with 409", when, query.Encode(), response, err)
 	}
-	body, _ := io.ReadAll(response.Body)
-	if !strings.HasPrefix(string(body), "EARLIER_PAGE_REFUSED") {
-		t.Fatalf("an earlier page's socket %s was refused 409 with %q, want EARLIER_PAGE_REFUSED", when, body)
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.StatusCode != http.StatusConflict || !strings.HasPrefix(string(body), "EARLIER_PAGE_REFUSED:") {
+		t.Fatalf("an earlier page's socket %s (%s): HTTP %d body=%q err=%v, want the upgrade is refused with 409 EARLIER_PAGE_REFUSED", when, query.Encode(), response.StatusCode, body, readErr)
 	}
+	t.Logf("an earlier page's socket %s (%s): HTTP 409 EARLIER_PAGE_REFUSED, no upgraded socket", when, query.Encode())
 }
 
 type loggedFrame struct {
@@ -138,8 +144,9 @@ func logFrame(message []byte) loggedFrame {
 }
 
 func TestTheDeleteCheck(t *testing.T) {
-	// Not parallel: its first row holds a wall-clock bound, an answer within 100 ms, which misses
+	f0, f0NoCount, v44 := deleteCheckPage(18, 16, "0"), deleteCheckPage(18, 16, ""), deleteCheckPage(22, 18, "0")
 
+	// Run the wall-clock check before the parallel database fixtures below.
 	t.Run("at count 0 a token is answered from its admission within 100 ms while a writer holds the document's lock", func(t *testing.T) {
 		ctx := context.Background()
 		database := storetest.Open(t)
@@ -170,13 +177,15 @@ func TestTheDeleteCheck(t *testing.T) {
 			scope      string
 		}{
 			{"a writable document, a page with the capability", open, capablePage("0"), "read-write"},
-			{"a writable document, an earlier page", open, earlierPage(""), "read-write"},
+			{"a writable document, an F0 page", open, f0, "read-write"},
+			{"a writable document, an F0 page with no count", open, f0NoCount, "read-write"},
+			{"a writable document, a v44.1.0 page", open, v44, "read-write"},
 			{"a closed issue's document", closed, capablePage("0"), "readonly"},
 			{"a page outside the schema", open, outsideSchema, "readonly"},
 		} {
 			socket := mustDialPage(t, server.URL, row.artifactID, row.query)
 			sent := time.Now()
-			sendToken(t, socket, row.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			sendToken(t, socket, row.artifactID, row.query.Get("schema_version"))
 			answer := readTokenAnswer(t, socket)
 			took := time.Since(sent)
 			if answer.scope != row.scope {
@@ -193,16 +202,26 @@ func TestTheDeleteCheck(t *testing.T) {
 		database := storetest.Open(t)
 		service, server := newTestServiceInstance(t, database)
 		artifactID := documentOfIssue(t, database, service, 1)
-		for _, count := range []string{"", "0"} {
-			socket := mustDialPage(t, server.URL, artifactID, earlierPage(count))
-			requireTokenWritable(t, socket, artifactID, fmt.Sprintf("for an earlier page carrying count %q at count 0", count))
+		for _, query := range []url.Values{f0, f0NoCount, v44} {
+			socket := mustDialPage(t, server.URL, artifactID, query)
+			sendToken(t, socket, artifactID, query.Get("schema_version"))
+			requireAnsweredWritable(t, socket, artifactID, "at count 0 ("+query.Encode()+")")
 		}
 
 		markDocumentDeleted(t, database, "DOC-1", artifactID)
-		requireEarlierPageRefused(t, server.URL, artifactID, earlierPage(""), "of a document marked deleted")
-		if _, response, err := dialPage(t, server.URL, artifactID, capablePage("1")); err == nil || response == nil || response.StatusCode != http.StatusNotFound {
-			t.Fatalf("a page with the capability of a document marked deleted: response=%#v err=%v, want 404", response, err)
+		requireEarlierPageRefused(t, server.URL, artifactID, f0, "of a document still marked deleted (F0)")
+		requireEarlierPageRefused(t, server.URL, artifactID, f0NoCount, "of a document still marked deleted (F0 with no count)")
+		connection, response, err := dialPage(t, server.URL, artifactID, capablePage("1"))
+		if connection != nil {
+			_ = connection.Close()
 		}
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		if connection != nil || err == nil || response == nil || response.StatusCode != http.StatusNotFound {
+			t.Fatalf("a page with the capability of a document marked deleted: response=%#v err=%v, want a 404 with no upgraded socket", response, err)
+		}
+		requireEarlierPageRefused(t, server.URL, artifactID, v44, "of a document still marked deleted (v44.1.0)")
 		if err := service.CloseDeletedRoom(context.Background(), artifactID); err != nil {
 			t.Fatalf("close the marked document's room: %v", err)
 		}
@@ -210,8 +229,8 @@ func TestTheDeleteCheck(t *testing.T) {
 		if err := restoreDocument(context.Background(), database, "DOC-1", artifactID); err != nil {
 			t.Fatal(err)
 		}
-		for _, count := range []string{"", "0", "1"} {
-			requireEarlierPageRefused(t, server.URL, artifactID, earlierPage(count), fmt.Sprintf("carrying count %q at count 1", count))
+		for _, query := range []url.Values{f0NoCount, f0, deleteCheckPage(18, 16, "1"), v44, deleteCheckPage(22, 18, "1")} {
+			requireEarlierPageRefused(t, server.URL, artifactID, query, "of a restored document at count 1")
 		}
 		socket := mustDialPage(t, server.URL, artifactID, capablePage("1"))
 		requireTokenWritable(t, socket, artifactID, "for a page with the capability at the restored document's count")
@@ -245,7 +264,9 @@ func TestTheDeleteCheck(t *testing.T) {
 		code  int
 	}{
 		{"before its token a page with the capability is closed with 4410", capablePage("0"), contracts.DocumentDeletedCloseCode},
-		{"before its token an earlier page is closed with 4412", earlierPage(""), contracts.DocumentAdmissionRevokedCloseCode},
+		{"before its token an earlier page is closed with 4412", f0, contracts.DocumentAdmissionRevokedCloseCode},
+		{"before its token an F0 page with no count is closed with 4412", f0NoCount, contracts.DocumentAdmissionRevokedCloseCode},
+		{"before its token a v44.1.0 page is closed with 4412", v44, contracts.DocumentAdmissionRevokedCloseCode},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -262,7 +283,7 @@ func TestTheDeleteCheck(t *testing.T) {
 			sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
 			rig.roomHoldsUnstored(t, heldEdit)
 			sendSyncStep1(t, socket, rig.artifactID)
-			sendToken(t, socket, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			sendToken(t, socket, rig.artifactID, row.query.Get("schema_version"))
 			if err := rig.service.AwaitSocketParked(testwait.Context(t), rig.artifactID, SocketPauseBeforeToken); err != nil {
 				t.Fatalf("wait for the token step to park: %v", err)
 			}
@@ -309,25 +330,45 @@ func TestTheDeleteCheck(t *testing.T) {
 
 	for _, row := range []struct {
 		name    string
+		query   url.Values
 		capable bool
 	}{
-		{"after its token read a page with the capability types into a room that outlived the delete", true},
-		{"after its token read an earlier page types into a room that outlived the delete", false},
+		{"after its token read a page with the capability types into a room that outlived the delete", capablePage("0"), true},
+		{"after its token read an earlier page types into a room that outlived the delete", f0, false},
+		{"after its token read an F0 page with no count types into a room that outlived the delete", f0NoCount, false},
+		{"after its token read a v44.1.0 page types into a room that outlived the delete", v44, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
-			sockets := rig.watchedReaders(t, anEdit(refusedEdit))
+			const keptEdit = "A real socket stored this new paragraph."
+			rules := []frameRule{anEdit(keptEdit), anEdit(refusedEdit)}
+			const capableReader = "the reading socket with the capability"
+			capable := mustDialPage(t, rig.serverURL, rig.artifactID, capablePage("0"))
+			requireTokenWritable(t, capable, rig.artifactID, "before the stale writer joins")
+			sockets := map[string]*heldFrames{capableReader: rig.watch(capableReader, capable, rules...)}
+			earlierReaders := []struct {
+				name  string
+				query url.Values
+			}{{"F0 reader", f0}, {"F0 reader with no count", f0NoCount}, {"v44.1.0 reader", v44}}
+			for _, reader := range earlierReaders {
+				socket := mustDialPage(t, rig.serverURL, rig.artifactID, reader.query)
+				sendToken(t, socket, rig.artifactID, reader.query.Get("schema_version"))
+				requireAnsweredWritable(t, socket, rig.artifactID, "for the "+reader.name)
+				sockets[reader.name] = rig.watch(reader.name, socket, rules...)
+			}
+			sendUpdate(t, capable, rig.artifactID, typedParagraph(t, keptEdit))
+			for _, reader := range earlierReaders {
+				awaitFrame(t, sockets[reader.name], reader.name, keptEdit)
+			}
+			requireNoEarlyFrame(t, "the readers' count-zero relay", sockets)
+
 			if err := rig.service.ArmSocketPause(rig.artifactID, SocketPauseAfterTokenRead); err != nil {
 				t.Fatalf("arm the after-token-read pause: %v", err)
 			}
-			query := earlierPage("")
-			if row.capable {
-				query = capablePage("0")
-			}
-			paused := mustDialPage(t, rig.serverURL, rig.artifactID, query)
+			paused := mustDialPage(t, rig.serverURL, rig.artifactID, row.query)
 			sockets["the paused socket"] = rig.watch("the paused socket", paused, anEdit(refusedEdit))
-			sendToken(t, paused, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			sendToken(t, paused, rig.artifactID, row.query.Get("schema_version"))
 			if err := rig.service.AwaitSocketParked(testwait.Context(t), rig.artifactID, SocketPauseAfterTokenRead); err != nil {
 				t.Fatalf("wait for the token step to park: %v", err)
 			}
@@ -346,14 +387,16 @@ func TestTheDeleteCheck(t *testing.T) {
 				pausedCode = contracts.DocumentDeletedCloseCode
 			}
 			requireClosedWith(t, sockets["the paused socket"], "the paused socket", pausedCode)
-			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", contracts.DocumentDeletedCloseCode)
-			requireClosedWith(t, sockets["the reading socket without the capability"], "the reading socket without the capability", contracts.DocumentAdmissionRevokedCloseCode)
+			requireClosedWith(t, sockets[capableReader], capableReader, contracts.DocumentDeletedCloseCode)
+			for _, reader := range earlierReaders {
+				requireClosedWith(t, sockets[reader.name], reader.name, contracts.DocumentAdmissionRevokedCloseCode)
+			}
 			requireNoneSaw(t, sockets, refusedEdit, "which the append gate refused")
 			requireNoEarlyFrame(t, "a room that outlived the delete", sockets)
 			waitForRefusedAppendClose(t, rig.service)
 
 			if !row.capable {
-				requireEarlierPageRefused(t, rig.serverURL, rig.artifactID, earlierPage(""), "that reconnects after the close")
+				requireEarlierPageRefused(t, rig.serverURL, rig.artifactID, row.query, "that reconnects after the close")
 			} else {
 				reconnect, response, err := dialPage(t, rig.serverURL, rig.artifactID, capablePage("0"))
 				if err != nil {
