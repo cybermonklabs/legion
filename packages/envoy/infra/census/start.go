@@ -83,8 +83,11 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 	defer cancel()
 	awaited := ""
 	result, err := claim(bounded, req, deps, &awaited)
-	if result.Reading == nil && errors.Is(context.Cause(bounded), errReadBound) {
+	if errors.Is(context.Cause(bounded), errReadBound) {
 		return boundReached(awaited), nil
+	}
+	if bounded.Err() != nil {
+		return Result{}, errCancelled
 	}
 	return result, err
 }
@@ -114,10 +117,11 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 				remove = !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
 			}
 			if remove {
+				*awaited = job.Name
 				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 					return operationFailure(ctx, "cannot delete the census Job by its UID")
 				}
-				waiting, *awaited = true, job.Name
+				waiting = true
 			} else if !ended || job.Name == jobName {
 				waiting, *awaited = true, job.Name
 			}

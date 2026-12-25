@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/natsholdwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,6 +44,7 @@ func TestStartUsesDatabaseClockForEveryEffectiveRelease(t *testing.T) {
 				w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 					if r.URL.Path == "/v1/nats-hold" {
 						out.Header().Set("Date", wtime().Add(time.Hour).Format(http.TimeFormat))
+						out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 						response(out, 200, row)
 						return true
 					}

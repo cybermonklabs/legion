@@ -17,7 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/strictjson"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
@@ -25,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 type Credential struct {
@@ -44,9 +46,9 @@ func GoogleReader(credentialsFile, serviceAccount, audience string) (Credential,
 	return Credential{file: credentialsFile, account: serviceAccount, audience: audience}, nil
 }
 
-// OperatorReader reads the hold row as the operator's Kubernetes ServiceAccount. The route answers
-// the operator the stored row without verifying it, so the census verifies the row with
-// verifyKeys, the hold verify keys holdrecord.Client.VerifyKeys holds; an empty list is refused.
+// OperatorReader reads the hold row as the operator's Kubernetes ServiceAccount and independently
+// verifies the row with verifyKeys, the hold verify keys holdrecord.Client.VerifyKeys holds.
+// An empty key list is refused.
 func OperatorReader(credentialsFile, googleServiceAccount, serviceAccountNamespace, serviceAccountName, audience string, verifyKeys []ed25519.PublicKey) (Credential, error) {
 	credential, err := GoogleReader(credentialsFile, googleServiceAccount, audience)
 	if err != nil {
@@ -69,6 +71,14 @@ func (credential Credential) valid() bool {
 }
 func mint(ctx context.Context, credential Credential, kubeconfig string, client *http.Client) (mintedToken, error) {
 	var empty mintedToken
+	var operatorConfig *rest.Config
+	var err error
+	if credential.operator {
+		operatorConfig, err = operatorClusterConfig(kubeconfig)
+		if err != nil {
+			return empty, err
+		}
+	}
 	contents, err := os.ReadFile(credential.file)
 	if err != nil {
 		return empty, errors.New("cannot read explicit external-account credentials file")
@@ -120,12 +130,12 @@ func mint(ctx context.Context, credential Credential, kubeconfig string, client 
 	if answer.AccessToken == "" {
 		return empty, errors.New("operator Google access-token mint returned no token")
 	}
-	config, err := kubeclient.Config(kubeconfig)
+	operatorConfig.BearerToken = answer.AccessToken
+	operatorHTTP, err := rest.HTTPClientFor(operatorConfig)
 	if err != nil {
-		return empty, errors.New("operator TokenRequest requires a usable explicit kubeconfig")
+		return empty, errors.New("cannot initialize operator TokenRequest transport")
 	}
-	operatorConfig := &rest.Config{Host: config.Host, APIPath: config.APIPath, TLSClientConfig: rest.TLSClientConfig{CAFile: config.CAFile, CAData: config.CAData, ServerName: config.ServerName, Insecure: config.Insecure}, BearerToken: answer.AccessToken, Proxy: config.Proxy}
-	operatorClient, err := kubernetes.NewForConfig(operatorConfig)
+	operatorClient, err := kubernetes.NewForConfigAndClient(operatorConfig, redirects.Refused(operatorHTTP))
 	if err != nil {
 		return empty, errors.New("cannot initialize operator TokenRequest client")
 	}
@@ -145,6 +155,40 @@ func mint(ctx context.Context, credential Credential, kubeconfig string, client 
 		result.expires = requested.Status.ExpirationTimestamp.Time
 	}
 	return result, nil
+}
+func operatorClusterConfig(kubeconfig string) (*rest.Config, error) {
+	explicit, err := clientcmd.Load([]byte(kubeconfig))
+	if err != nil || explicit.CurrentContext == "" {
+		return nil, errors.New("operator TokenRequest requires a usable explicit kubeconfig")
+	}
+	selected := explicit.Contexts[explicit.CurrentContext]
+	if selected == nil {
+		return nil, errors.New("operator TokenRequest requires an explicit kubeconfig context")
+	}
+	cluster := explicit.Clusters[selected.Cluster]
+	if cluster == nil || strings.TrimSpace(cluster.Server) == "" {
+		return nil, errors.New("operator TokenRequest requires an explicit kubeconfig server")
+	}
+	config := &rest.Config{
+		Host: cluster.Server, DisableCompression: cluster.DisableCompression,
+		TLSClientConfig: rest.TLSClientConfig{CAFile: cluster.CertificateAuthority, CAData: cluster.CertificateAuthorityData, ServerName: cluster.TLSServerName, Insecure: cluster.InsecureSkipTLSVerify},
+	}
+	server, _, err := rest.DefaultServerUrlFor(config)
+	if err != nil || !cipherclient.TrustedBrokerURL(server.String()) {
+		return nil, errors.New("operator TokenRequest server must use https, or http on a loopback host")
+	}
+	if config.Insecure && !cipherclient.TrustedBrokerURL("http://"+server.Host) {
+		return nil, errors.New("operator TokenRequest server refuses insecure-skip-tls-verify off loopback")
+	}
+	config.Host = server.String()
+	if cluster.ProxyURL != "" {
+		proxy, err := url.Parse(cluster.ProxyURL)
+		if err != nil || proxy.Host == "" || proxy.Scheme != "http" && proxy.Scheme != "https" && proxy.Scheme != "socks5" {
+			return nil, errors.New("operator TokenRequest requires a usable explicit kubeconfig proxy-url")
+		}
+		config.Proxy = http.ProxyURL(proxy)
+	}
+	return config, nil
 }
 func iam(ctx context.Context, client *http.Client, endpoint, access string, input, output any) error {
 	body, err := json.Marshal(input)

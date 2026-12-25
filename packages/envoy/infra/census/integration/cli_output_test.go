@@ -48,7 +48,7 @@ func gateServer(t *testing.T) integration.Server {
 		}
 	}
 	require.NotEmpty(t, rule, "the fixture gives the CLI no hub rule")
-	require.Equal(t, rule, os.Getenv("ENVOY_TEST_HUB_RULE"), "the in-process gate judges under the hub rule the fixture gives the CLI")
+	require.JSONEq(t, rule, os.Getenv("ENVOY_TEST_HUB_RULE"), "the in-process gate judges under the hub rule the fixture gives the CLI")
 	prov, err := provider.New()
 	require.NoError(t, err)
 	server, err := integration.NewServer(t.Context(), "envoy-infra", semver.MustParse("0.0.1"), integration.WithProvider(prov))

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/natsholdwire"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	"k8s.io/client-go/rest"
 )
 
@@ -295,6 +297,54 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	})
 }
 
+func TestStartRefusesContradictoryNoUserIdentity(t *testing.T) {
+	for _, row := range []struct {
+		name, state, authorized, reason string
+		read                            bool
+	}{
+		{"anonymous open", "open", "", "", true},
+		{"authorized open misclassified as no-user", "open", "daemon/real", "", false},
+		{"anonymous closed", "closed", "", "Client Closed", true},
+		{"authorized closed misclassified as no-user", "closed", "daemon/real", "Client Closed", false},
+		{"closed authentication failure without identity", "closed", "", "Authentication Failure", true},
+		{"open authentication failure without identity", "open", "", "Authentication Failure", false},
+		{"closed authentication failure with client-chosen identity", "closed", "arbitrary client-chosen name", "Authentication Failure", true},
+		{"open authentication failure with client-chosen identity", "open", "arbitrary client-chosen name", "Authentication Failure", false},
+		{"closed authentication timeout without identity", "closed", "", "Authentication Timeout", true},
+		{"open authentication timeout without identity", "open", "", "Authentication Timeout", false},
+		{"closed authentication timeout with client-chosen identity", "closed", "arbitrary client-chosen name", "Authentication Timeout", true},
+		{"open authentication timeout with client-chosen identity", "open", "arbitrary client-chosen name", "Authentication Timeout", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newStartWorld(t)
+			w.req.DropKinds = []string{"daemon"}
+			connection := Connection{
+				CID: "123", State: row.state, AuthorizedUser: row.authorized, Class: ClassNoUser,
+				Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Reason: row.reason,
+			}
+			if row.state == "closed" {
+				connection.Stop = "2026-12-23T11:59:59Z"
+			}
+			connections, err := json.Marshal([]Connection{connection})
+			require.NoError(t, err)
+			require.NoError(t, w.fixture.SetConnectionsJSON(connections))
+			w.fixture.SetLog("")
+			result := w.run(t)
+			require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, w.fixture.Effects())
+			if row.read {
+				require.NotNil(t, result.Reading)
+				require.Len(t, result.Reading.Servers, 1)
+				require.Equal(t, []Connection{connection}, result.Reading.Servers[0].Connections)
+				return
+			}
+			noReading(t, result, ReasonCensusOutput)
+			for _, fact := range []string{"hub-2", "123", "inconsistent authorized identity"} {
+				require.Contains(t, result.NoReading.Message, fact)
+			}
+		})
+	}
+}
+
 func TestStartSelectsPodsByControllerUID(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -448,6 +498,7 @@ func TestStartBoundInsideABrokerCallAnswersRunningCensus(t *testing.T) {
 		names     string
 	}{
 		{"broker answers every read", false, 0, "", ""},
+		{"broker answers after waiting on a scheduled run", true, 0, "", ""},
 		{"read after the own Job ended", false, 2, ReasonRunningCensus, "nats-census-read"},
 		{"read after waiting on a scheduled run", true, 1, ReasonRunningCensus, "nats-census-29000000"},
 		{"read before any census Job was seen", false, 1, ReasonReadFailed, "fifteen-minute bound"},
@@ -476,11 +527,136 @@ func TestStartBoundInsideABrokerCallAnswersRunningCensus(t *testing.T) {
 			result := w.run(t)
 			if row.want == "" {
 				require.NotNil(t, result.Reading)
+				require.Equal(t, "SERVER2", result.Reading.Servers[0].ID)
+				require.Equal(t, 2, reads)
 				return
 			}
 			noReading(t, result, row.want)
 			require.Contains(t, result.NoReading.Message, row.names)
 			require.Equal(t, row.blocked, reads)
+		})
+	}
+}
+
+type afterDeleteClient struct {
+	kubernetes.Interface
+	after func()
+}
+
+func (c afterDeleteClient) BatchV1() batchclient.BatchV1Interface {
+	return afterDeleteBatch{BatchV1Interface: c.Interface.BatchV1(), after: c.after}
+}
+
+type afterDeleteBatch struct {
+	batchclient.BatchV1Interface
+	after func()
+}
+
+func (c afterDeleteBatch) Jobs(namespace string) batchclient.JobInterface {
+	return afterDeleteJobs{JobInterface: c.BatchV1Interface.Jobs(namespace), after: c.after}
+}
+
+type afterDeleteJobs struct {
+	batchclient.JobInterface
+	after func()
+}
+
+func (c afterDeleteJobs) Delete(ctx context.Context, name string, options metav1.DeleteOptions) error {
+	err := c.JobInterface.Delete(ctx, name, options)
+	if err == nil {
+		c.after()
+	}
+	return err
+}
+
+func TestStartRefusesSuccessAfterCleanupOutlivesItsContext(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		elapsed   time.Duration
+		cancelled bool
+		bounded   bool
+	}{
+		{"cleanup finishes just before the bound", readBound - time.Nanosecond, false, false},
+		{"cleanup finishes at the bound", readBound, false, true},
+		{"cleanup finishes after the bound", readBound + time.Nanosecond, false, true},
+		{"parent remains active after cleanup", 0, false, false},
+		{"parent cancels after cleanup", 0, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newStartWorld(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := w.deps.clock.(advancingClock).fake
+			deletes := 0
+			w.deps.kube = afterDeleteClient{Interface: w.deps.kube, after: func() {
+				deletes++
+				fake.Advance(row.elapsed)
+				if row.cancelled {
+					cancel()
+				}
+			}}
+			result, err := start(ctx, w.req, w.deps)
+			w.requireNoFaults(t)
+			require.Equal(t, 1, deletes)
+			require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, w.fixture.Effects())
+			if row.cancelled {
+				require.ErrorIs(t, err, errCancelled)
+				require.Nil(t, result.Reading)
+				require.Nil(t, result.NoReading)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, result.Validate())
+			if row.bounded {
+				noReading(t, result, ReasonRunningCensus)
+				require.Contains(t, result.NoReading.Message, "fifteen-minute bound")
+				require.Contains(t, result.NoReading.Message, "nats-census-read")
+				return
+			}
+			require.NotNil(t, result.Reading)
+			require.Equal(t, "SERVER2", result.Reading.Servers[0].ID)
+		})
+	}
+}
+
+func TestStartFirstDeleteBoundNamesTheObservedJob(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first delete blocked=%t", blocked), func(t *testing.T) {
+			w := newStartWorld(t)
+			w.req.HoldID = "own"
+			const observed = "nats-census-29000000"
+			w.fixture.AddJob(batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+				Name: observed, UID: "foreign-uid", Labels: map[string]string{"app": "nats-census"},
+				Annotations: map[string]string{holdAnnotation: "foreign"},
+			}}, "", w.deps.clock.Now())
+			fake := w.deps.clock.(advancingClock).fake
+			var options metav1.DeleteOptions
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/jobs/"+observed) {
+					w.decode(r, &options)
+					if blocked {
+						outlastTheBound(fake, r)
+						return true
+					}
+				}
+				return false
+			}
+			result := w.run(t)
+			require.NotNil(t, options.Preconditions)
+			require.NotNil(t, options.Preconditions.UID)
+			require.EqualValues(t, "foreign-uid", *options.Preconditions.UID)
+			require.NotNil(t, options.PropagationPolicy)
+			require.Equal(t, metav1.DeletePropagationForeground, *options.PropagationPolicy)
+			if !blocked {
+				require.NotNil(t, result.Reading)
+				require.Equal(t, "SERVER2", result.Reading.Servers[0].ID)
+				require.Equal(t, 1, w.fixture.Effects().Jobs)
+				return
+			}
+			noReading(t, result, ReasonRunningCensus)
+			require.Contains(t, result.NoReading.Message, "fifteen-minute bound")
+			require.Contains(t, result.NoReading.Message, observed)
+			require.Zero(t, w.fixture.Effects().Jobs)
 		})
 	}
 }
@@ -666,6 +842,9 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 					v := tc.before
 					if reads > 1 && tc.after != nil {
 						v = tc.after
+					}
+					if tc.status == http.StatusOK || tc.status == http.StatusNotFound {
+						out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 					}
 					response(out, tc.status, v)
 					return true

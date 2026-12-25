@@ -210,19 +210,43 @@ func censusCheckpoint(t *testing.T, stack *auto.Stack) []byte {
 	return stored
 }
 
-func requireStoredNowhere(t *testing.T, stack *auto.Stack, values ...string) {
+func censusStoredValueLocations(t *testing.T, stack *auto.Stack, values ...string) []string {
 	t.Helper()
 	require.NotEmpty(t, values)
+	for index, value := range values {
+		require.NotEmpty(t, value, "fixture value %d is empty", index)
+	}
+	deployment, err := stack.Export(t.Context())
+	if err != nil {
+		t.Fatal("could not export the stack for the stored-value scan")
+	}
 	outputs, err := stack.Outputs(t.Context())
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal("could not read stack outputs for the stored-value scan")
+	}
 	printed, err := json.Marshal(outputs)
 	require.NoError(t, err)
-	for name, stored := range map[string][]byte{"checkpoint": censusCheckpoint(t, stack), "stack outputs": printed} {
-		for _, value := range values {
-			require.NotEmpty(t, value)
-			require.False(t, bytes.Contains(stored, []byte(value)), "the %s holds %q", name, value)
+	var locations []string
+	for _, surface := range []struct {
+		name string
+		data []byte
+	}{
+		{"raw checkpoint", censusCheckpoint(t, stack)},
+		{"decrypted deployment", deployment.Deployment},
+		{"stack outputs", printed},
+	} {
+		for index, value := range values {
+			if bytes.Contains(surface.data, []byte(value)) {
+				locations = append(locations, fmt.Sprintf("%s holds fixture value %d", surface.name, index))
+			}
 		}
 	}
+	return locations
+}
+
+func requireStoredNowhere(t *testing.T, stack *auto.Stack, values ...string) {
+	t.Helper()
+	require.Empty(t, censusStoredValueLocations(t, stack, values...), "fixture values must not be stored")
 }
 
 func censusPreviewOp(t *testing.T, stack *auto.Stack) apitype.OpType {
@@ -342,6 +366,60 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 	require.Equal(t, before, fixture.Effects())
 }
 
+func TestCensusGateEngineTokenScanFindsSecretResourceProperties(t *testing.T) {
+	fixture, err := censusfixturetest.New(t.TempDir())
+	require.NoError(t, err)
+	defer fixture.Close()
+	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", fixture.Env(),
+		censusAutomationProgram(censusAutomationProperties(fixture, "live", "")))
+	_, err = stack.Up(t.Context(), optup.Parallel(1))
+	require.NoError(t, err)
+	minted := fixture.MintedTokens()
+	require.NotEmpty(t, minted)
+	requireStoredNowhere(t, &stack, minted...)
+	benign := make([]string, len(minted))
+	var want []string
+	for index := range minted {
+		benign[index] = "fixture-value-not-minted"
+		want = append(want, fmt.Sprintf("decrypted deployment holds fixture value %d", index))
+	}
+	good := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
+	for _, row := range []struct {
+		name   string
+		values []string
+		leaked bool
+	}{
+		{"valid twin", benign, false},
+		{"minted values in a secret resource property", minted, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stack.Workspace().SetProgram(func(ctx *pulumi.Context) error {
+				if err := censusAutomationProgram(censusAutomationProperties(nil, "output", good))(ctx); err != nil {
+					return err
+				}
+				var control pulumi.ResourceState
+				if err := ctx.RegisterComponentResource("census-fixture:index:SecretProperty", "secret-property-control", &control); err != nil {
+					return err
+				}
+				values := make(pulumi.Array, len(row.values))
+				for index, value := range row.values {
+					values[index] = pulumi.String(value)
+				}
+				return ctx.RegisterResourceOutputs(&control, pulumi.Map{"unlistedProperty": pulumi.ToSecret(values)})
+			})
+			_, err := stack.Up(t.Context(), optup.Parallel(1))
+			require.NoError(t, err)
+			assertCensusCheckpoint(t, &stack, "output")
+			if row.leaked {
+				require.Equal(t, want, censusStoredValueLocations(t, &stack, minted...),
+					"the scan must find every minted value despite encryption, an unlisted property name and absent stack outputs")
+			} else {
+				requireStoredNowhere(t, &stack, minted...)
+			}
+		})
+	}
+}
+
 func TestCensusGateEngineRefusesOutputThatIsNotJSONOnlyAtTheUpdate(t *testing.T) {
 	good := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
 	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule},
@@ -369,27 +447,37 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 		return func() pulumi.Map { change(inputs); return inputs }
 	}
 	rows := []struct {
-		name, refusal string
-		inputs        func() pulumi.Map
+		name, field, refusal string
+		inputs               func() pulumi.Map
 	}{
-		{"source neither live nor output", "source must be live or output", with(given(), func(m pulumi.Map) { m["source"] = pulumi.String("given") })},
-		{"blank drop user", "dropUsers must contain nonempty identities", with(given(), func(m pulumi.Map) { m["dropUsers"] = pulumi.StringArray{pulumi.String(" ")} })},
-		{"no drop identity", "dropKinds or dropUsers must name at least one identity", with(given(), func(m pulumi.Map) { delete(m, "dropUsers") })},
-		{"run that is not decimal text", "runId must be decimal text", with(given(), func(m pulumi.Map) { m["runId"] = pulumi.String("1x") })},
-		{"given gate with a live object", "live belongs only to source=live", with(given(), func(m pulumi.Map) { m["live"] = live()["live"] })},
-		{"live gate with an output field", "runId belongs only to source=output", with(live(), func(m pulumi.Map) { m["runId"] = pulumi.String("9007199254740993") })},
-		{"live gate with a blank field", "live.brokerUrl is required", with(live(), func(m pulumi.Map) { m["live"].(pulumi.Map)["brokerUrl"] = pulumi.String(" ") })},
+		{"its own inputs", "", "", given},
+		{"live inputs", "", "", live},
+		{"source neither live nor output", "source", "must be live or output", with(given(), func(m pulumi.Map) { m["source"] = pulumi.String("given") })},
+		{"blank drop user", "dropUsers", "nonempty identities", with(given(), func(m pulumi.Map) { m["dropUsers"] = pulumi.StringArray{pulumi.String(" ")} })},
+		{"no drop identity", "dropKinds or dropUsers", "at least one identity", with(given(), func(m pulumi.Map) { delete(m, "dropUsers") })},
+		{"run that is not decimal text", "runId", "decimal text", with(given(), func(m pulumi.Map) { m["runId"] = pulumi.String("1x") })},
+		{"attempt that is not positive decimal text", "attempt", "positive decimal text", with(given(), func(m pulumi.Map) { m["attempt"] = pulumi.String("0") })},
+		{"commit that is not lowercase", "commit", "40-character lowercase hexadecimal", with(given(), func(m pulumi.Map) { m["commit"] = pulumi.String(strings.Repeat("A", 40)) })},
+		{"given gate with a live object", "live", "belongs only to source=live", with(given(), func(m pulumi.Map) { m["live"] = live()["live"] })},
+		{"live gate without a live object", "live", "requires live", with(live(), func(m pulumi.Map) { delete(m, "live") })},
+		{"live gate with an output field", "runId", "belongs only to source=output", with(live(), func(m pulumi.Map) { m["runId"] = pulumi.String("9007199254740993") })},
+		{"live gate with a blank field", "live.brokerUrl", "is required", with(live(), func(m pulumi.Map) { m["live"].(pulumi.Map)["brokerUrl"] = pulumi.String(" ") })},
 	}
 	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule}, censusAutomationProgram(given()))
-	preview := func(t *testing.T, inputs pulumi.Map) error {
+	preview := func(t *testing.T, inputs pulumi.Map, field, refusal string) {
 		t.Helper()
 		stack.Workspace().SetProgram(censusAutomationProgram(inputs))
 		_, err := stack.Preview(t.Context(), optpreview.Parallel(1))
-		return err
+		if refusal == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, field)
+			require.ErrorContains(t, err, refusal)
+		}
 	}
 	for _, row := range rows {
 		t.Run("new gate with "+row.name, func(t *testing.T) {
-			require.ErrorContains(t, preview(t, row.inputs()), row.refusal)
+			preview(t, row.inputs(), row.field, row.refusal)
 		})
 	}
 	stack.Workspace().SetProgram(censusAutomationProgram(given()))
@@ -397,12 +485,9 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 	require.NoError(t, err)
 	for _, row := range rows {
 		t.Run("existing gate with "+row.name, func(t *testing.T) {
-			require.ErrorContains(t, preview(t, row.inputs()), row.refusal)
+			preview(t, row.inputs(), row.field, row.refusal)
 		})
 	}
-	t.Run("existing gate with its own inputs", func(t *testing.T) {
-		require.NoError(t, preview(t, given()))
-	})
 }
 
 func TestUntaggedCensusPluginIgnoresFixtureBuildRule(t *testing.T) {

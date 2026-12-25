@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,10 +12,7 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// RenderedHubConfigError is a fault of generated hub configuration, which no user input causes:
-// either the text is unreadable, and Unreadable says why, naming the construct
-// natslayout.PrepareConf refused, or max_closed_clients holds what Value names, an integer other
-// than 10000 or "is not an integer".
+// RenderedHubConfigError is a fault of generated hub configuration, which no user input causes.
 type RenderedHubConfigError struct {
 	Value      string
 	Unreadable error
@@ -43,7 +41,7 @@ var hubConfigVariables = map[string]natslayout.ConfVariable{
 // cluster.authorization.password, each bound to a validation-only literal and never read from the
 // process.
 func HubConfigAllowance(includes map[string]string) natslayout.ConfAllowance {
-	return natslayout.ConfAllowance{Includes: includes, Variables: hubConfigVariables}
+	return natslayout.ConfAllowance{Includes: includes, Variables: maps.Clone(hubConfigVariables)}
 }
 
 // RenderedHubConfigRefusal checks that generated text keeps max_closed_clients at 10000. It reads
@@ -60,7 +58,7 @@ func RenderedHubConfigRefusal(text string, includes map[string]string) error {
 	}
 	var keys []string
 	for name := range parsed {
-		if strings.EqualFold(name, "max_closed_clients") {
+		if strings.ToLower(name) == "max_closed_clients" {
 			keys = append(keys, name)
 		}
 	}

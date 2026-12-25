@@ -19,6 +19,8 @@ func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
 		want   bool
 	}{
 		{"exact mark", HubRule{Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{member}}}}, build, member, true},
+		{"exact mark with minimum set", HubRule{Minimum: "2.15.5", Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{member}}}}, build, member, true},
+		{"unmarked listed build with minimum set", HubRule{Minimum: "2.15.5", Patched: []HubBuild{build}}, build, member, false},
 		{"missing commit", HubRule{Patched: []HubBuild{{Version: build.Version}}, Marks: []HubBuildMark{{Build: HubBuild{Version: build.Version}, Members: []string{member}}}}, HubBuild{Version: build.Version}, member, false},
 		{"wrong commit", HubRule{Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{member}}}}, other, member, false},
 		{"unmarked listed build", HubRule{Patched: []HubBuild{build}}, build, member, false},
@@ -36,21 +38,32 @@ func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
 		})
 	}
 	for _, row := range []struct {
-		name    string
-		marks   []HubBuildMark
-		invalid bool
+		name  string
+		marks []HubBuildMark
+		wants []string
 	}{
-		{"listed", []HubBuildMark{{Build: build, Members: []string{member}}}, false},
-		{"unfamiliar nonempty member", []HubBuildMark{{Build: build, Members: []string{"future-member"}}}, false},
-		{"unlisted build", []HubBuildMark{{Build: other, Members: []string{member}}}, true},
-		{"empty member", []HubBuildMark{{Build: build, Members: []string{""}}}, true},
-		{"duplicate member", []HubBuildMark{{Build: build, Members: []string{member, member}}}, true},
-		{"duplicate marked build", []HubBuildMark{{Build: build, Members: []string{member}}, {Build: build, Members: []string{"future-member"}}}, true},
+		{"listed", []HubBuildMark{{Build: build, Members: []string{member}}}, nil},
+		{"unfamiliar nonempty member", []HubBuildMark{{Build: build, Members: []string{"future-member"}}}, nil},
+		{"unlisted build", []HubBuildMark{{Build: other, Members: []string{member}}}, []string{"unlisted", other.Version, other.GitCommit}},
+		{"empty member", []HubBuildMark{{Build: build, Members: []string{""}}}, []string{"empty"}},
+		{"duplicate member", []HubBuildMark{{Build: build, Members: []string{member, member}}}, []string{"duplicate", member}},
+		{"duplicate marked build", []HubBuildMark{{Build: build, Members: []string{member}}, {Build: build, Members: []string{"future-member"}}}, []string{"duplicate", build.Version, build.GitCommit}},
 	} {
 		t.Run("invalid/"+row.name, func(t *testing.T) {
 			err := (HubRule{Patched: []HubBuild{build}, Marks: row.marks}).Invalid()
-			if (err != nil) != row.invalid {
-				t.Errorf("Invalid() = %v, want invalid %v", err, row.invalid)
+			if len(row.wants) == 0 {
+				if err != nil {
+					t.Errorf("Invalid() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Invalid() = nil, want error naming %v", row.wants)
+			}
+			for _, want := range row.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Invalid() = %q, want it to name %q", err.Error(), want)
+				}
 			}
 		})
 	}

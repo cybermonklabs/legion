@@ -268,6 +268,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsholdwire",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",

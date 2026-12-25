@@ -21,9 +21,14 @@ func TestCensusEvaluatorMatchesOnlyAuthorizedKindsAndUsers(t *testing.T) {
 		{"listed static", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser, User: "dispatch"}, nil, []string{"dispatch"}, ReasonClosedRecent},
 		{"literal static", Connection{AuthorizedUser: "legacy", Class: ClassStaticUser, User: "legacy"}, nil, []string{"legacy"}, ReasonClosedRecent},
 		{"unlisted nkey", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser}, nil, []string{"not in the hub's configuration"}, ""},
-		{"never signed in", Connection{AuthorizedUser: "session/refused", Class: ClassNoUser, Reason: "Authentication Timeout"}, []string{"session"}, nil, ""},
+		{"never signed in", Connection{State: "closed", AuthorizedUser: "session/refused", Class: ClassNoUser, Reason: "Authentication Timeout"}, []string{"session"}, nil, ""},
+		{"failed authentication", Connection{State: "closed", AuthorizedUser: "arbitrary client-chosen name", Class: ClassNoUser, Reason: "Authentication Failure"}, []string{"session"}, nil, ""},
 	} {
-		for _, state := range []string{"open", "closed"} {
+		states := []string{"open", "closed"}
+		if tc.connection.State != "" {
+			states = []string{tc.connection.State}
+		}
+		for _, state := range states {
 			t.Run(tc.name+" "+state, func(t *testing.T) {
 				reading := fixtureReading(t)
 				connection := tc.connection

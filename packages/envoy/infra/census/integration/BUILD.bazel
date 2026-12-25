@@ -27,6 +27,7 @@ go_test(
         "cli_output_test.go",
         "hold_reader_test.go",
         "operator_test.go",
+        "snapshot_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
@@ -86,6 +87,7 @@ go_test(
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/provider",
         "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",

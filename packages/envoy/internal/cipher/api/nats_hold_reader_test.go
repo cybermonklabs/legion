@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsholdwire"
 )
 
 const holdGoogleReader = "example-reader@example-project.iam.gserviceaccount.com"
@@ -98,7 +99,7 @@ func TestHoldReaderReadsOnlyAVerifiedSnapshot(t *testing.T) {
 		{http.MethodGet, "/v1/nats-hold/cutover"},
 		{http.MethodGet, "/v1/pending?approver=ada@example.com"},
 	} {
-		got := rig.do(route.method, route.path, token, nil)
+		got := rig.do(route.method, route.path, token, nil, http.Header{natsholdwire.SnapshotHeader: {"1"}})
 		if got.status != http.StatusForbidden {
 			t.Errorf("reader %s %s = %d %s, want 403", route.method, route.path, got.status, got.body)
 		}
@@ -110,7 +111,7 @@ func TestHoldReaderReadsOnlyAVerifiedSnapshot(t *testing.T) {
 		refusedThenAccepted := func(method, path string, body any, accepted int) {
 			t.Helper()
 			before := writes.holdTables()
-			refused := writes.do(method, path, token, body)
+			refused := writes.do(method, path, token, body, http.Header{natsholdwire.SnapshotHeader: {"1"}})
 			if refused.status != http.StatusForbidden || refused.str("error") != "not_operator" {
 				t.Errorf("reader %s %s = %d %s, want 403 not_operator", method, path, refused.status, refused.body)
 			}
@@ -147,6 +148,11 @@ func TestHoldReaderReadsOnlyAVerifiedSnapshot(t *testing.T) {
 	if bad.status != http.StatusConflict || bad.str("error") != "bad_signature" || bad.fields["gen"] != nil || bad.fields["current"] != nil {
 		t.Fatalf("unverified reader row = %d %s, want 409 bad_signature without row", bad.status, bad.body)
 	}
+	markedOperator := rig.do(http.MethodGet, "/v1/nats-hold", rig.operator(), nil, http.Header{natsholdwire.SnapshotHeader: {"1"}}).
+		require(t, "marked operator refuses the same unverified row", http.StatusConflict, "bad_signature")
+	if ack := markedOperator.header.Values(natsholdwire.SnapshotHeader); len(ack) != 0 {
+		t.Fatalf("bad signature acknowledged %v", ack)
+	}
 	operatorRaw := rig.do(http.MethodGet, "/v1/nats-hold", rig.operator(), nil).
 		require(t, "operator still receives signed fields to verify itself", http.StatusOK, "")
 	if operatorRaw.num("gen") != 1 || operatorRaw.str("sig") != "" {
@@ -176,10 +182,13 @@ func TestHoldReaderNoRowSaysWhetherCalloutReadsHold(t *testing.T) {
 		rig.deps.NATSHold.HoldRead = holdRead
 		rig.restart()
 		for _, token := range []string{issuer.Mint(t, key, holdReaderClaims(issuer)), rig.operator()} {
-			answer := rig.do(http.MethodGet, "/v1/nats-hold", token, nil).require(t, "absent row", http.StatusNotFound, "no_row")
+			answer := rig.do(http.MethodGet, "/v1/nats-hold", token, nil, http.Header{natsholdwire.SnapshotHeader: {"1"}}).require(t, "absent row", http.StatusNotFound, "no_row")
 			var value *bool
 			if err := json.Unmarshal(answer.fields["hold_read"], &value); err != nil || value == nil || *value != holdRead {
 				t.Fatalf("no_row with HoldRead=%v = %s, want required matching boolean", holdRead, answer.body)
+			}
+			if ack := answer.header.Values(natsholdwire.SnapshotHeader); len(ack) != 1 || ack[0] != "1" {
+				t.Fatalf("no_row acknowledgment = %v", ack)
 			}
 		}
 	}
@@ -190,4 +199,149 @@ func TestHoldReaderAnswersAnUnreadableGoogleKeySet503(t *testing.T) {
 	issuer, key := rig.withGoogleReader()
 	issuer.FailKeys(http.StatusServiceUnavailable)
 	answeredHoldIssuerUnavailable(t, "Google reader with unreadable key set", bearerCall(t, rig.url, http.MethodGet, "/v1/nats-hold", issuer.Mint(t, key, holdReaderClaims(issuer))))
+}
+
+func TestHoldSnapshotVersionsFollowAdmission(t *testing.T) {
+	rig := newHoldRig(t)
+	issuer, key := rig.withGoogleReader()
+	rig.bootstrap()
+	for _, role := range []struct{ name, token string }{
+		{"reader", issuer.Mint(t, key, holdReaderClaims(issuer))},
+		{"operator", rig.operator()},
+		{"unlisted", ""},
+	} {
+		for _, version := range []struct {
+			name   string
+			values []string
+			status int
+		}{
+			{"legacy", nil, http.StatusOK},
+			{"supported", []string{"1"}, http.StatusOK},
+			{"empty", []string{""}, http.StatusBadRequest},
+			{"unsupported", []string{"2"}, http.StatusBadRequest},
+			{"repeated", []string{"1", "1"}, http.StatusBadRequest},
+			{"mixed repeated", []string{"1", "2"}, http.StatusBadRequest},
+			{"comma combined", []string{"1, 1"}, http.StatusBadRequest},
+		} {
+			t.Run(role.name+"/"+version.name, func(t *testing.T) {
+				headers := http.Header{}
+				if version.values != nil {
+					headers[natsholdwire.SnapshotHeader] = version.values
+				}
+				got := rig.do(http.MethodGet, "/v1/nats-hold", role.token, nil, headers)
+				want := version.status
+				if role.name == "unlisted" {
+					want = http.StatusForbidden
+				}
+				got.require(t, "versioned snapshot", want, "")
+				if want == http.StatusBadRequest && got.str("error") != "bad_request" {
+					t.Fatalf("invalid version answered %s, want bad_request", got.body)
+				}
+				ack := got.header.Values(natsholdwire.SnapshotHeader)
+				if want == http.StatusOK && version.name == "supported" {
+					if len(ack) != 1 || ack[0] != "1" {
+						t.Fatalf("accepted snapshot acknowledgment = %v", ack)
+					}
+				} else if len(ack) != 0 {
+					t.Fatalf("non-snapshot answer acknowledged %v", ack)
+				}
+			})
+		}
+	}
+}
+
+func TestHoldSnapshotAcknowledgesOnlyAcceptedDecisions(t *testing.T) {
+	for _, fault := range []string{"valid", "no row", "bad signature", "below floor", "database", "issuer"} {
+		t.Run(fault, func(t *testing.T) {
+			rig := newHoldRig(t)
+			issuer, key := rig.withGoogleReader()
+			token := issuer.Mint(t, key, holdReaderClaims(issuer))
+			written := rig.bootstrap()
+			status, code := http.StatusOK, ""
+			var query string
+			switch fault {
+			case "no row":
+				query, status, code = `delete from nats_hold`, http.StatusNotFound, "no_row"
+			case "bad signature":
+				query, status, code = `update nats_hold set sig = ''`, http.StatusConflict, "bad_signature"
+			case "below floor":
+				rig.move(1, "prepare", "hold-snapshot")
+				_, err := rig.pool.Exec(testwait.Context(t), `update nats_hold set gen = 1, phase = 'released', hold_id = '', signed_at = $1, sig = $2`, written.str("signed_at"), written.str("sig"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, code = http.StatusConflict, "below_floor"
+			case "database":
+				query, status = `alter table nats_hold rename to nats_hold_unavailable`, http.StatusServiceUnavailable
+			case "issuer":
+				issuer.FailKeys(http.StatusServiceUnavailable)
+				status, code = http.StatusServiceUnavailable, "issuer_unavailable"
+			}
+			if query != "" {
+				if _, err := rig.pool.Exec(testwait.Context(t), query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := rig.do(http.MethodGet, "/v1/nats-hold", token, nil, http.Header{natsholdwire.SnapshotHeader: {"1"}})
+			got.require(t, fault, status, code)
+			ack := got.header.Values(natsholdwire.SnapshotHeader)
+			if status == http.StatusOK || status == http.StatusNotFound {
+				if len(ack) != 1 || ack[0] != "1" {
+					t.Fatalf("%s acknowledgment = %v", fault, ack)
+				}
+			} else if len(ack) != 0 {
+				t.Fatalf("%s acknowledged before refusal: %v", fault, ack)
+			}
+		})
+	}
+}
+
+func TestHoldSnapshotFloorRetryKeepsTheFreshRowClockAndProjection(t *testing.T) {
+	rig := newHoldRig(t)
+	rig.bootstrap()
+	if _, err := rig.pool.Exec(testwait.Context(t), `create table hold_retry_rows as select * from nats_hold`); err != nil {
+		t.Fatal(err)
+	}
+	rig.move(1, "prepare", "hold-fresh")
+	if _, err := rig.pool.Exec(testwait.Context(t), `insert into hold_retry_rows select * from nats_hold;
+		alter table nats_hold rename to nats_hold_stored;
+		create function hold_snapshot_gen() returns bigint language plpgsql volatile as $$
+		begin
+			if exists (select 1 from pg_locks where locktype = 'advisory'
+				and database = (select oid from pg_database where datname = current_database())
+				and classid = 9626 and objid = (hashtext(current_schema()) & 2147483647)::oid) then
+				return 2;
+			end if;
+			perform pg_advisory_lock(9626, hashtext(current_schema()) & 2147483647);
+			return 1;
+		end $$;
+		create view nats_hold as
+		select id, gen, phase, hold_id, reason, now() as updated_at, updated_by, signed_at, sig
+		from (select hold_snapshot_gen() as gen_selected offset 0) turn
+		join hold_retry_rows on gen = turn.gen_selected`); err != nil {
+		t.Fatal(err)
+	}
+	got := rig.do(http.MethodGet, "/v1/nats-hold", rig.operator(), nil, http.Header{natsholdwire.SnapshotHeader: {"1"}}).
+		require(t, "fresh floor retry", http.StatusOK, "")
+	if got.num("gen") != 2 || got.str("hold_id") != "hold-fresh" || got.str("phase") != "prepare" ||
+		got.str("now") != got.str("updated_at") || got.str("effective_at") != got.str("now") || got.str("effective_phase") != "prepare" {
+		t.Fatalf("floor retry mixed snapshots: %s", got.body)
+	}
+	if ack := got.header.Values(natsholdwire.SnapshotHeader); len(ack) != 1 || ack[0] != "1" {
+		t.Fatalf("retry acknowledgment = %v", ack)
+	}
+}
+
+func TestHoldSnapshotIssuerUnavailablePrecedesVersionValidation(t *testing.T) {
+	rig := newHoldRig(t)
+	issuer, key := rig.withGoogleReader()
+	issuer.FailKeys(http.StatusServiceUnavailable)
+	token := issuer.Mint(t, key, holdReaderClaims(issuer))
+	for _, version := range []string{"1", "", "unsupported"} {
+		got := rig.do(http.MethodGet, "/v1/nats-hold", token, nil, http.Header{natsholdwire.SnapshotHeader: {version}})
+		got.require(t, "unavailable issuer before version validation", http.StatusServiceUnavailable, "issuer_unavailable")
+		if ack := got.header.Values(natsholdwire.SnapshotHeader); len(ack) != 0 {
+			t.Fatalf("unavailable issuer acknowledged %v", ack)
+		}
+	}
 }

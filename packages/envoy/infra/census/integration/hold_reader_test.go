@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -65,9 +66,11 @@ var commit = strings.Repeat("a", 40)
 var t0 = time.Now().UTC()
 
 type holdAnswer struct {
-	status int
-	body   []byte
-	err    error
+	status         int
+	body           []byte
+	err            error
+	requestVersion []string
+	ack            []string
 }
 
 type observedHoldHandler struct {
@@ -75,12 +78,16 @@ type observedHoldHandler struct {
 	mutate  func(map[string]json.RawMessage)
 	mu      sync.Mutex
 	answers []holdAnswer
+	rewrite func(int, *httptest.ResponseRecorder)
 }
 
 func (h *observedHoldHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	recorder := httptest.NewRecorder()
 	h.handler.ServeHTTP(recorder, r)
+	ack := slices.Clone(recorder.Header().Values(natsholdwire.SnapshotHeader))
 	body := bytes.Clone(recorder.Body.Bytes())
+	productionBody := bytes.Clone(body)
+	productionStatus := recorder.Code
 	var mutationErr error
 	if h.mutate != nil && recorder.Code == http.StatusOK {
 		var fields map[string]json.RawMessage
@@ -90,7 +97,14 @@ func (h *observedHoldHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	h.mu.Lock()
-	h.answers = append(h.answers, holdAnswer{status: recorder.Code, body: bytes.Clone(recorder.Body.Bytes()), err: mutationErr})
+	read := len(h.answers) + 1
+	h.mu.Unlock()
+	if h.rewrite != nil {
+		h.rewrite(read, recorder)
+		body = bytes.Clone(recorder.Body.Bytes())
+	}
+	h.mu.Lock()
+	h.answers = append(h.answers, holdAnswer{status: productionStatus, body: productionBody, err: mutationErr, requestVersion: slices.Clone(r.Header.Values(natsholdwire.SnapshotHeader)), ack: ack})
 	h.mu.Unlock()
 	if mutationErr != nil {
 		http.Error(w, "fixture could not alter the real handler response", http.StatusInternalServerError)
@@ -130,8 +144,11 @@ type rig struct {
 	cluster       *oidctest.Issuer
 	clusterKey    *oidctest.Key
 	apiCallers    []identity.CallerVerifier
+	googleNATS    identity.CallerVerifier
 	natsTokens    natscallout.PlatformTokens
 	operator      config.NATSService
+	readers       []identity.Account
+	verifyKeys    []ed25519.PublicKey
 }
 
 func newRig(t *testing.T) *rig {
@@ -173,6 +190,8 @@ func newRig(t *testing.T) *rig {
 		holdPublic: public, holdKey: private,
 		googleIssuer: googleIssuer, googleKey: googleKey, cluster: cluster, clusterKey: clusterKey,
 		apiCallers: []identity.CallerVerifier{readerTokens},
+		googleNATS: googleProvider.CallerVerifier([]string{natsAudience}),
+		readers:    []identity.Account{{Kind: google.Kind, Address: reader}}, verifyKeys: []ed25519.PublicKey{public},
 		natsTokens: natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{operatorTokens}},
 		operator:   services[entry],
 	}
@@ -182,12 +201,12 @@ func (r *rig) broker(t *testing.T, holdRead bool, mutate func(map[string]json.Ra
 	t.Helper()
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{Callers: r.apiCallers, NATSHold: api.NATSHold{
-		Store: natshold.Store{Pool: r.pool, Schema: r.schema}, Keys: []ed25519.PublicKey{r.holdPublic},
-		Readers: []identity.Account{{Kind: google.Kind, Address: reader}}, HoldRead: holdRead,
+		Store: natshold.Store{Pool: r.pool, Schema: r.schema}, Keys: r.verifyKeys,
+		Readers: r.readers, HoldRead: holdRead,
 		ReaderToken:   natscallout.PlatformTokens{Verifiers: r.apiCallers}.Verify,
 		OperatorToken: r.natsTokens.Verify, OperatorAccount: r.operator.Account, OperatorIssuers: r.operator.Issuers,
 	}})
-	handler := &observedHoldHandler{handler: mux, mutate: mutate}
+	handler := &observedHoldHandler{handler: answer.Middleware(mux, nil), mutate: mutate}
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return handler, server.URL
@@ -342,6 +361,7 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 					require.NoError(t, err, "%s", answer.body)
 					require.Equal(t, "no_row", absent.Error)
 					require.NotNil(t, absent.HoldRead)
+					require.Len(t, absent.AnswerID, 32, "production middleware supplies refusal metadata")
 					require.Equal(t, tc.holdRead, *absent.HoldRead)
 				default:
 					var fields map[string]json.RawMessage
@@ -427,9 +447,17 @@ func mintReaderToken(t *testing.T, fixture *censusfixturetest.Fixture, request i
 
 func readHoldRoute(t *testing.T, brokerURL, token string) (int, []byte) {
 	t.Helper()
+	return requestHoldRoute(t, brokerURL, token, http.Header{natsholdwire.SnapshotHeader: {natsholdwire.SnapshotVersion}})
+}
+
+func requestHoldRoute(t *testing.T, brokerURL, token string, headers http.Header) (int, []byte) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, brokerURL+"/v1/nats-hold", nil)
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer "+token)
+	for name, values := range headers {
+		request.Header[name] = slices.Clone(values)
+	}
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
 	defer response.Body.Close()
@@ -452,6 +480,16 @@ func requireRouteAnswer(t *testing.T, answers []holdAnswer, reads, status int, r
 		return
 	}
 	require.NotEmpty(t, answers, "the census never reached the hold route")
+	for _, answer := range answers {
+		if answer.requestVersion != nil {
+			require.Equal(t, []string{natsholdwire.SnapshotVersion}, answer.requestVersion, "each census read requests verified snapshots")
+			if answer.status == http.StatusOK || answer.status == http.StatusNotFound {
+				require.Equal(t, []string{natsholdwire.SnapshotVersion}, answer.ack, "accepted decision acknowledges through production middleware")
+			} else {
+				require.Empty(t, answer.ack, "refused decisions never acknowledge")
+			}
+		}
+	}
 	first := answers[0]
 	require.Equal(t, status, first.status, "the real hold route answered %s", first.body)
 	if refusal != "" {

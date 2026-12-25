@@ -126,7 +126,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
-  `natsholdwire` defines that additive read response without importing broker or infrastructure code, and effective phase metadata never replaces the stored signed fields.
+  Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
+  Marked reads verify signatures and the shared floor for every admitted role: a listed reader, Google operator or Kubernetes operator.
+  A census read against an older broker fails closed as `hold_unreadable`.
+  `natsholdwire` defines those additive read and no-row responses and snapshot header constants without importing broker or infrastructure code, and effective phase metadata never replaces the stored signed fields.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 

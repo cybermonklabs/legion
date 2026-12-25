@@ -54,6 +54,11 @@ func writeHoldNoRow(w http.ResponseWriter, status int, code, message string, hol
 }
 
 func (s *server) readNATSHold(w http.ResponseWriter, r *http.Request, reader bool) {
+	versions, marked := r.Header[natsholdwire.SnapshotHeader]
+	if marked && (len(versions) != 1 || versions[0] != natsholdwire.SnapshotVersion) {
+		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "the hold snapshot header must name exactly one supported version", nil)
+		return
+	}
 	for attempt := 1; ; attempt++ {
 		snapshot, err := s.holdStore().RowSnapshot(r.Context())
 		switch {
@@ -61,16 +66,22 @@ func (s *server) readNATSHold(w http.ResponseWriter, r *http.Request, reader boo
 			writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the hold row", err)
 			return
 		case snapshot.Row == nil:
+			if marked {
+				w.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
+			}
 			writeHoldNoRow(w, http.StatusNotFound, "no_row", "there is no hold row; the operator restores it through POST /v1/nats-hold/restore", s.deps.NATSHold.HoldRead)
 			return
 		}
 		row := *snapshot.Row
-		if reader && signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, holdRowLines(row)) != nil {
+		if (reader || marked) && signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, holdRowLines(row)) != nil {
 			writeHoldRefusal(w, http.StatusConflict, "bad_signature", "the hold row does not verify against the broker's hold signing keys", nil)
 			return
 		}
 		err = s.acceptRow(row)
 		if err == nil {
+			if marked {
+				w.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
+			}
 			writeJSON(w, http.StatusOK, holdRead{
 				Row: holdRowAnswer(row), Now: snapshot.Now.UTC().Format(time.RFC3339Nano),
 				Effective: natsholdwire.Effective{Phase: snapshot.Effective.Phase, Reason: snapshot.Effective.Reason, At: snapshot.Effective.At.UTC().Format(time.RFC3339Nano)},

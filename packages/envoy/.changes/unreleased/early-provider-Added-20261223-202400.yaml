@@ -2,8 +2,12 @@ kind: Added
 body: |-
   Envoy infrastructure exposes live layout-step and declared-graph invokes, an always-updating
   census gate, and a shared one-off census reader with an explicit-credential command.
-  The broker supports Google hold-row readers on GET alone and returns a transaction clock
-  beside unchanged signed fields. Census checks require an exact patched-build member mark.
+  The broker supports Google hold-row readers on GET alone, returns a transaction clock beside
+  unchanged signed fields, and supports opt-in verified-snapshot reads (`X-Envoy-Hold-Snapshot: 1`)
+  for every admitted role; census reads require the broker's acknowledgment and fail closed as
+  `hold_unreadable` against an older broker. The operator's Kubernetes TokenRequest refuses
+  off-loopback HTTP and off-loopback insecure TLS before minting, and follows no redirect.
+  Census checks require an exact patched-build member mark.
   Hub renders keep the closed-connection ring at 10000 and make the callout's two-second timeout
   explicit without changing the clustered hub's callout pod-roll digest. On an `aws:NatsService`
   with `callout`, the `timeout: 2` line changes the start script, which is its task's command, so

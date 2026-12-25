@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -81,6 +82,41 @@ func TestOperatorRowVerifiesItsSignature(t *testing.T) {
 			}
 			noReading(t, result, row.want)
 			require.Equal(t, 1, w.fixture.Effects().HoldReads, "the route admitted the operator and answered the row")
+		})
+	}
+}
+
+func TestOperatorRequiresSnapshotAcknowledgmentWithItsLocalSignatureCheck(t *testing.T) {
+	t.Parallel()
+	for _, acknowledged := range []bool{true, false} {
+		t.Run(fmt.Sprintf("acknowledged=%v", acknowledged), func(t *testing.T) {
+			t.Parallel()
+			public, private := holdKey(t)
+			w := operatorWorld(t, public)
+			read := signedRelease(t, private, 7)
+			reads := 0
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/v1/nats-hold" {
+					return false
+				}
+				require.Equal(t, []string{"1"}, r.Header.Values(natsholdwire.SnapshotHeader))
+				reads++
+				if acknowledged {
+					out.Header().Set(natsholdwire.SnapshotHeader, "1")
+				}
+				response(out, http.StatusOK, read)
+				return true
+			}
+			result := w.run(t)
+			if acknowledged {
+				require.NotNil(t, result.Reading)
+				require.Equal(t, 2, reads)
+			} else {
+				noReading(t, result, ReasonHoldUnreadable)
+				require.Contains(t, result.NoReading.Message, "acknowledgment")
+				require.Equal(t, 1, reads)
+				require.Zero(t, w.fixture.Effects().Jobs)
+			}
 		})
 	}
 }

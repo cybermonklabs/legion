@@ -131,6 +131,16 @@ func TestDecodeNoRowAcceptsTheFieldsTheBrokerWritesAndNoOthers(t *testing.T) {
 	if err != nil || answer.Error != "no_row" || answer.Message != "absent" || answer.HoldRead == nil || *answer.HoldRead {
 		t.Fatalf("DecodeNoRow(%s) = %+v, %v, want the answer the broker wrote", encoded, answer, err)
 	}
+	for _, id := range []string{"", "0123456789abcdef0123456789abcdef"} {
+		body := `{"error":"no_row","message":"absent","hold_read":false}`
+		if id != "" {
+			body = body[:len(body)-1] + `,"answer_id":"` + id + `"}`
+		}
+		answer, err := natsholdwire.DecodeNoRow([]byte(body))
+		if err != nil || answer.AnswerID != id {
+			t.Fatalf("DecodeNoRow(%s) = %+v, %v, want optional answer_id %q", body, answer, err, id)
+		}
+	}
 	for _, refused := range []string{
 		`{"error":"no_row","message":"absent"}`,
 		`{"error":"no_row","message":"absent","hold_read":null}`,
@@ -141,6 +151,19 @@ func TestDecodeNoRowAcceptsTheFieldsTheBrokerWritesAndNoOthers(t *testing.T) {
 	} {
 		if answer, err := natsholdwire.DecodeNoRow([]byte(refused)); err == nil {
 			t.Errorf("DecodeNoRow accepted %s as %+v", refused, answer)
+		}
+	}
+	for _, value := range []string{
+		`null`, `false`, `123`, `[]`, `{}`, `""`,
+		`"0123456789abcdef0123456789abcde"`,
+		`"0123456789abcdef0123456789abcdef0"`,
+		`"0123456789ABCDEF0123456789ABCDEF"`,
+		`"0123456789abcdef0123456789abcdeg"`,
+		`"0123456789abcdef0123456789abcdef","answer_id":"0123456789abcdef0123456789abcdef"`,
+	} {
+		body := `{"error":"no_row","message":"absent","hold_read":false,"answer_id":` + value + `}`
+		if answer, err := natsholdwire.DecodeNoRow([]byte(body)); err == nil {
+			t.Errorf("DecodeNoRow accepted invalid answer_id %s as %+v", body, answer)
 		}
 	}
 }

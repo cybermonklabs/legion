@@ -42,6 +42,7 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 			job := batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("other-uid"), Annotations: map[string]string{"envoy-infra.sjawhar.dev/census-hold-id": tc.jobHold}}}
 			if tc.ended {
 				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(first)}}
+				job.Status.CompletionTime = &job.Status.Conditions[0].LastTransitionTime
 			}
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if present && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
@@ -193,7 +194,14 @@ func TestStartReplacementUIDIsNeitherReadNorDeleted(t *testing.T) {
 	w := newStartWorld(t)
 	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/nats-census-read") {
-			response(out, 200, batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-read", UID: "replacement"}, Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}})
+			endedAt := metav1.NewTime(w.deps.clock.Now())
+			response(out, 200, batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "nats-census-read", UID: "replacement"},
+				Status: batchv1.JobStatus{
+					CompletionTime: &endedAt,
+					Conditions:     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: endedAt}},
+				},
+			})
 			return true
 		}
 		return false

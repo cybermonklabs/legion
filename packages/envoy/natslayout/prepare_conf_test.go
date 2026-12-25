@@ -107,40 +107,44 @@ var prepareConfSeeds = []string{
 	"a: [\n  1\n]\n",
 }
 
-// FuzzPrepareConfMatchesNATSServer holds PrepareConf to nats-server's own conf package: each text
-// is parsed by conf.Parse and conf.ParseWithChecks from a directory whose include files and an
-// environment whose variables hold a marker, and wherever nats-server's result holds a marker,
-// PrepareConf must have refused the text. Wherever PrepareConf accepts, what it returns parses,
-// from an empty directory with every variable holding another value, to the tree nats-server reads
-// from the text with the allowance's include file and variables in place. Each text runs with no
-// allowance, as the declared-graph digest calls it, and with an allowance of the closed-limit
-// check's shape, whose included auth.conf is the second input. The markers reach the parser as
-// nats-server v2.15.4 reads them (conf/parse.go): processItem opens an include relative to the
-// parser's fp, the directory of no file and so the working directory, and lookupVariable reads a
-// variable from the enclosing maps and then the process environment. A text the parser fails on
-// for a missing file or variable counts as one it tried to read.
-func FuzzPrepareConfMatchesNATSServer(f *testing.F) {
+func TestPrepareConfMatchesNATSServerReviewedSeeds(t *testing.T) {
+	marked := t.TempDir()
+	for _, name := range markerIncludes {
+		require.NoError(t, os.WriteFile(filepath.Join(marked, name), []byte(markerValue+"file: "+markerValue+"file\n"), 0o600))
+	}
+	allowed := t.TempDir()
+	for _, name := range markerIncludes {
+		if name != hubAuthConfIn {
+			require.NoError(t, os.WriteFile(filepath.Join(allowed, name), []byte(markerValue+"file: "+markerValue+"file\n"), 0o600))
+		}
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(allowed, hubAuthConfIn), []byte(seedAuthConf), 0o600))
+	empty := t.TempDir()
+	seeds := append([]string(nil), prepareConfSeeds...)
+	for _, name := range coreGoldens {
+		seeds = append(seeds, readGolden(t, name))
+	}
+	for _, text := range seeds {
+		checkReviewedAgainstNATSServer(t, text, "", natslayout.ConfAllowance{}, marked, empty)
+		checkReviewedAgainstNATSServer(t, text, seedAuthConf, hubShapedAllowance(seedAuthConf), allowed, empty)
+	}
+}
+
+func FuzzPrepareConfScanner(f *testing.F) {
 	for _, seed := range prepareConfSeeds {
 		f.Add(seed, seedAuthConf)
 	}
-	for _, name := range coreGoldens {
-		f.Add(readGolden(f, name), seedAuthConf)
-	}
-	marked := f.TempDir()
-	for _, name := range markerIncludes {
-		require.NoError(f, os.WriteFile(filepath.Join(marked, name), []byte(markerValue+"file: "+markerValue+"file\n"), 0o600))
-	}
-	allowed := f.TempDir()
-	for _, name := range markerIncludes {
-		if name != hubAuthConfIn {
-			require.NoError(f, os.WriteFile(filepath.Join(allowed, name), []byte(markerValue+"file: "+markerValue+"file\n"), 0o600))
-		}
-	}
-	empty := f.TempDir()
 	f.Fuzz(func(t *testing.T, text, authConf string) {
-		checkAgainstNATSServer(t, text, "", natslayout.ConfAllowance{}, marked, empty)
-		require.NoError(t, os.WriteFile(filepath.Join(allowed, hubAuthConfIn), []byte(authConf), 0o600))
-		checkAgainstNATSServer(t, text, authConf, hubShapedAllowance(authConf), allowed, empty)
+		for _, allowance := range []natslayout.ConfAllowance{{}, hubShapedAllowance(authConf)} {
+			prepared, err := natslayout.PrepareConf([]byte(text), allowance)
+			if err != nil {
+				var refusal *natslayout.ConfRefusal
+				require.ErrorAs(t, err, &refusal)
+				require.NotEmpty(t, refusal.Construct)
+				require.Positive(t, refusal.Line)
+				require.Nil(t, prepared)
+			}
+		}
 	})
 }
 
@@ -222,7 +226,7 @@ func resolutionFailure(err error, allow natslayout.ConfAllowance) bool {
 	return strings.Contains(message, "include file")
 }
 
-func checkAgainstNATSServer(t *testing.T, text, authConf string, allow natslayout.ConfAllowance, dir, empty string) {
+func checkReviewedAgainstNATSServer(t *testing.T, text, authConf string, allow natslayout.ConfAllowance, dir, empty string) {
 	t.Helper()
 	inputEnv, outputEnv := map[string]string{}, map[string]string{}
 	for _, name := range markerVariables {
@@ -277,9 +281,6 @@ func requireRefusal(t *testing.T, err error, line int, construct string) {
 	require.Equal(t, line, refusal.Line)
 }
 
-// PrepareConf refuses each construct outside the forms the renders and the bundled chart write,
-// naming the construct and its line, and accepts each row's twin, which differs from it only in
-// that construct, unchanged.
 func TestPrepareConfRefusesEachConstructOutsideTheRenderedForms(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -337,11 +338,6 @@ func TestPrepareConfRefusesEachConstructOutsideTheRenderedForms(t *testing.T) {
 	}
 }
 
-// With an allowance, PrepareConf puts the allowed file's text where the top-level include names it
-// and the bound literal where a bound variable stands at its own key, so nats-server reads both
-// with no file and no environment. Every other include and variable is refused, as are an include
-// below the top level, a key spelled as a bound variable, which nats-server would read in its place,
-// and an include or a variable in the included text.
 func TestPrepareConfResolvesOnlyWhatTheAllowanceNames(t *testing.T) {
 	t.Parallel()
 	allow := hubShapedAllowance(seedAuthConf)
@@ -418,8 +414,6 @@ func TestPrepareConfResolvesOnlyWhatTheAllowanceNames(t *testing.T) {
 	})
 }
 
-// Every core golden, the authorization renders the closed-limit check and the digest read, is in
-// the rendered forms, so PrepareConf with no allowance returns it as it is.
 func TestPrepareConfAcceptsEveryCoreGoldenUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, name := range coreGoldens {

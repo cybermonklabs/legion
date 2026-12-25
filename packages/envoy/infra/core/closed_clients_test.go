@@ -2,10 +2,13 @@ package core_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/nats-io/nats-server/v2/conf"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -91,6 +94,42 @@ func TestEveryHubRenderRefusesAnUnsafeClosedLimit(t *testing.T) {
 		require.ErrorContains(t, err, "generated hub configuration is unreadable: nats-server's parser refuses it: ")
 		require.NotContains(t, err.Error(), "max_closed_clients")
 	})
+}
+
+func TestClosedLimitNormalizesKeysAsNATSServerDoes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		key   string
+		limit int
+	}{
+		{"canonical default", "max_closed_clients", 10000},
+		{"canonical unsafe", "max_closed_clients", 9999},
+		{"Unicode default", "max_closed_clİents", 10000},
+		{"Unicode unsafe", "max_closed_clİents", 9999},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			text := fmt.Sprintf("%q: %d\n", row.key, row.limit)
+			var options natsserver.Options
+			require.NoError(t, options.ProcessConfigString(text))
+			require.Equal(t, row.limit, options.MaxClosedClients)
+			err := core.RenderedHubConfigRefusal(text, nil)
+			if row.limit == 10000 {
+				require.NoError(t, err)
+			} else {
+				requireClosedLimit(t, err, strconv.Itoa(options.MaxClosedClients))
+			}
+		})
+	}
+}
+
+func TestHubConfigAllowanceDoesNotShareVariableBindings(t *testing.T) {
+	t.Parallel()
+	first := core.HubConfigAllowance(nil)
+	first.Variables["server_name"] = natslayout.ConfVariable{Name: "OTHER", Value: `"changed"`}
+	delete(first.Variables, "cluster.routes")
+	require.NoError(t, core.RenderedHubConfigRefusal("server_name: $SERVER_NAME\ncluster {routes: $NATS_ROUTE_URLS}\n", nil))
 }
 
 // The closed-limit check reads no file and no process variable, even where a reading of its own

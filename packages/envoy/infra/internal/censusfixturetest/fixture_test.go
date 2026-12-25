@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/natsholdwire"
 	"github.com/stretchr/testify/require"
 	iamcredentials "google.golang.org/api/iamcredentials/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -314,7 +315,7 @@ func TestHTTPFixtureMovesTheHoldRowDuringTheNextJob(t *testing.T) {
 	fixture.SetClock(func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) })
 	code, idToken := mintIDToken(t, fixture, fixture.ReaderServiceAccount, fixture.BrokerAudience, "not-a-secret-sts", true)
 	require.Equal(t, 200, code)
-	fixture.SetHoldDuringJob(200, json.RawMessage(`{"gen":2,"phase":"prepare"}`), json.RawMessage(`{"gen":3,"phase":"released"}`))
+	fixture.SetHoldDuringJob(200, json.RawMessage(`{"gen":3,"phase":"released"}`))
 	gens := func() any {
 		code, answer := readHold(t, fixture, idToken)
 		require.Equal(t, 200, code)
@@ -324,13 +325,19 @@ func TestHTTPFixtureMovesTheHoldRowDuringTheNextJob(t *testing.T) {
 	jobs := fixtureClient(t, fixture, "").BatchV1().Jobs("census")
 	_, err = jobs.Create(t.Context(), censusJob("nats-census-read", ""), metav1.CreateOptions{})
 	require.NoError(t, err)
-	require.EqualValues(t, 2, gens(), "while the Job runs the route answers the running row")
 	_, err = jobs.Get(t.Context(), "nats-census-read", metav1.GetOptions{})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, gens(), "once the fixture ended the Job the route answers the ended row")
 	_, err = jobs.Create(t.Context(), censusJob("nats-census-later", ""), metav1.CreateOptions{})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, gens(), "a later Job moves the row no further")
+	require.Equal(t, []HoldEvent{
+		{Generation: 1, Phase: "released", Read: true},
+		{Job: "job-1", Generation: 2, Phase: "prepare"},
+		{Job: "job-1", Generation: 3, Phase: "released"},
+		{Job: "job-1", Generation: 3, Phase: "released", Read: true},
+		{Job: "job-1", Generation: 3, Phase: "released", Read: true},
+	}, fixture.HoldEvents())
 }
 
 func TestHTTPFixtureKeepsAJobRunningOrFailsIt(t *testing.T) {
@@ -489,9 +496,15 @@ func readHold(t *testing.T, fixture *Fixture, token string) (int, map[string]any
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fixture.BrokerURL+"/v1/nats-hold", nil)
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 	response, err := fixture.Client().Do(request)
 	require.NoError(t, err)
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusNotFound {
+		require.Equal(t, []string{"1"}, response.Header.Values(natsholdwire.SnapshotHeader))
+	} else {
+		require.Empty(t, response.Header.Values(natsholdwire.SnapshotHeader))
+	}
 	raw, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	var answer map[string]any

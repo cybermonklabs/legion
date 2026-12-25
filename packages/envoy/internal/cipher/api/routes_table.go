@@ -909,9 +909,11 @@ func routes() []apiRoute {
 		{http.MethodGet, "/healthz", public((*server).healthz)},
 		// Read a transaction snapshot of the writer hold. Stored signed fields are unchanged;
 		// database now and the separate effective phase/reason/instant let a census judge a release
-		// without trusting the broker's process clock. Listed Google readers receive no unverified
-		// row and no row below the shared floor. A 404 no_row carries the hold_read switch, so it
-		// cannot be mistaken for an inactive hold while callout requires a verified row.
+		// without trusting the broker's process clock. X-Envoy-Hold-Snapshot: 1 requests verified
+		// signature and shared-floor checks for every admitted caller; only accepted 200 or 404
+		// no_row answers acknowledge version 1. Invalid present versions are 400 bad_request.
+		// Admission runs first. Without the marker, operator reads retain stored-row semantics.
+		// A 404 no_row carries hold_read, which must be false for usable census evidence.
 		{http.MethodGet, "/v1/nats-hold", holdReadAuth((*server).readNATSHold)},
 		// Move the writer hold's row, in one statement with its log row, from the gen the body
 		// names to one above it: released to prepare with a new hold id, never empty and never one

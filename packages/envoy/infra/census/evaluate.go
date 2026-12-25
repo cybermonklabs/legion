@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-func Evaluate(reading Reading, dropKinds, dropUsers []string) *Reason {
-	return evaluate(reading, dropKinds, dropUsers, natsversion.CurrentHubRule())
-}
 func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
 	return evaluateServers(reading, dropKinds, dropUsers, rule, false)
 }
@@ -139,7 +136,7 @@ func lookbackOf(value string) (time.Duration, bool) {
 }
 func validIdentity(connection Connection) bool {
 	if connection.Reason == "Authentication Failure" || connection.Reason == "Authentication Timeout" {
-		return connection.Class == ClassNoUser && connection.Kind == "" && connection.User == ""
+		return connection.State == "closed" && connection.Class == ClassNoUser && connection.Kind == "" && connection.User == ""
 	}
 	switch connection.Class {
 	case ClassAuthService:
@@ -154,7 +151,7 @@ func validIdentity(connection Connection) bool {
 		}
 		return connection.User == connection.AuthorizedUser
 	case ClassNoUser:
-		return connection.Kind == "" && connection.User == ""
+		return connection.AuthorizedUser == "" && connection.Kind == "" && connection.User == ""
 	default:
 		return false
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsholdwire"
 )
 
 func TestTheBrokerStartsWithOnlyAGoogleHoldReader(t *testing.T) {
@@ -49,6 +50,39 @@ func TestTheBrokerStartsWithOnlyAGoogleHoldReader(t *testing.T) {
 	status, body := live.callAs(t, http.MethodGet, "/v1/nats-hold", token, "", "")
 	if status != http.StatusNotFound || body["error"] != "no_row" || body["hold_read"] != false {
 		t.Fatalf("sole Google reader = %d %v, want authenticated no_row with hold_read false", status, body)
+	}
+	for _, version := range []struct {
+		values []string
+		status int
+	}{
+		{[]string{"1"}, http.StatusNotFound},
+		{[]string{""}, http.StatusBadRequest},
+		{[]string{"2"}, http.StatusBadRequest},
+		{[]string{"1", "1"}, http.StatusBadRequest},
+		{[]string{"1, 1"}, http.StatusBadRequest},
+	} {
+		status, header, raw := live.sendWithHeader(t, live.plain, brokerCall{
+			method: http.MethodGet, path: "/v1/nats-hold", bearer: token,
+			header: http.Header{natsholdwire.SnapshotHeader: version.values},
+		})
+		if status != version.status {
+			t.Fatalf("snapshot %v = %d %s", version.values, status, raw)
+		}
+		ack := header.Values(natsholdwire.SnapshotHeader)
+		if status == http.StatusNotFound {
+			decoded, err := natsholdwire.DecodeNoRow(raw)
+			if err != nil || decoded.AnswerID == "" || decoded.HoldRead == nil || *decoded.HoldRead ||
+				len(ack) != 1 || ack[0] != "1" {
+				t.Fatalf("production no_row acknowledgment/body = %v %s (%v)", ack, raw, err)
+			}
+		} else {
+			var refusal struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(raw, &refusal); err != nil || refusal.Error != "bad_request" || len(ack) != 0 {
+				t.Fatalf("invalid marked version = %d %v %s", status, ack, raw)
+			}
+		}
 	}
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/v1/nats-hold/records?hold_id=hold-r&kind=done"},
@@ -160,7 +194,8 @@ func holdWritesRefuseTheReader(t *testing.T, broker *liveBroker, reader string, 
 	}
 	as := func(bearer, who, method, path, body string) (int, []byte) {
 		t.Helper()
-		return broker.send(t, broker.plain, brokerCall{method: method, path: path, contentType: "application/json", body: body, bearer: bearer, shown: body + " (as " + who + ")"})
+		return broker.send(t, broker.plain, brokerCall{method: method, path: path, contentType: "application/json", body: body, bearer: bearer,
+			header: http.Header{natsholdwire.SnapshotHeader: {"1"}}, shown: body + " (as " + who + ")"})
 	}
 	refusedThenAccepted := func(method, path string, body map[string]any, accepted int) {
 		t.Helper()

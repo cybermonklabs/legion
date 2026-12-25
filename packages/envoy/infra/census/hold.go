@@ -33,6 +33,7 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 		return refuse(ReasonHoldUnreadable, "cannot construct broker hold read")
 	}
 	request.Header.Set("Authorization", "Bearer "+token.value)
+	request.Header.Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 	response, err := deps.http.Do(request)
 	if err != nil {
 		return refuse(ReasonHoldUnreadable, "broker hold read failed")
@@ -41,6 +42,12 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))
 	if err != nil || len(raw) > 1024*1024 {
 		return refuse(ReasonHoldUnreadable, "broker hold answer exceeds the read bound")
+	}
+	if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusNotFound {
+		versions := response.Header.Values(natsholdwire.SnapshotHeader)
+		if len(versions) != 1 || versions[0] != natsholdwire.SnapshotVersion {
+			return refuse(ReasonHoldUnreadable, "broker hold answer has no exact verified-snapshot acknowledgment")
+		}
 	}
 	if response.StatusCode == http.StatusNotFound {
 		absent, err := natsholdwire.DecodeNoRow(raw)

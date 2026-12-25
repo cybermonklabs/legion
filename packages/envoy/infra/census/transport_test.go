@@ -110,11 +110,12 @@ func TestCensusFollowsNoRedirect(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		location func(httpTarget string) string
+		location func(httpTarget, httpsBroker string) string
 	}{
-		{"no redirect", nil},
-		{"to an http URL", func(httpTarget string) string { return httpTarget + "/v1/nats-hold" }},
-		{"to another host", func(string) string { return "https://other.example.com/v1/nats-hold" }},
+		{"same HTTPS host without redirect", nil},
+		{"same HTTPS host 307", func(_, httpsBroker string) string { return httpsBroker + "/redirected-hold" }},
+		{"to an http URL", func(httpTarget, _ string) string { return httpTarget + "/v1/nats-hold" }},
+		{"to another host", func(_, _ string) string { return "https://other.example.com/v1/nats-hold" }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,9 +125,14 @@ func TestCensusFollowsNoRedirect(t *testing.T) {
 			t.Cleanup(httpTarget.Close)
 			httpsTarget := httptest.NewTLSServer(target.before(w.fixture))
 			t.Cleanup(httpsTarget.Close)
-			broker := httptest.NewTLSServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-				if row.location != nil && r.URL.Path == "/v1/nats-hold" {
-					http.Redirect(out, r, row.location(httpTarget.URL), http.StatusTemporaryRedirect)
+			var broker *httptest.Server
+			broker = httptest.NewTLSServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected-hold" {
+					target.record(r)
+					r = r.Clone(r.Context())
+					r.URL.Path = "/v1/nats-hold"
+				} else if row.location != nil && r.URL.Path == "/v1/nats-hold" {
+					http.Redirect(out, r, row.location(httpTarget.URL, broker.URL), http.StatusTemporaryRedirect)
 					return
 				}
 				w.fixture.ServeHTTP(out, r)
@@ -139,6 +145,7 @@ func TestCensusFollowsNoRedirect(t *testing.T) {
 			require.Empty(t, target.requests(), "the census sends nothing to a redirect's target")
 			if row.location == nil {
 				require.NotNil(t, result.Reading)
+				require.Equal(t, 2, w.fixture.Effects().HoldReads)
 				return
 			}
 			noReading(t, result, ReasonHoldUnreadable)

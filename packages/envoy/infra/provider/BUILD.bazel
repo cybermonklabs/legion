@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "provider",
@@ -67,6 +67,7 @@ go_tagged_test(
         "automation_fixtures_test.go",
         "automation_rpc_fixtures_test.go",
         "census_gate_hubruletest_test.go",
+        "census_identity_hubruletest_test.go",
     ],
     of = "provider_test",
     deadline = 60,
@@ -95,6 +96,11 @@ go_tagged_test(
     ],
 )
 
+_AUTOMATION_PARTS = {
+    "provider_automation_inputs_test": "TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate",
+    "provider_automation_token_scan_test": "TestCensusGateEngineTokenScanFindsSecretResourceProperties",
+}
+
 # keep
 go_tagged_test(
     name = "provider_automation_test",
@@ -104,6 +110,10 @@ go_tagged_test(
         "automation_test.go",
     ],
     of = "provider_test",
+    args = [
+        "-test.skip",
+        anchored(_AUTOMATION_PARTS.values()),
+    ],
     data = [
         "//packages/envoy/infra/census/integration:hubruletest_binaries",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
@@ -137,3 +147,17 @@ go_tagged_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "provider_automation_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        tools = ["pulumi"],
+    )
+    for name, test in _AUTOMATION_PARTS.items()
+]

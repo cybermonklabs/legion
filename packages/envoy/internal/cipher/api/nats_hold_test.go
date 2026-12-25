@@ -119,6 +119,7 @@ type holdAnswer struct {
 	status int
 	fields map[string]json.RawMessage
 	body   []byte
+	header http.Header
 }
 
 func (a holdAnswer) str(name string) string {
@@ -135,7 +136,7 @@ func (a holdAnswer) num(name string) int64 {
 	return n
 }
 
-func (r *holdRig) do(method, path, token string, body any) holdAnswer {
+func (r *holdRig) do(method, path, token string, body any, headers ...http.Header) holdAnswer {
 	r.t.Helper()
 	var raw []byte
 	if body != nil {
@@ -144,10 +145,10 @@ func (r *holdRig) do(method, path, token string, body any) holdAnswer {
 			r.t.Fatal(err)
 		}
 	}
-	return r.doRaw(method, path, token, raw)
+	return r.doRaw(method, path, token, raw, headers...)
 }
 
-func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
+func (r *holdRig) doRaw(method, path, token string, raw []byte, headers ...http.Header) holdAnswer {
 	r.t.Helper()
 	var payload io.Reader
 	if raw != nil {
@@ -161,6 +162,11 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	for _, header := range headers {
+		for name, values := range header {
+			request.Header[name] = values
+		}
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		r.t.Fatalf("%s %s: %v", method, path, err)
@@ -170,7 +176,7 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	answer := holdAnswer{status: response.StatusCode, body: answered}
+	answer := holdAnswer{status: response.StatusCode, body: answered, header: response.Header.Clone()}
 	if len(bytes.TrimSpace(answered)) > 0 {
 		if err := json.Unmarshal(answered, &answer.fields); err != nil {
 			r.t.Fatalf("%s %s answered %d with a body that is no JSON object: %s", method, path, response.StatusCode, answered)

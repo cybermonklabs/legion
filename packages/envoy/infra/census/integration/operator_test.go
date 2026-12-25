@@ -7,16 +7,23 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/stretchr/testify/require"
+	iamcredentials "google.golang.org/api/iamcredentials/v1"
 
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsholdwire"
 )
 
 func TestOperatorCensusVerifiesTheRowTheRouteAnswersIt(t *testing.T) {
@@ -40,7 +47,7 @@ func TestOperatorCensusVerifiesTheRowTheRouteAnswersIt(t *testing.T) {
 		wantJobs    int
 	}{
 		{name: "the operator's signed row reads", account: operatorName, wantStatus: http.StatusOK, wantReads: 2, wantJobs: 1},
-		{name: "the operator's row with a forged signature gives no reading", account: operatorName, forged: true, wantStatus: http.StatusOK, wantReason: "hold_unreadable", wantMessage: "broker hold row does not verify against the operator's hold verify keys", wantReads: 1},
+		{name: "the operator's row with a forged signature gives no reading", account: operatorName, forged: true, wantStatus: http.StatusConflict, wantRefusal: "bad_signature", wantReason: "hold_unreadable", wantMessage: "broker hold read was refused with HTTP 409", wantReads: 1},
 		{name: "the reader's forged row gives the route's refusal", reader: true, forged: true, wantStatus: http.StatusConflict, wantRefusal: "bad_signature", wantReason: "hold_unreadable", wantMessage: "broker hold read was refused with HTTP 409", wantReads: 1},
 		{name: "a TokenRequest token for another ServiceAccount is not the operator's", account: "someone-else", wantStatus: http.StatusForbidden, wantRefusal: "not_operator", wantReason: "hold_unreadable", wantMessage: "broker hold read was refused with HTTP 403", wantReads: 1},
 	} {
@@ -105,4 +112,108 @@ func readOperatorCensus(t *testing.T, binary string, fixture *censusfixturetest.
 		require.NotContains(t, stderr.String(), token)
 	}
 	return stdout.Bytes()
+}
+
+func TestEveryAdmittedRoleUsesVerifiedSnapshotsThroughProductionMiddleware(t *testing.T) {
+	t.Parallel()
+	binary := integrationCLI(t, "-tags", "hubruletest")
+	operatorBinary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
+	for _, role := range []string{"Google listed reader", "Google operator", "Kubernetes operator", "overlapping Google operator and reader"} {
+		t.Run(role, func(t *testing.T) {
+			r := newRig(t)
+			kubernetesOperator := role == "Kubernetes operator"
+			audience := readerAudience
+			if role == "Google operator" || role == "overlapping Google operator and reader" {
+				services, err := config.ParseNATSServices("operator/-/*=google:"+reader, boot.Settings{})
+				require.NoError(t, err)
+				r.operator = services[0]
+				r.natsTokens = natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{r.googleNATS}}
+				audience = natsAudience
+				if role == "overlapping Google operator and reader" {
+					r.apiCallers = []identity.CallerVerifier{r.googleNATS}
+				}
+				if role == "Google operator" {
+					r.readers = nil
+				}
+			}
+			for _, valid := range []bool{true, false} {
+				t.Run(fmt.Sprintf("valid=%v", valid), func(t *testing.T) {
+					key := r.holdKey
+					if !valid {
+						_, other, err := ed25519.GenerateKey(rand.Reader)
+						require.NoError(t, err)
+						key = other
+					}
+					row := r.storeRow(t, "released", 2*time.Hour, key)
+					fixture := r.fixture(t, nil)
+					fixture.BrokerAudience = audience
+					handler, brokerURL := r.broker(t, true, nil)
+					before := databaseNow(t, r.pool)
+					var stdout []byte
+					if kubernetesOperator {
+						stdout = readOperatorCensus(t, operatorBinary, fixture, brokerURL, operatorName, base64.RawURLEncoding.EncodeToString(r.holdPublic))
+					} else {
+						stdout = readCensus(t, binary, fixture, brokerURL, reader, audience)
+					}
+					after := databaseNow(t, r.pool)
+					if valid {
+						requireCensusReason(t, stdout, "", "")
+						require.Len(t, handler.responses(), 2)
+						for _, got := range handler.responses() {
+							require.Equal(t, []string{"1"}, got.requestVersion)
+							require.Equal(t, []string{"1"}, got.ack)
+							requireStoredWire(t, got.body, row, before, after)
+						}
+					} else {
+						requireCensusReason(t, stdout, "hold_unreadable", "HTTP 409")
+						requireRouteAnswer(t, handler.responses(), 1, http.StatusConflict, "bad_signature")
+						require.Zero(t, fixture.Effects().Jobs)
+						if role != "Google listed reader" {
+							var token string
+							if kubernetesOperator {
+								minted := fixture.MintedTokens()
+								token = minted[len(minted)-1]
+							} else {
+								token = mintReaderToken(t, fixture, iamcredentials.GenerateIdTokenRequest{Audience: audience, IncludeEmail: true})
+							}
+							status, body := requestHoldRoute(t, brokerURL, token, nil)
+							require.Equal(t, http.StatusOK, status, "legacy operator GET remains unverified")
+							read, _, err := natsholdwire.DecodeRead(body)
+							require.NoError(t, err)
+							require.Equal(t, row.signature, read.Sig)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOperatorLocalKeysStillRefuseABrokerTrustedRow(t *testing.T) {
+	t.Parallel()
+	binary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
+	for _, localMatches := range []bool{true, false} {
+		t.Run(fmt.Sprintf("local-key-matches=%v", localMatches), func(t *testing.T) {
+			r := newRig(t)
+			r.storeRow(t, "released", 2*time.Hour, r.holdKey)
+			local := r.holdPublic
+			if !localMatches {
+				var err error
+				local, _, err = ed25519.GenerateKey(rand.Reader)
+				require.NoError(t, err)
+			}
+			fixture := r.fixture(t, nil)
+			handler, brokerURL := r.broker(t, true, nil)
+			stdout := readOperatorCensus(t, binary, fixture, brokerURL, operatorName, base64.RawURLEncoding.EncodeToString(local))
+			reads := 1
+			if localMatches {
+				reads = 2
+				requireCensusReason(t, stdout, "", "")
+			} else {
+				requireCensusReason(t, stdout, "hold_unreadable", "operator's hold verify keys")
+			}
+			requireRouteAnswer(t, handler.responses(), reads, http.StatusOK, "")
+			require.Len(t, handler.responses(), reads)
+		})
+	}
 }

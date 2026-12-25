@@ -2,10 +2,12 @@ package census
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/infra/layoutstep"
+	"github.com/sjawhar/envoy/natsholdwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,5 +82,66 @@ func TestCensusReadsTimestampsAsLayoutStepDoes(t *testing.T) {
 			}
 			noReading(t, result, ReasonHoldUnreadable)
 		})
+	}
+}
+
+func TestCensusRequiresSnapshotAcknowledgmentOnEachSafetyRead(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+		for _, beforeJob := range []bool{true, false} {
+			for _, acknowledgment := range []struct {
+				name   string
+				values []string
+				reads  bool
+			}{
+				{"supported", []string{"1"}, true},
+				{"missing", nil, false},
+				{"empty", []string{""}, false},
+				{"unsupported", []string{"2"}, false},
+				{"repeated", []string{"1", "1"}, false},
+				{"mixed repeated", []string{"1", "2"}, false},
+				{"comma combined", []string{"1, 1"}, false},
+			} {
+				t.Run(fmt.Sprintf("%d/before=%v/%s", status, beforeJob, acknowledgment.name), func(t *testing.T) {
+					t.Parallel()
+					w := newStartWorld(t)
+					_, key := holdKey(t)
+					body := any(signedRelease(t, key, 7))
+					if status == http.StatusNotFound {
+						body = map[string]any{"error": "no_row", "message": "absent", "hold_read": false, "answer_id": "0123456789abcdef0123456789abcdef"}
+					}
+					reads := 0
+					w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+						if r.URL.Path != "/v1/nats-hold" {
+							return false
+						}
+						require.Equal(t, []string{"1"}, r.Header.Values(natsholdwire.SnapshotHeader))
+						reads++
+						values := []string{"1"}
+						if beforeJob == (reads == 1) {
+							values = acknowledgment.values
+						}
+						if values != nil {
+							out.Header()[natsholdwire.SnapshotHeader] = values
+						}
+						response(out, status, body)
+						return true
+					}
+					result := w.run(t)
+					if acknowledgment.reads {
+						require.NotNil(t, result.Reading)
+						require.Equal(t, 2, reads)
+						return
+					}
+					noReading(t, result, ReasonHoldUnreadable)
+					require.Contains(t, result.NoReading.Message, "acknowledgment")
+					wantReads := 2
+					if beforeJob {
+						wantReads = 1
+					}
+					require.Equal(t, wantReads, reads, "no unmarked retry or extra hold poll")
+				})
+			}
+		}
 	}
 }

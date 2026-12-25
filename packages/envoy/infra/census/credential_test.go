@@ -141,6 +141,10 @@ func TestCredentialsAcceptOnlyFileAndURLSources(t *testing.T) {
 			[]string{"POST /sts/token subject_token=fixture-workload-subject", "POST /sts/token subject_token=fixture-workload-subject"}},
 		{"url", jwtType, func(recorder, _, _ string) map[string]any { return map[string]any{"url": recorder + "/subject"} },
 			[]string{"GET /subject", "POST /sts/token subject_token=fixture-workload-subject", "GET /subject", "POST /sts/token subject_token=fixture-workload-subject"}},
+		{"url JSON named field and header", jwtType, func(recorder, _, _ string) map[string]any {
+			return map[string]any{"url": recorder + "/subject-json", "headers": map[string]string{"X-Census-Source": "named-field"},
+				"format": map[string]string{"type": "json", "subject_token_field_name": "census_subject"}}
+		}, []string{"GET /subject-json", "POST /sts/token subject_token=fixture-workload-subject", "GET /subject-json", "POST /sts/token subject_token=fixture-workload-subject"}},
 		{"environment_id aws1", awsType, func(recorder, _, _ string) map[string]any {
 			return map[string]any{"environment_id": "aws1", "region_url": recorder + "/region", "url": recorder + "/security-credentials",
 				"regional_cred_verification_url": recorder + "/aws-sts?Action=GetCallerIdentity&Version=2011-06-15", "imdsv2_session_token_url": recorder + "/session-token"}
@@ -168,6 +172,12 @@ func TestCredentialsAcceptOnlyFileAndURLSources(t *testing.T) {
 				switch r.URL.Path {
 				case "/subject":
 					_, _ = io.WriteString(out, "fixture-workload-subject")
+				case "/subject-json":
+					if r.Header.Get("X-Census-Source") != "named-field" {
+						http.Error(out, "missing credential-source header", http.StatusBadRequest)
+						return
+					}
+					_, _ = io.WriteString(out, `{"unused":"not-the-subject","census_subject":"fixture-workload-subject"}`)
 				case "/sts/token":
 					response(out, http.StatusOK, map[string]any{"access_token": "not-a-secret-sts", "token_type": "Bearer", "expires_in": 3600})
 				default:
@@ -197,9 +207,9 @@ func TestCredentialsAcceptOnlyFileAndURLSources(t *testing.T) {
 				noReading(t, result, ReasonTokenMint)
 				return
 			}
+			require.NotNil(t, result.Reading, "%+v", result.NoReading)
 			require.Equal(t, row.reached, reached)
 			require.Equal(t, 2, w.fixture.Effects().Mints, "the census mints for each of its two hold reads")
-			require.NotNil(t, result.Reading)
 		})
 	}
 }

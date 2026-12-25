@@ -85,6 +85,7 @@
       "503 ISSUER_UNAVAILABLE"
     ],
     "GET /v1/nats-hold": [
+      "400 bad_request",
       "403 not_operator",
       "404 no_row",
       "409 bad_signature",
@@ -865,6 +866,7 @@
       "restore_gen"
     ],
     "no_row": [
+      "answer_id",
       "current",
       "error",
       "hold_id",
