@@ -137,22 +137,25 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 
 func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
 	t.Parallel()
+	const steadyBound = 30 * time.Second
 	numbers := make([]int, 700)
 	for i := range numbers {
 		numbers[i] = i + 1
 	}
 	t.Run("cold_without_statistics", func(t *testing.T) {
 		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
-		runVerdictTime(t, cold, true)
+		runVerdictTime(t, cold, true, steadyBound)
+	})
+	t.Run("cold_700_without_statistics", func(t *testing.T) {
+		runVerdictTime(t, numbers, true, 90*time.Second)
 	})
 	t.Run("warm_700", func(t *testing.T) {
-		runVerdictTime(t, numbers, false)
+		runVerdictTime(t, numbers, false, steadyBound)
 	})
 }
 
-func runVerdictTime(t *testing.T, numbers []int, cold bool) {
+func runVerdictTime(t *testing.T, numbers []int, cold bool, bound time.Duration) {
 	const (
-		bound       = 30 * time.Second
 		perQuestion = 50 * time.Millisecond
 		wantHolders = "50,100,150,200,250,300"
 	)
@@ -267,9 +270,11 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool) {
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
-	if peers := worker.answeredPeers(heads, beforePush); peers != open-1 {
+	peers := worker.answeredPeers(heads, beforePush)
+	if peers != open-1 {
 		t.Fatalf("the paced worker answered for the pushed head of #350 against %d other pull requests, want %d", peers, open-1)
 	}
+	t.Logf("the paced worker answered for the pushed head of #350 against %d other pull requests", peers)
 
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
