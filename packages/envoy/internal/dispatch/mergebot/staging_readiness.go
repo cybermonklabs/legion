@@ -152,16 +152,19 @@ func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated
 		return Readiness{}, errNoWindowAdmission
 	}
 	results, err := b.readIssue(ctx, repo, pr, member.Head, base)
+	if awaits {
+		if err == nil {
+			if issue := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results)); !issue.Ready && issue.Reason != LeftOutFactNotRead {
+				return issue, nil
+			}
+		}
+		return r, nil
+	}
 	if err != nil {
 		return Readiness{}, err
 	}
 	issue := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results))
-	switch {
-	case !issue.Ready:
-		return issue, nil
-	case awaits:
-		return r, nil
-	case peerPending:
+	if issue.Ready && peerPending {
 		return Readiness{}, errPeerReadPending
 	}
 	return issue, nil

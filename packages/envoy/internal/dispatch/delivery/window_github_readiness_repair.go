@@ -84,10 +84,10 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	cost := windowPassCost{lane: githubapp.GraphQLTargeted, queryShare: windowReadinessEventShare}
-	var next time.Duration
+	var due time.Time
 	owe := func(d time.Duration) {
-		if next == 0 || d < next {
-			next = d
+		if at := r.clock.Now().Add(max(d, windowWakeGap)); due.IsZero() || at.Before(due) {
+			due = at
 		}
 	}
 	cutoff, err := r.windowClock(ctx)
@@ -150,19 +150,26 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Dura
 			owe(windowWakeGap)
 		}
 		var wait *float64
-		if err := r.pool.QueryRow(ctx, `with staged as (`+windowReadinessStagedMembers+`)
-			select extract(epoch from min(`+windowReadinessReadAt+`) + make_interval(secs => $3) - clock_timestamp())
-			from pull_request_window_facts f
-			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
-			join merge_window_repositories w on w.repo = f.repo
-			join staged s on s.number = f.number and s.head = h.head_sha
-			where f.repo = $1 and `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` >= $2`,
+		if err := r.pool.QueryRow(ctx, `with staged as (`+windowReadinessStagedMembers+`), n as materialized (select clock_timestamp() as at)
+			select extract(epoch from (
+				select min(case when f.github_readiness->>'base' is not distinct from w.base_sha and `+windowReadinessReadAt+` >= $2
+					then `+windowReadinessReadAt+` else n.at end)
+				from pull_request_window_facts f
+				join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+				join merge_window_repositories w on w.repo = f.repo
+				join staged s on s.number = f.number and s.head = h.head_sha
+				where f.repo = $1 and h.base_ref = w.default_branch
+					and (f.github_readiness->>'base' is distinct from w.base_sha or f.github_readiness->>'conflict' = 'UNKNOWN')
+			) + make_interval(secs => $3) - n.at) from n`,
 			full, retried, windowReadinessUnknownRetry.Seconds()).Scan(&wait); err != nil {
 			errs = append(errs, err)
 		} else if wait != nil {
-			owe(max(time.Duration(*wait*float64(time.Second)), windowWakeGap))
+			owe(time.Duration(*wait * float64(time.Second)))
 		}
 	}
 	r.logUnread(&cost)
-	return next, errors.Join(errs...)
+	if due.IsZero() {
+		return 0, errors.Join(errs...)
+	}
+	return max(due.Sub(r.clock.Now()), windowWakeGap), errors.Join(errs...)
 }
