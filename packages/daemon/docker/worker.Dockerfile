@@ -1069,6 +1069,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
     psql -X -q "$probe_dsn" -c 'set session_replication_role = replica'; \
+    psql -X -q "$probe_dsn" -c "set deadlock_timeout = '2s'"; \
     psql -X -q "$probe_dsn" -c 'create database probe'; \
     probe_db_dsn='postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable'; \
     test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'vector'")" = 0.8.7; \
