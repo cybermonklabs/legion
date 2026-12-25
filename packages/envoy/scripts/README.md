@@ -1055,12 +1055,8 @@ module's `go.mod`. A workspace that does not use the module, or that replaces a 
 directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
 A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
-the replacement's place. It reads go's JSON with `jq`. Besides the hooks, one change of
-nats-server's own order is in 2.10.29's patch: `setSystemAccount` stores the system account before
-it starts the Raft send queue, whose goroutine reads that account to register its client. Unpatched,
-a goroutine that reads first registers with no account, and every Raft message the member sends
-goes nowhere, so no other member hears it; 2.15.4 hands the queue its account. Nothing else of
-nats-server changes, the repository's own files are never written, and no other build sees a hook.
+the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
 `stream.apply`, `vote.request` (2.15.4: a vote request one copy of a Raft group is about to
@@ -1069,7 +1065,10 @@ on each copy but the candidate's keeps a new group from electing its first leade
 `dedupe.reset` and `dedupe.purged` (2.15.4: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
-across both steps, so no purge runs between them there);
+across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
+start with its system account made and its Raft send queue started, before it stores the account
+the queue's goroutine reads, which reports `sendq.registered` with the account it registered its
+client with; a hold at the first until the second starts a member whose Raft messages go nowhere);
 `hooks.go` says where each one is. A server's shutdown, and its lame duck, report `server.shutdown`
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the

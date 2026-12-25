@@ -184,22 +184,27 @@ func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string) *Lea
 	if err != nil {
 		t.Fatalf("read member %s's Raft group %s: %v", cluster.Name(kept), group, err)
 	}
-	// An observing copy stands for no term, whether a stopping leader hands it the lead or its own
-	// election timer fires (nats-server v2.15.4 server/raft.go:5318, :3173-3175, :6594), so no vote
-	// either stopping member grants can elect it.
 	node.SetObserver(true)
 	for _, member := range []int{stopped[1], stopped[0]} {
 		cluster.Servers[member].Stop(t)
 	}
 	node.SetObserver(false)
-	// With both stopped, no running member can vote for the copy, so its candidacy wins nothing
-	// (raft.go:6467-6477) and clears the leader it named (:6633-6641). Campaign only arms its
-	// election timer (:2582-2586), so the reads firstStreamInfo sends before the copy stands go
-	// unanswered. CampaignImmediately would also set maybeLeader, which changes how the group
-	// counts votes once Restart brings the stopped members back (:2589-2595, :4567).
-	if err := node.Campaign(); err != nil {
-		t.Fatalf("member %s, the copy left running, leads Raft group %s once its leader and peer have stopped: %v", cluster.Name(kept), group, err)
-	}
+	var asked time.Time
+	what := fmt.Sprintf("member %s, the copy left running, to stand for Raft group %s naming no leader", cluster.Name(kept), group)
+	until(t, boundOf(t), what, func() (string, bool) {
+		state, named := node.State(), node.GroupLeader()
+		switch {
+		case state == natsserver.Candidate && named == "":
+			return "it stands and names no leader", true
+		case state != natsserver.Leader && time.Since(asked) < campaignAgainAfter:
+			return fmt.Sprintf("its state is %s, naming leader %q", state, named), false
+		}
+		if err := node.Campaign(); err != nil || state == natsserver.Leader {
+			t.Fatalf("member %s, the copy left running, leads Raft group %s once its leader and peer have stopped: %v", cluster.Name(kept), group, err)
+		}
+		asked = time.Now()
+		return fmt.Sprintf("its state is %s, naming leader %q; asked to campaign", state, named), false
+	})
 	answer := firstStreamInfo(t, cluster.Servers[kept].URL(), stream,
 		fmt.Sprintf("a read of %s on member %s, the copy left running, to be answered", stream, cluster.Name(kept)))
 	if answer.Cluster == nil || answer.Cluster.Leader != "" {
@@ -230,14 +235,10 @@ func (c *Cluster) awaitLeaderNamed(t testing.TB, kept, leader int, group string)
 	})
 }
 
-// moveMetaLead moves the lead of the JetStream meta group to a member that stays, when one of the
-// members the hold stops leads it: the copy left running is read as leaderless only once the meta
-// group has a leader again, so a stopped meta leader would make the hold wait for the meta group's
-// next election. The meta leader is asked to step down for that member
-// ($JS.API.META.LEADER.STEPDOWN with a preferred placement, nats-server v2.15.4
-// server/jetstream_api.go:3542-3596), which only the system account may ask, so the request goes
-// as the cluster's system user; the hold then waits until the copy left running names that member
-// its meta leader.
+const campaignAgainAfter = time.Second
+
+const stepDownAnswerWait = time.Second
+
 func (c *Cluster) moveMetaLead(t testing.TB, stopped []int, kept int) {
 	t.Helper()
 	leader := c.MetaLeader()
@@ -254,13 +255,39 @@ func (c *Cluster) moveMetaLead(t testing.TB, stopped []int, kept int) {
 			break
 		}
 	}
-	conn, err := natsgo.Connect(c.Servers[leader].URL(), natsgo.UserInfo(c.system.name, c.system.password), natsgo.NoReconnect(), endDial(boundOf(t)))
+	heard, err := raftNode(c.Servers[kept].natsServer(), metaGroupName)
 	if err != nil {
-		t.Fatalf("connect to member %s, the meta leader, as the system account's user %s: %v", c.Name(leader), c.system.name, err)
+		t.Fatalf("read member %s's JetStream meta group: %v", c.Name(kept), err)
 	}
+	what := fmt.Sprintf("member %s, the copy left running, to name a member that stays its JetStream meta leader", c.Name(kept))
+	until(t, boundOf(t), what, func() (string, bool) {
+		leader := c.MetaLeader()
+		if leader < 0 {
+			return "no running member leads the meta group", false
+		}
+		if slices.Contains(stopped, leader) {
+			if err := c.stepDownMeta(t, leader, to); err != nil {
+				return fmt.Sprintf("member %s, which is to stop, leads the meta group and did not step down for member %s: %v", c.Name(leader), c.Name(to), err), false
+			}
+			return fmt.Sprintf("member %s, which is to stop, leads the meta group and stepped down for member %s", c.Name(leader), c.Name(to)), false
+		}
+		srv := c.Servers[leader].natsServer()
+		if srv == nil {
+			return fmt.Sprintf("member %s, the meta leader, stopped", c.Name(leader)), false
+		}
+		led, err := raftNode(srv, metaGroupName)
+		if err != nil {
+			return fmt.Sprintf("read member %s's JetStream meta group: %v", c.Name(leader), err), false
+		}
+		named := heard.GroupLeader()
+		return fmt.Sprintf("member %s leads the meta group as %q, and member %s names %q", c.Name(leader), led.ID(), c.Name(kept), named), named == led.ID()
+	})
+}
+
+func (c *Cluster) stepDownMeta(t testing.TB, leader, to int) error {
+	t.Helper()
+	conn := c.system.dial(t, c.Servers[leader].URL())
 	defer conn.Close()
-	// The request is built here rather than from natsserver.Placement, whose Preferred field
-	// nats-server 2.10.29 lacks, and testnats also builds against that version (forced-order.sh).
 	type placement struct {
 		Preferred string `json:"preferred"`
 	}
@@ -268,29 +295,20 @@ func (c *Cluster) moveMetaLead(t testing.TB, stopped []int, kept int) {
 		Placement placement `json:"placement"`
 	}{placement{Preferred: c.Name(to)}})
 	if err != nil {
-		t.Fatalf("encode the meta leader's stepdown request: %v", err)
+		return fmt.Errorf("encode the stepdown request: %w", err)
 	}
-	msg, err := conn.RequestWithContext(Context(t), natsserver.JSApiLeaderStepDown, request)
+	msg, err := conn.Request(natsserver.JSApiLeaderStepDown, request, stepDownAnswerWait)
 	if err != nil {
-		t.Fatalf("ask member %s, the meta leader, to step down for member %s: %v", c.Name(leader), c.Name(to), err)
+		return err
 	}
 	var answer natsserver.JSApiLeaderStepDownResponse
-	if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Error != nil || !answer.Success {
-		t.Fatalf("member %s, the meta leader, did not step down for member %s: %s (%v)", c.Name(leader), c.Name(to), msg.Data, err)
+	if err := json.Unmarshal(msg.Data, &answer); err != nil {
+		return fmt.Errorf("decode the answer %q: %w", msg.Data, err)
 	}
-	heard, err := raftNode(c.Servers[kept].natsServer(), metaGroupName)
-	if err != nil {
-		t.Fatalf("read member %s's JetStream meta group: %v", c.Name(kept), err)
+	if answer.Error != nil || !answer.Success {
+		return fmt.Errorf("the answer %s", msg.Data)
 	}
-	target, err := raftNode(c.Servers[to].natsServer(), metaGroupName)
-	if err != nil {
-		t.Fatalf("read member %s's JetStream meta group: %v", c.Name(to), err)
-	}
-	what := fmt.Sprintf("member %s, the copy left running, to name member %s its JetStream meta leader", c.Name(kept), c.Name(to))
-	until(t, boundOf(t), what, func() (string, bool) {
-		named := heard.GroupLeader()
-		return fmt.Sprintf("member %s names meta leader %q, and member %s is %q", c.Name(kept), named, c.Name(to), target.ID()), named == target.ID()
-	})
+	return nil
 }
 
 // firstStreamInfo is the first stream info that a read of stream on the server at url draws. It
