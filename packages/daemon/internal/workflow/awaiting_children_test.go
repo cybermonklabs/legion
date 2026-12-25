@@ -254,7 +254,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				"open child under it: " + cwChild + " (todo), LEGION-210 (backlog).",
 				ChildCycleReason(cwChild, cwParent) + ".",
 				"The wait ends when no child under " + cwParent + " is open",
-				"An authorized person or the project controller can also move it outside this tree or remove its parent in Dispatch.",
+				"A child leaves the workflow when it closes, or when an authorized person or the project controller moves it to icebox, moves it outside this tree or removes its parent in Dispatch: ask them for such a move, and do not write it yourself.",
 				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
 				"once it has the legion label, and its own architect or a person moves it. " + record.EndChildRule,

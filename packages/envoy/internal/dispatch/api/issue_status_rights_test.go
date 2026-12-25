@@ -216,8 +216,8 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 
 	patch := childStatusRoutes[0]
 	for _, row := range []struct{ prior, current, reason string }{
-		{"", "backlog", "paused"}, {"", "icebox", "paused"}, {"", "in_progress", "started"},
-		{"backlog", "triage", "paused"}, {"in_progress", "triage", "started"}, {"todo", "triage", "paused"},
+		{"", "icebox", "paused"}, {"", "in_progress", "started"},
+		{"in_progress", "triage", "started"}, {"todo", "triage", "paused"}, {"todo", "backlog", "paused"},
 	} {
 		t.Run(row.prior+" to "+row.current, func(t *testing.T) {
 			child := rig.issue(t, nil, root, row.prior)
@@ -227,6 +227,43 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			requireChildStatusUnchanged(t, rig, before, root, child)
 		})
 	}
+
+	t.Run("a child a person put in backlog before anyone asked for its work", func(t *testing.T) {
+		for _, route := range childStatusRoutes {
+			child := rig.issue(t, nil, root, "backlog")
+			(ruleRig{database: rig.database}).requireIssue(t, child, "backlog", root)
+			requireTaken(t, route.name+": the managing architect sets a never-run child in initial backlog to todo",
+				route.write(t, rig, architect, child, "todo", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
+		}
+		child := rig.issue(t, nil, root, "backlog")
+		setChildStatusAsPerson(t, rig, child, "triage")
+		requireTaken(t, "the managing architect sets a never-run child a person moved back to triage to todo",
+			patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
+	})
+
+	t.Run("a child the controller put in backlog before anyone asked for its work", func(t *testing.T) {
+		controller := rig.provenSession(t, childStatusController)
+		child := rig.issue(t, nil, root, "triage")
+		requireTaken(t, "the controller puts the never-run child in backlog",
+			patch.write(t, rig, controller, child, "backlog", false), http.StatusOK)
+		requireTaken(t, "the managing architect sets it to todo",
+			patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
+	})
+
+	t.Run("a child the controller stopped in backlog stays stopped", func(t *testing.T) {
+		controller := rig.provenSession(t, childStatusController)
+		for _, prior := range []string{"todo", "in_progress"} {
+			child := rig.issue(t, nil, root, prior)
+			requireTaken(t, "the controller stops the child", patch.write(t, rig, controller, child, "backlog", false), http.StatusOK)
+			before := childStatusSnapshotOf(t, rig, root, child)
+			requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED",
+				"only a person or the project's controller")
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		}
+	})
 
 	t.Run("a denied child leaves even an allowed earlier cascade step untouched", func(t *testing.T) {
 		target := rig.issue(t, []string{"legion"}, "", "triage")

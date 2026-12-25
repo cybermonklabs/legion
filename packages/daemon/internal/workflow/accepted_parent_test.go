@@ -333,7 +333,7 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 	})
 }
 
-const testChildCloseAdvice = "Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch."
+const testChildCloseAdvice = "Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask the project controller (escalate) or a person to set it to done in Dispatch."
 const testChildStatusDeliveryAdvice = "Check read_record before you rely on Legion having applied that status."
 
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {

@@ -1,7 +1,10 @@
 kind: Fixed
 body: |-
-  A person's move of a root issue to backlog or icebox now stops the production-check agent of the root and of each member whose run has not closed.
+  When the daemon takes a move of a root issue to backlog or icebox, other than the project controller's park of a verifying issue, it now stops the production-check agent of the root and of each member whose run has not closed.
   A member whose run closed keeps its production check, and a done close of the root keeps every member's check.
+  The controller's prompt no longer moves a root it parked to todo: it tells the person.
+  A session's todo on a parked root whose verification waits no longer resumes it, the project controller's included: the daemon keeps the park and sets the status back, and only a person's own move resumes it.
+  A parked child still resumes on the controller's todo.
 time: 2026-12-25T05:22:26Z
 custom:
   Issue: INFRA-3570

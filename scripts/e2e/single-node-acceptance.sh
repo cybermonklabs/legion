@@ -109,13 +109,19 @@ tree_stop_watched=()
 tree_stop_stopped=()
 tree_stop_left=()
 tree_stop_removed=(
-  issues.parent issues.ancestry issues.handed_over issues.handed_over_from issues.told_parent issues.tree
-  issues.tree_generation issues.taken_back issues.linger_until issues.tree_stalled_told_at
-  issues.children_wait_readmission issues.children_wait_owner issues.children_wait_pull_known
-  issues.children_wait_pull_repo issues.children_wait_pull_number issues.awaiting_ask issues.awaiting_artifact
-  issues.awaiting_answered_at issues.awaiting_answered_by issues.awaiting_answered_detail issues.awaiting_since
-  issues.awaiting_since_seq issues.status
-  dispatch_issues dispatch_issue_refills tree_lifecycles handovers handed_over_roots child_release_retries root_asks
+  'column issues.parent' 'column issues.ancestry' 'column issues.handed_over' 'column issues.handed_over_from'
+  'column issues.told_parent' 'column issues.tree' 'column issues.tree_generation' 'column issues.taken_back'
+  'column issues.linger_until' 'column issues.tree_stalled_told_at' 'column issues.children_wait_*'
+  'column issues.children_waited_at' 'column issues.slot_binding_tree' 'column issues.awaiting_ask'
+  'column issues.awaiting_artifact' 'column issues.awaiting_answered_*' 'column issues.awaiting_since'
+  'column issues.awaiting_since_seq' 'column issues.status' 'column review_assignments.tree_generation'
+  'column claims.tree' 'column claims.tree_epoch' 'column children_first_notices.tree'
+  'column architect_stalled_notices.tree' 'column run_retros.tree' 'column step_starts_rollback.tree'
+  'column production_checks.tree'
+  'table dispatch_issues' 'table dispatch_issue_refills' 'table tree_lifecycles' 'table handovers'
+  'table handed_over_roots' 'table child_release_retries' 'table root_asks'
+  'function legion_tree_fence' 'function legion_fence_cascades' 'trigger *_tree_fence' 'trigger *_truncate_fence'
+  'outbox-kind linger_close'
 )
 
 begin() { check=$1; printf '== %s\n' "$check"; }
@@ -1266,34 +1272,35 @@ tree_stop_watch_stop() {
 }
 
 tree_stop_schema() {
-  local columns tables entry
+  local catalog entry line
   local -a found=()
-  if ! columns=$(docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -c '\d issues' 2>"$tree_stop_dir/schema-issues.err"); then
-    tree_stop_unknowns+=("psql could not describe issues on the rig database: $(head -c 300 "$tree_stop_dir/schema-issues.err")")
+  if ! catalog=$(docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -c "
+    select 'column ' || table_name || '.' || column_name from information_schema.columns where table_schema = 'public'
+    union all select 'table ' || table_name from information_schema.tables where table_schema = 'public'
+    union all select 'function ' || p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'
+    union all select 'trigger ' || tgname from pg_trigger where not tgisinternal
+    union all select distinct 'outbox-kind ' || kind from outbox" 2>"$tree_stop_dir/schema.err"); then
+    tree_stop_unknowns+=("psql could not read the rig database's catalog: $(head -c 300 "$tree_stop_dir/schema.err")")
     return 0
   fi
-  printf '%s\n' "$columns" >"$tree_stop_dir/schema-issues.txt"
-  if ! tables=$(docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -c '\dt' 2>"$tree_stop_dir/schema-tables.err"); then
-    tree_stop_unknowns+=("psql could not list the rig database's tables: $(head -c 300 "$tree_stop_dir/schema-tables.err")")
-    return 0
-  fi
-  printf '%s\n' "$tables" >"$tree_stop_dir/schema-tables.txt"
-  columns=$(cut -d'|' -f1 <<<"$columns")
-  tables=$(cut -d'|' -f2 <<<"$tables")
-  if ! grep -qx key <<<"$columns" || ! grep -qx issues <<<"$tables"; then
-    tree_stop_unknowns+=("\\d issues and \\dt did not list the column key and the table issues, which every daemon store holds, so their silence on the removed ones proves nothing (schema-issues.txt, schema-tables.txt)")
+  printf '%s\n' "$catalog" >"$tree_stop_dir/schema.txt"
+  if ! grep -qxF 'column issues.key' <<<"$catalog" || ! grep -qxF 'table outbox' <<<"$catalog" ||
+    ! grep -q '^function ' <<<"$catalog" || ! grep -q '^trigger ' <<<"$catalog"; then
+    tree_stop_unknowns+=("the catalog read listed no issues.key column, no outbox table, no function or no trigger, which every daemon store holds, so its silence on the removed ones proves nothing (schema.txt)")
     return 0
   fi
   for entry in "${tree_stop_removed[@]}"; do
-    case $entry in
-      issues.*) if grep -qxF "${entry#issues.}" <<<"$columns"; then found+=("column $entry"); fi ;;
-      *) if grep -qxF "$entry" <<<"$tables"; then found+=("table $entry"); fi ;;
-    esac
+    while IFS= read -r line; do
+      # shellcheck disable=SC2053 # an entry may be a glob pattern, as for the trigger names
+      if [[ $line == $entry ]]; then
+        found+=("$line")
+      fi
+    done <<<"$catalog"
   done
   if ((${#found[@]} > 0)); then
-    tree_stop_failures+=("the rig database still lists $(tree_stop_join "${found[@]}")")
+    tree_stop_failures+=("the rig database still holds $(tree_stop_join "${found[@]}")")
   else
-    note "\\d issues lists $(wc -l <<<"$columns") columns and \\dt $(wc -l <<<"$tables") tables, none of the ${#tree_stop_removed[@]} removed ones"
+    note "the catalog read lists $(wc -l <<<"$catalog") entries, none of the ${#tree_stop_removed[@]} removed ones"
   fi
 }
 

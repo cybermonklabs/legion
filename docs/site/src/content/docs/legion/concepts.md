@@ -587,13 +587,13 @@ version you approved (`carries_version`), and the daemon tells a carry by that m
 the words of its reason. From a Dispatch that sends no `carries_version`, the daemon reads a carry
 as your own approval, which queues the root. Those two approvals, a request for changes, and an
 answer or a reply on one of its asks go to the
-controller, which reads the decision. If the controller parked the root for a hold of its own, which
-it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
-the work a next step, the controller sets the root back to `todo`, and the architect starts by
-reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
-that cites the mark, once the hold's cause is gone or the event it waits on has happened.
-Every other park, a root you parked yourself or one another agent's session parked, stays parked
-until a person sets the root to `todo`, approves its spec as above, or asks the controller to start it.
+controller, which reads the decision. A parked root stays parked until a person sets it to `todo`
+or approves its spec as above; the controller moves no parked root. If the controller parked the
+root for a hold of its own, which it marks with a comment that begins `Parked by Legion while it
+waits on:`, and the decision gives the work a next step, the controller tells the person, and the
+architect starts by reading that decision once the person sets the root to `todo`. The controller's
+walk also tells the person, with a comment that cites the mark, once the hold's cause is gone or the
+event it waits on has happened.
 The controller says so in a comment, and the architect then starts with the decision.
 When the approval no longer stands for the spec's current
 version, the architect asks for approval of the current one. A question alone leaves the root parked:

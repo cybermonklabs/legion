@@ -76,7 +76,10 @@ No process the run starts inherits an App credential: the two broker secrets and
 
   - Dispatch shows C under Q after the stop;
 
-  - the schema: `psql -tA -c '\d issues'` and `psql -tA -c '\dt'` on the daemon's database list none of the columns of `issues` and none of the tables that `tree_stop_removed` names, and do list the column `key` and the table `issues`, without which their silence proves nothing.
+  - the schema: one catalog read on the daemon's database (`information_schema.columns` and `information_schema.tables` of schema `public`, the functions of `pg_proc` in `public`, the triggers of `pg_trigger`, and the kinds of the `outbox` rows) holds none of the entries that `tree_stop_removed` names.
+    They are the tree, status, child-wait and ask columns of `issues` (each `children_wait_*` and `awaiting_answered_*` column by pattern), `review_assignments.tree_generation`, the tree columns of `claims`, `children_first_notices`, `architect_stalled_notices`, `run_retros`, `step_starts_rollback` and `production_checks`, the tree tables, the tree write fence (`legion_tree_fence`, `legion_fence_cascades` and each `*_tree_fence` and `*_truncate_fence` trigger), and outbox rows of the kind `linger_close`, which P's stop queues at a release that still lingers.
+    The kind `reparent_seed` is not on the list: the daemon writes it only when a root that ran gets a parent, the scenario's C never runs as a tree of its own, and the outbox deletes a finished row, so no such row would be there to see.
+    The read must also list the column `issues.key`, the table `outbox`, a function and a trigger, without which its silence proves nothing.
 
   The run prints `tree-stop: PASS` only when every observation held, and only once its teardown held.
   It prints `tree-stop: FAIL C stopped after P's stop: …` when a session of C ended, and `tree-stop: FAIL …` naming each other observation that failed.
@@ -138,7 +141,7 @@ The evidence directory holds `transcript.log` (every check and note), `build-inf
 the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `judge.txt` and `judge-one-merge-control.txt`, `started-at`, `ended-at` and `cleanup.json`.
 
 `tree-stop` keeps its three issues under `runs/tree-stop-p/`, `runs/tree-stop-q/` and `runs/tree-stop-c/`, and what it read under `tree-stop/`:
-`issues.txt` (the keys of P, Q and C), `patches.jsonl` (Dispatch's answer to each of the person's writes), `reparent-event.json` and `move-event.json` (Dispatch's `issue.updated` putting C under P and under Q, as `tree-stop-events.ts events` reads them), `c-sessions-before-move.tsv`, `late-event.json` (the `redeliver` answer), `consumers-after-late-event.json`, `claims-before-stop.json` and `sessions-before-stop.tsv`, `p-stop.txt` (when P was moved and the status Dispatch then showed), `after-stop.log` (each read after the stop), `claims-after-stop.json`, `agent-turns.txt`, `schema-issues.txt` and `schema-tables.txt` (the two listings) and `verdict.txt`.
+`issues.txt` (the keys of P, Q and C), `patches.jsonl` (Dispatch's answer to each of the person's writes), `reparent-event.json` and `move-event.json` (Dispatch's `issue.updated` putting C under P and under Q, as `tree-stop-events.ts events` reads them), `c-sessions-before-move.tsv`, `late-event.json` (the `redeliver` answer), `consumers-after-late-event.json`, `claims-before-stop.json` and `sessions-before-stop.tsv`, `p-stop.txt` (when P was moved and the status Dispatch then showed), `after-stop.log` (each read after the stop), `claims-after-stop.json`, `agent-turns.txt`, `schema.txt` (the catalog read) and `verdict.txt`.
 Keep the transcripts private; share reviewed excerpts.
 
 ## Teardown

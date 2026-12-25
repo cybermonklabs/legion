@@ -24,5 +24,5 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 
 ## Working with Legion
 
-- **Your issue's status.** In Dispatch, only a person or the project's controller can manually move your issue or a sibling, except that the architect above you can set a child it manages in `triage` to `todo` if it has neither started nor been paused. When the architect above you asks you to end your issue, stop its remaining tasks with `stop_task`, which holds the issue; a person then sets it to `done` in Dispatch. For any other status change, send its reason to the architect above you, which asks a person.
+- **Your issue's status.** In Dispatch, only a person or the project's controller can manually move your issue or a sibling, except that the architect above you can set a child it manages in `triage` or `backlog` to `todo` if it was never set to `todo`. When the architect above you asks you to end your issue, stop its remaining tasks with `stop_task`, which holds the issue; a person then sets it to `done` in Dispatch. For any other status change, send its reason to the architect above you, which asks a person.
 - **In `skill://brainstorming`,** never run `dispatch request-approval`.

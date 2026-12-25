@@ -68,9 +68,9 @@ func openChildren(children ...OpenChild) func(*State) {
 func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
-		" The wait ends when no child under LEG-7 is open. Each child can leave the workflow, for example by closing or moving to icebox." +
-		" An authorized person or the project controller can also move it outside this tree or remove its parent in Dispatch." +
-		" For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch." +
+		" The wait ends when no child under LEG-7 is open. A child leaves the workflow when it closes, or when an authorized person or the project controller" +
+		" moves it to icebox, moves it outside this tree or removes its parent in Dispatch: ask them for such a move, and do not write it yourself." +
+		" For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then set it to todo in Dispatch." +
 		" Then LEG-7 goes back to the start it held by itself" + back + ", on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
 		" A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. " +

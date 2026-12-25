@@ -198,6 +198,7 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.key, step.statusBefore))
 	}
 	switch {
+	case step.statusBefore == "backlog":
 	case slices.Contains(model.IssueStatusesParked, step.statusBefore):
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the child is paused; only a person or the project's controller can resume it.", step.key, step.statusBefore))
 	case step.statusBefore != model.IssueStatusTriage:
@@ -206,7 +207,7 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	if reason, err := childTriageHold(ctx, q, step.key, step.project); err != nil {
 		return statusAuthorization{}, err
 	} else if reason != "" {
-		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays triage: the child %s; only a person or the project's controller can move it to todo.", step.key, reason))
+		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the child %s; only a person or the project's controller can move it to todo.", step.key, step.statusBefore, reason))
 	}
 	return authorization, nil
 }
@@ -220,7 +221,7 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 	case started:
 		return "has already started", nil
 	case paused:
-		return "was paused", nil
+		return "was set to todo and then stopped or paused", nil
 	default:
 		return "", nil
 	}

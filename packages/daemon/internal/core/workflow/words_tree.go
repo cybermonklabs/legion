@@ -8,7 +8,7 @@ import (
 const (
 	statusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
 	endChildRule      = "To end a child whose work is done, folded into another issue or no longer needed, first follow the steps below to preserve its work and move its dependents. Then message its own architect with the reason instead of writing its status yourself. " +
-		"Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch. " +
+		"Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask the project controller (escalate) or a person to set it to done in Dispatch. " +
 		"For a fold, name the carrier in the reason: the issue that carries the work. " +
 		"In a fold, move each issue that is blocked_by the child onto the carrier before you message the child's architect: " +
 		"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
@@ -28,7 +28,7 @@ const (
 		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 		"Read the child back (dispatch read --issue <KEY>) to check that it closed."
 	endChildWords          = endChildRule + " " + statusNotTakenYet
-	StartChildWords        = "For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
+	StartChildWords        = "For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then set it to todo in Dispatch."
 	RedistributeChildWords = "Do not detach a child or give it away yourself. Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
 	otherProjectChild      = "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
@@ -86,7 +86,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 	if place := childrenReturnPlace(t); place != t.At {
 		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
-	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open. Each child can leave the workflow, for example by closing or moving to icebox. An authorized person or the project controller can also move it outside this tree or remove its parent in Dispatch. "+StartChildWords+
+	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open. A child leaves the workflow when it closes, or when an authorized person or the project controller moves it to icebox, moves it outside this tree or removes its parent in Dispatch: ask them for such a move, and do not write it yourself. "+StartChildWords+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
