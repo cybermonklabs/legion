@@ -533,26 +533,30 @@ type CatchupTailRequest struct {
 	RegistrationSet *bool `json:"registration_set,omitempty"`
 }
 
-// CatchupTailResult is what a tail check answers for a registered context: the identity, tail and
-// time captured together, whether a predecessor holds a copy that can reach the context or a
-// retention gap item the context is owed, the restored_through of the restore that made the
-// identity, and the registration it answers for. Compatibility: a field added later is optional,
-// and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap
-// decoders do, so a client already deployed reads a later service's body.
+// CatchupTailResult is what a tail check answers for a registered context: the identity it captured
+// with the stream's tail and the time before that, the newest item of the mailboxes the context
+// reads, whether a predecessor holds a copy that can reach the context or a retention gap item the
+// context is owed, the restored_through of the restore that made the identity, and the registration
+// it answers for. Compatibility: a field added later is optional, and a decoder ignores a field it
+// does not know, as native's receipt answer and catch-up gap decoders do, so a client already
+// deployed reads a later service's body.
 type CatchupTailResult struct {
 	// The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.
 	MailboxStreamID string `json:"mailbox_stream_id"`
-	// The stream's last sequence, captured together with the identity.
+	// The newest item of the mailboxes that the context's next read would read, never above the tail
+	// that the service captured, and 0 where they hold none: all the session's mailboxes until the
+	// context's position says activated, and its own from then on.
 	TailSeq uint64 `json:"tail_seq"`
-	// The service's clock, read just before it captured tail_seq.
+	// The service's clock, read just before it captured the stream's identity and tail.
 	TailAt time.Time `json:"tail_at"`
 	// Whether a predecessor in the session's chain holds a copy that can reach the context, or, above
 	// the context's progress through it, a copy not for the context before which a retention gap was
 	// told, whose gap item the inherited read sends; after either the library sends an inherited read.
 	PredecessorMail CatchupPredecessorMail `json:"predecessor_mail"`
 	// For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's
-	// restored_through from its recovery record, held to the native rule against tail_seq
-	// (decodeRestoredThrough).
+	// restored_through from its recovery record. The service holds it to the native rule against the
+	// tail that it captured (decodeRestoredThrough); it stands above tail_seq where the context's
+	// mailboxes hold nothing newer.
 	RestoredThrough *uint64 `json:"restored_through,omitempty"`
 	// The registration in force, with its resolved pair, its captured triple and its first watermark.
 	Registration CatchupTailRegistration `json:"registration"`
@@ -705,17 +709,19 @@ type CatchupCatchupRequest struct {
 	ReadSeq *uint64 `json:"read_seq,omitempty"`
 }
 
-// CatchupFramesResult is what a read that sends frames answers after its last frame: the identity,
-// tail and time it captured, its last frame's sequence (its start cursor when it sent none), its
-// gap, and whether it ended before its tail, so the library asks again. Compatibility: a field
-// added later is optional, and a decoder ignores a field it does not know, as native's receipt
-// answer and catch-up gap decoders do, so a client already deployed reads a later service's body.
+// CatchupFramesResult is what a read that sends frames answers after its last frame: the identity
+// it captured with the stream's tail and the time before that, the newest item it found, its last
+// frame's sequence (its start cursor when it sent none), its gap, and whether it ended before its
+// tail, so the library asks again. Compatibility: a field added later is optional, and a decoder
+// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
+// client already deployed reads a later service's body.
 type CatchupFramesResult struct {
 	// The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.
 	MailboxStreamID string `json:"mailbox_stream_id"`
-	// The stream's last sequence, captured together with the identity.
+	// The newest item that the read found in the mailboxes that it read, never below the read's start
+	// and never above the tail that the service captured.
 	TailSeq uint64 `json:"tail_seq"`
-	// The service's clock, read just before it captured tail_seq.
+	// The service's clock, read just before it captured the stream's identity and tail.
 	TailAt time.Time `json:"tail_at"`
 	// The mailbox sequence of the read's last frame, or its start cursor when it sent none.
 	LastFrameSeq uint64 `json:"last_frame_seq"`
