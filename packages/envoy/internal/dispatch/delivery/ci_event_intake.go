@@ -39,9 +39,13 @@ func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 	return callers.ForAll(names...)
 }
 
+// CIIntakeOption sets a part of the dedicated CI intake's tuning that a caller outside this package
+// may set: StartDedicatedCIIntake takes them.
+type CIIntakeOption func(*ciIntakeTuning)
+
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
 // hold and position. After ctx ends the returned function joins all three and closes the client.
-func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow, options ...CIIntakeOption) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -52,7 +56,11 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 	registry := cievents.Default()
 	var intakes []*CIIntake
 	for _, lane := range dedicatedCILanes {
-		intake := newCILane(newCIIntakeTuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
+		tuning := newCIIntakeTuning()
+		for _, option := range options {
+			option(tuning)
+		}
+		intake := newCILane(tuning, client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 		if lane.stream != cievidence.ReceiptsStream {
 			intake.window = window
 		}
@@ -199,10 +207,10 @@ func (c *CIIntake) bind(ctx context.Context) *duty.Hold {
 }
 
 func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
-	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+	bounded, cancel := context.WithTimeout(ctx, c.tuning.holdRenew)
 	defer cancel()
 	hold, err := duty.TryHold(bounded, c.leases, intakeHoldName(c.positionKey), c.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Logger: c.tuning.log, Clock: clock.Real(),
+		TTL: c.tuning.holdTTL, Renew: c.tuning.holdRenew, Margin: intakeHoldMargin, Logger: c.tuning.log, Clock: clock.Real(),
 	})
 	if err != nil || hold == nil {
 		if err != nil && ctx.Err() == nil {

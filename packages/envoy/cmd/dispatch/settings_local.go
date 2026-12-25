@@ -132,6 +132,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
 			Description: "When a legacy CI reconcile pass ends in a test process. Accepts an RFC 3339 moment or `none` for no end. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_CI_INTAKE_SHORT_HOLDS", Required: "no",
+			Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the three dedicated CI intake lanes in a test process, so a test of a takeover after a holder dies waits half as long for the dead holder's lease to lapse. The loss margin does not change. Refused without `DISPATCH_TEST_HOOKS=1` and in a build without the testhooks tag, which no deployment runs."},
 		{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
 			Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process. The loss margin does not change. Requires `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",

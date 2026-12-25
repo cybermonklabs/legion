@@ -19,7 +19,7 @@ const (
 )
 
 type ciIntakeTuning struct {
-	fetchWait, bindEvery                        time.Duration
+	fetchWait, bindEvery, holdTTL, holdRenew    time.Duration
 	retryLaterDelay, failureBackoff, stopBudget time.Duration
 	maxHeld                                     int
 	log                                         *slog.Logger
@@ -33,7 +33,7 @@ type ciIntakeTuning struct {
 
 func newCIIntakeTuning() *ciIntakeTuning {
 	return &ciIntakeTuning{
-		fetchWait: ciFetchWait, bindEvery: durableBindInterval,
+		fetchWait: ciFetchWait, bindEvery: durableBindInterval, holdTTL: intakeHoldTTL, holdRenew: intakeHoldRenew,
 		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, stopBudget: intakeStopBudget,
 		maxHeld: cievents.MaxHeld, log: slog.Default(),
 	}
