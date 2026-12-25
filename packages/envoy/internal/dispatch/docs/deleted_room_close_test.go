@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -24,6 +25,104 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+type heldDeletedRoomPersistence struct {
+	started  chan struct{}
+	release  chan struct{}
+	onUnload bool
+}
+
+func (*heldDeletedRoomPersistence) LoadDoc(string) ([]byte, error) { return nil, nil }
+
+func (p *heldDeletedRoomPersistence) StoreUpdate(string, []byte) error {
+	if !p.onUnload {
+		p.wait()
+	}
+	return nil
+}
+
+func (p *heldDeletedRoomPersistence) Compact(context.Context, string) error {
+	if p.onUnload {
+		p.wait()
+	}
+	return nil
+}
+
+func (p *heldDeletedRoomPersistence) wait() {
+	close(p.started)
+	<-p.release
+}
+
+func testCancelledDeletedRoomDrain(t *testing.T) {
+	t.Run("before removal", func(t *testing.T) { checkCancelledDeletedRoomDrain(t, false) })
+	t.Run("after removal", func(t *testing.T) { checkCancelledDeletedRoomDrain(t, true) })
+}
+
+func checkCancelledDeletedRoomDrain(t *testing.T, onUnload bool) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		adapter := &heldDeletedRoomPersistence{started: make(chan struct{}), release: make(chan struct{}), onUnload: onUnload}
+		server := websocket.NewServerWithPersistence(adapter)
+		service := &Service{srv: newRoomServer(server)}
+		release := sync.OnceFunc(func() { close(adapter.release) })
+		unloaded := make(chan string, 1)
+		server.OnUnloadDocument = func(_ context.Context, name string) { unloaded <- name }
+		defer func() {
+			release()
+			if err := server.Shutdown(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}()
+		const room = "deleting"
+		err := server.Apply(t.Context(), room, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+			transact(func(tx *crdt.Transaction) { tx.GetMap("main").Set(tx, "entry", "typed") })
+		})
+		if err != nil {
+			t.Fatalf("queue a room update for the provider: %v", err)
+		}
+		if !onUnload {
+			<-adapter.started
+		}
+		live := server.GetDoc(room)
+		if live == nil {
+			t.Fatal("the room is not resident")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		returned := make(chan error, 1)
+		go func() { returned <- service.evictDeletedRoom(ctx, room, live) }()
+		synctest.Wait()
+		if onUnload {
+			select {
+			case <-adapter.started:
+			default:
+				t.Fatal("teardown did not reach the held compact on unload")
+			}
+		}
+		if removed := server.GetDoc(room) == nil; removed != onUnload {
+			t.Fatalf("room removed = %t, want %t at the blocked stage", removed, onUnload)
+		}
+		select {
+		case err := <-returned:
+			t.Fatalf("teardown did not wait for the held persistence worker: %v", err)
+		default:
+		}
+		cancel()
+		requireCancelledRoomTeardown(t, returned)
+		if onUnload {
+			release()
+			synctest.Wait()
+			select {
+			case got := <-unloaded:
+				if got != room {
+					t.Errorf("unloaded %q, want %q", got, room)
+				}
+			default:
+				t.Error("retired room did not unload after its persistence worker returned")
+			}
+		}
+	})
+}
 
 var deleteCloses = []struct {
 	name  string

@@ -17,6 +17,45 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestRoomTeardownEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	t.Run("close gate", func(t *testing.T) {
+		server := newRoomServer(nil)
+		gate := server.acquireGate("room")
+		gate.RLock()
+		defer server.releaseGate("room", gate)
+		defer gate.RUnlock()
+
+		waiting := make(chan struct{})
+		var observed sync.Once
+		server.awaitingCloseGate = func(string) { observed.Do(func() { close(waiting) }) }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		returned := make(chan error, 1)
+		go func() {
+			returned <- server.closeWhenFree(ctx, "room", func() error {
+				return errors.New("closing a room while its gate is held")
+			})
+		}()
+		testwait.Receive(t, "teardown to reach the held close gate", waiting)
+		cancel()
+		requireCancelledRoomTeardown(t, returned)
+	})
+	t.Run("provider persistence drain", testCancelledDeletedRoomDrain)
+}
+
+func requireCancelledRoomTeardown(t *testing.T, returned <-chan error) {
+	t.Helper()
+	select {
+	case err := <-returned:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("teardown returned %v, want %v", err, context.Canceled)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Error("teardown must return within 100 ms of cancellation while the wait is still blocked")
+	}
+}
+
 func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 	t.Parallel()
 	service, first := newTestService(t)
