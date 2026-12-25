@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,6 +14,7 @@ import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+import { mergeThreads } from "./thread-merge";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
@@ -148,7 +149,7 @@ describe("load, failure, an older build and empty", () => {
     }
   });
 
-  test("a route that fails draws the page's failed-read line with Retry, which reads that route again", async () => {
+  test("a route that fails draws the page's failed-read line with Retry over the rows of the routes that answered, and Retry reads that route again", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
     let lost = true;
     let messageReads = 0;
@@ -169,7 +170,18 @@ describe("load, failure, an older build and empty", () => {
     try {
       await screen.findByText(ANSWER_LINES.threads_unreadable);
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(rows().length, "All drew rows with the messages' page failed").toBe(0);
+      expect(
+        [...rows()].map((row) => row.getAttribute("data-thread-row")),
+        "All did not draw the rows of the comments and asks that answered"
+      ).toEqual(
+        mergeThreads({
+          routes: [
+            [commentsInBody as unknown as CommentThreadPage],
+            [asksThreadBody as unknown as AskThreadPage],
+          ],
+          shown: 20,
+        }).rows.map((one) => one.id)
+      );
       expect(
         screen.queryByText(EMPTY_STATE_LINES.threads),
         "All drew its empty line with a read failed"
@@ -177,7 +189,21 @@ describe("load, failure, an older build and empty", () => {
       const before = messageReads;
       lost = false;
       await userEvent.setup().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
-      await waitFor(() => expect(rows().length, "Retry drew no row").toBe(20));
+      await waitFor(() =>
+        expect(
+          [...rows()].map((row) => row.getAttribute("data-thread-row")),
+          "Retry did not draw the messages' rows among the rows"
+        ).toEqual(
+          mergeThreads({
+            routes: [
+              [commentsInBody as unknown as CommentThreadPage],
+              [messagesInBody as unknown as MessageThreadPage],
+              [asksThreadBody as unknown as AskThreadPage],
+            ],
+            shown: 20,
+          }).rows.map((one) => one.id)
+        )
+      );
       expect(messageReads, "Retry did not read the messages' page once more").toBe(before + 1);
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
     } finally {
