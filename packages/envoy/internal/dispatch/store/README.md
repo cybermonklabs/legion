@@ -699,17 +699,15 @@ The release that drops it deploys in this order:
    - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
      It must report no error and identify by instance ID the virtual machine that ran the pod.
      A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
-   - In the Compute Engine audit log, find the final entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete` or `regionInstanceGroupManagers.delete`).
-     It must report no error. Also prove that the virtual machine that ran the pod still belonged to the group at deletion.
-     Check the complete audit history from the group's creation through its deletion.
-     Neither `instanceGroupManagers.abandonInstances` nor `regionInstanceGroupManagers.abandonInstances` may name that instance in that interval.
-     Abandoning an instance leaves it running. The operation reports `DONE` when removal is only scheduled, so a request before the pod started can remove it later.
-     Use the instance ID, not the name, in a membership read at deletion. It can replace the abandonment check only if it shows the instance present without pending removal (`currentAction` is neither `ABANDONING` nor `DELETING`).
-     The operation deletes every virtual machine in the group, so it covers every attempt of every container in every pod on those nodes.
-     If the group deletion request did not set `noGracefulShutdown=true`, check each virtual machine's effective graceful shutdown setting at deletion. Use the template that machine actually ran, not the group's current template. If the setting was enabled or is unknown, require that machine's own completed deletion record or another record in this list.
-     A member can keep running through graceful shutdown, and the Compute Engine documentation does not specify when the group operation reports `DONE` relative to that period.
-     A request to delete named instances or resize the group does not count. Those operations can report `DONE` when work is only scheduled.
-     A Google Kubernetes Engine node pool deletion request does not count either. The `DeleteNodePool` entry records the request, while the group deletion has a separate completion entry.
+   - Find the final Compute Engine audit entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete` or `regionInstanceGroupManagers.delete`). It must report no error.
+     Prove that the pod's virtual machine was still a group member at deletion. The complete audit history from group creation through deletion must show no `instanceGroupManagers.abandonInstances` or `regionInstanceGroupManagers.abandonInstances` request naming that instance.
+     Alternatively, match the instance ID, not the name, in a membership read at deletion. It must show the instance present without pending removal (`currentAction` is neither `ABANDONING` nor `DELETING`).
+     Unless the deletion request set `noGracefulShutdown=true`, check each virtual machine's effective graceful shutdown setting at deletion using the template it actually ran, not the group's current template. If enabled or unknown, require that machine's own completed deletion or another listed record.
+     A named-instance deletion request, a resize request, or a Google Kubernetes Engine `DeleteNodePool` request does not count.
+
+   Abandonment leaves a virtual machine running. Abandonment, named-instance deletion, and resize can report `DONE` when work is only scheduled. An abandonment requested before a pod starts can therefore remove its machine later.
+   `DeleteNodePool` logs the request, not the later group deletion's completion. Members can run older templates with different graceful shutdown settings.
+   A member can keep running during graceful shutdown, and Compute Engine does not specify whether group completion waits for it. Completed group deletion deletes every machine still in the group. Once all these checks pass, it proves that every container attempt on those machines has ended.
 
    A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails goes on serving (`processes.Registration`), and an idle one scans nothing.
