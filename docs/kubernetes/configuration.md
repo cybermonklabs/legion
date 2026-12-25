@@ -604,6 +604,7 @@ These subjects were verified live, before the daemon sent that delete: a server 
 the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
 Admission uses the same get to find pending events that could change a held issue's admission, including events stored after reconcile.
 The daemon reads the issue's Dispatch history and checks that it reaches the issue's current revision before releasing the hold.
+At boot, the daemon requires that same evidence for an issue whose local record is missing or behind its listing, even when the consumer is idle.
 When the Dispatch consumer reports it is idle, the daemon uses the get to confirm that report.
 NATS can acknowledge a publish before it counts the message as pending, so the daemon reads the stream for the first message after the consumer's delivered sequence.
 If NATS does not answer that read, the daemon treats the consumer as busy even when its waiting count is zero.

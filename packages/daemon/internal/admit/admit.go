@@ -933,11 +933,11 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	live := record.LiveRoots(issues, facts)
 
-	caughtUp := position.Reached(target)
+	holdBehind := boot || !position.Reached(target)
 	deferred := make(map[string]intake.DispatchIssue)
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
-		outcome, err := a.applySummary(ctx, tx, summary, live, !caughtUp || a.held(summary.Key))
+		outcome, err := a.applySummary(ctx, tx, summary, live, holdBehind || a.held(summary.Key))
 		if err != nil {
 			return nil, err
 		}
@@ -2461,6 +2461,11 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		live := record.LiveRoots(issues, facts)
 		slices.SortFunc(replay, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
 		for _, summary := range parentsFirst(replay) {
+			if position.HoldProof.Keys[summary.Key].Child != nil {
+				if _, err := blockers.NewMirror(a.store, a.project).Apply(ctx, tx, summary); err != nil {
+					return nil, fmt.Errorf("mirror the confirmed child %s: %w", summary.Key, err)
+				}
+			}
 			outcome, err := a.applySummary(ctx, tx, summary, live, false)
 			if err != nil {
 				return nil, err
@@ -2551,7 +2556,7 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 			proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
 			continue
 		}
-		if child := proof.Child; child != nil {
+		if child := proof.Child; child != nil && proof.SnapshotSeq == 0 {
 			releasable, err := a.prepareHeldChildRelease(ctx, tx, *child, pending)
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare the release of held child %s: %w", key, err)
@@ -2565,7 +2570,7 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 		if proof.Unrecorded {
 			dependencies = append(slices.Clone(proof.Blockers), proof.Parent)
 		}
-		if row.Seq < proof.SnapshotSeq {
+		if row.Seq < proof.SnapshotSeq && proof.Child == nil {
 			dependencies = append(dependencies, hold.summary.Blockers...)
 			dependencies = append(dependencies, hold.summary.Parent)
 		}
@@ -2594,6 +2599,10 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 	var replay []intake.DispatchIssue
 	for key, hold := range ready {
 		if progress[key].Seq < verified[key].SnapshotSeq {
+			if child := verified[key].Child; child != nil {
+				replay = append(replay, *child)
+				continue
+			}
 			replay = append(replay, hold.summary)
 		}
 	}

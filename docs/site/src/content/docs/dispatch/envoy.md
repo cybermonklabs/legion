@@ -1148,6 +1148,7 @@ the Dispatch consumer as busy when it cannot confirm idle. Held issues stay held
 cannot check their pending messages. Restore `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` for the
 daemon's NATS user so the poller can run those checks again. Once the acknowledgement floor
 reaches the reconcile target, a matching recorded give-up can account for a missing event on that issue.
+At boot, an issue with a missing or behind local record still needs its own Dispatch evidence when the consumer is idle.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today

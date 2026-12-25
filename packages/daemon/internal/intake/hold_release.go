@@ -88,12 +88,13 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 				if issue.Parent != nil {
 					hold.Parent = *issue.Parent
 				}
-				if snapshot == 0 && issue.Status == "todo" && hold.Parent != "" {
-					if history.appliedMutation == 0 {
+				if issue.Status == "todo" && hold.Parent != "" {
+					if history.appliedMutation > 0 {
+						child := ObservedIssue(issue)
+						hold.Child = &child
+					} else if snapshot == 0 {
 						return nil
 					}
-					child := ObservedIssue(issue)
-					hold.Child = &child
 				}
 				hold.Blockers = issue.BlockedBy
 			}
