@@ -194,9 +194,14 @@ func newStackedRigDaemon(t *testing.T) *rigDaemon {
 
 func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *rigDaemon {
 	t.Helper()
+	mark := func(what string) { t.Logf("%s rigmark %s", time.Now().UTC().Format("15:04:05.000"), what) }
+	mark("start")
 	natsURL := workflowNATS(t)
+	mark("nats")
 	proof := newLiveProofOn(t, natsURL)
+	mark("proof")
 	standIn := newDoneByChecksGitHub(t)
+	mark("standin")
 	dispatchOptions := scratchDispatchOptions{natsURL: natsURL, github: standIn.url}
 	if file.Child != nil && file.Child.Comment != "" {
 		listener := httptest.NewServer(newControllerRoleListener())
@@ -204,6 +209,7 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 		dispatchOptions.env = []string{"ENVOY_URL=" + listener.URL}
 	}
 	dispatch := startScratchDispatchOn(t, dispatchOptions)
+	mark("dispatch started")
 	r := rigDaemonOver(t, proof, dispatch, standIn, world)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -214,11 +220,14 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
 		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
+	mark("dispatch seeded")
 	handed, spec := r.seedRigDispatch(file)
+	mark("rig dispatch seeded")
 	r.built = &built{}
 	o := fakeRuntime(r.rt, r.built)
 	r.configureMoment(&o, file)
 	r.start(o, handed, spec)
+	mark("daemon started")
 	return r
 }
 
@@ -430,7 +439,7 @@ func (r *rigDaemon) passSteps(from, to int) {
 			next = stepPhase(r.t, r.world.steps[place+1])
 		}
 		r.passStep(step, next)
-		r.t.Logf("the walk: step %d, %s, passed; %s stands in %s", place+1, step, r.key, next)
+		r.t.Logf("%s the walk: step %d, %s, passed; %s stands in %s", time.Now().UTC().Format("15:04:05.000"), place+1, step, r.key, next)
 	}
 }
 

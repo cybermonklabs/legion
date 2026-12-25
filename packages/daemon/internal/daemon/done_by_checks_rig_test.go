@@ -1295,7 +1295,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 			g.mu.Unlock()
 			answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
 			routes.ServeHTTP(answered, r)
-			t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
+			t.Logf("%s github stand-in: %s %s %s answered %d", time.Now().UTC().Format("15:04:05.000"), standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
 		}
 	}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: handle})

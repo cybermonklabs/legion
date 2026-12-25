@@ -1330,7 +1330,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if response.StatusCode != http.StatusOK {
 		fail.Fatalf("the daemon serves HTTP on %s, and GET /healthz answered %s", d.base, response.Status)
 	}
-	t.Logf("the daemon answered /healthz %s after it started; boot stages: %s", time.Since(started).Round(time.Millisecond), bootStages(kept.String(), started))
+	t.Logf("%s the daemon answered /healthz %s after it started; boot stages: %s", time.Now().UTC().Format("15:04:05.000"), time.Since(started).Round(time.Millisecond), bootStages(kept.String(), started))
 	return d
 }
 
