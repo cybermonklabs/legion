@@ -231,6 +231,9 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 			return false, err
 		}
+		if err := e.resumeChecks(ctx, tx, issue); err != nil {
+			return false, err
+		}
 		return true, e.askCloseRead(ctx, tx, issue)
 	}
 	return false, nil

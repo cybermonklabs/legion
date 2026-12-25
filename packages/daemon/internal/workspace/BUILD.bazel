@@ -69,6 +69,7 @@ go_test(
     name = "workspace_test",
     size = "medium",  # keep
     srcs = [
+        "bookmark_template_test.go",
         "bookmark_test.go",
         "cache_packs_test.go",
         "cache_packs_tls_timeout_test.go",
@@ -132,7 +133,10 @@ go_test(
     ],
     embed = [":workspace"],
     shards = 4,  # keep
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],  # keep
     tools = [
         "git",
         "jj",

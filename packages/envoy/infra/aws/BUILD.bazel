@@ -141,7 +141,6 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_docker_docker//api/types/container",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
-        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ec2",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
@@ -184,10 +183,4 @@ go_tagged_test(
     ],
     tag = "natslive",
     tags = ["requires-docker"],
-)
-
-# keep
-exports_files(
-    ["dispatch_scripts_live_test.go"],
-    visibility = ["//.github/scripts:__pkg__"],
 )
