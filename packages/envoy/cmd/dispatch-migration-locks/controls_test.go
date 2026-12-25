@@ -132,7 +132,7 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 	if err := c.readTarget(ctx, tg); err != nil {
 		t.Fatal(err)
 	}
-	j := judgement{Migration: m.Name, Statements: tg.Statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}}
+	j := judgement{Migration: m.Name, Statements: tg.Statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}, Catalog: tg.Catalog}
 	for _, name := range kept {
 		j.Kept[name] = true
 	}
@@ -143,13 +143,10 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 			t.Fatalf("a run of %s is on %s, which the schema does not hold", m.Name, r.relation)
 		}
 		options := runOptions{Kind: r.kind, Relation: relation, Holders: r.holders, Probes: r.kind != "discovery", Policy: r.policy, ReleaseAfter: r.releaseAfter}
-		var made runResult
 		if options.keepsHolders() {
 			options.RetryBudget = proofBudget(tg)
-			made = c.run(ctx, tg, options)
-		} else {
-			made = c.timedRun(ctx, tg, options)
 		}
+		made := c.timedRun(ctx, tg, options)
 		got.runs = append(got.runs, made)
 		j.Transactions = append(j.Transactions, made.Transactions...)
 		j.Probes = append(j.Probes, made.Probes...)

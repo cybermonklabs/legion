@@ -195,6 +195,8 @@ type probeResult struct {
 	Transaction     string
 	LockTimeout     time.Duration
 	Took            time.Duration
+	Started         time.Time
+	Ended           time.Time
 	TimedOut        bool
 	ObservedWaiting bool
 	Err             string
@@ -203,6 +205,7 @@ type probeResult struct {
 type judgement struct {
 	Migration     string
 	Statements    []pgmigrate.StatementLock
+	Catalog       catalog
 	RunnerTimeout time.Duration
 	Kept          map[string]bool
 	List          everyPageList
@@ -274,7 +277,7 @@ func (j judgement) oneTable() verdict {
 			if shareOrStronger(lock.Mode) {
 				strong[lock.Relation] = append(strong[lock.Relation], modeName(lock.Mode)+" "+state)
 			}
-			if lock.Granted && locksRows(lock.Mode) {
+			if lock.Granted && locksRows(lock.Mode) && j.Catalog.byName[lock.Relation].Kind != "v" {
 				rows[lock.Relation] = append(rows[lock.Relation], modeName(lock.Mode))
 			}
 		}
@@ -362,12 +365,38 @@ func (j judgement) everyPageList() verdict {
 	return v
 }
 
-func readerBound(statements []pgmigrate.StatementLock, relation string, runner time.Duration) (time.Duration, string) {
-	if statement, request, ok := pgmigrate.MatchStatementLock(statements, relation, "AccessExclusiveLock"); ok && request.Timeout.Known && request.Timeout.Duration > 0 {
-		return request.Timeout.Duration, fmt.Sprintf("the effective lock_timeout of %q", firstLineOf(statement.Text))
+func readerBound(statements []pgmigrate.StatementLock, relation string) (time.Duration, string) {
+	var bound time.Duration
+	var requests []string
+	unresolved := false
+	for _, statement := range statements {
+		for _, request := range statement.Requests {
+			if request.Relation != strings.TrimPrefix(relation, "public.") || request.Mode != "AccessExclusiveLock" {
+				continue
+			}
+			setting := request.Timeout.Duration.String()
+			switch {
+			case !request.Timeout.Known:
+				setting = "unknown (" + request.Timeout.Reason + ")"
+				unresolved = true
+			case request.Timeout.Duration <= 0:
+				setting = "0 (no finite bound)"
+				unresolved = true
+			case bound != 0 && bound != request.Timeout.Duration:
+				unresolved = true
+			default:
+				bound = request.Timeout.Duration
+			}
+			requests = append(requests, fmt.Sprintf("%s in %q", setting, firstLineOf(statement.Text)))
+		}
 	}
-	bound := largestKnownBound(statements, relation, runner)
-	return bound, "the largest known lock bound of the migration's requests on " + relation
+	if len(requests) == 0 {
+		return 0, ""
+	}
+	if unresolved {
+		return 0, "unresolved request attribution: the ACCESS EXCLUSIVE requests on " + relation + " have conflicting or unknown effective lock_timeout values (" + strings.Join(requests, "; ") + ")"
+	}
+	return bound, "the unique effective lock_timeout of the ACCESS EXCLUSIVE requests on " + relation
 }
 
 func largestKnownBound(statements []pgmigrate.StatementLock, relation string, runner time.Duration) time.Duration {
@@ -395,10 +424,21 @@ func (j judgement) readProbe() verdict {
 		if p.Kind != holdRead {
 			continue
 		}
-		bound, basis := readerBound(j.Statements, p.Relation, j.RunnerTimeout)
+		bound, basis := readerBound(j.Statements, p.Relation)
 		if p.Err != "" {
 			v.fail(diagnostic{Relation: p.Relation, Mode: "ACCESS SHARE",
 				Detail: fmt.Sprintf("a %s reader probe failed: %s", p.Trigger, p.Err)}, p.Run)
+			continue
+		}
+		if bound == 0 {
+			if p.Took <= readMargin {
+				continue
+			}
+			if basis == "" {
+				basis = "unresolved request attribution: no ACCESS EXCLUSIVE request explains a reader wait on " + p.Relation
+			}
+			v.fail(diagnostic{Relation: p.Relation, Mode: "ACCESS SHARE",
+				Detail: fmt.Sprintf("a %s reader probe waited %s, but its request's lock bound cannot be judged: %s", p.Trigger, roundDuration(p.Took), basis)}, p.Run)
 			continue
 		}
 		if p.Took > bound+readMargin {

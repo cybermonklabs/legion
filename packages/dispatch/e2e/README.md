@@ -261,11 +261,15 @@ Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_every_page_tables` runs `e2e/every-page-tables.e2e.ts` alone, small so that CI runs it on each pull request that reaches it; no shard holds that file.
 The target uses this tree's `//packages/dispatch:web_dist` and prebuilt Dispatch server with an isolated PostgreSQL 18 database that the harness migrates and the row seeds.
 It runs one Chromium worker with no retries or `requires-userns` tag.
+It selects the server's stored-roster path with `DISPATCH_E2E_ROSTER_UNCACHED=0`; the rest of the suite keeps the uncached listener default.
+The pinned issue has a route, and its captured pinned-issues replay must read `route_roster`.
 The row discovers the requests shared by two pages at desktop and compact widths, checks them against a shell-only page, and replays each through `POST /api/v1/statements/_test/read`.
 The replay uses the discovering browser context's cookie, the dashboard origin, and the captured `Dispatch-Trees` and `Dispatch-Web-Build` headers.
-Its log maps each request to its relations; the `every-page requests` attachment retains the SQL, relations, refusals and cold/warm Inbox captures.
+Its log maps each request to its relations and retains the full `EVERY-PAGE-REPLAYS` JSON, including SQL, reasons, safe replay headers and cold/warm Inbox captures.
+The `every-page requests` attachment holds the same captures.
 The cold/warm text capture uses a request from a separately opened Inbox page; the log keeps those auxiliary replays apart from the shell's common requests.
-An unlisted relation fails with its request and table name.
+An unlisted relation of a discovered shell request fails with its request and table name.
+Auxiliary Inbox captures must resolve without fallback and retain their cold/warm tree checks, but contribute no relation to the shell's subset assertion.
 Run this target alone from the repository root:
 
 ```bash

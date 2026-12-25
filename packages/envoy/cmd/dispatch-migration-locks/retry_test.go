@@ -276,6 +276,46 @@ func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
 			t.Errorf("the proof made %d attempts, want 3", proof.Retry.Attempts)
 		}
 	})
+	t.Run("explicit_bound_without_existing_requests", func(t *testing.T) {
+		for _, row := range []struct {
+			name, sql, bound string
+		}{
+			{"new_table", "set local lock_timeout = '20s';\ncreate table made (id int);\n", "20s"},
+			{"replaced_before_fill", "set local lock_timeout = '20s';\nset local lock_timeout = '500ms';\nupdate things set kind = 'filled';\n", "20s"},
+			{"no_relation", "set local lock_timeout = '20s';\nselect 1;\n", "20s"},
+			{"new_table_without_bound", "set local lock_timeout = '0';\ncreate table made (id int);\n", "0s"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				result, _, _, _ := judgeAdded(t, "20261207190000_explicit_bound.up.sql", row.sql, "")
+				if result.Report.passed() || len(result.Report.Failures) != 1 {
+					t.Fatalf("the explicit bound %s passed %t with failures %q; want one bound refusal", row.bound, result.Report.passed(), result.Report.Failures)
+				}
+				if slices.ContainsFunc(result.Runs, func(r runResult) bool { return r.Options.ExpectRetries }) {
+					t.Error("an explicit refused bound ran a retry proof")
+				}
+				for _, want := range []string{"lock_timeout", row.bound, "remedy: a lock_timeout of 10s or less"} {
+					if !strings.Contains(result.Report.Failures[0], want) {
+						t.Errorf("the bound refusal %q does not name %q", result.Report.Failures[0], want)
+					}
+				}
+				for _, v := range result.Report.verdicts() {
+					if !v.Verdict.passed() {
+						t.Errorf("the bound refusal changed the %s verdict: %+v", v.Rule, *v.Verdict)
+					}
+				}
+			})
+		}
+		t.Run("new_table_at_limit", func(t *testing.T) {
+			result, _, _, _ := judgeAdded(t, "20261207190000_explicit_bound.up.sql",
+				"set local lock_timeout = '10s';\ncreate table made (id int);\n", "")
+			if !result.Report.passed() {
+				t.Fatalf("a new table at the allowed bound failed: %+v", result.Report)
+			}
+			if slices.ContainsFunc(result.Runs, func(r runResult) bool { return r.Options.ExpectRetries }) {
+				t.Error("a new table with no existing relation ran a retry proof")
+			}
+		})
+	})
 	for _, row := range []struct{ name, sql, bound string }{
 		{"twenty_seconds", fill("20s"), "a lock_timeout of 20s"},
 		{"no_bound", fill("0"), "a lock_timeout of 0s, which is no bound"},

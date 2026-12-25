@@ -62,6 +62,7 @@ func TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder(t *testing.T) {
 	var out bytes.Buffer
 	c := testChecker(t, &out)
 	template, err := c.buildBase(ctx, ch.Base, ch.BaseMigrations)
+	t.Logf("base setup:\n%s", out.String())
 	if err != nil {
 		t.Fatalf("build the base: %v\n%s", err, out.String())
 	}
@@ -119,6 +120,7 @@ func TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs(t *testing.T) {
 	c := testChecker(t, &out)
 	passed, err := c.judgeChange(judgingContext(t), fixtureChange(t, twoAddedMigrations...))
 	output := out.String()
+	t.Logf("report:\n%s", output)
 	if err != nil || !passed {
 		t.Fatalf("the check passed %t (%v), want true:\n%s", passed, err, output)
 	}
@@ -199,6 +201,7 @@ func TestAnAddedBaselineIsRecordedNotJudged(t *testing.T) {
 		after, "create table after_baseline (id bigint);\n",
 	)))
 	output := out.String()
+	t.Logf("baseline report:\n%s", output)
 	if err != nil || !passed {
 		t.Fatalf("the check passed %t (%v), want true: a baseline's statements run on no database that records a version:\n%s", passed, err, output)
 	}
