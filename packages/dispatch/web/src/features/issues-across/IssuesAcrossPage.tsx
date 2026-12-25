@@ -91,6 +91,7 @@ function IssueRankMark({ issueKey }: { issueKey: string }): ReactNode {
 function IssuesAcrossTable({
   issues,
   nextOffset,
+  fetching,
   loadingMore,
   moreError,
   onLoadMore,
@@ -98,6 +99,7 @@ function IssuesAcrossTable({
 }: {
   issues: readonly IssueSummary[];
   nextOffset: number | undefined;
+  fetching: boolean;
   loadingMore: boolean;
   moreError: Error | undefined;
   onLoadMore: () => void;
@@ -150,13 +152,13 @@ function IssuesAcrossTable({
   const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
   const requested = useRef<number | undefined>(undefined);
   const loadNext = useCallback(() => {
-    requested.current = nextOffset;
+    if (!fetching) requested.current = nextOffset;
     onLoadMore();
-  }, [nextOffset, onLoadMore]);
+  }, [fetching, nextOffset, onLoadMore]);
   useEffect(() => {
     if (
       nextOffset === undefined ||
-      loadingMore ||
+      fetching ||
       lastDrawn === undefined ||
       lastDrawn < rows.length - NEAR_END_ROWS ||
       requested.current === nextOffset
@@ -164,7 +166,7 @@ function IssuesAcrossTable({
       return;
     }
     loadNext();
-  }, [lastDrawn, loadNext, loadingMore, nextOffset, rows.length]);
+  }, [fetching, lastDrawn, loadNext, nextOffset, rows.length]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>
@@ -260,6 +262,7 @@ function IssuesAcross(): ReactNode {
       ) : (
         <RankContext.Provider value={rank}>
           <IssuesAcrossTable
+            fetching={issues.isFetching}
             issues={rows}
             loadingMore={issues.isFetchingNextPage}
             nextOffset={lastPage === undefined ? undefined : nextIssuesOffset(lastPage)}

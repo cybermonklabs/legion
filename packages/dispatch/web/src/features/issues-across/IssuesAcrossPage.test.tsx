@@ -415,6 +415,30 @@ test("a create event with the end of the loaded rows drawn reads the next page o
   ]);
 });
 
+test("the end drawn while a live reread is in flight reads the next page once the reread settles", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const reread = Promise.withResolvers<void>();
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(items, undefined, reread.promise);
+  expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  await createIssueLive(client, items, "AA-102");
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await scrollTo(screen.getByTestId("issues-across-scroll"), 48 * 100, true);
+  expect(screen.getByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
+  expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+  await act(async () => {
+    reread.resolve();
+  });
+  expect(await screen.findByRole("row", { name: "AA-101 Work AA-101" })).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads).toEqual([
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=100&open=true&sort=rank",
+  ]);
+});
+
 test("a failed next page is read again only on Retry or Show more", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
   viewportHeight = 4740;
