@@ -186,9 +186,6 @@ const LegionStateIntake = 1
 // write (LiveBelowNativeRemovalProtocol).
 const NativeRemovalProtocol = 1
 
-// selectLiveBelowNativeRemovalProtocol reads each row below the native removal step's protocol ($2)
-// whose heartbeat is within $1 seconds of the database's now(), the live window selectLive reads,
-// the oldest process first.
 const selectLiveBelowNativeRemovalProtocol = `
 	select instance::text, commit, heartbeat_at
 	from server_processes
@@ -217,8 +214,6 @@ func LiveBelowNativeRemovalProtocol(ctx context.Context, db store.Queryer) ([]Pr
 	return below, nil
 }
 
-// nativeRemovalSetting is the native removal step's configured value as a row reports it, on or
-// off.
 func nativeRemovalSetting(step bool) string {
 	if step {
 		return "on"
@@ -228,17 +223,12 @@ func nativeRemovalSetting(step bool) string {
 
 // ProcessSetting is one live process's native removal step value, as its row reports it.
 type ProcessSetting struct {
-	ID          string
-	Commit      string
-	HeartbeatAt time.Time
-	// NativeRemovalSetting is on or off, and nil for a row of a build before the value report,
-	// which writes none.
+	ID                   string
+	Commit               string
+	HeartbeatAt          time.Time
 	NativeRemovalSetting *string
 }
 
-// selectLiveNativeRemovalSettings reads each row whose heartbeat is within $1 seconds of the
-// database's now(), the live window selectLive reads, with its native removal step value, the
-// oldest process first.
 const selectLiveNativeRemovalSettings = `
 	select instance::text, commit, heartbeat_at, native_removal_setting
 	from server_processes

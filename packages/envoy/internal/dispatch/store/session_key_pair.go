@@ -27,8 +27,6 @@ const FollowRemovalLockNamespace int32 = 0x46524D4C
 // the caller's wait, or at its one try: fn did not run.
 var ErrSessionKeyPairHeld = errors.New("another session holds the advisory key")
 
-// sessionKeyPairLock and sessionKeyPairUnlock take and free a two-key session advisory lock whose
-// second key is the hashtext of a text, as the owner locks key theirs (ownerLock).
 const (
 	sessionKeyPairLock   = "select pg_try_advisory_lock($1, hashtext($2::text))"
 	sessionKeyPairUnlock = "select pg_advisory_unlock($1, hashtext($2::text))"
@@ -67,10 +65,6 @@ func (s *Store) WithSessionKeyPair(
 	return fn(ctx, conn)
 }
 
-// pollSessionKeyPair tries the key on conn until it is granted or wait has passed on the store's
-// clock, pausing as pollSessionKey does (migrationLockBackoff) but never past the wait's end; a
-// wait of zero is one try. The try goes in exec mode, as pollSessionKey's does, since the session's
-// reset empties the connection's statement cache.
 func (s *Store) pollSessionKeyPair(ctx context.Context, conn *pgx.Conn, namespace int32, key string, wait time.Duration) (bool, error) {
 	clk := s.clk()
 	until := clk.Now().Add(wait)
@@ -91,9 +85,6 @@ func (s *Store) pollSessionKeyPair(ctx context.Context, conn *pgx.Conn, namespac
 	}
 }
 
-// freeSessionKeyPair frees the key WithSessionKeyPair took on conn and gives conn back once its
-// session is reset, or closes it where the unlock or the reset did not answer (unlockSessionKey's
-// rule).
 func freeSessionKeyPair(conn *pgxpool.Conn, namespace int32, key string) {
 	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, sessionKeyPairUnlock, namespace, key)
 	switch {

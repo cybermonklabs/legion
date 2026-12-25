@@ -19,29 +19,14 @@ type ServedRead struct {
 	At     time.Time `json:"at"`
 }
 
-// The answers of ServedRead. servedReadFailed names a failed read alone, since /healthz needs no
-// sign-in and its error goes to the log.
 const (
 	servedReadServed = "served"
 	servedReadAbsent = "absent"
 	servedReadFailed = "read_failed"
 )
 
-// servedReadBound bounds each read of catch-up's served key on the real clock, whatever reader the
-// latch holds: Start makes the first before the process serves, and no read may hold the start
-// past it.
 const servedReadBound = time.Second
 
-// repair is the repair of a restore of the database that lost the turn-on record, on a latch whose
-// setting is on: Start runs it once where its read finds no record, and each tick before TurnOn. It
-// reads the turn-on record and the turn-off record, and where either exists it reads nothing more.
-// Otherwise it reads catch-up's served key (readServed), and on served it writes the record in
-// TurnOn's transaction (writeTurnOnRecord), with no read of the turn-on's other facts: that
-// transaction reads the live processes below the step's protocol again and writes nothing beside
-// one. It keeps that write's answer, the pending list /healthz reports, as TurnOn keeps its own:
-// empty once the record has committed, each live process below the protocol it found, or
-// write_failed. It answers that list and true where it tried the write, and false where it did not,
-// so the tick's TurnOn judges the facts as before.
 func (l *Latch) repair(ctx context.Context) (TurnOnPending, bool) {
 	if !l.setting {
 		return nil, false
@@ -72,11 +57,6 @@ func (l *Latch) repair(ctx context.Context) (TurnOnPending, bool) {
 	return pending, true
 }
 
-// readServed reads catch-up's served key through the latch's reader, under a context whose
-// deadline is servedReadBound on the real clock, and keeps the answer, with its time on the
-// latch's clock, for /healthz: served, absent, or read_failed for an error, a passed bound or a
-// latch with no reader, whose error goes to the log alone. A latch with no reader logs that, at
-// INFO, the first time it would read, and nothing more.
 func (l *Latch) readServed(ctx context.Context) bool {
 	answer, served := servedReadFailed, false
 	if l.served == nil {

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// latchTestCommit is the commit the turn-on records these rows write name.
 const latchTestCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // The native removal step's turn-on record decides a process's start and its /healthz, whatever
@@ -34,9 +33,6 @@ const latchTestCommit = "0123456789abcdef0123456789abcdef01234567"
 func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 	t.Parallel()
 
-	// A process whose setting is on and that finds no record serves with the step off and writes
-	// no record. Once the record exists, a restart with the setting off warns that the step is on,
-	// naming the record's time and commit, and reports the step on.
 	t.Run("row_06", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -59,12 +55,6 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		off.requireNativeRemoval(t, false, &recorded.TurnedOnAt, "present", true)
 	})
 
-	// /healthz reports the setting as the process read it, and the record and the step from its
-	// read of the record: with no record the step is off at either setting, and with the record it
-	// is on at either setting. Every fact of the turn-on holds but DISPATCH_INBOX_PREFIX, which no
-	// process of this tree sets, so with the setting on and no record the tick lists that one fact
-	// pending; and once the test writes the record into its table, the next answer, with no tick
-	// between, reports the step on and nothing pending, never the step on and a pending fact.
 	t.Run("row_07", func(t *testing.T) {
 		t.Parallel()
 		for _, recordedRow := range []bool{false, true} {
@@ -96,9 +86,6 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		}
 	})
 
-	// Where the record exists, a process with NATS turned off refuses to start, naming
-	// DISPATCH_NATS_DISABLED, at either setting, and writes nothing; with no record, a process with
-	// NATS turned off and the setting off starts.
 	t.Run("row_08", func(t *testing.T) {
 		t.Parallel()
 		recordedDatabase := storetest.Open(t)
@@ -121,9 +108,6 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		process.requireNativeRemoval(t, false, nil, "absent", false)
 	})
 
-	// Two processes of one database, A with the setting off and B with it on, report the step on
-	// at their next /healthz answer once the record is written, with no tick of either between:
-	// /healthz reads the record in its database probe.
 	t.Run("row_09", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -142,11 +126,6 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		b.requireNativeRemoval(t, true, &recorded.TurnedOnAt, "present", true)
 	})
 
-	// A process whose database user may not read the record's table starts and serves: /healthz
-	// answers 200 with ok and db as its schema read decided them, the step not on and the read
-	// named failed, with no text of the database's error, which the log holds; and a person's
-	// subscriber DELETE of a session's legacy follow answers 503 ENVOY_UNAVAILABLE from its own
-	// failed read, asking the listener nothing.
 	t.Run("row_14", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -178,9 +157,6 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		}
 	})
 
-	// A probe whose schema read fails reads no record: once the process serves, its database user
-	// loses the read of schema_migrations, and /healthz answers 503 with db false, the read of the
-	// record named failed, the step not on and no time, never a record absent that it did not read.
 	t.Run("probe_failed", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -197,8 +173,6 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		answer.require(t, false, nil, "read_failed", false)
 	})
 
-	// Each process reports its configured value in its server_processes row: a process at the
-	// setting off and one at on, each the only process of a database of its own, once healthy.
 	t.Run("reports_its_configured_value", func(t *testing.T) {
 		t.Parallel()
 		_, natsURL := testnats.Start(t)
@@ -222,9 +196,6 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 		}
 	})
 
-	// A process whose setting is on and that finds no record reads catch-up's served key at its
-	// start, before it serves, and /healthz reports the read's answer: absent, from a bucket
-	// envoy_context_records made before the process starts and holding no served key.
 	t.Run("reports_its_served_read", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -244,14 +215,11 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 	})
 }
 
-// recordedTurnOn is the native removal step's turn-on record as its table holds it.
 type recordedTurnOn struct {
 	TurnedOnAt time.Time
 	Commit     string
 }
 
-// writeTurnOnRecord writes the turn-on record through api.WriteTurnOnRecord, as the turn-on's write
-// writes it, in a transaction of its own, and answers it as its table then holds it.
 func writeTurnOnRecord(t *testing.T, database *store.Store) recordedTurnOn {
 	t.Helper()
 	ctx := t.Context()
@@ -273,7 +241,6 @@ func writeTurnOnRecord(t *testing.T, database *store.Store) recordedTurnOn {
 	return *written
 }
 
-// readTurnOnRecord answers the turn-on record, or nil where its table is empty.
 func readTurnOnRecord(t *testing.T, database *store.Store) *recordedTurnOn {
 	t.Helper()
 	var record recordedTurnOn
@@ -287,12 +254,6 @@ func readTurnOnRecord(t *testing.T, database *store.Store) *recordedTurnOn {
 	return &record
 }
 
-// seedTurnOnFactsButThePrefix makes every fact of the turn-on hold on database but
-// DISPATCH_INBOX_PREFIX, which no process of this tree sets: the record of unproven session
-// removals started 2 days ago, its span too, so both at or before 00:00 UTC of the last complete
-// UTC day, its newest heartbeat a minute ago, so a tick's heartbeat keeps the span, every age on
-// the database's clock, and no unproven removal of any kind. A process that starts on it keeps the
-// start row, which it writes only where none is there.
 func seedTurnOnFactsButThePrefix(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -302,10 +263,6 @@ func seedTurnOnFactsButThePrefix(t *testing.T, database *store.Store) {
 	}
 }
 
-// startLatchProcess starts Dispatch on databaseURL with DISPATCH_NATIVE_REMOVAL_STEP at setting and
-// NATS at natsURL, or NATS turned off where it is empty, with env added. provisioned is that an
-// earlier process of the row has already provisioned that NATS's stream. Every process of these
-// rows carries one signing key, so two of them serve one database.
 func startLatchProcess(t *testing.T, databaseURL, setting, natsURL string, provisioned bool, env map[string]string) *dispatchProcess {
 	t.Helper()
 	settings := map[string]string{"DISPATCH_NATIVE_REMOVAL_STEP": setting}
@@ -315,8 +272,6 @@ func startLatchProcess(t *testing.T, databaseURL, setting, natsURL string, provi
 	})
 }
 
-// nativeRemovalAnswer is one /healthz answer as these rows read it: its status and body as written,
-// which every failure prints, ok, db, and the native_removal object's members as written.
 type nativeRemovalAnswer struct {
 	status        int
 	body          string
@@ -325,7 +280,6 @@ type nativeRemovalAnswer struct {
 	NativeRemoval map[string]json.RawMessage `json:"native_removal"`
 }
 
-// readNativeRemoval reads the process's /healthz once.
 func (p *dispatchProcess) readNativeRemoval(t *testing.T) nativeRemovalAnswer {
 	t.Helper()
 	read := p.send(t, http.MethodGet, "/healthz", "", nil)
@@ -336,8 +290,6 @@ func (p *dispatchProcess) readNativeRemoval(t *testing.T) nativeRemovalAnswer {
 	return answer
 }
 
-// requireNativeRemoval reads the process's /healthz once and requires it to answer 200 with the
-// native_removal object require names.
 func (p *dispatchProcess) requireNativeRemoval(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool) {
 	t.Helper()
 	answer := p.readNativeRemoval(t)
@@ -347,18 +299,11 @@ func (p *dispatchProcess) requireNativeRemoval(t *testing.T, setting bool, turne
 	answer.require(t, setting, turnedOnAt, record, step)
 }
 
-// require requires the answer's native_removal object to hold exactly setting, turned_on_at at
-// turnedOnAt, or null where it is nil, record, step and an empty pending list, beside the record of
-// unproven session removals, which unproven_removals_test.go reads, and turn_off_record and
-// served_read, whose values differ by row and which the api package's tests and
-// reports_its_served_read read.
 func (a nativeRemovalAnswer) require(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool) {
 	t.Helper()
 	a.requirePending(t, setting, turnedOnAt, record, step)
 }
 
-// requirePending is require with pending listing exactly the facts pending names, by each entry's
-// fact, in that order.
 func (a nativeRemovalAnswer) requirePending(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool, pending ...string) {
 	t.Helper()
 	var got struct {
@@ -393,13 +338,6 @@ func (a nativeRemovalAnswer) requirePending(t *testing.T, setting bool, turnedOn
 	}
 }
 
-// latchTestRole is a login role of the test's own on database's own database, no superuser, since a
-// revoke does not bind a superuser, and the URL a process logs in with as it. A database that
-// refuses to create it fails the test. The role may use and create in schema public, as a process's
-// migration needs, take every privilege on every table and read every sequence. Its cleanup,
-// registered as soon as it exists, runs after the processes the test starts later have stopped and
-// before the database's own drop: on the login that made the grants it revokes each of them, which
-// a drop of the role needs, and drops the role.
 func latchTestRole(t *testing.T, database *store.Store) (databaseURL, role string) {
 	t.Helper()
 	ctx := t.Context()
@@ -437,7 +375,6 @@ func latchTestRole(t *testing.T, database *store.Store) (databaseURL, role strin
 	return login.String(), role
 }
 
-// revokeFromLatchTestRole revokes privilege, a grant latchTestRole made, from role.
 func revokeFromLatchTestRole(t *testing.T, database *store.Store, privilege, role string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), "revoke "+privilege+" from "+role); err != nil {
@@ -445,20 +382,14 @@ func revokeFromLatchTestRole(t *testing.T, database *store.Store, privilege, rol
 	}
 }
 
-// legacyFollowSession is the session whose legacy follow the row's listener holds.
 const legacyFollowSession = "planner"
 
-// legacyFollowListener stands in for the listener's interests surface (cmd/listener/api.go): it
-// answers each session's legacy follow, its interest's topics, and removes topics as the listener
-// does, counting each removal Dispatch asks it for.
 type legacyFollowListener struct {
 	*httptest.Server
 	topics   atomic.Pointer[map[string][]string]
 	removals atomic.Int32
 }
 
-// startLegacyFollowListener serves the listener's interests on loopback until the test ends, with
-// no session following anything until follow.
 func startLegacyFollowListener(t *testing.T) *legacyFollowListener {
 	t.Helper()
 	listener := &legacyFollowListener{}
@@ -488,7 +419,6 @@ func startLegacyFollowListener(t *testing.T) *legacyFollowListener {
 	return listener
 }
 
-// follow makes session's legacy follow topics.
 func (l *legacyFollowListener) follow(session string, topics ...string) {
 	l.topics.Store(&map[string][]string{session: topics})
 }

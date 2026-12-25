@@ -20,10 +20,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
-// runReleaseCommandWith runs envoy-dispatch with args as runReleaseCommand does, with
-// DISPATCH_NATIVE_REMOVAL_STEP at value, or unset where value is nil, and answers its exit code and
-// everything it printed. Its database is on a closed local port, so a command that gets past its
-// settings fails at its first connection.
 func runReleaseCommandWith(t *testing.T, value *string, args ...string) (int, string) {
 	t.Helper()
 	cmd := releaseCommand(t, map[string]string{"DATABASE_URL": "postgres://dispatch@127.0.0.1:1/dispatch"}, args...)

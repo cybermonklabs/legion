@@ -514,9 +514,6 @@ export type DispatchEvent =
       readonly type: "subscription.removed";
       readonly payload: SubscriptionRemovedEventPayload;
     })
-  /** A follow removal's progress, on the owner of the `subscription.remove_requested` it names:
-   *  its legacy part's success, or the refusal that ended it. Dispatch settles each at insert, so
-   *  its outbox sends neither to a session, a topic or a webhook. */
   | (DispatchEventBase & {
       readonly type: "subscription.remove_legacy_done";
       readonly payload: SubscriptionRemoveLegacyDoneEventPayload;

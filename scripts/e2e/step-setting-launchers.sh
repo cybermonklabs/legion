@@ -32,7 +32,6 @@ fail() {
   exit 1
 }
 
-# A comment that names the step sets nothing, so its lines are left out.
 step_lines() {
   grep -n -F "$step" "$root/$1" 2>/dev/null | grep -v -E '^[0-9]+:[[:space:]]*(#|//|\*)' || true
 }

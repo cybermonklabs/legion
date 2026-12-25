@@ -22,13 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// turnOffApproval is the approval these tests hand the turn-off command.
 var turnOffApproval = TurnOffApproval{By: "a person", Link: "https://dispatch.example/INFRA-1/comment/answer"}
 
-// insertProcessAt writes, through db, a server_processes row at the native removal step's protocol,
-// which the floor trigger admits beside the turn-on record, reporting setting, an SQL literal
-// ('on', 'off' or null), whose heartbeat is age before the database's now(), and answers the row's
-// instance. No heartbeat refreshes the row.
 func insertProcessAt(t *testing.T, db execer, setting string, age time.Duration) string {
 	t.Helper()
 	instance := uuid.NewString()
@@ -42,15 +37,11 @@ func insertProcessAt(t *testing.T, db execer, setting string, age time.Duration)
 	return instance
 }
 
-// insertLiveProcess is insertProcessAt of a row whose heartbeat is a day after the database's
-// now(), so it stays live for the whole test.
 func insertLiveProcess(t *testing.T, database *store.Store, setting string) string {
 	t.Helper()
 	return insertProcessAt(t, database.Pool, setting, -24*time.Hour)
 }
 
-// writeTurnOffRecordAtStart starts a latch whose setting is off on served, as a process of the
-// value off starts, which writes the turn-off record where the turn-on record exists.
 func writeTurnOffRecordAtStart(t *testing.T, served *store.Store, logger *slog.Logger) {
 	t.Helper()
 	latch := NewLatch(served.Pool, false, false, turnOnRecordCommit, clock.Real(), nil)
@@ -60,7 +51,6 @@ func writeTurnOffRecordAtStart(t *testing.T, served *store.Store, logger *slog.L
 	}
 }
 
-// turnOffRecorded reads whether the turn-off record exists.
 func turnOffRecorded(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var recorded bool
@@ -70,7 +60,6 @@ func turnOffRecorded(t *testing.T, database *store.Store) bool {
 	return recorded
 }
 
-// turnOffRow is a row of native_removal_turn_offs.
 type turnOffRow struct {
 	ID               int64
 	ApprovedBy       string
@@ -80,7 +69,6 @@ type turnOffRow struct {
 	RecordCommit     string
 }
 
-// turnOffRows reads every row of native_removal_turn_offs, in order.
 func turnOffRows(t *testing.T, database *store.Store) []turnOffRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -103,8 +91,6 @@ func turnOffRows(t *testing.T, database *store.Store) []turnOffRow {
 	return read
 }
 
-// turnOffHealthz is latch's /healthz object as a request reads it: Latch.Healthz given that
-// request's reads of the turn-on record and of the turn-off record.
 func turnOffHealthz(t *testing.T, latch *Latch, database *store.Store) NativeRemovalState {
 	t.Helper()
 	state, err := ReadTurnOnRecord(t.Context(), database.Pool)
@@ -118,9 +104,6 @@ func turnOffHealthz(t *testing.T, latch *Latch, database *store.Store) NativeRem
 	return latch.Healthz(RecordRead{State: state, Read: true, TurnOff: turnOff, TurnOffRead: true})
 }
 
-// requireTurnOffRefused requires err, the turn-off command's answer, to be its own refusal naming
-// exactly want's facts, each process by its id, commit and value, and the turn-on record to read
-// as recorded, with no turn-off appended.
 func requireTurnOffRefused(t *testing.T, database *store.Store, recorded TurnOnRecord, err error, want TurnOffRefusal) {
 	t.Helper()
 	var refusal *TurnOffRefusal
@@ -147,7 +130,6 @@ func requireTurnOffRefused(t *testing.T, database *store.Store, recorded TurnOnR
 	}
 }
 
-// settingOf is the value of a live process's row as ProcessSetting holds it.
 func settingOf(instance string, value *string) processes.ProcessSetting {
 	return processes.ProcessSetting{ID: instance, Commit: "commit-" + instance[:8], NativeRemovalSetting: value}
 }
@@ -163,7 +145,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 	t.Parallel()
 	on := "on"
 
-	// One live process reports on and the turn-off record is present: refused, naming it.
 	t.Run("on_process", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -175,8 +156,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 		requireTurnOffRefused(t, database, recorded, err, TurnOffRefusal{NotOff: []processes.ProcessSetting{settingOf(reportsOn, &on)}})
 	})
 
-	// Every live process reports off, and the turn-off record's write failed, for a database user
-	// without insert on its table, so no turn-off record exists: refused for it.
 	t.Run("no_turn_off_record", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -191,7 +170,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 		requireTurnOffRefused(t, database, recorded, err, TurnOffRefusal{NoTurnOffRecord: true})
 	})
 
-	// No turn-on record exists: refused for it, and nothing is appended.
 	t.Run("no_turn_on_record", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -206,9 +184,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 		}
 	})
 
-	// Every live process reports off and the turn-off record is present: the command deletes the
-	// turn-on record with the record's trigger in place, appends the approval with the deleted
-	// record's time and commit, and /healthz then reports the step off.
 	t.Run("deletes", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -242,8 +217,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 		}
 	})
 
-	// The same state with an empty giver, and with an empty link: refused, naming the field, before
-	// any statement, so a pool that answers none refuses the same.
 	for _, row := range []struct {
 		name     string
 		approval TurnOffApproval
@@ -268,8 +241,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 		})
 	}
 
-	// One live process of a build at the step's protocol from before the value report reports no
-	// value, which counts as not off: refused, naming it.
 	t.Run("no_value", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -281,9 +252,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 		requireTurnOffRefused(t, database, recorded, err, TurnOffRefusal{NotOff: []processes.ProcessSetting{settingOf(noValue, nil)}})
 	})
 
-	// The trigger's live window is the command's, processes.LiveWindow: in one transaction, so both
-	// read one now(), a row reporting on whose heartbeat is a second inside the window refuses a
-	// marked delete with every other fact holding.
 	t.Run("window_live", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -307,8 +275,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 		requireTurnOnRecord(t, database, true, "after the refused delete")
 	})
 
-	// A row reporting on whose heartbeat is a second past the live window lives for neither the
-	// command nor the trigger: the command deletes the record.
 	t.Run("window_lapsed", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -322,7 +288,6 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 	})
 }
 
-// closedPool is a pool that answers no statement: each fails at once, with no connection.
 func closedPool(t *testing.T) *store.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig("postgres://latch@127.0.0.1:1/latch")
@@ -344,8 +309,6 @@ func closedPool(t *testing.T) *store.Pool {
 func TestTheTurnOffRecordFollowsTheTurnOnRecord(t *testing.T) {
 	t.Parallel()
 
-	// A latch whose value is off writes the record at Start where the turn-on record exists, and,
-	// once the test deletes it, at the next tick; with no turn-on record it writes it at neither.
 	t.Run("turn_off_write", func(t *testing.T) {
 		t.Parallel()
 		recordedDatabase := storetest.Open(t)
@@ -372,7 +335,6 @@ func TestTheTurnOffRecordFollowsTheTurnOnRecord(t *testing.T) {
 		requireTurnOffRecord(t, unrecordedDatabase, unrecorded.latch, false, "after the tick with no turn-on record")
 	})
 
-	// A latch whose value is on writes it at neither, with the turn-on record present.
 	t.Run("turn_off_value_on", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -386,9 +348,6 @@ func TestTheTurnOffRecordFollowsTheTurnOnRecord(t *testing.T) {
 		requireTurnOffRecord(t, database, serving.latch, false, "after the tick of a latch whose value is on")
 	})
 
-	// A new turn-on record's write deletes the turn-off record in its transaction, and a repeat
-	// of the write, which finds the turn-on record, leaves the turn-off record that a process of the
-	// value off wrote since.
 	t.Run("turn_on_deletes_turn_off", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -410,8 +369,6 @@ func TestTheTurnOffRecordFollowsTheTurnOnRecord(t *testing.T) {
 	})
 }
 
-// requireTurnOffRecord requires the turn-off record to exist exactly where want says, and latch's
-// /healthz object to report it so.
 func requireTurnOffRecord(t *testing.T, database *store.Store, latch *Latch, want bool, when string) {
 	t.Helper()
 	if got := turnOffRecorded(t, database); got != want {

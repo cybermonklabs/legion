@@ -109,7 +109,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -193,22 +192,10 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
-  // The times of subscriber DELETEs by a credential that names a session but proves none, and
-  // the start row of that record (migration 20261224190901_unproven_session_removals). No foreign
-  // key reaches them: a time a scenario left would read as a later scenario's DELETE. Emptied, the
-  // start row reads as none, as before a first start, and the server's next start writes it again.
   "unproven_session_removals",
   "unproven_session_removals_since",
-  // Each pending follow removal's attempts (migration 20261224190906_subscription_removal_attempts)
-  // and the transfer bucket's sighting (migration 20261224190905_envoy_transfers_sighting). No
-  // foreign key reaches either: an attempt row a scenario left would order and count a later
-  // scenario's sweep, and a sighting would route its removals as after the bucket was seen.
   "subscription_removal_attempts",
   "envoy_transfers_sighting",
-  // The native removal step's turn-off record (migration 20261224190900_native_removal_latch). No
-  // foreign key reaches it: a server whose DISPATCH_NATIVE_REMOVAL_STEP is off writes it only
-  // beside the turn-on record, which the shared database never holds, and a row a scenario left
-  // would read on a later scenario's /healthz as a turn-off begun.
   "native_removal_turn_off",
 ];
 
@@ -224,8 +211,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",

@@ -14,9 +14,6 @@ import (
 
 const composeFile = "packages/envoy/deploy/compose/dispatch.compose.yml"
 
-// render runs docker compose config over the compose file at path, from its directory, with
-// placeholder values of the settings the file requires and an empty settings file, so that no
-// secret is printed, and answers the render's dispatch environment and its YAML.
 func render(t *testing.T, path string) (map[string]any, string) {
 	t.Helper()
 	compose := tool(t, "DOCKER_COMPOSE_2_40_3")

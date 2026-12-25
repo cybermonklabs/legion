@@ -2477,8 +2477,6 @@ run_kept() {
 }
 
 
-# The first boot migrates a new database before it listens, and its stop waits out Dispatch's 30 s
-# stopGrace (cmd/dispatch/shutdown.go).
 readonly step_on_boot_bound_s=600
 readonly step_on_stop_bound_s=40
 readonly step_on_inbox_prefix="_INBOX_envoy.dispatch.e2e-step-on"
@@ -2598,8 +2596,6 @@ run_step_on() {
   step_on_app_pem="$(openssl genrsa 2048 2>/dev/null)" || fixture_fail "make the GitHub App key" "openssl genrsa failed"
   make_child_db e2e_9377_on
   boot_step_on_database
-  # Not psql_fixture: the turn-on record refuses the reset's delete, and the shared server runs
-  # with NATS turned off, which a server beside the record refuses to start with.
   env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$child_db_url" -v ON_ERROR_STOP=1 -Atqc \
     "insert into native_removal_latch (build_commit, setting_seen) values ('e2e-step-on', 'on')" \
     >"$work/psql.out" 2>"$work/psql" || fixture_fail "write the turn-on record on ${child_db}" "psql: $(<"$work/psql")"

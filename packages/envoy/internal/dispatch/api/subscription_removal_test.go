@@ -31,18 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeRemoval is a test's NativeRemoval: catch-up and the transfer reads as each row scripts them,
-// recording every call. A nil func answers as a healthy stack does: no transfer key, no bucket, and a
-// removal from one context with seq 7. A transfer read whose context has ended by the time it would
-// answer answers the context's error, as a NATS read does.
 type fakeRemoval struct {
-	mu sync.Mutex
-	// transfer answers the call-th transfer read (from 1) of sessionID.
+	mu       sync.Mutex
 	transfer func(sessionID string, call int) (TransferState, error)
-	// bucket answers each read of the transfer bucket.
-	bucket func() (time.Time, bool, error)
-	// remove answers the call-th removal request (from 1) of all sessions.
-	remove func(ctx context.Context, request NativeRemovalRequest, call int) (NativeRemovalResult, error)
+	bucket   func() (time.Time, bool, error)
+	remove   func(ctx context.Context, request NativeRemovalRequest, call int) (NativeRemovalResult, error)
 
 	transfers map[string]int
 	buckets   int
@@ -100,36 +93,30 @@ func (f *fakeRemoval) Remove(ctx context.Context, request NativeRemovalRequest, 
 	return answer(ctx, request, call)
 }
 
-// answering sets every later removal request's answer to answer.
 func (f *fakeRemoval) answering(answer func(ctx context.Context, request NativeRemovalRequest, call int) (NativeRemovalResult, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.remove = answer
 }
 
-// answeringErr sets every later removal request's answer to err.
 func (f *fakeRemoval) answeringErr(err error) {
 	f.answering(func(context.Context, NativeRemovalRequest, int) (NativeRemovalResult, error) {
 		return NativeRemovalResult{}, err
 	})
 }
 
-// sent is every removal request catch-up was sent, in order.
 func (f *fakeRemoval) sent() []NativeRemovalRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.requests)
 }
 
-// transferReads is how many transfer reads of sessionID were made.
 func (f *fakeRemoval) transferReads(sessionID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.transfers[sessionID]
 }
 
-// removalFrame is a follow removal's server: an issue, a fake listener, a fake NativeRemoval, the
-// server's counters and its lines.
 type removalFrame struct {
 	database *store.Store
 	served   *server
@@ -141,10 +128,6 @@ type removalFrame struct {
 	logs     *logtest.Buffer
 }
 
-// removalFrameOptions say how a frame's server runs: on database (nil: a database of its own), with
-// the native removal step on (a turn-on record written before the server starts), with no
-// NativeRemoval, on clock, and with hooks. key is the issue of a second server on database, which
-// creates none.
 type removalFrameOptions struct {
 	database  *store.Store
 	stepOn    bool
@@ -154,7 +137,6 @@ type removalFrameOptions struct {
 	key       string
 }
 
-// newRemovalFrame starts a frame's server and creates its issue.
 func newRemovalFrame(t *testing.T, options removalFrameOptions) removalFrame {
 	t.Helper()
 	database := options.database
@@ -181,15 +163,12 @@ func newRemovalFrame(t *testing.T, options removalFrameOptions) removalFrame {
 	return frame
 }
 
-// follow gives session a legacy follow of the frame's issue at the listener, in both forms of the
-// issue's topic, in order.
 func (f removalFrame) follow(session string) {
 	f.listener.mu.Lock()
 	defer f.listener.mu.Unlock()
 	f.listener.interests[session] = f.topics()
 }
 
-// topics are the two forms of the frame's issue's topic a legacy follow holds.
 func (f removalFrame) topics() []string {
 	var topics []string
 	for _, base := range issueSubscriberBases("TEST", f.key) {
@@ -198,28 +177,23 @@ func (f removalFrame) topics() []string {
 	return topics
 }
 
-// follows reports whether session's legacy follow still holds the issue's topics.
 func (f removalFrame) follows(session string) bool {
 	f.listener.mu.Lock()
 	defer f.listener.mu.Unlock()
 	return len(f.listener.interests[session]) > 0
 }
 
-// failingListener makes the listener's unsubscribe fail, or answer again.
 func (f removalFrame) failingListener(fail bool) {
 	f.listener.mu.Lock()
 	defer f.listener.mu.Unlock()
 	f.listener.failUnsubscribe = fail
 }
 
-// remove is a person's subscriber DELETE of session's follow of the issue on version.
 func (f removalFrame) remove(t *testing.T, version, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, f.handler, http.MethodDelete, "/api/"+version+"/issues/"+f.key+"/subscribers/"+session, nil, "alice")
 }
 
-// sweep runs one maintenance pass with the pending-removal step, and answers whether the delivery
-// step ran before it.
 func (f removalFrame) sweep(t *testing.T) bool {
 	t.Helper()
 	delivered := false
@@ -228,7 +202,6 @@ func (f removalFrame) sweep(t *testing.T) bool {
 	return delivered
 }
 
-// count is how many events of type typ the frame's issue holds.
 func (f removalFrame) count(t *testing.T, typ string) int {
 	t.Helper()
 	var count int
@@ -239,7 +212,6 @@ func (f removalFrame) count(t *testing.T, typ string) int {
 	return count
 }
 
-// open is session's pending removal records of the issue.
 func (f removalFrame) open(t *testing.T, session string) []pendingRemoval {
 	t.Helper()
 	records, err := f.served.pendingSubscriptionRemovals(context.Background(), f.database.Pool, issueOwner(f.key), session, nil)
@@ -249,7 +221,6 @@ func (f removalFrame) open(t *testing.T, session string) []pendingRemoval {
 	return records
 }
 
-// removed is the payload of the issue's subscription.removed events of session, oldest first.
 func (f removalFrame) removed(t *testing.T, session string) []subscriptionRemovedPayload {
 	t.Helper()
 	rows, err := f.database.Pool.Query(context.Background(), `
@@ -274,8 +245,6 @@ func (f removalFrame) removed(t *testing.T, session string) []subscriptionRemove
 	return payloads
 }
 
-// counter reads one series of the frame's counters, 0 where it is declared and has not risen, and
-// -1 where the registry holds no such series.
 func (f removalFrame) counter(name, labels string) int64 {
 	for line := range strings.SplitSeq(string(f.registry.Text(name)), "\n") {
 		if value, found := strings.CutPrefix(line, name+labels+" "); found {
@@ -289,12 +258,10 @@ func (f removalFrame) counter(name, labels string) int64 {
 	return -1
 }
 
-// logged is how many of the frame's lines hold message.
 func (f removalFrame) logged(message string) int {
 	return strings.Count(f.logs.String(), message)
 }
 
-// requireAnswer fails unless response is status with code (no code for a 204).
 func requireAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if response.Code != status || (code != "" && responseCode(t, response) != code) {
@@ -302,7 +269,6 @@ func requireAnswer(t *testing.T, what string, response *httptest.ResponseRecorde
 	}
 }
 
-// ageAttempts dates every attempt row's first answer one sweep interval and a second back.
 func (f removalFrame) ageAttempts(t *testing.T) {
 	t.Helper()
 	if _, err := f.database.Pool.Exec(context.Background(), `
@@ -312,9 +278,6 @@ func (f removalFrame) ageAttempts(t *testing.T) {
 	}
 }
 
-// seedRequest commits a pending subscription.remove_requested of session's follow of the issue,
-// written by actor as a build commits it, with no attempt row, and with subscription.remove_legacy_done
-// where legacyDone says.
 func (f removalFrame) seedRequest(t *testing.T, session string, actor model.Actor, legacyDone bool) pendingRemoval {
 	t.Helper()
 	ctx := context.Background()
@@ -341,7 +304,6 @@ func (f removalFrame) seedRequest(t *testing.T, session string, actor model.Acto
 	return pendingRemoval{RequestID: request.ID, CreatedAt: request.CreatedAt, Owner: own, SessionID: session, Topics: f.topics(), By: actor}
 }
 
-// alice is the person a browser's request is recorded as, and the asker it maps to.
 var (
 	aliceActor = model.Actor{Kind: "user", ID: "alice", Proven: true}
 	aliceAsker = Asker{Kind: AskerPerson, ID: "alice"}
@@ -576,12 +538,12 @@ func TestEachTransferStateRoutesARemoval(t *testing.T) {
 		name     string
 		sighting bool
 		reads    []TransferState
-		readErr  int // the transfer read (from 1) that fails, 0 for none
+		readErr  int
 		bucket   func() (time.Time, bool, error)
 		remove   error
 		status   int
-		legacy   bool // the legacy part ran
-		asked    bool // catch-up was asked
+		legacy   bool
+		asked    bool
 	}{
 		{name: "absent", reads: []TransferState{TransferAbsent}, status: http.StatusNoContent, legacy: true, asked: true},
 		{name: "aborted", reads: []TransferState{TransferAborted}, status: http.StatusNoContent, legacy: true, asked: true},
@@ -761,8 +723,6 @@ func TestARequestAndTheSweepNeverRunTheLegacyPartOfOneRecordTogether(t *testing.
 		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
 		frame.follow("planner")
 		entered, release := make(chan struct{}, 1), make(chan struct{})
-		// A test that fails while the first request's listener call is held releases it first, so
-		// the listener's close does not wait on that call for ever.
 		releaseOnce := sync.OnceFunc(func() { close(release) })
 		testcleanup.Add(t, releaseOnce)
 		frame.listener.mu.Lock()
@@ -1233,7 +1193,6 @@ func TestTheOpenRemovalReadUsesItsIndexes(t *testing.T) {
 	}
 }
 
-// keyedRemoval is a person's keyed /api/v2 subscriber DELETE of session's follow.
 func (f removalFrame) keyedRemoval(t *testing.T, session, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return keyedRequest(t, f.handler, http.MethodDelete, "/api/v2/issues/"+f.key+"/subscribers/"+session, nil, "alice", key)

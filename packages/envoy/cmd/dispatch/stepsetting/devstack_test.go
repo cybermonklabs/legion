@@ -24,9 +24,6 @@ type devStackRun struct {
 	err    error
 }
 
-// startDevStack runs the dev-stack.sh at script with the prebuilt binaries, as dev-stack.sh
-// --binaries runs them, on the postgres service's server, and stops it, which drops the databases
-// it made, when the test ends.
 func startDevStack(t *testing.T, script string) *devStackRun {
 	t.Helper()
 	binaries := runfile(t, "STEPSETTING_DEV_STACK_BIN")
@@ -70,8 +67,6 @@ func startDevStack(t *testing.T, script string) *devStackRun {
 	return run
 }
 
-// dispatchURL is the Dispatch URL of the exports dev-stack.sh prints once its Dispatch serves, or
-// the error of its exit before then.
 func (r *devStackRun) dispatchURL(t *testing.T) (string, error) {
 	t.Helper()
 	select {

@@ -2455,8 +2455,6 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
-/** A follow removal's own records: its request, its legacy part's success and the refusal that
- *  ended it. The removal's `subscription.removed` is what moves the subscriber list. */
 const REMOVAL_RECORDS: readonly EventType[] = [
   "subscription.remove_requested",
   "subscription.remove_legacy_done",

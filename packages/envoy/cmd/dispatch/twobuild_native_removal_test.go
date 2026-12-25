@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The native removal step beside the pre-step build (preStepRelease), the newest release before
-// the step's protocol, which registers no native removal protocol, so its rows read 0. Each row
-// runs only where DISPATCH_PRE_STEP_BUILD names that build, in its own one-test target
-// (BUILD.bazel's dispatch_twobuild_pre_step_*_test), and skips in every other two-build target.
-
 // A build below the native removal step's protocol cannot start beside the step's turn-on record:
 // the pre-step build, started on a database this tree migrated that holds the record, has its
 // first registration refused by server_processes' BEFORE INSERT trigger with check_violation
@@ -57,15 +52,11 @@ func TestABuildBelowTheStepsProtocolExitsAtItsFirstRegistration(t *testing.T) {
 	}
 }
 
-// stepMigrationFiles are the native removal step's migrations that lock a table the release before
-// the step reads and writes, server_processes and events, in the order their headers' locks give.
 var stepMigrationFiles = []string{
 	"migrations/20261224190902_native_removal_protocol.up.sql",
 	"migrations/20261224190907_subscription_removed_mark_trigger.up.sql",
 }
 
-// storeMigrationSet is every up file of the store at the head, as the package's validated disk
-// loader reads them, so the runner applies the bytes this tree embeds.
 func storeMigrationSet(t *testing.T) fstest.MapFS {
 	t.Helper()
 	set := fstest.MapFS{}
@@ -75,9 +66,6 @@ func storeMigrationSet(t *testing.T) fstest.MapFS {
 	return set
 }
 
-// migrateAllButTheStep applies every up file but stepMigrationFiles to the database url names,
-// through this tree's store runner, in the form of migrateAllButDeliveryRank: on a database the
-// pre-step build migrated, only the step's migrations are left for the measured run.
 func migrateAllButTheStep(t *testing.T, url string) error {
 	t.Helper()
 	set := storeMigrationSet(t)
@@ -94,8 +82,6 @@ func migrateAllButTheStep(t *testing.T, url string) error {
 	return database.MigrateSet(ctx, set)
 }
 
-// stepColumnExists reports whether server_processes holds native_removal_protocol, the column the
-// protocol migration adds.
 func stepColumnExists(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var exists bool
@@ -107,13 +93,8 @@ func stepColumnExists(t *testing.T, database *store.Store) bool {
 	return exists
 }
 
-// preStepApplication is the application_name of the pre-step build's process i, so the test tells
-// its backends apart in pg_stat_activity.
 func preStepApplication(i int) string { return fmt.Sprintf("dispatch-pre-step-%d", i) }
 
-// lockWaitSampler reads, every few milliseconds until it is stopped, which backends of the pre-step
-// build's processes wait on a lock (lockwaittest.Waiting), and keeps the longest unbroken wait it saw
-// of each.
 type lockWaitSampler struct {
 	mu      sync.Mutex
 	longest time.Duration
@@ -123,7 +104,6 @@ type lockWaitSampler struct {
 	done    chan struct{}
 }
 
-// sampleLockWaits starts a lockWaitSampler on database.
 func sampleLockWaits(database *store.Store) *lockWaitSampler {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &lockWaitSampler{stop: cancel, done: make(chan struct{})}
@@ -179,8 +159,6 @@ func sampleLockWaits(database *store.Store) *lockWaitSampler {
 	return s
 }
 
-// result stops the sampler and answers the longest wait it saw, whose backend it was, and the
-// error that stopped it early, if any.
 func (s *lockWaitSampler) result() (time.Duration, string, error) {
 	s.stop()
 	<-s.done
@@ -189,8 +167,6 @@ func (s *lockWaitSampler) result() (time.Duration, string, error) {
 	return s.longest, s.who, s.err
 }
 
-// heartbeatBound is the bound of one heartbeat's transaction (processes.heartbeatTimeout), the
-// bound each wait of the pre-step build's processes on the step's migrations stays inside.
 const heartbeatBound = 2 * time.Second
 
 // The native removal step's migrations let the release before the step serve on while they apply:
@@ -244,8 +220,6 @@ func TestTheStepMigrationsLetTheLastReleaseHeartbeatAndDeregister(t *testing.T) 
 		migrated <- runner.MigrateSet(ctx, set)
 	}()
 
-	// The read and the deregistration go once the migration holds server_processes ACCESS
-	// EXCLUSIVE, or once it has committed, when it held the lock too briefly to be seen.
 	var migrateErr error
 	finished := false
 	for !finished {
@@ -277,7 +251,6 @@ func TestTheStepMigrationsLetTheLastReleaseHeartbeatAndDeregister(t *testing.T) 
 	if migrateErr != nil {
 		t.Fatalf("the step's migrations did not commit within the runner's lock_timeout: %v", migrateErr)
 	}
-	// The processes that serve on each beat again after the migrations committed.
 	var committedAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select now()`).Scan(&committedAt); err != nil {
 		t.Fatalf("read the database's clock after the migrations: %v", err)

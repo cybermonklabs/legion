@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
-# Each launcher's cases run in a small, short label of their own, all of one compile (below).
 # gazelle:exclude devstack_test.go
 # gazelle:exclude loadtest_test.go
 # gazelle:exclude render_test.go

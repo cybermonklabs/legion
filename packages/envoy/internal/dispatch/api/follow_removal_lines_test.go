@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// eventLines are the frame's lines that carry message whole as their msg at level, each also
-// holding every one of attributes, as a deployment's log-match alert reads them.
 func (f removalFrame) eventLines(level, message string, attributes ...string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(f.logs.String(), "\n") {
@@ -33,7 +31,6 @@ func (f removalFrame) eventLines(level, message string, attributes ...string) []
 	return lines
 }
 
-// requireNoAccessLineCarries fails where a request's access-log line carries message as its msg.
 func (f removalFrame) requireNoAccessLineCarries(t *testing.T, message string) {
 	t.Helper()
 	for line := range strings.SplitSeq(f.logs.String(), "\n") {

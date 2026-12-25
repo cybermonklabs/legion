@@ -693,8 +693,6 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
   ]);
 });
 
-// A follow removal's progress names its request by that event's id, and a refusal the code it was
-// refused with.
 test("the issue log names the request a follow removal's progress belongs to, and a refusal's code", () => {
   const progress = (
     type: "subscription.remove_legacy_done" | "subscription.remove_refused",

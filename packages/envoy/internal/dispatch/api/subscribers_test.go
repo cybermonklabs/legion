@@ -81,10 +81,7 @@ type fakeListener struct {
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
 	// refuseInterest, when set, answers a read of one session's interest in place of its row when
-	// it returns true.
-	refuseInterest func(w http.ResponseWriter) bool
-	// holdUnsubscribe, when set, runs at the start of each unsubscribe call, outside the listener's
-	// lock, so a test holds the call there until it returns.
+	refuseInterest  func(w http.ResponseWriter) bool
 	holdUnsubscribe func()
 }
 
@@ -206,10 +203,6 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	return handler
 }
 
-// newSubscribersHandlerWith is newSubscribersHandler with latch as the server's latch of the
-// native removal step (Deps.Latch), nil a process whose setting is off, and remover as its
-// Deps.NativeRemoval, nil a process that builds none. It answers the server too, so a test sets its
-// removal hooks.
 func newSubscribersHandlerWith(t *testing.T, database *store.Store, envoyURL string, latch *Latch, remover NativeRemoval) (http.Handler, *server) {
 	t.Helper()
 	broker := events.NewBroker()

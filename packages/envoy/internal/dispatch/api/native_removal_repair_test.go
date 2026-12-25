@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// catchupBucket is a NATS server of the row's own, which holds catch-up's bucket
-// envoy_context_records where the row makes it, and Dispatch's read of its served key
-// (NewBusServedReader over envoybus.ConnectCatchupServed), connected before the row starts any
-// process and closed at the test's end. The read's connection reconnects after a drop, and a stop
-// and a start of the server keep its store and its URL, so the key stays there across them.
 type catchupBucket struct {
 	server *testnats.Server
 	url    string
@@ -33,8 +28,6 @@ type catchupBucket struct {
 	read   *BusServedReader
 }
 
-// startCatchupBucket starts the row's NATS server, makes envoy_context_records on it where made is
-// true, and connects the read to it.
 func startCatchupBucket(t *testing.T, made bool) catchupBucket {
 	t.Helper()
 	server, url := testnats.Start(t)
@@ -49,8 +42,6 @@ func startCatchupBucket(t *testing.T, made bool) catchupBucket {
 	return bucket
 }
 
-// newServedRead is a read of catch-up's served key whose connections connect makes, closed at the
-// test's end.
 func newServedRead(t *testing.T, connect func() (*envoybus.CatchupServedReader, error)) *BusServedReader {
 	t.Helper()
 	read := NewBusServedReader(connect)
@@ -62,8 +53,6 @@ func newServedRead(t *testing.T, connect func() (*envoybus.CatchupServedReader, 
 	return read
 }
 
-// connectCount connects Dispatch's read of catch-up's served key to url, and counts the connects
-// that run.
 type connectCount struct {
 	url     string
 	running atomic.Int32
@@ -75,8 +64,6 @@ func (c *connectCount) connect() (*envoybus.CatchupServedReader, error) {
 	return envoybus.ConnectCatchupServed("dispatch-catchup-served-test", []string{c.url}, func(string) (string, bool) { return "", false })
 }
 
-// markServed puts catch-up's marker on the served key as catch-up's store writes it: a KV create,
-// which sends the expectation header the read takes as catch-up's own.
 func (b catchupBucket) markServed(t *testing.T) {
 	t.Helper()
 	marker, err := listenerwire.EncodeCatchupServedMarker(listenerwire.CatchupServedMarker{ServedAt: time.Now().UTC()})
@@ -88,10 +75,6 @@ func (b catchupBucket) markServed(t *testing.T) {
 	}
 }
 
-// restoreBeforeTheTurnOn deletes the turn-on record as a restore of the database to a time before
-// the turn-on leaves it, with no turn-off record: in one transaction it reads the definition of the
-// record's row trigger (pg_get_triggerdef), drops the trigger, deletes the record and makes the
-// trigger again from that definition, so the trigger it leaves is the migration's.
 func restoreBeforeTheTurnOn(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -120,8 +103,6 @@ func restoreBeforeTheTurnOn(t *testing.T, database *store.Store) {
 	}
 }
 
-// repairProcess is one server process of a row: its latch, run on served, and the live
-// server_processes row the test registered for it on database, which reports the latch's setting.
 type repairProcess struct {
 	*servingLatch
 	database, served *store.Store
@@ -129,8 +110,6 @@ type repairProcess struct {
 	instance         string
 }
 
-// startRepairProcess registers the process's row and starts its latch with options, and requires
-// its /healthz to report its setting.
 func startRepairProcess(t *testing.T, database, served *store.Store, options latchOptions) *repairProcess {
 	t.Helper()
 	value := "'off'"
@@ -143,8 +122,6 @@ func startRepairProcess(t *testing.T, database, served *store.Store, options lat
 	return process
 }
 
-// restart ends the process, deregisters its row, and starts another of the same options in its
-// place, as a restart of its pod does.
 func (p *repairProcess) restart(t *testing.T) *repairProcess {
 	t.Helper()
 	p.stop()
@@ -152,7 +129,6 @@ func (p *repairProcess) restart(t *testing.T) *repairProcess {
 	return startRepairProcess(t, p.database, p.served, p.options)
 }
 
-// deregister deletes the process's row.
 func (p *repairProcess) deregister(t *testing.T) {
 	t.Helper()
 	if _, err := p.database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1`, p.instance); err != nil {
@@ -160,10 +136,6 @@ func (p *repairProcess) deregister(t *testing.T) {
 	}
 }
 
-// restoredStack is the start of each row of a restore on a database whose turn-on facts do not
-// hold, since the recording release's start time is an hour old: the turn-on record exists, a
-// process whose setting is on starts beside it (Start, then Run) with read as its read of catch-up's
-// served key, and then the record is deleted as a restore to a time before the turn-on deletes it.
 func restoredStack(t *testing.T, database *store.Store, read ServedReader) *repairProcess {
 	t.Helper()
 	seedRecording(t, database, time.Hour, time.Hour, time.Minute)
@@ -173,7 +145,6 @@ func restoredStack(t *testing.T, database *store.Store, read ServedReader) *repa
 	return process
 }
 
-// requireSetting requires latch's /healthz object to report setting.
 func requireSetting(t *testing.T, latch *Latch, database *store.Store, setting bool) {
 	t.Helper()
 	if got := healthzObject(t, turnOffHealthz(t, latch, database))["setting"]; got != setting {
@@ -181,8 +152,6 @@ func requireSetting(t *testing.T, latch *Latch, database *store.Store, setting b
 	}
 }
 
-// requireServedRead requires latch's /healthz object, given reads of both records, to hold
-// served_read with answer and its time at, or null where answer is "".
 func requireServedRead(t *testing.T, what string, latch *Latch, database *store.Store, answer string, at time.Time) {
 	t.Helper()
 	object := healthzObject(t, turnOffHealthz(t, latch, database))
@@ -203,9 +172,6 @@ func requireServedRead(t *testing.T, what string, latch *Latch, database *store.
 	requireMemberTime(t, what+": served_read.at", read["at"], &at)
 }
 
-// requireRemovalAsksCatchUp requires a person's subscriber DELETE of the frame's session to take the
-// step's path: it asks catch-up, remover, once more, for that session, and answers 204 once catch-up
-// has removed the session's contexts.
 func (f latchFrame) requireRemovalAsksCatchUp(t *testing.T, what string, remover *fakeRemoval) {
 	t.Helper()
 	asked := len(remover.sent())
@@ -221,8 +187,6 @@ func (f latchFrame) requireRemovalAsksCatchUp(t *testing.T, what string, remover
 	}
 }
 
-// requireRemovalAsAtMainAskingNothing is requireRemovalAsAtMain with catch-up, remover, asked
-// nothing.
 func (f latchFrame) requireRemovalAsAtMainAskingNothing(t *testing.T, what string, remover *fakeRemoval) {
 	t.Helper()
 	f.requireRemovalAsAtMain(t, what)
@@ -231,17 +195,12 @@ func (f latchFrame) requireRemovalAsAtMainAskingNothing(t *testing.T, what strin
 	}
 }
 
-// stepFrame is the server of process, with remover as its catch-up removal. A database holds one,
-// since its issue's project is the same in every frame; a removal decides its path from its own
-// read of the turn-on record, never from the server's latch, so a row whose processes follow each
-// other keeps the first one's server.
 func stepFrame(t *testing.T, process *repairProcess) (latchFrame, *fakeRemoval) {
 	t.Helper()
 	remover := &fakeRemoval{}
 	return newLatchFrameWith(t, process.database, process.served, process.latch, remover), remover
 }
 
-// hangingRead is a read of catch-up's served key that answers nothing until its context ends.
 type hangingRead struct{}
 
 func (hangingRead) ReadServed(ctx context.Context) (bool, error) {
@@ -258,10 +217,7 @@ func (hangingRead) ReadServed(ctx context.Context) (bool, error) {
 // marker is put on with a KV create.
 func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 	// Not parallel: read_hangs holds Start to its 3 s bound on the wall clock, which the load of the
-	// tests beside it could make it miss.
 
-	// (1) The key is present and the process restarts: its start writes the record before the
-	// first removal, which asks catch-up, and served_read is then null.
 	t.Run("served_at_restart", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -275,8 +231,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		requireServedRead(t, "after the restart", restarted.latch, database, "", time.Time{})
 	})
 
-	// (2) The key is present and the process runs on: its next tick writes the record, a removal
-	// then asks catch-up, and served_read is then null.
 	t.Run("served_within_a_tick", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -290,8 +244,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		requireServedRead(t, "after the tick", process.latch, database, "", time.Time{})
 	})
 
-	// (3) No bucket exists: neither the restart nor a tick writes the record, and a removal answers
-	// 204 with the legacy follow gone.
 	t.Run("no_bucket", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -304,9 +256,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		frame.requireRemovalAsAtMainAskingNothing(t, "with no bucket", remover)
 	})
 
-	// (4) The read fails at the restart, the NATS server being stopped: a removal answers 204,
-	// never 503, and served_read reports read_failed at the start's time on the latch's clock. Once
-	// the server is started again and the read answers, the next tick writes the record.
 	t.Run("read_fails_then_served", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -335,8 +284,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		requireServedRead(t, "once the read answered", restarted.latch, database, "", time.Time{})
 	})
 
-	// (5) The bucket holds no served key, and in a second row a delete marker is the key's last
-	// entry: neither the restart nor a tick writes the record, and served_read reports absent.
 	for _, row := range []struct {
 		name   string
 		marked bool
@@ -362,9 +309,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		})
 	}
 
-	// (6) A read that answers nothing until its context ends holds the start for the read's bound
-	// alone: Start returns within 3 s, served_read reports read_failed, and a removal answers 204.
-	// Neither this nor its parent runs in parallel, so no test beside it loads the machine.
 	t.Run("read_hangs", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedRecording(t, database, time.Hour, time.Hour, time.Minute)
@@ -398,8 +342,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		newLatchFrameWith(t, database, database, latch, remover).requireRemovalAsAtMainAskingNothing(t, "after a read that never answered", remover)
 	})
 
-	// (7) The value is off and the key is present, with no turn-on record: neither the start nor a
-	// tick writes the turn-on record or the turn-off record, and served_read is null.
 	t.Run("value_off", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -417,9 +359,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		requireServedRead(t, "with the value off", process.latch, database, "", time.Time{})
 	})
 
-	// (8) The key is present and a live process below the step's protocol is registered: the
-	// write's own read of the fleet refuses it, no record is written, and pending names that
-	// process alone.
 	t.Run("below_protocol", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -437,14 +376,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		requireNoRecordBesideALiveOlderRow(t, database)
 	})
 
-	// (9) The record is present, and a second process whose value is off runs beside the one whose
-	// value is on: its tick writes the turn-off record, /healthz reports it present, and while both
-	// records exist the step is on and a removal asks catch-up. In turn_off_write_fails that write
-	// fails, and /healthz reports the record absent. In turn_off, every process is rolled to the
-	// value off and the turn-off command deletes the turn-on record; then the value is turned on
-	// again with the key present, and the record stays unwritten until the turn-on's facts hold,
-	// when it is written, the turn-off record is gone, /healthz reports the step on and a removal
-	// asks catch-up.
 	for _, row := range []struct {
 		name       string
 		writeFails bool
@@ -496,12 +427,6 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		})
 	}
 
-	// (10) NATS is down at the start and comes up with no restart. The read starts with no
-	// connection, as a connect that failed at the start leaves it, and the start's read starts a
-	// connect that waits on the stopped server, which holds the start for the read's bound alone:
-	// Start returns within 3 s and served_read reports read_failed. Once that connect has given up
-	// and the server is up again, the first tick connects, reads catch-up's marker and writes the
-	// record, so within one sweep interval of the server's start. Not parallel, as read_hangs.
 	t.Run("nats_up_without_restart", func(t *testing.T) {
 		database := storetest.Open(t)
 		bucket := startCatchupBucket(t, true)

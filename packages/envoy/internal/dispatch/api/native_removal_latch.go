@@ -83,8 +83,6 @@ type RecordRead struct {
 	TurnOffRead bool
 }
 
-// The classes of NativeRemovalState.Record and TurnOffRecord. turnOnRecordReadFailed names a failed
-// read alone, since /healthz needs no sign-in and its error goes to the log.
 const (
 	turnOnRecordPresent    = "present"
 	turnOnRecordAbsent     = "absent"
@@ -112,9 +110,6 @@ type NativeRemovalState struct {
 	ServedRead              *ServedRead             `json:"served_read"`
 }
 
-// The facts of the native removal step's turn-on, each as TurnOnFact.Fact names it where it does
-// not hold, and the two fixed classes of a failed try, which name it without the database's text,
-// since /healthz needs no sign-in.
 const (
 	turnOnFactInboxPrefix     = "inbox_prefix"
 	turnOnFactUnprovenRemoval = "unproven_session_removal"
@@ -140,12 +135,6 @@ type TurnOnFact struct {
 // judges them, or the one class of a try that failed.
 type TurnOnPending []TurnOnFact
 
-// turnOnHooks let a test step the turn-on write's transaction against a registration it races, and
-// the minute tick against the latch's clock: begun runs once the transaction has begun, before its
-// first lock, with the process id of the backend it runs on; read runs once the transaction has
-// read no live process below the step's protocol, before its insert, and the write waits for it to
-// return; tickBegun runs first in each tick, after Run has read the tick's start, so a move of the
-// latch's clock it makes counts in the tick's time. Each is nil in production.
 type turnOnHooks struct {
 	begun     func(pid uint32)
 	read      func()
@@ -159,31 +148,19 @@ type turnOnHooks struct {
 // where it is off they write the turn-off record (writeTurnOffRecord). A nil *Latch is the latch
 // of a process whose setting is off.
 type Latch struct {
-	pool           *store.Pool
-	setting        bool
-	inboxPrefixSet bool
-	commit         string
-	clock          clock.Clock
-	// logger is where the minute tick writes its failures; nil is the default logger.
-	logger *slog.Logger
-	hooks  turnOnHooks
-	// factsAt, nil in production, is a test's time for the turn-on's facts and the tick's
-	// heartbeat in place of the database's now(), which no test can set to the 12:00 UTC at which
-	// each check row of the one complete UTC day makes its write.
-	factsAt *time.Time
-	// unprovenRemovals is the copy of the record of unproven session removals that /healthz
-	// reports: the minute tick's last read of it, and nil until a read succeeds and while the last
-	// one failed, so /healthz adds no statement of its own for it.
+	pool             *store.Pool
+	setting          bool
+	inboxPrefixSet   bool
+	commit           string
+	clock            clock.Clock
+	logger           *slog.Logger
+	hooks            turnOnHooks
+	factsAt          *time.Time
 	unprovenRemovals atomic.Pointer[UnprovenSessionRemovals]
-	// pending is the list TurnOn or the repair last answered, which /healthz reports: nil before
-	// the first try.
-	pending atomic.Pointer[TurnOnPending]
-	// served is the read of catch-up's served key the repair makes, nil in a process with no NATS,
-	// and servedRead its last answer, which /healthz reports: nil before the first read.
-	served     ServedReader
-	servedRead atomic.Pointer[ServedRead]
-	// noServedReader logs once that a latch with no read repairs no restore.
-	noServedReader sync.Once
+	pending          atomic.Pointer[TurnOnPending]
+	served           ServedReader
+	servedRead       atomic.Pointer[ServedRead]
+	noServedReader   sync.Once
 }
 
 // NewLatch is the latch of a process on pool whose setting is setting, whose DISPATCH_INBOX_PREFIX
@@ -285,18 +262,8 @@ func (l *Latch) Run(ctx context.Context, serving <-chan struct{}) {
 	}
 }
 
-// latchStatementTimeout bounds each statement of the minute tick, so a database that stalls one,
-// or a lock another transaction holds on the record's start row, holds the tick for no longer:
-// the statement fails, its failure is logged, and the next tick tries again. It runs on the real
-// clock, never the latch's, which only waits between ticks.
 const latchStatementTimeout = 5 * time.Second
 
-// tick is one pass of the minute tick: the heartbeat of the record of unproven session removals
-// (writeUnprovenRemovalsHeartbeat), then, where the setting is off, the turn-off record's write
-// (writeTurnOffRecord), and where it is on, the repair of a restore (repair), then, unless the
-// repair tried the record's write, a try of that write (TurnOn), which reads that heartbeat's span,
-// then the copy of the record that /healthz reports, read again. A failure of any is logged, and a
-// failed read leaves the copy unread.
 func (l *Latch) tick(ctx context.Context) {
 	if l.hooks.tickBegun != nil {
 		l.hooks.tickBegun()
@@ -329,20 +296,10 @@ func (l *Latch) tick(ctx context.Context) {
 	l.unprovenRemovals.Store(&removals)
 }
 
-// turnOnWriteBound bounds the transaction of the turn-on write and of the turn-off command
-// (TurnOffNativeRemoval), all of it and a test hook's hold included, so each holds the registry's
-// lock well inside each heartbeat's own 2-second bound. It runs on the wall clock, never the
-// latch's, since it bounds the database's waits.
 const turnOnWriteBound = time.Second
 
-// spanHeartbeatGap is the age past which the newest heartbeat of the record of unproven session
-// removals breaks its span: the gap after which the tick's heartbeat starts a new span
-// (writeUnprovenRemovalsHeartbeat).
 const spanHeartbeatGap = 10 * time.Minute
 
-// lastCompleteUTCDayStart is 00:00 UTC of the last complete UTC day before at, the one boundary of
-// the turn-on's facts. A day counted as 24 hours back from at would pass, at a write at 12:00 UTC, a
-// DELETE made at 00:00 UTC of the day before.
 func lastCompleteUTCDayStart(at time.Time) time.Time {
 	year, month, day := at.UTC().Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
@@ -354,11 +311,6 @@ func ReadTurnOnFacts(ctx context.Context, q store.Queryer, inboxPrefixSet bool) 
 	return readTurnOnFactsAt(ctx, q, inboxPrefixSet, nil)
 }
 
-// readTurnOnFactsAt answers each fact of the turn-on that does not hold, in this order:
-// DISPATCH_INBOX_PREFIX unset (inboxPrefixSet false); the facts of the record of unproven session
-// removals (judgeUnprovenRemovals), from its one read (ReadUnprovenRemovals), judged at at where a
-// test sets it and otherwise at the read's now(); and each live process below the step's protocol
-// (processes.LiveBelowNativeRemovalProtocol), with its id, commit and heartbeat. It writes nothing.
 func readTurnOnFactsAt(ctx context.Context, q store.Queryer, inboxPrefixSet bool, at *time.Time) (TurnOnPending, error) {
 	var pending TurnOnPending
 	if !inboxPrefixSet {
@@ -379,14 +331,6 @@ func readTurnOnFactsAt(ctx context.Context, q store.Queryer, inboxPrefixSet bool
 	return append(pending, belowProtocolFacts(below)...), nil
 }
 
-// judgeUnprovenRemovals answers each fact of read that holds the turn-on back, against
-// lastCompleteUTCDayStart of read.Now, the database's clock, on which the record's times are
-// written: each kind of credential, transition, tmux and other, whose last subscriber DELETE naming
-// a session it does not prove was made at the day's start or later, with that time; the start time
-// of the record, after the day's start, with that time, or absent; and its span, with the span's
-// start where that is after the day's start, and otherwise with the newest heartbeat where that is
-// more than spanHeartbeatGap old, since only a tick's heartbeat starts the new span such a gap calls
-// for, or absent with the start row.
 func judgeUnprovenRemovals(read UnprovenRemovals) TurnOnPending {
 	var pending TurnOnPending
 	dayStart := lastCompleteUTCDayStart(read.Now)
@@ -455,7 +399,6 @@ func (l *Latch) TurnOn(ctx context.Context) (TurnOnPending, error) {
 	return pending, err
 }
 
-// turnOn is TurnOn's try, with the setting on.
 func (l *Latch) turnOn(ctx context.Context) (TurnOnPending, error) {
 	reading, cancel := context.WithTimeout(ctx, latchStatementTimeout)
 	defer cancel()
@@ -479,8 +422,6 @@ func (l *Latch) turnOn(ctx context.Context) (TurnOnPending, error) {
 	return pending, nil
 }
 
-// writeTurnOnRecord is TurnOn's transaction: nil once the record has committed, and the live
-// processes below the step's protocol it found instead.
 func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
 	ctx, cancel := context.WithTimeout(ctx, turnOnWriteBound)
 	defer cancel()
@@ -511,11 +452,6 @@ func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
 	return nil, tx.Commit(ctx)
 }
 
-// takeTurnOnLocks takes, in tx, the registry's lock (processes.LockRegistry) and then the
-// step's gate, the order in which an older build's registration takes them (its insert, then the
-// trigger of migration 20261224190902_native_removal_protocol), with each statement of tx waiting at
-// most 500 ms for a lock: the record's write and the turn-off command each hold the registry's
-// lock, which every heartbeat takes within its 2-second bound.
 func takeTurnOnLocks(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_catalog.set_config('lock_timeout', '500ms', true), pg_catalog.set_config('statement_timeout', '500ms', true)`); err != nil {
 		return err
@@ -536,10 +472,6 @@ func (l *Latch) log() *slog.Logger {
 	return slog.Default()
 }
 
-// tickNativeRemovalLatch runs one pass of this process's latch's minute tick now, on the process
-// the call reaches alone, so a test of a real process reads what a tick does without waiting out
-// the minute. A server with no latch has no tick to run. Test-only: mounted only under
-// Deps.TestHooksEnabled.
 func (s *server) tickNativeRemovalLatch(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

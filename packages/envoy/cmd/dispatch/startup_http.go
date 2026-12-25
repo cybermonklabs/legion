@@ -340,8 +340,6 @@ func (state *startupState) serve() {
 
 const startTimeInsertTimeout = 5 * time.Second
 
-// recordStartTime runs once the registry admits this process, so a process it refuses records no
-// start; a failed write only delays the native removal step's turn-on until a later start's.
 func recordStartTime(ctx context.Context, database *store.Store) {
 	ctx, cancel := context.WithTimeout(ctx, startTimeInsertTimeout)
 	defer cancel()

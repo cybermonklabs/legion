@@ -11,14 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// turnOnRecordRow is the native removal step's turn-on record as its table holds it.
 type turnOnRecordRow struct {
 	TurnedOnAt  time.Time
 	BuildCommit string
 	SettingSeen string
 }
 
-// same reports whether r and other hold one record: one instant, one commit and one setting.
 func (r turnOnRecordRow) same(other turnOnRecordRow) bool {
 	return r.TurnedOnAt.Equal(other.TurnedOnAt) && r.BuildCommit == other.BuildCommit && r.SettingSeen == other.SettingSeen
 }
@@ -128,13 +126,8 @@ func TestTheTurnOnRecordRefusesAnUpdateADeleteAndATruncate(t *testing.T) {
 	}
 }
 
-// turnOffMark is the turn-off command's mark: a setting local to its transaction.
 const turnOffMark = `select pg_catalog.set_config('dispatch.native_removal_turn_off', 'on', true)`
 
-// insertLiveProcess writes a server_processes row at the native removal step's protocol that
-// reports setting, an SQL literal, as a registration of this build would, and answers its
-// instance. Its heartbeat is dated a day after the database's now(), so the row stays live for the
-// whole test with no heartbeat to keep it so.
 func insertLiveProcess(t *testing.T, database *Store, setting string) string {
 	t.Helper()
 	var instance string
@@ -148,9 +141,6 @@ func insertLiveProcess(t *testing.T, database *Store, setting string) string {
 	return instance
 }
 
-// requireTurnOnRecordRefuses requires statement, in a transaction of its own that holds the
-// turn-off command's mark where marked says so, to be refused with check_violation naming
-// native_removal_latch, and the record to read as want after it.
 func requireTurnOnRecordRefuses(t *testing.T, database *Store, want turnOnRecordRow, marked bool, what, statement string) {
 	t.Helper()
 	ctx := context.Background()
@@ -174,8 +164,6 @@ func requireTurnOnRecordRefuses(t *testing.T, database *Store, want turnOnRecord
 	}
 }
 
-// writeTurnOnRecordRow writes the turn-on record, as the turn-on's write does, and answers it as
-// the table then holds it.
 func writeTurnOnRecordRow(t *testing.T, database *Store, commit string) turnOnRecordRow {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -189,7 +177,6 @@ func writeTurnOnRecordRow(t *testing.T, database *Store, commit string) turnOnRe
 	return *written
 }
 
-// readTurnOnRecordRow answers the table's one row, or nil when it holds none.
 func readTurnOnRecordRow(t *testing.T, database *Store) *turnOnRecordRow {
 	t.Helper()
 	var row turnOnRecordRow
@@ -204,9 +191,6 @@ func readTurnOnRecordRow(t *testing.T, database *Store) *turnOnRecordRow {
 	return &row
 }
 
-// requireTurnOnRecordKept requires an update of the record, its delete and a truncate of its table
-// each to be refused with check_violation naming the table, and the record to read as want after
-// each.
 func requireTurnOnRecordKept(t *testing.T, database *Store, want turnOnRecordRow) {
 	t.Helper()
 	for _, statement := range []string{

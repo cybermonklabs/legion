@@ -25,40 +25,29 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// olderBuildRegistration is a registration below the native removal step's protocol, as the
-// release before the step writes it (its processes.admit): an insert … on conflict … do update of
-// server_processes that names its columns, native_removal_protocol not among them, so the row
-// takes the column's default, 0. The same statement is a fresh registration and the return of a
-// lapsed row.
 const olderBuildRegistration = `
 	insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
 		schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
 	values ($1, $2, '', '{an-older-build-key}', $3, $4, '', false, $5, $6)
 	on conflict (instance) do update set heartbeat_at = now()`
 
-// olderBuildCommit is the commit an older build's registration names.
 const olderBuildCommit = "fedcba9876543210fedcba9876543210fedcba98"
 
-// execer is what registerOlderBuild writes through: the pool, or a transaction a test holds.
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// registerOlderBuild registers instance through db as an older build does (olderBuildRegistration),
-// and answers the statement's error.
 func registerOlderBuild(ctx context.Context, db execer, instance string) error {
 	_, err := db.Exec(ctx, olderBuildRegistration, instance, olderBuildCommit,
 		pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.LegionStateIntake)
 	return err
 }
 
-// registeredRow is a row of server_processes as the registration tests read it.
 type registeredRow struct {
 	Protocol    int
 	HeartbeatAt time.Time
 }
 
-// readRegisteredRow answers instance's row of server_processes, and whether the table holds one.
 func readRegisteredRow(t *testing.T, database *store.Store, instance string) (registeredRow, bool) {
 	t.Helper()
 	var row registeredRow
@@ -71,9 +60,6 @@ func readRegisteredRow(t *testing.T, database *store.Store, instance string) (re
 	return row, found
 }
 
-// requireRefusedRegistration requires err, a registration's error after it took took, to be the
-// refusal of the native removal step's trigger: check_violation naming server_processes and the
-// turn-on record, within the trigger's 5 second bound.
 func requireRefusedRegistration(t *testing.T, what string, err error, took time.Duration) {
 	t.Helper()
 	var refusal *pgconn.PgError
@@ -93,8 +79,6 @@ func requireRefusedRegistration(t *testing.T, what string, err error, took time.
 func TestABelowProtocolRegistrationIsRefusedWhileTheRecordExists(t *testing.T) {
 	t.Parallel()
 
-	// The record exists: an older build's first registration is refused, and the table holds no
-	// row for it.
 	t.Run("fresh_refused", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -108,9 +92,6 @@ func TestABelowProtocolRegistrationIsRefusedWhileTheRecordExists(t *testing.T) {
 		}
 	})
 
-	// The record exists, and an older build's row whose heartbeat lapsed out of the live window
-	// returns through the same insert, as its heartbeat's renew writes it: the return is refused,
-	// and the row keeps its old heartbeat.
 	t.Run("lapsed_return_refused", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -134,7 +115,6 @@ func TestABelowProtocolRegistrationIsRefusedWhileTheRecordExists(t *testing.T) {
 		}
 	})
 
-	// No record exists: the older build's registration is admitted at protocol 0.
 	t.Run("no_record_admitted", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -147,8 +127,6 @@ func TestABelowProtocolRegistrationIsRefusedWhileTheRecordExists(t *testing.T) {
 		}
 	})
 
-	// The record exists: a registration of this build, as processes.Register makes it, is
-	// admitted at the step's protocol.
 	t.Run("this_build_admitted", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -160,8 +138,6 @@ func TestABelowProtocolRegistrationIsRefusedWhileTheRecordExists(t *testing.T) {
 	})
 }
 
-// registerThisBuild registers a live process of this build on database, as processes.Register
-// registers one, deregistered at the test's end.
 func registerThisBuild(t *testing.T, database *store.Store) *processes.Registration {
 	t.Helper()
 	registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
@@ -179,12 +155,8 @@ func registerThisBuild(t *testing.T, database *store.Store) *processes.Registrat
 	return registration
 }
 
-// day is a day of the record of unproven session removals' ages.
 const day = 24 * time.Hour
 
-// seedRecording writes the start row of the record of unproven session removals with its start
-// time startedAgo, its span's start spanAgo and its newest heartbeat heartbeatAgo before the
-// database's now(), since R7's ages are taken on the database's clock, and answers the row.
 func seedRecording(t *testing.T, database *store.Store, startedAgo, spanAgo, heartbeatAgo time.Duration) recordingSince {
 	t.Helper()
 	var since recordingSince
@@ -201,24 +173,15 @@ func seedRecording(t *testing.T, database *store.Store, startedAgo, spanAgo, hea
 	return since
 }
 
-// seedFactsHeld seeds the record of unproven session removals so that its facts of the turn-on
-// hold against the database's now(): the start time and the span's start 2 days old, so at or
-// before 00:00 UTC of the last complete UTC day whatever the hour, and the newest heartbeat a minute
-// old, so a tick's heartbeat keeps the span.
 func seedFactsHeld(t *testing.T, database *store.Store) {
 	t.Helper()
 	seedRecording(t, database, 2*day, 2*day, time.Minute)
 }
 
-// turnOnWriteAt is the write's time of TestTheTurnOnRecordWaitsForDispatchsOwnFacts, set as its
-// latches' factsAt: 12:00 UTC, the hour of every write of c-step-gate's rows, whose last complete
-// UTC day starts at 00:00 UTC of 20 December 2026.
 var turnOnWriteAt = time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC)
 
-// heldAtWrite is held with the latch's facts and heartbeat at turnOnWriteAt.
 var heldAtWrite = latchOptions{setting: true, inboxPrefixSet: true, at: &turnOnWriteAt}
 
-// utc is the instant text names, in RFC 3339.
 func utc(t *testing.T, text string) time.Time {
 	t.Helper()
 	at, err := time.Parse(time.RFC3339, text)
@@ -228,8 +191,6 @@ func utc(t *testing.T, text string) time.Time {
 	return at
 }
 
-// seedRecordingAt writes the start row of the record of unproven session removals with its start
-// time, its span's start and its newest heartbeat at the instants given, and answers the row.
 func seedRecordingAt(t *testing.T, database *store.Store, startedAt, spanStartedAt, heartbeatAt time.Time) recordingSince {
 	t.Helper()
 	var since recordingSince
@@ -245,15 +206,11 @@ func seedRecordingAt(t *testing.T, database *store.Store, startedAt, spanStarted
 	return since
 }
 
-// seedFactsHeldAt is seedFactsHeld against at: the start time and the span's start 2 days before
-// it, and the newest heartbeat a minute before it.
 func seedFactsHeldAt(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
 	seedRecordingAt(t, database, at.Add(-2*day), at.Add(-2*day), at.Add(-time.Minute))
 }
 
-// seedUnprovenRemoval sets kind's time of the last subscriber DELETE by a credential that names a
-// session but proves none ago before the database's now(), and answers it.
 func seedUnprovenRemoval(t *testing.T, database *store.Store, kind string, ago time.Duration) time.Time {
 	t.Helper()
 	var at time.Time
@@ -266,7 +223,6 @@ func seedUnprovenRemoval(t *testing.T, database *store.Store, kind string, ago t
 	return at
 }
 
-// seedUnprovenRemovalAt sets kind's time of the last such DELETE to at.
 func seedUnprovenRemovalAt(t *testing.T, database *store.Store, kind string, at time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -276,28 +232,20 @@ func seedUnprovenRemovalAt(t *testing.T, database *store.Store, kind string, at 
 	}
 }
 
-// turnOnFrame is a server of the native removal step with its latch running (startLatchWith), on a
-// database of the test's: an issue, a session that follows it at the listener, and the database
-// the test reads.
 type turnOnFrame struct {
 	latchFrame
 	database *store.Store
 	serving  *servingLatch
 }
 
-// newTurnOnFrame builds the frame's issue through database, and its server and its latch on served,
-// a store on database's own database that may be one of a database user with fewer grants.
 func newTurnOnFrame(t *testing.T, database, served *store.Store, options latchOptions) turnOnFrame {
 	t.Helper()
 	serving := startLatchWith(t, served, options)
 	return turnOnFrame{latchFrame: newLatchFrameWith(t, database, served, serving.latch, nil), database: database, serving: serving}
 }
 
-// held is the latch of a server whose setting is on and whose DISPATCH_INBOX_PREFIX is set.
 var held = latchOptions{setting: true, inboxPrefixSet: true}
 
-// turnOnHealthz is latch's /healthz object as a request reads it: Latch.Healthz given that
-// request's read of the record through ReadTurnOnRecord.
 func turnOnHealthz(t *testing.T, latch *Latch, database *store.Store) NativeRemovalState {
 	t.Helper()
 	state, err := ReadTurnOnRecord(t.Context(), database.Pool)
@@ -307,9 +255,6 @@ func turnOnHealthz(t *testing.T, latch *Latch, database *store.Store) NativeRemo
 	return latch.Healthz(RecordRead{State: state, Read: true})
 }
 
-// requireTurnOnRecord requires the record's table to hold the record a latch of these tests
-// writes, naming turnOnRecordCommit and the setting on, where written is true, and no record
-// otherwise.
 func requireTurnOnRecord(t *testing.T, database *store.Store, written bool, when string) {
 	t.Helper()
 	var records int
@@ -327,10 +272,6 @@ func requireTurnOnRecord(t *testing.T, database *store.Store, written bool, when
 	}
 }
 
-// requireHealthz requires got, a /healthz object, to report the step on, the record present and
-// nothing pending, where step is true, and otherwise the step off, the record absent and pending
-// exactly as want lists it, each entry's fact, kind, time, process and commit, in that order, and
-// the list an array on the wire, never null.
 func requireHealthz(t *testing.T, what string, got NativeRemovalState, step bool, want ...TurnOnFact) {
 	t.Helper()
 	record := turnOnRecordAbsent
@@ -347,7 +288,6 @@ func requireHealthz(t *testing.T, what string, got NativeRemovalState, step bool
 	}
 }
 
-// requirePending requires got, a list TurnOn answered, to be exactly want (samePending).
 func requirePending(t *testing.T, what string, got TurnOnPending, want ...TurnOnFact) {
 	t.Helper()
 	if !samePending(got, want) {
@@ -355,8 +295,6 @@ func requirePending(t *testing.T, what string, got TurnOnPending, want ...TurnOn
 	}
 }
 
-// samePending reports whether got lists the facts of want, in its order: each one's fact, kind,
-// process and commit, and its time at the same instant or absent in both.
 func samePending(got TurnOnPending, want []TurnOnFact) bool {
 	return slices.EqualFunc(got, want, func(a, b TurnOnFact) bool {
 		sameAt := (a.At == nil) == (b.At == nil) && (a.At == nil || a.At.Equal(*b.At))
@@ -364,8 +302,6 @@ func samePending(got TurnOnPending, want []TurnOnFact) bool {
 	})
 }
 
-// requireRemovalAsAtMain requires a person's subscriber DELETE of the frame's session to answer
-// 204 while the turn-on is pending, with the session's legacy follow of the issue gone.
 func (f latchFrame) requireRemovalAsAtMain(t *testing.T, what string) {
 	t.Helper()
 	follow := issueSubscriberBase(f.key) + ".>"
@@ -383,8 +319,6 @@ func (f latchFrame) requireRemovalAsAtMain(t *testing.T, what string) {
 	}
 }
 
-// requireNoRecordBesideALiveOlderRow fails the test where the turn-on record exists beside a live
-// row of server_processes below the native removal step's protocol.
 func requireNoRecordBesideALiveOlderRow(t *testing.T, database *store.Store) {
 	t.Helper()
 	var recorded, olderLive bool
@@ -399,7 +333,6 @@ func requireNoRecordBesideALiveOlderRow(t *testing.T, database *store.Store) {
 	}
 }
 
-// waitsOnAdvisoryLock reports whether the backend pid waits on an advisory lock.
 func waitsOnAdvisoryLock(t *testing.T, database *store.Store, pid uint32) bool {
 	t.Helper()
 	var waiting bool
@@ -410,8 +343,6 @@ func waitsOnAdvisoryLock(t *testing.T, database *store.Store, pid uint32) bool {
 	return waiting
 }
 
-// pendingProcess is the pending fact of the live row instance of an older build, whose heartbeat is
-// heartbeatAt.
 func pendingProcess(instance string, heartbeatAt time.Time) TurnOnFact {
 	return TurnOnFact{Fact: turnOnFactBelowProtocol, Process: instance, Commit: olderBuildCommit, At: &heartbeatAt}
 }
@@ -428,11 +359,6 @@ func pendingProcess(instance string, heartbeatAt time.Time) TurnOnFact {
 func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Parallel()
 
-	// (a) Every fact holds: the prefix is set, only one kind's DELETE is recorded, at 23:59:59 UTC
-	// of 19 December, a second before the day, the start time and the span's start are 2 days old,
-	// and the one live process is of this build. The first answer once the process serves reports
-	// the step off, and the first scheduled try writes the record, after which /healthz reports the
-	// step on.
 	t.Run("a_every_fact_holds", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -447,7 +373,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		requireHealthz(t, "the answer after the write", turnOnHealthz(t, frame.latch, database), true)
 	})
 
-	// (b) DISPATCH_INBOX_PREFIX is unset.
 	t.Run("b_prefix_unset", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -459,9 +384,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		frame.requireRemovalAsAtMain(t, "with the prefix unset")
 	})
 
-	// (c) For each kind of credential, the pod's own store holds such a DELETE, made through the
-	// server and its time then set to 00:00:00 UTC of 20 December, the start of the last complete
-	// UTC day, which a restarted latch reads back and names with its kind and time.
 	for _, kind := range []struct {
 		name   string
 		origin map[string]any
@@ -501,8 +423,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		})
 	}
 
-	// (d) The start time is an hour old, and no kind's time is recorded: the start time and the
-	// span, which started with it, are named with their times.
 	t.Run("d_started_an_hour_ago", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -515,8 +435,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		frame.requireRemovalAsAtMain(t, "with the start time an hour old")
 	})
 
-	// (d), its second row: the release first served 2 days ago and every process has restarted
-	// since. The start time read back from the store is 2 days old, and the record is written.
 	t.Run("d_restarted_since", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -531,9 +449,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		requireHealthz(t, "after a restart with the start time 2 days old", turnOnHealthz(t, frame.latch, database), true)
 	})
 
-	// (d), its third row: the start time is 00:00:01 UTC of 20 December, a second into the day, and
-	// no kind's time is recorded: the start time, which gives the release's day, and the span, which
-	// started with it, are named with that time.
 	t.Run("d_started_one_second_into_the_day", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -547,10 +462,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		frame.requireRemovalAsAtMain(t, "with the start time a second into the day")
 	})
 
-	// (e) The release first served 3 days ago, and a rollback below it left a 2-hour gap in its
-	// heartbeats from 02:00 to 04:00 UTC of 20 December, so its latest span starts at 04:00, named;
-	// in its second row the gap is from 08:00 to 10:00 UTC of 21 December, the write's own day, so
-	// the span starts at 10:00, named.
 	for _, row := range []struct {
 		name, span string
 	}{
@@ -571,9 +482,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		})
 	}
 
-	// (f) One live row of server_processes is below the step's protocol, as an older build's
-	// registration leaves it: it holds the write back, named with its process id and commit; once it
-	// lapses out of processes.LiveWindow, the next scheduled try writes the record.
 	t.Run("f_live_older_row", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -599,11 +507,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		requireHealthz(t, "once the older row lapsed", turnOnHealthz(t, frame.latch, database), true)
 	})
 
-	// (g) A registration below the step's protocol races the write, through the write's test
-	// hooks, as a raw insert … on conflict … do update of an older build's form that takes no
-	// registry lock, so the gate alone orders the two. The registration first: it holds the gate
-	// uncommitted, the write waits for it, and once it commits the write's fleet read finds its row
-	// and writes nothing.
 	t.Run("g_registration_first", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -639,10 +542,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 			pendingProcess(instance, row.HeartbeatAt))
 	})
 
-	// (g) The write first: it holds its transaction after its fleet read, the raw registration
-	// starts and waits on the gate, and the hook lets the write go, all within the write's 1 s
-	// bound; the write commits the record, and the trigger then reads it and refuses the
-	// registration.
 	t.Run("g_write_first", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -695,10 +594,6 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		}
 	})
 
-	// A gap that a tick's heartbeat has not yet followed: the newest heartbeat is 11 minutes before
-	// the write, while the start time and the span's start are 2 days before it. TurnOn, called with
-	// no clock move so no tick's heartbeat starts a new span first, names the span with that
-	// heartbeat as its time, on its answer and on /healthz, and writes nothing.
 	t.Run("stale_heartbeat", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -820,7 +715,6 @@ func TestAFailedTurnOnRecordInsertLeavesTheStepOff(t *testing.T) {
 	requireHealthz(t, "once the grant was restored", turnOnHealthz(t, frame.latch, database), true)
 }
 
-// encodedString is members as JSON text.
 func encodedString(t *testing.T, members map[string]any) string {
 	t.Helper()
 	encoded, err := json.Marshal(members)

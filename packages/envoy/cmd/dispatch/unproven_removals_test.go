@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unprovenRemovalsMember is native_removal.unproven_session_removals of one /healthz answer.
 type unprovenRemovalsMember struct {
 	State         string                `json:"state"`
 	StartedAt     *time.Time            `json:"started_at"`
@@ -20,7 +19,6 @@ type unprovenRemovalsMember struct {
 	Kinds         map[string]*time.Time `json:"kinds"`
 }
 
-// unprovenRemovals reads the member from a.
 func (a nativeRemovalAnswer) unprovenRemovals(t *testing.T) unprovenRemovalsMember {
 	t.Helper()
 	var member unprovenRemovalsMember
@@ -30,8 +28,6 @@ func (a nativeRemovalAnswer) unprovenRemovals(t *testing.T) unprovenRemovalsMemb
 	return member
 }
 
-// tickLatch runs one pass of the process's native removal latch's minute tick now, through its
-// test hook, and fails the test unless the hook answers 200.
 func (p *dispatchProcess) tickLatch(t *testing.T) {
 	t.Helper()
 	if answer := p.send(t, http.MethodPost, "/api/v1/native-removal/_test/tick", "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
@@ -39,7 +35,6 @@ func (p *dispatchProcess) tickLatch(t *testing.T) {
 	}
 }
 
-// startTimeRows counts the rows of unproven_session_removals_since.
 func startTimeRows(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var rows int
@@ -54,8 +49,6 @@ func startTimeRows(t *testing.T, database *store.Store) int {
 func TestHealthzReportsTheUnprovenSessionRemovals(t *testing.T) {
 	t.Parallel()
 
-	// A process whose database user may not read the kinds' times refreshes nothing: after its
-	// tick the member reads unread, with no time, and the log holds the failed read.
 	t.Run("refresh_failed", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -76,10 +69,6 @@ func TestHealthzReportsTheUnprovenSessionRemovals(t *testing.T) {
 		process.WaitForOutput(t, "permission denied for table unproven_session_removals")
 	})
 
-	// A process whose start-time insert fails, as for a database user without insert on the start
-	// row's table, starts and serves all the same: /healthz answers 200 with ok and db true, the
-	// log holds the failed insert, the table holds no row, and after its tick the member reads
-	// read, with no start time and no span start.
 	t.Run("start_time_insert_failed", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -109,9 +98,6 @@ func TestHealthzReportsTheUnprovenSessionRemovals(t *testing.T) {
 func TestAProcessTheRegistryRefusesWritesNoStartTime(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	// The peer's heartbeat is an hour ahead of the database's clock, so it stays live for the whole
-	// test with no heartbeat of its own, and it has this build's owner lock protocol, so the
-	// process does not find an earlier build in the fleet.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,

@@ -6,33 +6,10 @@ import (
 	"time"
 )
 
-// removalSweepStartBound is how long into a pass the pending-removal step still starts a removal.
 const removalSweepStartBound = 20 * time.Second
 
-// removalSweepStepBound is the pending-removal step's deadline, its database waits included: the
-// start bound and then one removal's longest wait (removalSweepBounds: the legacy call, two transfer
-// reads and catch-up's request, 14 s), so a removal started just inside the start bound still has
-// each call's own bound, and the step ends within 34 s of its start, inside the sweep's minute, so
-// the passes keep their interval.
 var removalSweepStepBound = removalSweepStartBound + removalSweepBounds.legacy + 2*removalSweepBounds.transfer + removalSweepBounds.catchUp
 
-// resumePendingRemovals is the pending-removal step, the last step of maintenancePass, under the
-// maintenance lease, so two passes never overlap. It first reads the transfer bucket's creation time
-// and records the bucket's sighting at first sight (sightTransfersBucket); a read that fails is
-// logged and stops nothing. It then reads every open removal record, those an older build committed
-// among them, and drives them one at a time, the record never tried first, then the oldest last
-// attempt (openRemovalRequests): each attempt reads the turn-on record in a statement of its own,
-// where a read that fails leaves the record pending, and runs advanceRemoval with the sweep's bounds
-// and the record's own stored actor as the completer, and its completion is published as a
-// request's is. A "no responders" answer leaves that removal pending and the step goes on, but the
-// first call of any attempt that runs out its bound stops the step, and so does the start bound
-// (removalSweepStartBound): the rest wait for the next pass, and a removal that timed out, whose
-// last attempt is then the newest, goes to the end. The whole step, its database calls among them,
-// runs under one deadline on the server's clock (removalSweepStepBound): an attempt that the
-// deadline ends is logged and leaves its record pending, as a failed attempt does. A record whose
-// legacy lock is held, or for which no slot of the legacy locks is free, is skipped for the pass.
-// After its attempt, a record still open is counted once as overdue where its first answer is one
-// sweep interval old (countOverdueRemoval).
 func (s *server) resumePendingRemovals(ctx context.Context) error {
 	if s.deps.Store == nil {
 		return nil
@@ -82,11 +59,6 @@ func (s *server) resumePendingRemovals(ctx context.Context) error {
 	return nil
 }
 
-// openRemovalRequests is every removal record that neither subscription.removed nor
-// subscription.remove_refused answers, read through the index of the open requests and the index of
-// the events that name a request (migrations 20261224190903 and 20261224190904), never a scan of
-// events, with subscription_removal_attempts joined to them: a record with no attempt row first, as
-// an older build commits one, then by the oldest last attempt, then by request.
 func (s *server) openRemovalRequests(ctx context.Context) ([]pendingRemoval, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, openRemovalRequestsRead)
 	if err != nil {
@@ -117,9 +89,6 @@ const openRemovalRequestsRead = `
 	  )
 	order by a.last_tried_at asc nulls first, e.id`
 
-// sightTransfersBucket reads the transfer bucket's creation time, bounded as a transfer read, and
-// inserts the sighting at first sight, with on conflict do nothing, so no later pass moves it. A
-// process with no NativeRemoval reads nothing. A failed read is logged and writes nothing.
 func (s *server) sightTransfersBucket(ctx context.Context) {
 	remover := s.deps.NativeRemoval
 	if remover == nil {
@@ -142,11 +111,6 @@ func (s *server) sightTransfersBucket(ctx context.Context) {
 	}
 }
 
-// countOverdueRemoval counts record as overdue once, after the pass's own attempt left it open,
-// where its first answer is one sweep interval old or older: one update, which only a row not yet
-// counted matches, marks it, and the counter rises by the rows it returned, so a removal is counted
-// once whichever process holds the lease, and one the pass completed, whose row the completion
-// deleted, never. Each count writes the overdue line.
 func (s *server) countOverdueRemoval(ctx context.Context, record pendingRemoval) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		update subscription_removal_attempts set overdue_counted = true

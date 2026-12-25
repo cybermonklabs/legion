@@ -844,7 +844,6 @@ function issueWriteTargets(
         when: (data) => {
           if (!Array.isArray(data)) return true;
           if (data.length < 2 || names?.length === 0) return false;
-          // A status or rank change matters only when two options tie in the picker.
           return data.some((label: unknown, index) => {
             if (typeof label !== "string" || names?.includes(label) === false) return false;
             const spelling = label.trim();
@@ -1307,8 +1306,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ) {
     return [];
   }
-  // A follow removal's request and its progress refresh nothing; the removal's
-  // `subscription.removed` refreshes the subscriber list.
   if (
     event.type === "subscription.remove_requested" ||
     event.type === "subscription.remove_legacy_done" ||

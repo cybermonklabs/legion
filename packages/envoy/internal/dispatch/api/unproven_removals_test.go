@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// namingSession is a subscriber or follower DELETE's body whose actor names session, with origin
-// as its actor's origin where it is not nil.
 func namingSession(session string, origin map[string]any) map[string]any {
 	actor := map[string]any{"kind": "session", "id": session}
 	if origin != nil {
@@ -33,11 +31,8 @@ func namingSession(session string, origin map[string]any) map[string]any {
 	return map[string]any{"actor": actor}
 }
 
-// tmuxPaneOrigin is an actor's origin that names a tmux pane, as the agents' client writes it when
-// its session runs in one (envoy-client's dispatch-cwd.ts).
 var tmuxPaneOrigin = map[string]any{"machine": "box-a", "cwd": "/work", "tmux": "legion:3.1", "pane": "%12"}
 
-// countEventsOfType is how many events of type typ database holds.
 func countEventsOfType(t *testing.T, database *store.Store, typ string) int {
 	t.Helper()
 	var count int
@@ -47,8 +42,6 @@ func countEventsOfType(t *testing.T, database *store.Store, typ string) int {
 	return count
 }
 
-// unprovenRemovalTimes is each kind's time of the last subscriber DELETE by a credential that
-// names a session but proves none, as unproven_session_removals holds it.
 func unprovenRemovalTimes(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select kind, last_at from unproven_session_removals`)
@@ -67,13 +60,10 @@ func unprovenRemovalTimes(t *testing.T, database *store.Store) map[string]time.T
 	return times
 }
 
-// recordingSince is the record's start row of unproven_session_removals_since, with now() of the statement
-// that read it, so every age the tests take of it is on the database's clock.
 type recordingSince struct {
 	StartedAt, SpanStartedAt, HeartbeatAt, Now time.Time
 }
 
-// readRecordingSince answers the record's start row, or nil where the table holds none.
 func readRecordingSince(t *testing.T, database *store.Store) *recordingSince {
 	t.Helper()
 	var since recordingSince
@@ -89,23 +79,12 @@ func readRecordingSince(t *testing.T, database *store.Store) *recordingSince {
 	return &since
 }
 
-// servingLatch is one server's latch of the native removal step as a process runs it: the start
-// time's insert once the process serves (RecordStartTime), Start where latchOptions.start says, then
-// Run on a fake clock with serving closed, whose ticks the test makes by moving that clock to the
-// latch's wait.
 type servingLatch struct {
 	latch *Latch
 	fake  *clocktest.Fake
 	stop  func()
 }
 
-// latchOptions is how a test's server runs its latch: its setting, whether its
-// DISPATCH_INBOX_PREFIX is set, the logger its failures go to, the hooks of its turn-on write, the
-// fake clock it waits on, where the test shares one between two latches (nil: a clock of its own),
-// the time its facts and heartbeat take in place of the database's now() (Latch.factsAt; nil:
-// now()), its read of catch-up's served key (nil: a process with no NATS), and whether it starts as
-// a process does, Start before Run, where a restart's row needs Start's read of the record and its
-// repair.
 type latchOptions struct {
 	setting, inboxPrefixSet bool
 	logger                  *slog.Logger
@@ -116,14 +95,11 @@ type latchOptions struct {
 	start                   bool
 }
 
-// startServingLatch starts a server's latch on database with the setting at setting, logging to
-// logger, and stops it at the test's end at the latest.
 func startServingLatch(t *testing.T, database *store.Store, setting bool, logger *slog.Logger) *servingLatch {
 	t.Helper()
 	return startLatchWith(t, database, latchOptions{setting: setting, logger: logger})
 }
 
-// startLatchWith is startServingLatch with every option of the latch the test's.
 func startLatchWith(t *testing.T, database *store.Store, options latchOptions) *servingLatch {
 	t.Helper()
 	if err := RecordStartTime(t.Context(), database.Pool); err != nil {
@@ -158,15 +134,11 @@ func startLatchWith(t *testing.T, database *store.Store, options latchOptions) *
 	return &servingLatch{latch: latch, fake: fake, stop: stop}
 }
 
-// tick moves the latch's clock to its wait's deadline, so its minute tick runs once, and returns
-// once the latch has armed its next wait, which it does when the tick is done.
 func (s *servingLatch) tick(t *testing.T) {
 	t.Helper()
 	moveToTicks(t, s.fake, 1).awaitDone(t)
 }
 
-// latchMove is one move of a fake clock that n latches wait on: the deadline of the earliest wait
-// it fired, and how many waits the clock had armed before it.
 type latchMove struct {
 	fake     *clocktest.Fake
 	n        int
@@ -174,10 +146,6 @@ type latchMove struct {
 	arms     int
 }
 
-// moveToTicks moves fake, the clock n latches wait on, by the rule for a clock move: once each
-// latch has armed a wait more than 54 s and at most 60 s past the fake's moment when the test began
-// to wait (Run's wait), it sets the fake to the latest of those deadlines, so every latch's tick
-// comes in the one move. A hooked tick's steps come between this move and awaitDone.
 func moveToTicks(t *testing.T, fake *clocktest.Fake, n int) latchMove {
 	t.Helper()
 	from := fake.Now()
@@ -197,9 +165,6 @@ func moveToTicks(t *testing.T, fake *clocktest.Fake, n int) latchMove {
 	return move
 }
 
-// awaitDone returns once each latch the move fired has armed its next wait, which Run arms only once
-// its tick's body has returned: more than 54 s past the earliest deadline the move fired, since a
-// latch woken there may read the fake at it, and at most 60 s past the fake's new moment.
 func (m latchMove) awaitDone(t *testing.T) {
 	t.Helper()
 	now := m.fake.Now()
@@ -216,7 +181,6 @@ func (m latchMove) awaitDone(t *testing.T) {
 	})
 }
 
-// unprovenRemovalsMember is the unproven_session_removals member of the latch's /healthz object.
 func unprovenRemovalsMember(t *testing.T, latch *Latch) map[string]any {
 	t.Helper()
 	object := healthzObject(t, latch.Healthz(RecordRead{Read: true}))
@@ -227,8 +191,6 @@ func unprovenRemovalsMember(t *testing.T, latch *Latch) map[string]any {
 	return member
 }
 
-// requireMemberTime requires value, a member of the /healthz object, to be the RFC 3339 time want,
-// or null where want is nil.
 func requireMemberTime(t *testing.T, what string, value any, want *time.Time) {
 	t.Helper()
 	if want == nil {
@@ -247,8 +209,6 @@ func requireMemberTime(t *testing.T, what string, value any, want *time.Time) {
 	}
 }
 
-// subscriberRemovalRoutes is every subscriber DELETE the route table mounts, each DELETE whose
-// pattern ends in /subscribers/{session_id}, at each version that serves it.
 func subscriberRemovalRoutes(t *testing.T) []apiRoute {
 	t.Helper()
 	var removals []apiRoute

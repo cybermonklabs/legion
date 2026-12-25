@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# If this test fails because it is brittle, delete it.
 set -euo pipefail
 exec </dev/null
 

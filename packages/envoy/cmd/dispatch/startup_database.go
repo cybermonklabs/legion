@@ -88,8 +88,6 @@ func (startup *startupState) openDatabase() {
 		fmt.Fprintln(os.Stderr, err)
 		startup.exitBoot()
 	}
-	// This build reads no DISPATCH_INBOX_PREFIX. A failed read of the turn-on record refuses
-	// nothing: each removal answers 503 from its own read of the record.
 	latch := api.NewLatch(database.Pool, boot.NativeRemovalStep, false, buildCommit, clock.Real(), startup.servedReader)
 	if recorded, err := latch.Start(ctx); err != nil {
 		slog.Warn("dispatch: read the native removal step's turn-on record at start", "error", err)

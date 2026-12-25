@@ -23,9 +23,6 @@ func ReadTurnOffRecord(ctx context.Context, q store.Queryer) (bool, error) {
 	return present, nil
 }
 
-// writeTurnOffRecord writes the turn-off record, naming the latch's commit, where it is absent, in
-// one statement that writes only where it finds the turn-on record, bounded by
-// latchStatementTimeout. Only a latch whose setting is off calls it, at Start and in each tick.
 func (l *Latch) writeTurnOffRecord(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, latchStatementTimeout)
 	defer cancel()
@@ -80,7 +77,6 @@ func (r *TurnOffRefusal) Error() string {
 	return "the native removal step's turn-off is refused: " + strings.Join(r.Facts(), "; ")
 }
 
-// refuses reports whether a fact the refusal names does not hold.
 func (r *TurnOffRefusal) refuses() bool {
 	return len(r.EmptyApproval) > 0 || r.NoTurnOnRecord || r.NoTurnOffRecord || len(r.NotOff) > 0
 }

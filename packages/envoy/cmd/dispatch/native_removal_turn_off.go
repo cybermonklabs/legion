@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// nativeRemovalTurnOff is `envoy-dispatch native-removal-turn-off`, the deliberate turn-off of the
-// native removal step (api.TurnOffNativeRemoval): with the approval of a person, who gave it and
-// the link to that person's answer, it deletes the step's turn-on record once every live server
-// process reports the value off and the turn-off record exists, and records the approval. It opens
-// the database DATABASE_URL names, as the server does, and migrates nothing. Once the record is
-// deleted it prints what it deleted and recorded and exits 0; a refusal, with each unmet fact, or a
-// failure exits 1, and a missing flag or DATABASE_URL exits 2.
 func nativeRemovalTurnOff(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	const name = "native-removal-turn-off"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)

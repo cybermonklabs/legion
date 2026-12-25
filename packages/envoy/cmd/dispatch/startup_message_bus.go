@@ -85,8 +85,6 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 		servedReader = read
 		closeAgentStream := closeStream
-		// Closed beside the agent-stream connection, within that close's bound, so
-		// shutdownExitReserve still covers every NATS close.
 		closeStream = func() {
 			closed := make(chan struct{})
 			go func() {

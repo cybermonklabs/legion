@@ -165,7 +165,6 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 		w.Header().Set("Location", "/test/a/writes/1")
 		answerRun(run, w, r)
 	})
-	// The connection age limit (maxConnAgeHandler) on a connection past its age.
 	aged := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "close")
 		rig.handler.ServeHTTP(w, r)

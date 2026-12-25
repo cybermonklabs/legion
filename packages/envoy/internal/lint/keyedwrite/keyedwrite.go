@@ -112,10 +112,6 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
-	// The give-back of a session-level advisory lock and of the connection that holds it, which a
-	// follow removal's legacy part takes through store.WithSessionKeyPair: pg_advisory_unlock, then
-	// the reset of the connection's session (pgmigrate.ResetSession) before the connection goes
-	// back to its pool. The unlock and the reset write nothing of the request's.
 	{Function: Function{"internal/dispatch/duty/session_lock.go", "FreeSessionLockThenReset"}, Reason: "gives back a session advisory lock and resets its connection, which writes nothing of the request's"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
@@ -133,30 +129,9 @@ var Allowed = []Exception{
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
-	// The time of a subscriber DELETE by a credential that names a session but proves none
-	// (api's subscriptionRemover), raised before the removal writes any record, at either value of
-	// the native removal step. It records that the request was made, whatever the request writes
-	// after it, so it commits on its own: in a transaction of the request it would mark the key,
-	// and a keyed repeat after a 503 that wrote no removal record would answer 409 KEY_COMMITTED
-	// instead of running the removal again. It only raises a time with greatest(), so a repeat after
-	// a takeover writes nothing a reader tells apart.
 	{Function: Function{"internal/dispatch/api/unproven_removals.go", "server.recordUnprovenRemoval"}, Reason: "records that a subscriber DELETE was made, whatever it writes after, and must mark no key"},
-	// The minute heartbeat of the record of unproven session removals, which only the native
-	// removal latch's tick writes; a keyed request reaches it only through the test hook that runs
-	// one tick now. It sets heartbeat_at to the database's now() and moves span_started_at only
-	// after a 10-minute gap, so a repeat after a takeover writes nothing a reader tells apart.
 	{Function: Function{"internal/dispatch/api/unproven_removals.go", "writeUnprovenRemovalsHeartbeat"}, Reason: "the latch tick's heartbeat, reached by a keyed request only through the tick's test hook"},
-	// The turn-off record's write by a latch whose setting is off, at its start and in each tick; a
-	// keyed request reaches it only through the test hook that runs one tick now. It inserts the
-	// one row only where it is absent and the turn-on record exists, so a repeat after a takeover
-	// writes nothing a reader tells apart.
 	{Function: Function{"internal/dispatch/api/native_removal_turn_off.go", "Latch.writeTurnOffRecord"}, Reason: "the latch tick's turn-off record, reached by a keyed request only through the tick's test hook"},
-	// A follow removal's legacy part (api's runLegacyPart): it reads the record's events and appends
-	// subscription.remove_legacy_done in a transaction begun on the connection that holds the
-	// record's legacy lock, a session advisory lock, after the listener call that no transaction may
-	// hold, so the pool is asked for no second connection while the lock holds one. The request's
-	// own write, the removal record, committed before it and marked the key; the append records
-	// only that the legacy part succeeded, which a repeat after a takeover reads and does not repeat.
 	{Function: Function{"internal/dispatch/api/subscription_removal.go", "server.runLegacyPart"}, Reason: "records the legacy part's success on the connection holding the record's lock, after the record marked the key"},
 }
 

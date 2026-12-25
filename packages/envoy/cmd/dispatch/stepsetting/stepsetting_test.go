@@ -31,8 +31,6 @@ import (
 
 const step = "DISPATCH_NATIVE_REMOVAL_STEP"
 
-// checkout is the repository's root as the test's runfiles lay it out: the test runs from its
-// package's directory.
 func checkout(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", "..", "..", "..", ".."))
@@ -49,7 +47,6 @@ func underBazel(t *testing.T) {
 	}
 }
 
-// runfile is the absolute path of the runfile whose runfiles path the variable name holds.
 func runfile(t *testing.T, name string) string {
 	t.Helper()
 	underBazel(t)
@@ -60,7 +57,6 @@ func runfile(t *testing.T, name string) string {
 	return filepath.Join(os.Getenv("TEST_SRCDIR"), path)
 }
 
-// tool is the absolute path that with-tools.sh or a service gives the variable name.
 func tool(t *testing.T, name string) string {
 	t.Helper()
 	underBazel(t)
@@ -71,8 +67,6 @@ func tool(t *testing.T, name string) string {
 	return value
 }
 
-// childEnv is the test's environment without the settings of a Dispatch, a listener or a NATS
-// client, which would reach the servers the launchers start, with extra after it.
 func childEnv(extra ...string) []string {
 	var env []string
 	for _, setting := range os.Environ() {
@@ -87,8 +81,6 @@ func childEnv(extra ...string) []string {
 
 var commentLine = regexp.MustCompile(`^[[:space:]]*(#|//|\*)`)
 
-// withoutStepLines is text without each line that names the step outside a comment, the lines
-// scripts/e2e/step-setting-launchers.sh reads as setting it, and their count.
 func withoutStepLines(text string) (string, int) {
 	var kept strings.Builder
 	removed := 0
@@ -102,8 +94,6 @@ func withoutStepLines(text string) (string, int) {
 	return kept.String(), removed
 }
 
-// copyWithoutStepLines writes the checkout's file rel to the same path under tree, without its
-// one line that sets the step.
 func copyWithoutStepLines(t *testing.T, root, rel, tree string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(root, rel))
@@ -126,7 +116,6 @@ func copyWithoutStepLines(t *testing.T, root, rel, tree string) string {
 
 var healthClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
 
-// requireStepOff reads base's /healthz and requires native_removal.setting false, the value off.
 func requireStepOff(t *testing.T, base string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, base+"/healthz", nil)
@@ -165,7 +154,6 @@ func describe(value *bool) string {
 	return fmt.Sprint(*value)
 }
 
-// lastLines is the end of text, at most n lines, for a failure's message.
 func lastLines(text string, n int) string {
 	var lines []string
 	scanner := bufio.NewScanner(strings.NewReader(text))

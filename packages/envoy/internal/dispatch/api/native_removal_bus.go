@@ -20,16 +20,13 @@ import (
 type BusServedReader struct {
 	connect func() (*envoybus.CatchupServedReader, error)
 
-	mu     sync.Mutex
-	reader *envoybus.CatchupServedReader
-	// connecting is closed when the running connect ends, and nil while none runs.
+	mu         sync.Mutex
+	reader     *envoybus.CatchupServedReader
 	connecting chan struct{}
-	// failed is the last connect's error, nil before the first connect ends and after one succeeds.
-	failed error
-	closed bool
+	failed     error
+	closed     bool
 }
 
-// errServedReaderClosed answers a read after Close.
 var errServedReaderClosed = errors.New("dispatch: the read of catch-up's served key is closed")
 
 // NewBusServedReader is the read of catch-up's served key over the connection connect makes. It
@@ -72,8 +69,6 @@ func (r *BusServedReader) Close() error {
 	return r.reader.Close()
 }
 
-// connected answers the read's connection, where it holds none starting a connect unless one
-// runs, and waiting for the running one within ctx.
 func (r *BusServedReader) connected(ctx context.Context) (*envoybus.CatchupServedReader, error) {
 	r.mu.Lock()
 	if r.closed {
@@ -115,7 +110,6 @@ func (r *BusServedReader) connected(ctx context.Context) (*envoybus.CatchupServe
 	}
 }
 
-// connectOnce is one connect, which closes ended once it has kept its connection or its error.
 func (r *BusServedReader) connectOnce(ended chan struct{}) {
 	reader, err := r.connect()
 	r.mu.Lock()

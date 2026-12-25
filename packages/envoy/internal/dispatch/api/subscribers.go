@@ -305,8 +305,6 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, own
 	}
 	provesSession := credentialProvesSession(caller)
 	holdsPerson := caller.Credential.Holds(model.ScopePerson)
-	// Asked before the path's session is taken as the caller's own, so a person's removal is the
-	// person's even where named names that session.
 	if step.On() && !provesSession && holdsPerson {
 		return s.removingPerson(w, r, named, step)
 	}
@@ -387,11 +385,6 @@ func subscriptionOwnerColumn(own owner) (column string, value any, err error) {
 	}
 }
 
-// pendingSubscriptionRemovals are sessionID's pending removal records of own, newest first: each
-// subscription.remove_requested that neither subscription.removed nor subscription.remove_refused
-// names by request_event_id. Where topics is not nil, a record's topics must hold the same topics,
-// matched as a set by JSON containment both ways, so a retry that lists them in another order, and a
-// record an older build wrote, still match.
 func (s *server) pendingSubscriptionRemovals(
 	ctx context.Context,
 	q queryer,
@@ -443,19 +436,6 @@ func (s *server) pendingSubscriptionRemovals(
 	return records, rows.Err()
 }
 
-// completeSubscriptionRemoval ends record with subscription.removed, as completer, in one
-// transaction under the owner's lock: it reads the turn-on record there, and where step, the
-// attempt's own read, found the native removal step off and this read finds the record, it writes
-// no subscription.removed and leaves the record pending, so the next attempt runs with the step on;
-// where legacyUnrecorded says this attempt's own listener call succeeded and nothing recorded it,
-// that transaction appends subscription.remove_legacy_done, so the next attempt does not remove a
-// follow made since. A read of the turn-on record that fails leaves the record pending too, cause
-// unavailable, and never stands for the setting. It writes nothing either where subscription.removed
-// or subscription.remove_refused already answers the request, and answers that end. The event
-// carries the step's mark, and, from native where catch-up's part ran, the asker, the change id,
-// catch-up's seq, and none_removed where the record has no legacy follow and catch-up's part
-// removed nothing; the transaction deletes the record's attempt row. A test's hook runs before the
-// transaction (removalHooks.beforeCompletion).
 func (s *server) completeSubscriptionRemoval(
 	ctx context.Context,
 	record pendingRemoval,
@@ -528,11 +508,6 @@ func (s *server) completeSubscriptionRemoval(
 	return removalOutcome{end: removalCompleted, noneRemoved: payload.NoneRemoved, event: &event}, nil
 }
 
-// endUnprovenRemovals ends each of sessionID's pending removal records of own whose stored actor
-// maps to no asker with subscription.remove_refused under OAUTH_SCOPE_REQUIRED, written as that
-// stored actor, as the sweep ends such a record where the native removal step is on: a retry of the
-// DELETE by a credential that proves no session, which the route refuses 403 where the step is on,
-// ends them before that answer.
 func (s *server) endUnprovenRemovals(ctx context.Context, own owner, sessionID string) error {
 	records, err := s.pendingSubscriptionRemovals(ctx, s.deps.Store.Pool, own, sessionID, nil)
 	if err != nil {
@@ -586,17 +561,7 @@ func (s *server) finishPendingRemoval(
 	s.writeRemovalOutcome(w, r, records[0], outcome)
 }
 
-// commitRemovalRequest commits the removal record of sessionID's follow of own in one transaction
-// under the owner's lock, which reads the turn-on record again: the pending record whose topics are
-// matched's, or, where matched is nil, any pending record of the session, else a new
-// subscription.remove_requested of matched, or, where matched is nil, of noLegacy, every form of
-// own's topic, with no_legacy_follow and its subscription.remove_legacy_done appended at once. Where
-// that read finds the native removal step on, a pending record whose stored actor maps to no asker
-// is not taken, and once the transaction has committed it is ended with subscription.remove_refused
 // (refuseRemoval); and the request binds its record as its key's recovery point (removalRecovery).
-// The same transaction upserts the record's attempt row. It answers the record and the step that
-// read found; ok is false once it has written the refusal, 503 ENVOY_UNAVAILABLE saying nothing was
-// recorded where that read failed.
 func (s *server) commitRemovalRequest(
 	w http.ResponseWriter, r *http.Request, own owner, sessionID string, actor model.Actor, step TurnOnState,
 	matched, noLegacy []string,
@@ -685,8 +650,6 @@ func (s *server) commitRemovalRequest(
 	return *record, recordStep, true
 }
 
-// advanceRequestRemoval runs a subscriber DELETE's attempt of record where the native removal step
-// is on (advanceRemoval, with the request's bounds), and answers by its outcome.
 func (s *server) advanceRequestRemoval(w http.ResponseWriter, r *http.Request, step TurnOnState, record pendingRemoval, actor model.Actor) {
 	outcome, err := s.advanceRemoval(r.Context(), step, record, actor, removalRequestBounds)
 	if err != nil {
@@ -696,15 +659,6 @@ func (s *server) advanceRequestRemoval(w http.ResponseWriter, r *http.Request, s
 	s.writeRemovalOutcome(w, r, record, outcome)
 }
 
-// unsubscribeSession removes the follow of own by the session the path names, as actor, where step
-// is the request's one read of the turn-on record. A session whose follow matches only a broader
-// topic answers 409 NOT_REMOVABLE, at either value, before any record. With the step off it
-// commits the record, calls the listener itself with no legacy lock, and completes the record,
-// answering 502 with the record pending where the listener refuses, and 503 pending where the
-// completion's read finds the turn-on record, which records the listener call's success
-// (subscription.remove_legacy_done). With the step on the record takes its attempt
-// (advanceRemoval), and a failed read of the listener's follow answers 503 saying nothing was
-// recorded.
 func (s *server) unsubscribeSession(
 	w http.ResponseWriter,
 	r *http.Request,

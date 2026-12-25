@@ -26,12 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// turnOnRecordCommit is the commit the turn-on records these tests write name.
 const turnOnRecordCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// latchFrame is a removal test's server of the native removal step: an issue, a session that
-// follows it at the listener (a legacy follow, the listener's interest), and a server with its
-// latch, which served is, for a test that sets its removal hooks.
 type latchFrame struct {
 	handler  http.Handler
 	served   *server
@@ -41,16 +37,11 @@ type latchFrame struct {
 	listener *fakeListener
 }
 
-// newLatchFrame builds the frame's issue through database and its server on served, a store on
-// database's own database that may be one of a database user with fewer grants, whose latch holds
-// the setting off, and which builds no NativeRemoval.
 func newLatchFrame(t *testing.T, database, served *store.Store) latchFrame {
 	t.Helper()
 	return newLatchFrameWith(t, database, served, NewLatch(served.Pool, false, false, "", clock.Real(), nil), nil)
 }
 
-// newLatchFrameWith is newLatchFrame with latch as the server's latch and remover as its
-// NativeRemoval.
 func newLatchFrameWith(t *testing.T, database, served *store.Store, latch *Latch, remover NativeRemoval) latchFrame {
 	t.Helper()
 	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
@@ -65,8 +56,6 @@ func newLatchFrameWith(t *testing.T, database, served *store.Store, latch *Latch
 	}
 }
 
-// writeTurnOnRecord writes the turn-on record through WriteTurnOnRecord, in a transaction of its
-// own, and answers it as its table then holds it.
 func writeTurnOnRecord(t *testing.T, database *store.Store) TurnOnRecord {
 	t.Helper()
 	ctx := t.Context()
@@ -89,13 +78,6 @@ func writeTurnOnRecord(t *testing.T, database *store.Store) TurnOnRecord {
 	return written
 }
 
-// storeOfRoleWithout is a store on database's own database as a login role of the test's own, no
-// superuser, since a revoke does not bind a superuser: it may use and create in schema public,
-// take every privilege on every table and read every sequence, but not revoked, a privilege on a
-// table as a revoke names it ("select on native_removal_latch"). A database that refuses to create
-// the role fails the test. The role's cleanup, registered as soon as it exists, runs after the
-// store and the server on it close and before the database's own drop: on the login that made the
-// grants it revokes each of them, which a drop of the role needs, and drops the role.
 func storeOfRoleWithout(t *testing.T, database *store.Store, revoked string) *store.Store {
 	t.Helper()
 	ctx := t.Context()
@@ -131,7 +113,6 @@ func storeOfRoleWithout(t *testing.T, database *store.Store, revoked string) *st
 	})
 }
 
-// healthzObject is the /healthz object o answers, as its JSON members.
 func healthzObject(t *testing.T, o NativeRemovalState) map[string]any {
 	t.Helper()
 	encoded, err := json.Marshal(o)
@@ -251,8 +232,6 @@ func TestARemovalWhoseRecordReadFailsAnswers503(t *testing.T) {
 	requireRemovalPending(t, late, completing)
 }
 
-// requireRemovalPending requires the frame's session to hold one pending removal of the frame's
-// issue in database, and the store to hold no subscription.removed.
 func requireRemovalPending(t *testing.T, frame latchFrame, database *store.Store) {
 	t.Helper()
 	records, err := frame.served.pendingSubscriptionRemovals(t.Context(), database.Pool, issueOwner(frame.key), frame.session, nil)
@@ -264,8 +243,6 @@ func requireRemovalPending(t *testing.T, frame latchFrame, database *store.Store
 	}
 }
 
-// requireNothingRecorded requires response to be the 503 ENVOY_UNAVAILABLE of a subscriber DELETE
-// that recorded nothing, with its Retry-After.
 func requireNothingRecorded(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusServiceUnavailable || responseCode(t, response) != apicode.EnvoyUnavailable.Name() ||
@@ -322,8 +299,6 @@ func TestTheLatchTicksOnlyOnceTheProcessServes(t *testing.T) {
 	})
 }
 
-// requireLatchWait requires the latch's clock to hold one pending wait, the arms-th it armed, more
-// than 54 seconds and at most a minute past from, and answers its deadline.
 func requireLatchWait(t testing.TB, fake *clocktest.Fake, from time.Time, arms int, when string) time.Time {
 	t.Helper()
 	armed := fake.Armed()
@@ -340,9 +315,6 @@ func requireLatchWait(t testing.TB, fake *clocktest.Fake, from time.Time, arms i
 func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 	t.Parallel()
 
-	// The setting is off and the record exists: the shared agent token, whose body's actor names
-	// the path's session, is refused 403 OAUTH_SCOPE_REQUIRED on both versions, and nothing is
-	// recorded of a removal or asked of the listener.
 	t.Run("row_01", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -364,9 +336,6 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		}
 	})
 
-	// The record exists and the server builds no catch-up removal call: a person's removal of the
-	// session's legacy follow answers 503 ENVOY_UNAVAILABLE, stays pending, and the store holds no
-	// subscription.removed. It never runs the legacy part.
 	t.Run("row_03", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -379,12 +348,6 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		requireRemovalPending(t, frame, database)
 	})
 
-	// The setting is off and no record exists: a removal of the session's legacy follow runs with the
-	// step off, and the record is written after its listener call and before its completion's
-	// transaction. The completion reads the record under the owner's lock, writes no
-	// subscription.removed but the legacy part's success, subscription.remove_legacy_done, and the
-	// request answers 503 ENVOY_UNAVAILABLE with the removal pending. The next attempt, the sweep's
-	// with the step on, asks the listener nothing again and completes the removal through catch-up.
 	t.Run("row_05", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -412,10 +375,6 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		}
 	})
 
-	// The first read of the record fails, for a database user without select on its table: the
-	// DELETE answers 503 ENVOY_UNAVAILABLE saying nothing was recorded and to ask again, and the
-	// store holds no subscription.remove_requested. A failed read of the listener's follow, where the
-	// step is on, gives the same body and records nothing.
 	t.Run("row_10", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -441,10 +400,6 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		}
 	})
 
-	// The setting is off and no record exists; a removal is pending with its legacy part not done.
-	// One pass of maintenancePass runs its pending-removal step, and the record is written after the
-	// pass's listener call and before its completion's transaction: the pass writes no
-	// subscription.removed, and the removal stays pending.
 	t.Run("row_13", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -471,12 +426,6 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		requireRemovalPending(t, frame, database)
 	})
 
-	// The setting is off and no record exists. A keyed /api/v2 DELETE by the shared agent token,
-	// whose body's actor names the path's session, whose read of the listener's follow fails once,
-	// answers 503 ENVOY_UNAVAILABLE before any removal record, with the record's time of the
-	// kind transition already written beside the request's transactions. The key is left
-	// released, so a repeat under it runs the removal again and answers 204, never 409
-	// KEY_COMMITTED, and writes that time again.
 	t.Run("row_16", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -521,10 +470,6 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		}
 	})
 
-	// The setting is on, no record exists, and the turn-on's facts do not hold, since the store
-	// holds a tmux DELETE made 1 hour earlier, so the scheduled write holds back: the shared agent
-	// token, whose body's actor names the path's session, removes that session's follow and answers
-	// 204, with no 403.
 	t.Run("row_11", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -551,14 +496,6 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		}
 	})
 
-	// A row below the step's protocol, written as an older build registers, has a heartbeat about
-	// 10 seconds old. A transaction of the test renews it as Registration.renew does: it takes the
-	// registry's lock (processes.LockRegistry), reads the row as live, and holds before its
-	// update. Only once the row's heartbeat is more than processes.LiveWindow old does the record's
-	// write start; the renewal goes on only once the write waits on the registry's lock or has
-	// committed. Its plain update stamps a heartbeat from its own transaction's start, so the row
-	// reads as live, and the write, which takes the lock and then the gate, finds it live and writes
-	// no record, or gives up at its 500 ms lock_timeout and writes none either.
 	t.Run("row_17", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)

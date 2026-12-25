@@ -10,19 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The kinds of credential that name a session but prove none, each with its own time of the last
-// subscriber DELETE in unproven_session_removals (migration 20261224190901). The kind is the
-// caller's own word: the shared agent token serves both a kept pod's transition and a tmux pane's
-// session, which Dispatch cannot tell apart, so the actor's origin decides.
 const (
 	unprovenRemovalTransition = "transition"
 	unprovenRemovalTmux       = "tmux"
 	unprovenRemovalOther      = "other"
 )
 
-// unprovenRemovalKind is the kind of a subscriber DELETE's credential that proves no session:
-// tmux where the body's actor's origin names a tmux pane, transition for the deployment's shared
-// agent token otherwise, and other for every other credential, a personal token among them.
 func (s *server) unprovenRemovalKind(r *http.Request, named *model.Actor) string {
 	if origin := named.Origin; origin != nil && (strings.TrimSpace(origin.Pane) != "" || strings.TrimSpace(origin.Tmux) != "") {
 		return unprovenRemovalTmux
@@ -33,11 +26,6 @@ func (s *server) unprovenRemovalKind(r *http.Request, named *model.Actor) string
 	return unprovenRemovalOther
 }
 
-// recordUnprovenRemoval raises kind's time of the last subscriber DELETE to the database's now(),
-// never lowering it. It is one statement on the pool, outside the request's transactions, so it
-// commits on its own and marks no Idempotency-Key committed (markRequestKeyCommitted): it records
-// that the request was made, whatever the request writes after it, and a keyed repeat after a 503
-// still runs the removal again.
 func (s *server) recordUnprovenRemoval(ctx context.Context, kind string) error {
 	_, err := s.deps.Store.Pool.Exec(ctx, `
 		insert into unproven_session_removals (kind, last_at) values ($1, now())
@@ -58,12 +46,6 @@ func RecordStartTime(ctx context.Context, pool *store.Pool) error {
 	return err
 }
 
-// writeUnprovenRemovalsHeartbeat is the minute tick's heartbeat of the record: heartbeat_at at the
-// database's now(), or at at where a test sets it (Latch.factsAt), and span_started_at there too
-// where the heartbeat before it is more than 10 minutes old, so a gap, as a rollback leaves, starts
-// a new span. It is the only write that moves span_started_at. Where the row is absent, as after the
-// end-to-end reset empties it, it changes nothing and is no error: the next start writes the row
-// again.
 func writeUnprovenRemovalsHeartbeat(ctx context.Context, pool *store.Pool, at *time.Time) error {
 	_, err := pool.Exec(ctx, `
 		update unproven_session_removals_since
@@ -120,7 +102,6 @@ func ReadUnprovenRemovals(ctx context.Context, q store.Queryer) (UnprovenRemoval
 	return read, nil
 }
 
-// The states of UnprovenSessionRemovals.State.
 const (
 	unprovenRemovalsRead   = "read"
 	unprovenRemovalsUnread = "unread"
@@ -136,7 +117,6 @@ type UnprovenSessionRemovals struct {
 	Kinds         UnprovenRemovalTimes `json:"kinds"`
 }
 
-// unprovenSessionRemovalsOf is the /healthz member of read, a read that succeeded.
 func unprovenSessionRemovalsOf(read UnprovenRemovals) UnprovenSessionRemovals {
 	member := UnprovenSessionRemovals{State: unprovenRemovalsRead, Kinds: read.Kinds}
 	if read.Since != nil {
@@ -146,16 +126,12 @@ func unprovenSessionRemovalsOf(read UnprovenRemovals) UnprovenSessionRemovals {
 }
 
 // refuseUnprovenRemoval answers a subscriber DELETE whose credential proves no session and holds
-// no person scope, where the request's read of the turn-on record found the native removal step
-// on: 403 OAUTH_SCOPE_REQUIRED naming the person scope, before any removal record or Envoy call.
 func refuseUnprovenRemoval(w http.ResponseWriter, r *http.Request) {
 	refuseMissingScope(w, r, model.ScopePerson,
 		"the native removal step is on, so removing a session's subscription needs that session's own broker-issued credential or the "+
 			model.ScopePerson+" scope; this request's credential proves no session")
 }
 
-// writeUnprovenRemovalUnrecorded answers a subscriber DELETE whose time could not be stored:
-// 503 ENVOY_UNAVAILABLE, with nothing recorded and nothing removed (writeRemovalNotRecorded).
 func writeUnprovenRemovalUnrecorded(w http.ResponseWriter, r *http.Request) {
 	writeRemovalNotRecorded(w, r, "the time of this removal by a credential that proves no session could not be stored")
 }
