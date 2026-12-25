@@ -196,7 +196,6 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
 }
 
-/** What the user-turn router asks of a host's mod session; `Effort` is the host's thinking level. */
 export interface UserTurnMod<Effort> {
   readonly connected: () => boolean
   readonly deliver: (turn: {
@@ -672,7 +671,6 @@ async function pickClaudeModel(
   throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
 }
 
-/** The options of Claude Code's user-turn router: the router's options, with Claude Code's mod session. */
 export interface ClaudeUserTurnRouterOptions extends UserTurnRouterOptions {
   readonly session: ModSession
   readonly effortPicked: (effort: ModEffort) => void
