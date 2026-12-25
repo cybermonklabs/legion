@@ -680,10 +680,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
 
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
     for (const [category, urlWith] of [
-      [
-        "nonloopback host",
-        (secret: string) => `postgres://u:${secret}@db.example:5432/postgres`,
-      ],
+      ["nonloopback host", (secret: string) => `postgres://u:${secret}@db.example:5432/postgres`],
       [
         "raw question mark in user information",
         (secret: string) => `postgres://localhost?x:${secret}@evil.example:5432/postgres`,
@@ -708,8 +705,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       ],
       [
         "nonprinting setting",
-        (secret: string) =>
-          `postgres://u@localhost:5432/postgres?application_name=${secret}%0A`,
+        (secret: string) => `postgres://u@localhost:5432/postgres?application_name=${secret}%0A`,
       ],
     ] as const) {
       const password = `${fixtureSecret("postgres")}+canary`;
