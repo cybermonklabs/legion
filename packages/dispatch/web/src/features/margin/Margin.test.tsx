@@ -626,9 +626,15 @@ test("a change of an issue's tab keeps the margin's read of the shown document's
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, [
-    askRow(unanchoredAsk),
-  ]);
+  const shownAsks = [askRow(unanchoredAsk)];
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, shownAsks);
+  // The Conversation tab reads every ask with its thread and pages the issue's comment threads, and
+  // the margin beside it draws from those reads. This holds what that tab holds.
+  queryClient.setQueryData(["asks", issue.key, "thread"], shownAsks);
+  queryClient.setQueryData(["comments", issue.key, "threads", { view: "conversation" }], {
+    pageParams: [null],
+    pages: [{ before: null, remaining: 0, threads: [] }],
+  });
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(unanchoredAsk);

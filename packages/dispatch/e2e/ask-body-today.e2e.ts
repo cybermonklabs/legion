@@ -1352,6 +1352,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
       if (path === `${issue}/decisions`) return true;
+      // The margin of a document reads that document's asks, its comment threads and the marks of
+      // its decisions; no whole-issue list is drawn beside it to read them from.
+      if (
+        path === `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1` ||
+        path === `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity` ||
+        path === `${issue}/decisions?view=spec-marks`
+      ) {
+        return true;
+      }
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
