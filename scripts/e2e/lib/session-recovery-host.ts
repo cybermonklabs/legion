@@ -88,6 +88,8 @@ export interface Attempt {
   reply_id?: string | null;
   error?: string | null;
   withdrawn_at?: string | null;
+  handoff?: string | null;
+  handed_over_at?: string | null;
 }
 
 export interface Stored {
@@ -104,7 +106,7 @@ export interface Release {
 }
 
 export interface Gate {
-  kind: "accept" | "reply";
+  kind: "accept" | "reply" | "written";
   drop: boolean;
   id?: string;
   release: Release;
@@ -819,13 +821,18 @@ export const RECOVERY_WINDOWS = [
   "slash-never",
   "before-bound",
   "after-bound",
+  "receipt-never",
 ] as const;
 export type RecoveryWindow = (typeof RECOVERY_WINDOWS)[number];
+
+const UNDECIDED_GONE_LINE =
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 
 export async function recoveryWindows(
   proof: HostProof,
   wire: readonly HttpObservation[],
   heartbeatMs: number,
+  goneHorizonMs: number,
   scenarios: readonly RecoveryWindow[] = RECOVERY_WINDOWS
 ): Promise<void> {
   const { host, page, emit, latest } = proof;
@@ -841,7 +848,9 @@ export async function recoveryWindows(
     const held =
       scenario === "slash-never"
         ? proof.arm("reply")
-        : proof.arm("accept", scenario === "accept-dropped");
+        : scenario === "receipt-never"
+          ? proof.arm("written", true)
+          : proof.arm("accept", scenario === "accept-dropped");
     const accept = scenario === "slash-never" ? proof.holdAnswer("accept") : undefined;
     const id = await proof.send(body);
     const sentAt = Date.now();
@@ -864,9 +873,19 @@ export async function recoveryWindows(
           ),
         meets: host === "cc",
       });
-    await waitFor("the actual accept or refusal HTTP request", () => held.id === id);
+    await waitFor(
+      "the actual accept, refusal or written-receipt HTTP request",
+      () => held.id === id
+    );
     if (scenario === "slash-never") await proof.requireUnwrittenRefusal(id, refusedToken);
-    await proof.stop(scenario === "slash-never" ? "SIGKILL" : "SIGTERM");
+    if (scenario === "receipt-never")
+      requireCondition(
+        proof.counts(token).users === 1,
+        `invalid ${host} receipt-never premise: the host posted the Send's written receipt with no native user row of it`
+      );
+    await proof.stop(
+      scenario === "slash-never" || scenario === "receipt-never" ? "SIGKILL" : "SIGTERM"
+    );
     held.release.resolve();
     if (scenario !== "accept-dropped")
       await waitFor(
@@ -975,6 +994,44 @@ export async function recoveryWindows(
         throw new AggregateError(failures, "Resume proof and observer cleanup failed", {
           cause: failures[0],
         });
+    } else if (scenario === "receipt-never") {
+      const accepted = await latest(id);
+      const acceptedAt = Date.parse(accepted.accepted_at ?? "");
+      requireCondition(
+        Number.isFinite(acceptedAt) && !accepted.written_at,
+        `invalid ${host} receipt-never premise: ${JSON.stringify(accepted)}`
+      );
+      await waitFor("the listener to declare the killed host gone", proof.gone);
+      await span(
+        Math.max(0, acceptedAt + goneHorizonMs - Date.now()) + 15_000,
+        "the gone deadline of a Send its host wrote before it died, which Dispatch keeps " +
+          "handed over and leaves no event to wait for"
+      );
+      const kept = await latest(id);
+      requireCondition(
+        kept.write_receipt === "pending" &&
+          kept.state !== "failed" &&
+          !kept.write_receipt_expired_at,
+        `at its gone deadline Dispatch called the Send that the ${host} host wrote before it died ` +
+          `not delivered: ${JSON.stringify(kept)}`
+      );
+      requireCondition(
+        kept.handoff === "recorded" && !!kept.handed_over_at,
+        `the ${host} host wrote the Send with no handed-over record in Dispatch: ${JSON.stringify(kept)}`
+      );
+      await page.reload();
+      const row = page.locator(sendRowSelector(id));
+      await row.getByText(UNDECIDED_GONE_LINE).waitFor();
+      requireCondition(
+        (await row.getByText(/Not delivered:/).count()) === 0,
+        "the live view calls a Send its host wrote not delivered"
+      );
+      await page.screenshot({
+        path: join(proof.evidence, "screenshots", `${host}-${id}-handed-gone.png`),
+      });
+      outcome = { kept, shown: await row.allInnerTexts() };
+      await proof.start(true);
+      await proof.once(id, token);
     } else {
       await proof.expire(id);
       if (scenario === "after-bound") {

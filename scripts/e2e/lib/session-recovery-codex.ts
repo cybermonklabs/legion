@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { handledAttemptKey } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
-import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
+import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
   type AnswerHold,
   type Attempt,
@@ -242,6 +242,7 @@ export interface CodexRecoveryProcess {
 export interface CodexRecoverySetup extends RecoverySurface {
   listener: string;
   heartbeatMs: number;
+  goneHorizonMs: number;
   arm: (kind: Gate["kind"], drop?: boolean) => Gate;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
@@ -262,7 +263,7 @@ interface Registered {
 }
 
 interface RecoveryCase {
-  scenario: "recovery-slash" | "recovery-untrusted";
+  scenario: (typeof CODEX_RECOVERY_CASES)[number];
   session: string;
   directory: string;
   stateDirectory: string;
@@ -275,7 +276,14 @@ interface Resumed {
   requests: number;
 }
 
-export const CODEX_RECOVERY_CASES = ["recovery-slash", "recovery-untrusted"] as const;
+export const CODEX_RECOVERY_CASES = [
+  "recovery-slash",
+  "recovery-untrusted",
+  "recovery-written",
+] as const;
+
+const UNDECIDED_GONE_LINE =
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 
 export async function codexRecovery(
   setup: CodexRecoverySetup,
@@ -284,6 +292,7 @@ export async function codexRecovery(
 ): Promise<void> {
   if (cases.includes("recovery-slash")) await codexRecoverySlash(setup, wire);
   if (cases.includes("recovery-untrusted")) await codexRecoveryUntrusted(setup, wire);
+  if (cases.includes("recovery-written")) await codexRecoveryWritten(setup, wire);
 }
 
 async function codexRecoverySlash(
@@ -445,6 +454,80 @@ async function codexRecoveryUntrusted(
   await page.screenshot({ path: screenshot });
   await complete(setup, wire, recovery, id, resumed, stored, {
     notice: await notice.textContent(),
+    screenshot,
+  });
+}
+
+async function codexRecoveryWritten(
+  setup: CodexRecoverySetup,
+  wire: readonly HttpObservation[]
+): Promise<void> {
+  const { page, latest } = setup;
+  const recovery = await registerTake(setup, "recovery-written");
+  const id = await handOver(setup, recovery, `recovery-${crypto.randomUUID()}. Reply ok.`);
+  await waitFor("the accepted Send's native queue call", () => {
+    requireSound(setup, recovery.take, 1);
+    return records(recovery.take).some(
+      (row) => row.kind === "queue-called" && row.messageId === id
+    );
+  });
+  const accepted = await killTake(
+    setup,
+    recovery,
+    id,
+    "invalid premise: the Send Codex holds is not an accepted, unwritten and unanswered attempt"
+  );
+  const acceptedAt = Date.parse(accepted.accepted_at ?? "");
+  requireCondition(Number.isFinite(acceptedAt), "the accepted Send has no accept time");
+  await waitFor("the listener to declare the killed Codex session gone", async () => {
+    const answer = await fetch(
+      `${setup.listener}/v1/registry/${recovery.session}?include=unresponsive`
+    );
+    return answer.status === 404 && (await answer.json()).state === "gone";
+  });
+  await span(
+    Math.max(0, acceptedAt + setup.goneHorizonMs - Date.now()) + 15_000,
+    "the gone deadline of a Send Codex holds, which Dispatch keeps handed over and leaves no " +
+      "event to wait for"
+  );
+  const kept = await latest(id);
+  requireCondition(
+    kept.write_receipt === "pending" && kept.state !== "failed" && !kept.write_receipt_expired_at,
+    `at its gone deadline Dispatch called the Send that Codex holds not delivered: ${JSON.stringify(kept)}`
+  );
+  requireCondition(
+    kept.handoff === "recorded" && !!kept.handed_over_at,
+    `the Codex session handed the Send over with no handed-over record in Dispatch: ${JSON.stringify(kept)}`
+  );
+  await requireNotice(setup, recovery.session, id, UNDECIDED_GONE_LINE);
+  const row = page.locator(sendRowSelector(id));
+  requireCondition(
+    (await row.getByText(/Not delivered:/).count()) === 0,
+    "the live view calls a Send Codex holds not delivered"
+  );
+  const screenshot = join(
+    setup.evidence,
+    "screenshots",
+    `codex-recovery-written-${id}-handed-gone.png`
+  );
+  await page.screenshot({ path: screenshot });
+  const resume = setup.start(recovery.directory, "resume", [
+    "resume",
+    recovery.session,
+    recovery.stateDirectory,
+    "ready",
+    String(setup.heartbeatMs),
+  ]);
+  await waitFor("the resumed process's one native queue call of the Send", () => {
+    requireSound(setup, resume, 1);
+    return records(resume).some((row) => row.kind === "queue-called" && row.messageId === id);
+  });
+  await waitFor("three further recovery passes, one per heartbeat", () => {
+    requireSound(setup, resume, 1);
+    return recoveryPasses(resume) >= 4;
+  });
+  await complete(setup, wire, recovery, id, { resume, requests: 0 }, kept, {
+    shown: await row.allInnerTexts(),
     screenshot,
   });
 }

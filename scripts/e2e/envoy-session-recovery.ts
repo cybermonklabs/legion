@@ -680,7 +680,8 @@ try {
         if (host === "cc") await claudeRecovery(proof, selection, modelSteps);
         else await piRecovery(proof, selection);
       }
-      if (hostWindows.length > 0) await recoveryWindows(proof, wire, heartbeatMs, hostWindows);
+      if (hostWindows.length > 0)
+        await recoveryWindows(proof, wire, heartbeatMs, goneHorizonMs, hostWindows);
       if (runsStop) await stopOpenAccept(proof, wire, modelSteps, heartbeatMs, boundMs);
     }
   }
@@ -793,6 +794,7 @@ try {
         ...surface,
         listener: configs.pi.envoy.url,
         heartbeatMs,
+        goneHorizonMs,
         arm,
         holdAnswer,
         stopGroup,

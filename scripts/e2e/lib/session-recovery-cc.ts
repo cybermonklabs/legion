@@ -19,11 +19,24 @@ export async function claudeRecovery(
       () => proof.counts(marker).users === 1
     );
     await proof.stop("SIGTERM");
+    const beforeResume = await latest(first);
+    requireCondition(
+      beforeResume.write_receipt !== "written" && !beforeResume.written_at,
+      "the held Send's written receipt was stored before its session stopped, so this run " +
+        `cannot show that the resume stores it: ${JSON.stringify(beforeResume)}`
+    );
     const stoppedToken = `recovery-${crypto.randomUUID()}`;
     const stopped = await proof.send(`${stoppedToken}. Reply ok.`);
+    const resumedAt = Date.now();
     await proof.start(true);
     model.release(marker);
     await proof.once(first, marker);
+    const written = await latest(first);
+    requireCondition(
+      Date.parse(written.written_at ?? "") >= resumedAt,
+      `the held Send's written receipt was stored at ${written.written_at}, not after the resume ` +
+        `began at ${new Date(resumedAt).toISOString()}`
+    );
     await proof.once(stopped, stoppedToken);
     emit({
       kind: "scenario-complete",
@@ -31,6 +44,9 @@ export async function claudeRecovery(
       scenario: "held-model-step",
       id: first,
       whileStopped: stopped,
+      beforeResume,
+      resumedAt,
+      written,
     });
   }
   const token = `recovery-rename-${crypto.randomUUID()}`;

@@ -9,9 +9,10 @@ This proof builds only the current checkout: it has no mode that builds another 
 
 The held-model-step Claude reproduction sends a person's Send, stops the host after its native user row exists, publishes another Send while it is stopped, and resumes it.
 Both Sends must appear once as native user rows, with no card, written receipts and drained consumer acknowledgements.
+The held Send must hold no written receipt once the host has stopped, and Dispatch must store its receipt after the resume begins: a receipt stored before the stop fails the run, since it shows nothing of the resume.
 Every scenario that requires one native user row, these two Sends included, also requires the live view to show that Send as delivered: its row carries no Waiting, Not delivered or Failed notice.
 The view draws a Send its session's stream carries as that conversation row with no notice, and one the stream does not carry as the stored message with the notice "Delivered to the session's conversation."
-For both Claude and Pi, five more windows hold actual HTTP requests at a loopback reverse proxy:
+For both Claude and Pi, six more windows hold actual HTTP requests at a loopback reverse proxy:
 
 - `accept-never`: SIGTERM while accept is in flight, commit that accept only after process death, never resume that session, and require Dispatch's unconfirmed outcome and the live-view not-delivered/late-resume notice.
   Then send the same synthetic text as a new stored message to a genuinely new session, and require one native row.
@@ -31,6 +32,10 @@ For both Claude and Pi, five more windows hold actual HTTP requests at a loopbac
 - `before-bound`: resume after the held accept commits and before expiry, require one native row, no card and a written receipt, and reject any not-delivered DOM transition.
 
 - `after-bound`: wait for the persisted unconfirmed outcome and its visible warning, resume, and require one native row and a written receipt that removes the warning.
+
+- `receipt-never`: hold the host's written receipt of a Send, which it posts only once its native user row exists, require that row, SIGKILL the host, and answer the held receipt 503 without forwarding it.
+  Once the listener reads the session gone and 15 s past the Send's gone deadline, Dispatch must still hold the attempt accepted with its receipt pending and its handoff recorded, and the live view, reloaded, must show "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice." and no "Not delivered" notice.
+  Then resume the session, and require one native row and a written receipt.
 
 Pi's separate unknown-slash prompt must finish with one native user row, no card and a written receipt.
 After its assistant turn finishes, a real heartbeat must advance the listener's `last_seen`, with no false interruption reply stored.
@@ -67,6 +72,10 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
   The proxy holds the refusal reply that `prepare`'s `/` branch posts, the driver SIGKILLs the process and drops the reply, and Dispatch must store its unconfirmed outcome once the session is gone, which the live view shows as not delivered.
   The resumed process must post one reply, which Dispatch stores as the session's answer with the plugin's command refusal, and none on three later heartbeats.
   That reply's request must report `command_outcome: "refused"`, and Dispatch's command history (`/api/v1/agents/<session>/answers?command_outcomes=true`) must store the command as refused.
+
+- `recovery-written`: a plain Send that Dispatch accepts with a pending write receipt and its handoff pending; the driver SIGKILLs the `take` process in its native queue call, so Codex holds the Send and no receipt follows.
+  Once the listener reads the session gone and 15 s past the Send's gone deadline, Dispatch must hold the attempt accepted with its receipt pending and its handoff recorded, and the live view must show "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice." and no "Not delivered" notice.
+  The resumed process must queue the Send to Codex once.
 
 - `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.
   The driver SIGKILLs the process in its native queue call, which leaves an accepted, unwritten reservation in its state file.
@@ -201,7 +210,7 @@ Omitting the selection selects `all`.
 `open-accept-recovery` runs only the cases of the open-accept-recovery step: `slash-never` on Claude Code and Oh My Pi, Codex's `recovery-slash`, `shared-slash-never` and `shared-recovery-slash`.
 `stop-open-accept` runs only the stop-open-accept step, its success and failure runs on Claude Code and on Oh My Pi.
 `codex-admission` runs only the three live served Codex cases.
-`codex-recovery` runs only the two Codex recovery cases.
+`codex-recovery` runs only the three Codex recovery cases.
 `codex-shared` runs only the seven shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
 `codex-shared-recovery-slash` runs only `shared-recovery-slash`, the case of the open-accept-recovery step's negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.
@@ -255,9 +264,10 @@ Shared `scenario-complete` records (host `codex-shared`) carry the thread id as 
 The five cases that end the app server add each process the fixture ended and Dispatch's attempt once the held request went on; `shared-accept-never` and `shared-slash-never` add the times from the end to the unconfirmed outcome and to the notice, the stored attempt, the notice, the deadline screenshot, the accept and recover counts, the reply POSTs and the user rows.
 `shared-before-bound` adds the resumed app server, plugin server and client, the times from the end to the resume and to the written receipt, the user rows, the accept and `/recover` counts, the reply POSTs (none), the final receipt and a screenshot; `shared-recovery-slash` adds to the expiry fields the resumed processes, the reply POSTs, the `/recover` count, the receipt, the stored reply and a screenshot; `shared-recovery-untrusted` adds the resumed processes, the hooks Codex resolved, the hook-review presses, the time from the end to the refusal, the reply POSTs, the `/recover` count, the receipt, the notice and a screenshot.
 Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
-`recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
+`recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, `recovery-written` adds the row's text and screenshot past the deadline, and `recovery-untrusted` adds the notice text and screenshot.
 Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.
-The held-model-step reproduction's `scenario-complete` record (host `cc`, scenario `held-model-step`) names the held Send and the Send sent while the host was stopped.
+The held-model-step reproduction's `scenario-complete` record (host `cc`, scenario `held-model-step`) names the held Send and the Send sent while the host was stopped, and holds the held Send's attempt once the host stopped, the time the resume began and its attempt with the stored receipt.
+The `receipt-never` `scenario-complete` record holds Dispatch's attempt past the gone deadline and the row's text.
 The `accept-dropped` `scenario-complete` record includes the session, the resumed process's `/recover` count, the stopped process's, the message's accept rows and the milliseconds from the Send to the first forwarded accept.
 The evidence directory also keeps stack/build/process logs, model-step markers and screenshots.
 `stack-ready` reports Dispatch, listener, config path, initial sessions and the loopback Chromium CDP address.
