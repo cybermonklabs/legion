@@ -909,6 +909,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:
+		if value.Kind == record.ProviderErrorsNotice {
+			return nil
+		}
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
@@ -2052,8 +2055,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		stopped = true
 	}
 	if stopped {
-		if handled, err := r.retainFaultNotice(ctx, row, notice, payload.PublishKey(row), architect); handled {
-			return err
+		if keepsFaultForNextArchitect(payload.Kind) {
+			publishKey, err := r.keepNoticePublishKey(ctx, row, payload)
+			if err != nil {
+				return err
+			}
+			return r.retainFaultNotice(ctx, row, payload, publishKey, architect)
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
@@ -2096,12 +2103,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		told = view.Claim
 	}
-	publishKey := payload.PublishKey(row)
-	if first := row.FirstPublish; first != nil {
-		publishKey = first.DedupeKey
-	}
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, publishKey); err != nil {
-		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+	publishKey, err := r.keepNoticePublishKey(ctx, row, payload)
+	if err != nil {
+		return err
 	}
 	recipient, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect),
 		noticeSummary(payload.Kind, row.Issue), notice, publishKey)

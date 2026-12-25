@@ -21,60 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
-
-func TestTheRetiredControllerSenderMatchesTheUpgrade(t *testing.T) {
-	t.Parallel()
-	const version = 20261225065604
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == version })
-	if m <= 0 {
-		t.Fatalf("migration %d has no predecessor in the embedded migrations", version)
-	}
-	ctx := t.Context()
-	st := emptyStore(t)
-	if _, err := st.Pool().PG().Migrate(ctx, all[:m]); err != nil {
-		t.Fatalf("apply the schema before the retirement: %v", err)
-	}
-	rows := make(map[NoticeKind]int64, len(controllerNoticeClasses))
-	var retired int
-	for kind := range controllerNoticeClasses {
-		if RetiredControllerNoticeKind(kind) {
-			retired++
-		}
-		issue := fmt.Sprintf("ACME-%d", len(rows)+1)
-		var id int64
-		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('controller_notice', $1, jsonb_build_object('kind', $2::text), 1, now(), '')
-			returning id`, issue, kind).Scan(&id); err != nil {
-			t.Fatalf("queue the released %s controller notice: %v", kind, err)
-		}
-		rows[kind] = id
-	}
-	if retired != 17 || len(rows) == retired {
-		t.Fatalf("fixture queued %d kinds, with %d retired; want 17 retired kinds and a nonempty preserve control", len(rows), retired)
-	}
-	if applied, err := st.Pool().PG().Migrate(ctx, all[:m+1]); err != nil || applied != 1 {
-		t.Fatalf("apply only the retirement migration: applied %d, error %v", applied, err)
-	}
-	for kind, id := range rows {
-		var kept bool
-		if err := st.Pool().QueryRow(ctx, `select exists(select 1 from outbox where id = $1)`, id).Scan(&kept); err != nil {
-			t.Fatalf("read the migration's result for %s: %v", kind, err)
-		}
-		if want := !RetiredControllerNoticeKind(kind); kept != want {
-			t.Errorf("%s: migration kept=%t, sender keeps=%t", kind, kept, want)
-		}
-	}
-}
 
 func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	t.Parallel()

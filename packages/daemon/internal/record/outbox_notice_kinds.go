@@ -22,13 +22,8 @@ const EventGivenUpNotice NoticeKind = "event-given-up"
 // controller copy whose target action was recorded. Its event ID is the copy's OutboxPublishKey.
 const RoutedEscalationReceiptPrefix = "routed-escalation:"
 
-// The notices of the composed core's obligations. An owner notice tells the owner its obligation is
-// open after its work point. A controller notice tells the project's controller that a step's
-// start was refused because the deployment no longer defines its role or model (workflow's
-// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point
-// (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
-// route, keyed by its row so the alert sink posts it once, and never the controller
-// (ObligationAlert writes it beside the issue's message).
+// An open obligation is the owner's to act on; a missing role or model is the issue architect's.
+// The controller and alert kinds remain readable only to settle rows queued by older daemons.
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"

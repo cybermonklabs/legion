@@ -117,6 +117,11 @@ func TestASessionStoreFaultIsRecordedOnTheIssueWithoutAControllerCopy(t *testing
 	if len(posted) != 1 || !strings.Contains(posted[0], "connection refused") || !strings.Contains(posted[0], "every minute") {
 		t.Fatalf("the issue was told %v, want one message naming the fault and the retry", posted)
 	}
+	if notices := noticeKindReasons(t, pool, "LEGION-209"); len(notices) != 1 ||
+		!strings.Contains(notices["session-store-fault"], "The tester of LEGION-209 cannot be started") ||
+		!strings.Contains(notices["session-store-fault"], "connection refused") {
+		t.Errorf("the architect was told %v, want one session-store fault naming the tester's failed start", notices)
+	}
 	if got := controllerNoticesOn(t, pool, "LEGION-209"); len(got) != 0 {
 		t.Fatalf("the controller was told %v, want no copy of the issue's store fault", got)
 	}
