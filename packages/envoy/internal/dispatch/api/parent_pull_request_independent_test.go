@@ -89,7 +89,7 @@ func TestIndependentParentIssueGateNeedsTheExactClaim(t *testing.T) {
 	}
 }
 
-func TestIndependentAnUnprovenParentClaimDoesNotPassTheGate(t *testing.T) {
+func TestIndependentAnUnprovenParentHeadGatesAsAnOwnUnprovenHeadDoes(t *testing.T) {
 	t.Parallel()
 	r := newParentMatrixRig(t, checkStatesTwoChecks)
 	r.seedParentHead(t, matrixShapes[0], matrixHolders[0])
@@ -133,5 +133,65 @@ func TestIndependentTheSettlerKeepsBothForksAtOneParentCommit(t *testing.T) {
 		if row := got[check]; !strings.HasPrefix(row.route, "subject yes/") || !strings.HasPrefix(row.settler, "state yes/") {
 			t.Errorf("%s: each fork's scoped CI result should be published at %s's same commit: %+v", check, matrixParent, row)
 		}
+	}
+}
+
+func TestIndependentRetestForeignCIRecordGapCannotHoldParentsGate(t *testing.T) {
+	t.Parallel()
+	check := ciCheckOrdinary + ` ci_check="` + checkStatesJob + `"`
+	r := newParentMatrixRig(t, checkStatesBlock("build", check, "CI builds the server."))
+	r.seedParentHead(t, matrixShapes[0], matrixHolders[0])
+	r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 981, "completed", "success", ciRunCompletedAt)
+	gate := func(stage string) {
+		t.Helper()
+		got, err := r.gate.ResultsAt(t.Context(), r.issue, eachHeadH1, matrixParent, "main", 70)
+		if err != nil || !got.Read || slices.Contains(got.Failing, "build") {
+			t.Errorf("%s: the passing parent record must decide build: %+v, %v", stage, got, err)
+		}
+	}
+	gate("parent alone")
+	writeHead(t, r.database, matrixThird, 90, eachHeadH1, "open", r.issue)
+	subjects := routeSubjects(t, r.route, r.issue, "build", matrixFork)
+	if foreign, held := subjects[matrixThird+"@"+eachHeadH1]; !held || foreign.state != "unknown" || foreign.reason != "read_failed" {
+		t.Fatalf("control: the foreign head must really be visible and hold an unread record, got %+v (found %v)", foreign, held)
+	}
+	gate("a different repository has a CI record gap at the same SHA")
+	r.ci.webhook(matrixThird, eachHeadH1, checkStatesJob, 983, "completed", "success", ciRunCompletedAt)
+	gate("the foreign record becomes complete")
+}
+
+func TestIndependentRetestSameParentSharedCheckDoesNotHideAnUnreadFork(t *testing.T) {
+	t.Parallel()
+	for _, goodFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint(goodFirst), func(t *testing.T) {
+			check := ciCheckOrdinary + ` ci_check="` + checkStatesJob + `"`
+			r := newParentMatrixRig(t, checkStatesBlock("build", check, "CI builds the server.")+"\n"+
+				checkStatesBlock("good", check+` ci_repo="`+matrixFork+`"`, "CI builds the server in the first fork.")+"\n"+
+				checkStatesBlock("gap", check+` ci_repo="`+matrixThird+`"`, "CI builds the server in the second fork."))
+			setDefaultRepository(t, r.handler, ciJobProject, "acme/other")
+			first, second := matrixThird, matrixFork
+			if goodFirst {
+				first, second = second, first
+			}
+			for index, fork := range []string{first, second} {
+				number := 70 + index
+				url := fmt.Sprintf("https://github.com/%s/pull/%d", matrixParent, number)
+				r.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1,$2,'url')`, r.issue, url)
+				writeHead(t, r.database, matrixParent, number, eachHeadH1, "open", "")
+				r.exec(t, `update pull_request_heads set head_ref = 'fix', head_repo = $1, head_repo_id = $2, read_via = $1 where repo = $3 and number = $4`, fork, number+4200, matrixParent, number)
+			}
+			r.ci.webhook(matrixFork, eachHeadH1, checkStatesJob, 982, "completed", "success", ciRunCompletedAt)
+			r.settle(t)
+			got := r.readAll(t)
+			if row := got["good"]; !strings.HasPrefix(row.settler, "state yes/") {
+				t.Fatalf("control: scoped good fork's check was not published as passing: %+v", row)
+			}
+			if row := got["gap"]; !strings.HasPrefix(row.settler, "state unknown/read_failed ") {
+				t.Fatalf("control: scoped unread fork's check did not remain unread: %+v", row)
+			}
+			if row := got["build"]; !strings.HasPrefix(row.settler, "state unknown/read_failed ") {
+				t.Errorf("the unscoped check still has an unread head at the one published parent/commit key, got %+v; lower number passing = %v", row, goodFirst)
+			}
+		})
 	}
 }

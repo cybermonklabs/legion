@@ -261,3 +261,39 @@ func TestIndependentForkTransferAndReusedNameWithNewerEvents(t *testing.T) {
 		r.check(row.stage, p, row.want)
 	}
 }
+
+func TestIndependentRetestDeletedHeadUsesLockedNameWhenVerdictStillAgrees(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 803, deleted: true, headRef: "legion/" + r.issue})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
+	r.overtake(p, setLocked(r, p, writerRenamed, writerForkID, r.issue), (*writerRig).refresh)
+	r.check("the newly locked name is used without dropping credit when the issue still agrees", p,
+		writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
+}
+
+func TestIndependentRetestStoredPassAlsoStopsWhenForkOverrideDisappears(t *testing.T) {
+	t.Parallel()
+	for _, changes := range []bool{false, true} {
+		t.Run(fmt.Sprint(changes), func(t *testing.T) {
+			r := newWriterRig(t, true)
+			p := writerPull{repo: parentRepo, number: 804, headRef: "legion/" + r.issue}
+			r.storedPassRow(p, new(parentRepo), writerSeed{headRepo: forkRepo}, nil)
+			r.overtake(p, func(tx pgx.Tx) {
+				if changes {
+					setLocked(r, p, parentRepo, 0, "")(tx)
+				}
+			}, func(r *writerRig, _ writerPull) error {
+				_, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch)
+				return err
+			})
+			if changes {
+				r.storedCredits("the locked head no longer triggers the fork override", p, "", "")
+				r.storedPass()
+				r.storedCredits("the next pass sees the base head directly", p, "", "")
+			} else {
+				r.storedCredits("an unchanged S11 fork holds the issue by its branch", p, r.issue, r.issue)
+			}
+		})
+	}
+}
