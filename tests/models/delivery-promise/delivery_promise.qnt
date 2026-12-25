@@ -547,7 +547,7 @@ module promise {
     {
       ...k,
       rseq: q,
-      mseq: if (e.ctx == c) q else k.mseq,
+      mseq: if (e.ctx == c) max2(k.mseq, q) else k.mseq,
       srcSeq: if (e.kind == "copy") max2(k.srcSeq, e.src) else k.srcSeq,
     }
 
