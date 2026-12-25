@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The Cipher airlock can listen over TLS on a second port (`BROKER_AIRLOCK_TLS_LISTEN_ADDR`). That
+  port carries only hosts a grant binds, and only as tunnels. An Agent Substrate actor names it to
+  `agent-secrets` in `CIPHER_AIRLOCK_TLS_URL` (`https://HOST[:PORT]`): a command released behind the
+  airlock then proxies through that port directly. curl trusts the port by the release's airlock
+  roots alone (`proxy-cacert` and an empty `proxy-capath` in the run's `.curlrc` under `CURL_HOME`,
+  which curl reads in place of the command's own curlrc); git by those (`GIT_PROXY_SSL_CAINFO`) and
+  the machine's CA directory, since git has no proxy CA directory setting; a Go program by those,
+  its own trusted roots and its CA directories. Any other value
+  refuses the release. Python's `urllib` and GNU Wget cannot use a TLS proxy, so they do not reach
+  the airlock from an actor.
+time: 2026-12-24T02:01:08Z
+custom:
+  Issue: INFRA-9380
