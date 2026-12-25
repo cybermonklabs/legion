@@ -318,70 +318,112 @@ func issueCIWaitTracksQueuedStatus(t *testing.T, store *telemetrytest.Store) {
 			t.Fatal(err)
 		}
 	}
+	tables := []string{"events.ci_jobs_by_head", "events.ci_runs_by_head"}
+	for _, table := range tables {
+		exec("SYSTEM STOP MERGES %s", table)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := admin.Exec(ctx, "SYSTEM START MERGES "+table); err != nil {
+				t.Errorf("restart merges on %s: %v", table, err)
+			}
+		})
+	}
 	at := "toDateTime64('" + store.Query(t, telemetrytest.Admin, "SELECT toString(now('UTC'))") + "', 3, 'UTC')"
 	const parent = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'in_progress',2,'in_progress',%[1]s-INTERVAL 120 SECOND,%[1]s-INTERVAL 120 SECOND,%[1]s,now64(3),now64(3)`
 	const job = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at)
 WITH %s AS anchor
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL %d SECOND,%s,now64(3),now64(3)`
+SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'%s',%d,'%s',anchor-INTERVAL %d SECOND,anchor-INTERVAL %d SECOND,%s,now64(3),now64(3)`
 	const run = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
-WITH %s AS anchor
-SELECT 'acme/workflows','9999999999999999999999999999999999999999',99,1,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL 120 SECOND,%s,now64(3),now64(3)`
+WITH %s AS anchor, anchor-INTERVAL %d SECOND AS starts
+SELECT 'acme/workflows','9999999999999999999999999999999999999999',99,1,'%s',%d,'%s',starts,starts,%s,now64(3),now64(3)`
 	const open = `SELECT observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, run_only_count,
     open_count, still_running_count, end_missing_count, unknown_open_count, dateDiff('second', open_since, %s),
     queue_missing_count, run_missing_count, unsplit_missing_count
 FROM events.issue_ci_totals(project = 'TL', issue_key = '%s')`
-	const openWorkflow = "0\t0\t0\t1\t1\t1\t0\t0\t120\t0\t0\t0"
-	checkOpen := func(phase, wantJob string) {
+	checkOpenFor := func(t *testing.T, issue, want string) {
+		t.Helper()
+		if got := timelineRows(t, store, fmt.Sprintf(open, at, issue)); got != want {
+			t.Errorf("%s open totals = %q, want %q", issue, got, want)
+		}
+	}
+	checkOpen := func(phase, wantJob, wantWorkflow string) {
 		t.Helper()
 		t.Run(phase, func(t *testing.T) {
 			for _, c := range []struct{ name, issue, want string }{
 				{"job", "TL-93", wantJob},
-				{"workflow", "TL-94", openWorkflow},
+				{"workflow", "TL-94", wantWorkflow},
 			} {
 				t.Run(c.name, func(t *testing.T) {
 					t.Parallel()
-					if got := timelineRows(t, store, fmt.Sprintf(open, at, c.issue)); got != c.want {
-						t.Errorf("%s %s totals = %q, want %q", phase, c.name, got, c.want)
-					}
+					checkOpenFor(t, c.issue, c.want)
 				})
 			}
 		})
 	}
-	const queued = "0\t0\t0\t0\t1\t1\t0\t0\t120\t0\t0\t0"
+	const queued = "0\t0\t0\t0\t1\t1\t0\t0\t125\t0\t0\t0"
 	const running = "0\t0\t0\t0\t1\t1\t0\t0\t75\t0\t0\t0"
+	const queuedWorkflow = "0\t0\t0\t1\t1\t1\t0\t0\t125\t0\t0\t0"
+	const runningWorkflow = "0\t0\t0\t1\t1\t1\t0\t0\t122\t0\t0\t0"
 	exec(parent, at)
-	exec(job, at, "queued", 1, "queued", 90, "NULL")
-	exec(run, at, "requested", 1, "queued", "anchor")
-	checkOpen("queued", queued)
+	exec(job, at, "queued", 1, "queued", 125, 125, "NULL")
+	exec(run, at, 125, "requested", 1, "queued", "anchor")
+	checkOpen("queued", queued, queuedWorkflow)
 	anchor := store.Query(t, telemetrytest.Admin, "SELECT toUnixTimestamp(now())")
 	testwait.Until(t, "the ClickHouse clock to advance two seconds", func() (string, bool) {
 		got := store.Query(t, telemetrytest.Admin, "SELECT toUInt8(toUnixTimestamp(now()) >= "+anchor+" + 2)")
 		return got, got == "1"
 	})
-	checkOpen("still queued after the clock advanced", queued)
+	checkOpen("still queued after the clock advanced", queued, queuedWorkflow)
+	exec(job, at, "queued", 1, "queued", 125, 90, "NULL")
+	t.Run("queued_start_after_creation", func(t *testing.T) {
+		checkOpenFor(t, "TL-93", queued)
+	})
 
-	exec(job, at, "in_progress", 3, "in_progress", 75, "NULL")
-	exec(run, at, "in_progress", 2, "in_progress", "anchor")
-	checkOpen("in progress", running)
+	exec(job, at, "in_progress", 3, "in_progress", 122, 75, "NULL")
+	exec(run, at, 122, "in_progress", 2, "in_progress", "anchor")
+	checkOpen("in progress", running, runningWorkflow)
 	const raw = "SELECT status, observed_elapsed_seconds FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-94')"
 	if got := timelineRows(t, store, raw); got != "in_progress\t\\N" {
 		t.Errorf("open workflow = %q, want in_progress with no elapsed time", got)
 	}
 
-	exec(job, at, "completed", 4, "completed", 60, "anchor")
-	exec(run, at, "completed", 3, "completed", "anchor-INTERVAL 60 SECOND")
+	exec(job, at, "completed", 4, "completed", 120, 60, "anchor")
+	exec(run, at, 120, "completed", 3, "completed", "anchor-INTERVAL 60 SECOND")
 	const jobClosed = "SELECT observed_queue_seconds, observed_run_seconds, open_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
-	if got := timelineRows(t, store, jobClosed); got != "60\t60\t0" {
-		t.Errorf("completed job: got %q, want 60 seconds queue, 60 run, and no open job", got)
-	}
-	if got := timelineRows(t, store, raw); got != "completed\t60" {
-		t.Errorf("completed workflow = %q, want completed with 60 seconds elapsed", got)
-	}
 	const runClosed = "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), observed_unsplit_seconds, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-94')"
-	if got := timelineRows(t, store, runClosed); got != "1\t1\t60\t0" {
-		t.Errorf("completed jobless workflow: got %q, want an unsplit 60 seconds", got)
+	const workflowClosed = "SELECT * FROM (" + raw + ") AS attempt CROSS JOIN (" + runClosed + ") AS totals"
+	checkCompleted := func(t *testing.T) {
+		t.Run("job", func(t *testing.T) {
+			t.Parallel()
+			if got := timelineRows(t, store, jobClosed); got != "60\t60\t0" {
+				t.Errorf("completed job: got %q, want 60 seconds queue, 60 run, and no open job", got)
+			}
+		})
+		t.Run("workflow", func(t *testing.T) {
+			t.Parallel()
+			if got := timelineRows(t, store, workflowClosed); got != "completed\t60\t1\t1\t60\t0" {
+				t.Errorf("completed workflow and totals: got %q, want completed with 60 seconds elapsed, no queue or run split, and 60 unsplit seconds", got)
+			}
+		})
 	}
+	t.Run("separate_reports", checkCompleted)
+
+	const reports = `SELECT
+		(SELECT count() FROM events.ci_jobs_by_head WHERE repository = 'acme/widgets' AND job_id = 991),
+		(SELECT count() FROM events.ci_runs_by_head WHERE repository = 'acme/workflows' AND run_id = 99 AND run_attempt = 1)`
+	if got := store.Query(t, telemetrytest.Admin, reports); got != "4\t3" {
+		t.Fatalf("job and workflow reports before merge = %q, want four job reports and three workflow reports", got)
+	}
+	for _, table := range tables {
+		exec("SYSTEM START MERGES %s", table)
+		exec("OPTIMIZE TABLE %s FINAL", table)
+	}
+	if got := store.Query(t, telemetrytest.Admin, reports); got != "1\t1" {
+		t.Fatalf("job and workflow reports after merge = %q, want one latest report each", got)
+	}
+	t.Run("merged_reports", checkCompleted)
 
 	const skipped = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,conclusion,created_at,started_at,completed_at,received_at,written_at)
 SELECT 'acme/workflows','9999999999999999999999999999999999999999',100,1,992,'completed',4,'completed','skipped',%[1]s-INTERVAL 120 SECOND,%[1]s-INTERVAL 120 SECOND,%[1]s-INTERVAL 120 SECOND,now64(3),now64(3)`
