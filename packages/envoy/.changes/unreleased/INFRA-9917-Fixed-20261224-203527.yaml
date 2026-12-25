@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `agent-secrets-helper` no longer asks the broker every five minutes, forever, for a session name
+  the broker refuses with 403 `SESSION_HELD`. After a second refusal under the same principal, it
+  asks again when the box's machine login or a person's sign-in on it changes (it checks every 30
+  seconds, on the box alone), when the session is named, or an hour after it last asked. On
+  2026-12-24 three held host sessions on one box made 36 refused enrolments an hour, enough to keep
+  the broker's refusal alert open. A sign-in that makes the name the session's still enrols it
+  within about two minutes.
+time: 2026-12-24T20:35:27Z
+custom:
+    Issue: INFRA-9917

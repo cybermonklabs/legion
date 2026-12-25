@@ -1000,26 +1000,34 @@ type Config struct {
 	// pair once no live pod runs as the old account. Unset, no account is paired.
 	SessionAccountPairs [][2]string
 	// BROKER_SESSION_HANDOVERS: declared handovers of retained session names, a JSON list of
-	// objects with exactly the string fields session, from, to and registrar. For example:
+	// objects with the string fields session, from, to and, for a pod's account, registrar. For
+	// example:
 	// [{"session":"example-session","from":"person:ada@example.com","to":"account:system:serviceaccount:example-ns:example-worker","registrar":"system:serviceaccount:example-ns:example-daemon"}].
 	// The token exchange lets the pod of to take session from from only after its existing
 	// registration and key checks prove registrar's live registration of that pod under that
 	// name, and only when the holder read under the name's row lock is exactly from. A later
-	// pod of the same account claims the name as its own. This is the reviewed configuration's
-	// declaration, never the holder's consent: whoever may change and deploy it may declare a
-	// handover from another principal.
+	// pod of the same account claims the name as its own. An entry whose to is a person,
+	// person:<login> with the login lowercased, names no registrar:
+	// [{"session":"example-session","from":"google:example-box@example-project.iam.gserviceaccount.com","to":"person:ada@example.com"}].
+	// Any claim by exactly that person, an enrollment or a token trade, takes the name, again only
+	// when the locked holder is exactly from: it is how a person takes back a name a machine's own
+	// identity, a pod's account or another holder kept, which no rule lets a person take. This is
+	// the reviewed configuration's declaration, never the holder's consent: whoever may change and
+	// deploy it may declare a handover from another principal.
 	//
 	// A handover changes that session name's claim alone. It moves no grant, request, login or
-	// withheld secret, and an enrollment never takes a name by it. Removing an entry after a
-	// swap gives nothing back. It never takes a fixed or reserved name, including a name only a
-	// Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant answer;
-	// when the locked holder is not from, the broker logs that holder at WARN for the operator
-	// alone. A committed handover logs the replaced holder, session and new principal at INFO.
+	// withheld secret, and an enrollment takes a name by an entry to a person alone. Removing an
+	// entry after a swap gives nothing back. It never takes a fixed or reserved name, including a
+	// name only a Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant or
+	// SESSION_HELD answer; when the locked holder is not from, the broker logs that holder at WARN
+	// for the operator alone. A committed handover logs the replaced holder, session and new
+	// principal at INFO.
 	//
-	// The broker refuses a value that is not a JSON list, an element that is not an object,
-	// an unknown or missing field, a non-string or blank value, a to that is not a dedicated
-	// pod account's principal, a registrar that is not a dedicated ServiceAccount subject, an
-	// invalid, fixed or reserved session name, and two entries naming one session. It also
+	// The broker refuses a value that is not a JSON list, an element that is not an object, an
+	// unknown or missing field, a non-string or blank value, a to that is neither a dedicated pod
+	// account's principal nor a person with a lowercased login, a registrar that is not a dedicated
+	// ServiceAccount subject, a registrar beside a person, an entry from a person to that person,
+	// an invalid, fixed or reserved session name, and two entries naming one session. It also
 	// refuses an entry whose to, or whose from when it is a pod principal, BROKER_POD_OPERATORS
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
@@ -1669,7 +1677,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal([]byte(value), &entries); err != nil || value[0] != '[' {
-		return nil, fmt.Errorf("%s must be a JSON list of objects with exactly the string fields session, from, to and registrar", setting)
+		return nil, fmt.Errorf("%s must be a JSON list of objects with the string fields session, from, to and, for a pod's account, registrar", setting)
 	}
 	handovers := make([]oauthstore.SessionHandover, 0, len(entries))
 	seen := make(map[string]int, len(entries))
@@ -1682,7 +1690,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		where := fmt.Sprintf("%s entry %d (%s)", setting, i+1, text)
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-			return nil, fmt.Errorf("%s must be an object with exactly the string fields session, from, to and registrar", where)
+			return nil, fmt.Errorf("%s must be an object with the string fields session, from, to and, for a pod's account, registrar", where)
 		}
 		for _, field := range slices.Sorted(maps.Keys(fields)) {
 			switch field {
@@ -1693,13 +1701,17 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		}
 		var handover oauthstore.SessionHandover
 		for _, field := range []struct {
-			name string
-			dest *string
+			name     string
+			dest     *string
+			optional bool
 		}{
-			{"session", &handover.Session}, {"from", &handover.From},
-			{"to", &handover.To}, {"registrar", &handover.Registrar},
+			{"session", &handover.Session, false}, {"from", &handover.From, false},
+			{"to", &handover.To, false}, {"registrar", &handover.Registrar, true},
 		} {
 			raw, present := fields[field.name]
+			if !present && field.optional {
+				continue
+			}
 			if !present {
 				return nil, fmt.Errorf("%s is missing the field %q", where, field.name)
 			}
@@ -1712,11 +1724,26 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 			}
 			*field.dest = *value
 		}
-		if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
-			return nil, err
-		}
-		if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
-			return nil, err
+		if person, toPerson := strings.CutPrefix(handover.To, "person:"); toPerson {
+			if canonical := record.CanonicalLogin(person); person != canonical || !strings.Contains(person, "@") {
+				return nil, fmt.Errorf("%s field \"to\" must name a person as person:<login>, with the login lowercased and trimmed (%q)", where, "person:"+canonical)
+			}
+			if handover.Registrar != "" {
+				return nil, fmt.Errorf("%s hands the session name to a person and names a registrar; a handover to a person names none, since the person's own claim takes the name", where)
+			}
+			if handover.From == handover.To {
+				return nil, fmt.Errorf("%s hands the session name from a principal to itself", where)
+			}
+		} else {
+			if handover.Registrar == "" {
+				return nil, fmt.Errorf("%s is missing the field %q, which a handover to a pod's account names", where, "registrar")
+			}
+			if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
+				return nil, err
+			}
+			if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
+				return nil, err
+			}
 		}
 		if !exchange.ValidSession(handover.Session) {
 			return nil, fmt.Errorf("%s: %s", where, exchange.SessionRule)

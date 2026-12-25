@@ -69,6 +69,7 @@ go_test(
         "enrolauthority_test.go",
         "enroll_restricted_member_test.go",
         "enroll_session_held_test.go",
+        "enroll_session_held_wait_test.go",
         "expiry_test.go",
         "identitystopped_test.go",
         "identitywake_test.go",
