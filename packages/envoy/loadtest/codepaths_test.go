@@ -199,6 +199,30 @@ func TestCodepathsSubsystemsCountEachSampleOnceInEach(t *testing.T) {
 	}
 }
 
+func TestCodepathsCountsTheUTF16LengthUnderEitherName(t *testing.T) {
+	p := cpProfile(cpuTypes,
+		cpuStack(17, "testing.(*B).run1.func1", "testing.(*B).runN",
+			dispatchPkg+"text.BenchmarkUnits16",
+			dispatchPkg+"text.Units16"),
+		cpuStack(4, request(apiPkg+"(*server).getArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
+			dispatchPkg+"pmdoc.walkNode", dispatchPkg+"pmdoc.len16")...),
+	)
+	subs, err := subsystems(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]cpSubsystem{}
+	for _, s := range subs {
+		got[s.Row] = s
+	}
+	if s := got["len16"]; s.Samples != 21 || !s.InProfile || !s.WritePath {
+		t.Errorf("len16: %d samples, in profile %v, write path %v; want both stacks' 21, present, a write-path row", s.Samples, s.InProfile, s.WritePath)
+	}
+	if s := got["pmdoc (document tree, render, block tokens)"]; s.Samples != 4 {
+		t.Errorf("pmdoc: %d samples, want the 4 of the stack through pmdoc", s.Samples)
+	}
+}
+
 var heapTypes = [][2]string{{"alloc_objects", "count"}, {"alloc_space", "bytes"}, {"inuse_objects", "count"}, {"inuse_space", "bytes"}}
 
 func heapStack(alloc, inuse int64, frames ...string) cpStack {

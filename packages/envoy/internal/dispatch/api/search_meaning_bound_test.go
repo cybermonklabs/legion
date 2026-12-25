@@ -1416,6 +1416,23 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.mu.Unlock()
 }
 
+// A statement sent in a pgx.Batch reaches the tracer only once its result is read, so it is
+// recorded as a start and an end together, and a hold or a bound on its text cannot apply.
+func (s *statementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (s *statementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	pid := conn.PgConn().PID()
+	s.mu.Lock()
+	s.events = append(s.events,
+		statementTraceEvent{pid: pid, sql: data.SQL},
+		statementTraceEvent{ended: true, pid: pid, sql: data.SQL, err: data.Err})
+	s.mu.Unlock()
+}
+
+func (s *statementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
 	hold := newStatementTraceHold(t)
