@@ -21,9 +21,7 @@ const CommentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body
 
 // AskReplyChains hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask and UNION ends a cycle within each ask. OFFSET 0
-// keeps each recursive lookup parameterized by its parent, as in replyChainQuery, instead of
-// letting PostgreSQL hash all comments at each depth. Planned by query_plan_test.go too.
+// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
 const AskReplyChains = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + CommentThreadColumns + `

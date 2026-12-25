@@ -92,10 +92,6 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}
 }
 
-// A thread's recursive walk must read each visited row's replies by that row's id, so its cost
-// follows the thread and not the history of every thread beside it. Nested loops are off, so a
-// walk whose depths the planner may join as it chooses reads by a hash or a merge instead, and
-// only a lookup held to its parent's row still reads keyed by the walked row's id.
 func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
