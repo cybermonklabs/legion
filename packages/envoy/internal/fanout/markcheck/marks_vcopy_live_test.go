@@ -1992,7 +1992,7 @@ func TestMarksVCopy12(t *testing.T) {
 		{name: "the setting on", on: true},
 		{name: "the setting off"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		if !t.Run(row.name, func(t *testing.T) {
 			const marked, unmarked, planted = "ses_copy12_marked", "ses_copy12_unmarked", "ses_copy12_planted"
 			r := StartRig(t, RigOptions{})
 			older := vcopyTombstone(t, r, 1, 1, 2)
@@ -2049,7 +2049,9 @@ func TestMarksVCopy12(t *testing.T) {
 			if held := vcopyPlantedHeld(t, f); len(held) == 0 {
 				t.Errorf("while the marks-on read fails no hold series reads 1 at planted_key")
 			}
-		})
+		}) {
+			return
+		}
 	}
 }
 
@@ -2586,7 +2588,7 @@ func TestMarksVCopy11(t *testing.T) {
 		}
 	}
 
-	t.Run("4: past the batch bound, the owner's end (a) before the deposed create lands", func(t *testing.T) {
+	if !t.Run("4: past the batch bound, the owner's end (a) before the deposed create lands", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		d := vcopyDeposedCreate(t, r, "ses_copy11_bound", 1, true, nil)
 		settled := newVcopySignal(d.sid)
@@ -2595,7 +2597,9 @@ func TestMarksVCopy11(t *testing.T) {
 		b := d.takeOver(t, opts)
 		testwait.Receive(t, "the takeover's reconcile to write the deposed copy back", settled.seen)
 		vcopyPendingEndedByOwner(t, r, b, d)
-	})
+	}) {
+		return
+	}
 
 	for _, row := range []struct {
 		name    string
@@ -2604,7 +2608,7 @@ func TestMarksVCopy11(t *testing.T) {
 		{name: "held reconcile: before the markcopy listing returns", listing: true},
 		{name: "held reconcile: after the listing, before the session's copy"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		if !t.Run(row.name, func(t *testing.T) {
 			r := StartRig(t, RigOptions{})
 			d := vcopyDeposedCreate(t, r, "ses_copy11_held_reconcile", 1, true, nil)
 			hold, settled := newVcopyHold(t), newVcopySignal(d.sid)
@@ -2649,7 +2653,9 @@ func TestMarksVCopy11(t *testing.T) {
 			}
 			vcopyEndOf(t, r, "the owner's end (a) to be answered", d.sid, native.MarkEndCaseA)
 			vcopyNotPending(t, b, "once the end applied", d.sid)
-		})
+		}) {
+			return
+		}
 	}
 
 	for _, row := range []struct {
@@ -2661,7 +2667,7 @@ func TestMarksVCopy11(t *testing.T) {
 		{name: "5: the new owner restarted, a create over an older tombstone", prior: true},
 		{name: "aged out: ENVOY_NOTIFICATIONS' age passed after the restart", agedOut: true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		if !t.Run(row.name, func(t *testing.T) {
 			r := StartRig(t, RigOptions{})
 			const sid = "ses_copy11_restarted"
 			var older native.MarkTombstone
@@ -2712,7 +2718,9 @@ func TestMarksVCopy11(t *testing.T) {
 			if rec.N != n || rec.Actor != deposed.Record.Actor || rec.PublicationID != deposed.Record.PublicationID || !rec.MarkedAt.Equal(deposed.Record.MarkedAt) {
 				t.Errorf("%s's record reads %+v, want the deposed mark's N %d, actor %s, publication id %s and marked_at %s", sid, rec, n, deposed.Record.Actor, deposed.Record.PublicationID, deposed.Record.MarkedAt)
 			}
-		})
+		}) {
+			return
+		}
 	}
 
 	for _, row := range []struct {
@@ -2723,7 +2731,7 @@ func TestMarksVCopy11(t *testing.T) {
 		{name: "lost write: a retake of a record an end (a) ended", retake: true},
 		{name: "lost write: a create, the new owner restarted after its write-back", restarts: true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		if !t.Run(row.name, func(t *testing.T) {
 			r := StartRig(t, RigOptions{})
 			const sid = "ses_copy11_lost"
 			var n uint64 = 1
@@ -2817,7 +2825,9 @@ func TestMarksVCopy11(t *testing.T) {
 			}
 			vcopyEndOf(t, r, "the operator's end to be answered", sid, native.MarkEndCaseB)
 			vcopyNotPending(t, b, "once the operator's end applied", sid)
-		})
+		}) {
+			return
+		}
 	}
 }
 
