@@ -27,7 +27,7 @@ type PullRequestFinalizedEventPayload struct {
 
 const finalizedRowsQuery = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
-		coalesce(r.default_branch = h.base_ref, false) and h.state = 'merged' and coalesce(h.merge_commit_sha, '') <> ''
+		` + store.ProtectedPullRequestMerge + `
 	from pull_request_heads h
 	join unnest($1::text[], $2::int[]) as written(repo, number) on h.repo = written.repo and h.number = written.number
 	left join merge_window_repositories r on r.repo = lower(h.repo)

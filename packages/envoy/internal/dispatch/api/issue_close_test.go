@@ -508,6 +508,53 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		rig.protectedMerge(t, 71)
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 	})
+	t.Run("only the joined pull request delivers its task", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			task, head string
+			reported   int
+		}{
+			{"joiner", integrationCommit, 1360},
+			{"input", headCommit, 1358},
+		} {
+			t.Run(tc.task, func(t *testing.T) {
+				t.Parallel()
+				rig := newCloseRig(t, "VCLJ")
+				plan := map[string]any{"tasks": []any{closeTask(tc.task, map[string]any{"merges": true})}}
+				wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+				receipt := uuid.NewString()
+				rig.seedAttempt(t, tc.task, uuid.NewString(), receipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, closeRepo, tc.reported))
+				seedExec(t, rig.database, "the commit the task reported",
+					`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, tc.head)
+
+				for offset, pull := range []struct {
+					number      int
+					head, merge string
+				}{
+					{1360, integrationCommit, mergeCommit},
+					{1358, headCommit, integrationCommit},
+					{1359, newHeadCommit, integrationCommit},
+				} {
+					mergedAt := mergedHeadsAt.Add(time.Duration(offset) * time.Second)
+					if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+						Repo: closeRepo, Number: pull.number, HeadSHA: pull.head, BaseRef: "main",
+						HeadRef: fmt.Sprintf("legion/%s.%d", rig.issue, pull.number), State: "merged",
+						IssueKey: &rig.issue, AttributionSource: "title", AttributionComplete: true,
+						MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
+					}); err != nil {
+						t.Fatalf("record the merge of #%d: %v", pull.number, err)
+					}
+				}
+
+				response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+				if tc.reported == 1360 {
+					wantClosed(t, response, closeOutcomeClosed)
+				} else {
+					wantCloseRefused(t, response, apicode.CloseDeliveryMissing, tc.task)
+				}
+			})
+		}
+	})
 }
 
 func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {

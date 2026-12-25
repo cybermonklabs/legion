@@ -291,6 +291,37 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 		t.Fatalf("store the merge of acme/widgets#6: %v", err)
 	}
 	wantBases(t, "a filled merge and an unfilled one", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+	seedExec(t, rig.database, "stored ancestry of the two default-branch merges",
+		`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+		values ('acme/widgets', $1, $2, true, now())`, mergeOrderM6, mergeOrderM5)
+	wantBases(t, "stored ancestry orders the merges despite their timestamps", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM6))
+}
+
+func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A joined merge into main", mergeOrderBranchChecks)
+	for offset, pull := range []struct {
+		number      int
+		head, merge string
+	}{
+		{1360, mergeOrderF5, mergeOrderM5},
+		{1358, mergeOrderF6, mergeOrderF5},
+		{1359, mergeOrderP, mergeOrderF5},
+	} {
+		mergedAt := mergedHeadsAt.Add(time.Duration(offset) * time.Second)
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: pull.number, HeadSHA: pull.head, BaseRef: "main",
+			HeadRef: fmt.Sprintf("legion/%s.%d", issue, pull.number), State: "merged",
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
+		}); err != nil {
+			t.Fatalf("record the merge of #%d: %v", pull.number, err)
+		}
+	}
+
+	wantBases(t, "the joined pull request merged before GitHub marked its inputs merged",
+		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
 }
 
 func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {

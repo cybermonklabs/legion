@@ -387,10 +387,10 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		return err
 	}
 	return readTaskRows(ctx, q, issue, `
-		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
-		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> ''
-		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
-		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
+		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
+		       `+store.ProtectedPullRequestMerge+`
+		from pull_request_heads h left join merge_window_repositories r on r.repo = lower(h.repo)
+		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
 		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected); err != nil {
 			return err

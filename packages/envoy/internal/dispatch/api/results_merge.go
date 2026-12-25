@@ -225,6 +225,12 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 			return unknown
 		}
 	}
+	candidates = slices.DeleteFunc(candidates, func(pull delivery.MergedPullRequest) bool { return pull.MergedThrough })
+	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.deps.Store.Pool, repo, candidates)
+	if err != nil {
+		slog.Warn("dispatch: read stored containment of after-merge candidates", "repo", repo, "error", err)
+		return unknown
+	}
 	if len(candidates) == 0 {
 		return mergeAnswer{state: mergeAbsent}
 	}
