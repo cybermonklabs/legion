@@ -23,8 +23,12 @@ func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool
 	if !issue.Merge.Merged() || issue.Merge.Number != number {
 		return false
 	}
-	named := cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo)
+	named := snapshotRepository(issue)
 	return named == "" || e.sameRepository(named, repo)
+}
+
+func snapshotRepository(issue record.Issue) string {
+	return cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo)
 }
 
 func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
@@ -32,7 +36,7 @@ func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *
 		issue.Merge.Merged() && !e.snapshotNames(*issue, pr.Repo, pr.Number) {
 		return nil
 	}
-	answer := snapshotFields(issue.Merge, pr.MergeSnapshot())
+	answer := snapshotFields(*issue, pr.MergeSnapshot())
 	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, answer)
 	if err != nil || !written {
 		return err
@@ -75,7 +79,7 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	}
 	answer := fact.Merge
 	answer.HeadConfirmed = validMergeHead(answer.Head)
-	answer = snapshotFields(issue.Merge, answer)
+	answer = snapshotFields(*issue, answer)
 	if issue.Merge.Complete() && !answer.HeadConfirmed {
 		return intake.Result{}, nil
 	}
@@ -88,8 +92,13 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	return intake.Result{}, e.deliveryOfRun(ctx, tx, *issue, merge, nil)
 }
 
-func snapshotFields(snapshot, answer record.Merge) record.Merge {
-	answer.Repo = cmp.Or(snapshot.Repo, answer.Repo)
+func snapshotFields(issue record.Issue, answer record.Merge) record.Merge {
+	snapshot := issue.Merge
+	repo := snapshot.Repo
+	if snapshot.Merged() {
+		repo = snapshotRepository(issue)
+	}
+	answer.Repo = cmp.Or(repo, answer.Repo)
 	if snapshot.SHA != "" && answer.SHA != "" && !strings.EqualFold(snapshot.SHA, answer.SHA) {
 		answer.SHA, answer.Head, answer.HeadConfirmed = "", "", false
 	}
