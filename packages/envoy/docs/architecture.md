@@ -2485,16 +2485,16 @@ stream captures its lane. Exception topics do not produce further exception even
 ### Wake subjects
 
 The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
-It stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake` (`contracts.LegionWakeSubject`): the route's role wake (`reportRoleWake`), the sweep's role wake (`publishSweptRoleWake`), the send route's agent wake (`reportAgentWake`), the durable's agent wake (`storeAgentWake`) and the followed-topic wake (`reportFollowedWakes`).
-Every report is stored through one pair publish (`storeWakeCopies`).
+Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
+The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
 The shared copy goes first, under the report's key as its stream message id and its dedupe key.
-The project copy goes after it, with stream message id `<key>:<project subject>` (`bus.ForwardMsgID`).
+When the listener stores a project copy, it goes second, with stream message ID `<key>:<project subject>` (`bus.ForwardMsgID`).
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
-A report counts as stored only once both its copies are stored.
-A copy the stream answers as a duplicate counts as stored, so a retry of the pair stores no second copy of either.
-The route's reports retry the pair until both copies are stored, the grant refuses one, `wakeReportBudget` (5 minutes) ends or the listener stops.
-The durable's agent wake and the followed-topic wake use redelivery of the original message to retry the pair, within that message's delivery limit.
+A report counts as stored only once all its required copies are stored.
+A duplicate answer counts as stored, so a retry does not add another copy.
+The route retries until the stream stores every required copy, the grant refuses a publish, the five-minute budget ends, or the listener stops.
+The durable's agent wake and the followed-topic wake retry when the original message is redelivered, within that message's delivery limit.
 The sweep's role wake makes one attempt and relies on the next sweep to report again.
 The line `legion wake report published`, or `legion wake report was already stored` where the stream held the last copy already, names each subject that stores the report in `subjects`.
 
@@ -2514,7 +2514,7 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).
 The copy the send route stores, each repeat of its send under the same idempotency key, and the copy Dispatch queues for a send the route answered `404` all carry that dedupe key (`contracts.AgentSendEnvelope`).
-So the send route and the durable of every listener that decides one message store one agent wake of it on each subject.
+So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, and a host listener stores its wake on the shared subject alone.
 The send route keys its wake on the request envelope's dedupe key at each of its answers that reports one: a send the stream stored, a repeat, the `404`, the `403` for the delivery mode, the connected-only `409` and a publish that failed; a repeat reads no stored copy for its key, and `requestRecord.held` names only the copy a repeat is answered with.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`keyedEventID`).
@@ -2525,7 +2525,7 @@ The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSu
 
 ### Followed-topic wakes
 
-A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above).
+A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above); under `ENVOY_LISTENER_ROLE=host` it stores the shared copy alone.
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
 Edge listeners raise none, and earlier listener releases do not report this wake.
