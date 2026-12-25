@@ -111,8 +111,7 @@ func TestATreeClearKeepsBothTaskMergersRunSelectedRows(t *testing.T) {
 			must(t, records.PutPullRequest(ctx, tx, pr))
 		}
 	}
-	_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
-	must(t, err)
+	must(t, records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation))
 	for _, number := range []int{41, 42, 43} {
 		pr, err := records.PullRequestRowByNumber(ctx, tx, child.Repo, number)
 		must(t, err)

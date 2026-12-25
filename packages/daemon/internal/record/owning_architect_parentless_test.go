@@ -41,7 +41,7 @@ func TestEveryPhaseFinishedStartsAtItsIssue(t *testing.T) {
 		return token == architectToken(t, root) || token == architectToken(t, child)
 	}
 	if got := OwningIssue("legion", tree, tree[root], NoticeStartsAtParent("phase-finished", ""), runs); got != root {
-		t.Errorf("the phase-finished of the gate's opening of the root %s goes to the architect of %s, want the root's own", root, got)
+		t.Errorf("the phase-finished of the root %s goes to the architect of %s, want the root's own", root, got)
 	}
 }
 

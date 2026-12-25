@@ -1508,7 +1508,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "next-change", Role: claim.RoleArchitect, Reason: "ACME-1 starts its next change at generation 4 for check c-done."},
 		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
 		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
-		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
 		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},
 		{Kind: WorkspaceTakenNotice, Role: claim.RoleArchitect,
@@ -1575,32 +1574,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 				t.Fatalf("the published %s notice is %s, want %s: a published notice that is not the notice the daemon wrote means the re-held copy is not the one its architect was owed", notice.Kind, gotWire, wantWire)
 			}
 		})
-	}
-}
-
-func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
-	t.Parallel()
-	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect,
-		CatchUp: &CatchUp{Generation: 3, Launch: 1, HandedOver: true, Carried: true,
-			Issues: []CatchUpIssue{{Key: "LEGION-208", Title: "The outbox's notices", Phase: phase.Implementing, Status: "in_progress"}}}}
-	if _, err := NewOutboxRow("LEGION-208", notice, time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)); err != nil {
-		t.Fatalf("the carried catch-up the daemon writes is refused: %v", err)
-	}
-	published, _ := notice.Published(41)
-	wire, err := json.Marshal(published)
-	if err != nil {
-		t.Fatalf("the published catch-up does not marshal: %v", err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(wire, &fields); err != nil {
-		t.Fatalf("read the published notice back: %v", err)
-	}
-	var catchUp map[string]json.RawMessage
-	if err := json.Unmarshal(fields["catch_up"], &catchUp); err != nil {
-		t.Fatalf("the published notice %s holds no catch_up object: %v", wire, err)
-	}
-	if got := string(catchUp["carried"]); got != "true" {
-		t.Errorf("the published catch-up writes carried as %q, want true: %s", got, wire)
 	}
 }
 

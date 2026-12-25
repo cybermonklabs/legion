@@ -70,10 +70,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
 		},
-		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
-			return err
-		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ReleaseHeldDecisions(ctx, tx, "legion-test-test-1-implementer", "delivery-1", []DecisionMark{{Ref: "ref-1"}})
 			return err
@@ -172,10 +168,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
-			return err
-		},
-		"store PauseLetOutsTx": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.PauseLetOutsTx(ctx, tx, "TEST", 1, "implementer", time.Now())
 			return err
 		},
 		"store OpenPauseStopsTx": func(ctx context.Context, tx pgx.Tx) error {
@@ -282,8 +274,10 @@ var silentRefusals = []string{
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
 	"store Store.PauseRefusesProjectRelease",
+	"store Store.RecordObservedTaskExit",
 	"store Store.RecordPodReplacement",
 	"store Store.RecordProjectRelease",
+	"store Store.RecordTaskTake",
 	"store Store.ReleaseIdleIssue",
 	"store Store.ReleaseIdleIssueTx",
 	"store Store.ReleaseSuspendedClaim",

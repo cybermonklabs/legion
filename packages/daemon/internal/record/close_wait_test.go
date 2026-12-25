@@ -152,18 +152,6 @@ func cwProduction(generation uint64, mergeSHA string, outcome CheckOutcome) *Pro
 	return check
 }
 
-func cwBlock(id string, marks map[string]string) dispatch.DocumentBlock {
-	attributes := map[string]string{"serves": "dispatch://ACME-1/spec#b-r-close", "surface": "api", "run": "go test ./...", "when": "after_merge"}
-	for name, value := range marks {
-		attributes[name] = value
-	}
-	return dispatch.DocumentBlock{ID: id, Type: "check", Attributes: attributes, Text: "The widget closes when its checks pass.\n"}
-}
-
-func cwApproval(approved, current []dispatch.DocumentBlock) *CheckApproval {
-	return &CheckApproval{Version: 3, Approved: approved, Current: current}
-}
-
 func TestCloseWaitOfEachCase(t *testing.T) {
 	t.Parallel()
 	read := func(answer CheckReadAnswer) *CheckRead {
@@ -204,12 +192,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			f.Read = read(answer)
 			f.Read.ReadAt = readAt
 		}
-	}
-	approved := func(approvedMarks, currentMarks map[string]string) CloseFacts {
-		check := cwAfterMerge("c-after", cwPass)
-		check.Subject, check.Program = currentMarks["subject"], currentMarks["program"]
-		return passing(CheckReadAnswer{Results: cwResults(check),
-			Approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-after", approvedMarks)}, []dispatch.DocumentBlock{cwBlock("c-after", currentMarks)})})
 	}
 	planted := func(facts CloseFacts, key string, value any) CloseFacts {
 		var raw map[string]any
@@ -314,10 +296,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 		{name: "row 11: a Verification document with no check and production open",
 			facts: with(passing(CheckReadAnswer{Results: cwResults()}), withProduction(cwProduction(cwGeneration, cwMergeSHA, ""))),
 			want:  CloseWait{Production: ProductionOpen}},
-		{name: "row 12: a check removed since the approved version",
-			facts: passing(CheckReadAnswer{Results: cwResults(cwAfterMerge("c-after", cwPass)),
-				Approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-after", nil), cwBlock("c-removed", nil)}, []dispatch.DocumentBlock{cwBlock("c-after", nil)})}),
-			want: CloseWait{Unapproved: true}},
 		{name: "row 13: an issue beneath in verifying",
 			facts: with(passing(allPass), func(f *CloseFacts) { f.Beneath = []string{"ACME-2"} }),
 			want:  CloseWait{Beneath: []string{"ACME-2"}}},
@@ -348,10 +326,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			facts: passing(oneCheck(cwAfterMerge(cwReleasePost, cwNoResult))),
 			want: CloseWait{Checks: []CheckWait{{Check: cwReleasePost, State: CheckStateNoResult, Answer: dispatch.PassStandsNo,
 				Reason: dispatch.PassStandsReasonNoResult}}}},
-		{name: "row 17: the release post's check removed without approval",
-			facts: passing(CheckReadAnswer{Results: cwResults(),
-				Approval: cwApproval([]dispatch.DocumentBlock{cwBlock(cwReleasePost, nil)}, nil)}),
-			want: CloseWait{Unapproved: true}},
 		{name: "row 18: row 1's facts beside an architect's summary done", facts: summarized(allPass)},
 		{name: "row 18: row 2's facts beside an architect's summary done",
 			facts: summarized(oneCheck(cwAfterMerge("c-after", cwNoResult))),
@@ -395,30 +369,10 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			facts: passing(oneCheck(cwBeforeMerge("c-before",
 				cwSubject(cwOtherHead, 9, false, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)))),
 			want: CloseWait{Unread: true}},
-		{name: "row 23: a Verification document with no approved version",
-			facts: passing(CheckReadAnswer{Results: cwResults(cwAfterMerge("c-after", cwPass)),
-				Approval: &CheckApproval{Current: []dispatch.DocumentBlock{cwBlock("c-after", nil)}}})},
 		{name: "row 24: a live check that reads unknown for program_not_named waits with no result yet",
 			facts: passing(oneCheck(live)),
 			want: CloseWait{Checks: []CheckWait{{Check: "c-live", State: CheckStateNoResult, Answer: dispatch.PassStandsUnknown,
 				Reason: dispatch.PassStandsReasonProgramNotNamed}}}},
-		{name: "row 25: a check block that only gained subject production",
-			facts: approved(nil, map[string]string{"subject": dispatch.CheckSubjectProduction})},
-		{name: "row 26: a check block that gained subject production and program dispatch",
-			facts: approved(nil, map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"})},
-		{name: "row 27: a check block whose program changed",
-			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"},
-				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "legion"}),
-			want: CloseWait{Unapproved: true}},
-		{name: "row 28: the approved check keeps subject production and only gains program dispatch",
-			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction},
-				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"})},
-		{name: "row 29: a check block whose subject changed from production to code",
-			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction}, map[string]string{"subject": dispatch.CheckSubjectCode}),
-			want:  CloseWait{Unapproved: true}},
-		{name: "row 30: a check block whose subject was removed",
-			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction}, nil),
-			want:  CloseWait{Unapproved: true}},
 		{name: "row 31: production recorded at the newest merge, of an earlier generation",
 			facts: with(passing(allPass), withProduction(cwProduction(cwGeneration-1, cwMergeSHA, CheckRecorded))),
 			want:  CloseWait{Production: ProductionOpening}},
@@ -595,63 +549,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			}
 			if done := reflect.DeepEqual(tc.want, CloseWait{}); got.Done() != done {
 				t.Fatalf("Done() = %t for %+v, want %t", got.Done(), got, done)
-			}
-		})
-	}
-}
-
-func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
-	t.Parallel()
-	reworded := cwBlock("c-reworded", nil)
-	reworded.Text = "The widget closes when its checks pass and its post is up.\n"
-	marked := map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"}
-	for _, tc := range []struct {
-		name     string
-		approval *CheckApproval
-		want     []string
-	}{
-		{name: "no check changed",
-			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-kept", nil), cwBlock("c-marked", marked)},
-				[]dispatch.DocumentBlock{cwBlock("c-kept", nil), cwBlock("c-marked", marked), cwBlock("c-added", nil)})},
-		{name: "one check removed",
-			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-kept", nil), cwBlock("c-removed", nil)},
-				[]dispatch.DocumentBlock{cwBlock("c-kept", nil)}),
-			want: []string{"c-removed"}},
-		{name: "one check reworded",
-			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-reworded", nil), cwBlock("c-kept", nil)},
-				[]dispatch.DocumentBlock{reworded, cwBlock("c-kept", nil)}),
-			want: []string{"c-reworded"}},
-		{name: "one check that only gained subject and program, where the approved block held neither",
-			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)}, []dispatch.DocumentBlock{cwBlock("c-live", marked)})},
-		{name: "one check that only gained subject production and an empty program, where the approved block held neither",
-			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)},
-				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectProduction, "program": ""})})},
-		{name: "one check that only gained an empty program, where the approved block held neither",
-			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)}, []dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": ""})})},
-		{name: "the approved check keeps subject production and only gains program dispatch",
-			approval: cwApproval(
-				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectProduction})},
-				[]dispatch.DocumentBlock{cwBlock("c-live", marked)})},
-		{name: "one check changes subject from code to production and gains program dispatch",
-			approval: cwApproval(
-				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectCode})},
-				[]dispatch.DocumentBlock{cwBlock("c-live", marked)}),
-			want: []string{"c-live"}},
-		{name: "the approved check keeps program dispatch alone and changes nothing else",
-			approval: cwApproval(
-				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": "dispatch"})},
-				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": "dispatch"})})},
-		{name: "a removed check and a reworded one, in the approved version's order",
-			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-removed", nil), cwBlock("c-live", nil), cwBlock("c-reworded", nil)},
-				[]dispatch.DocumentBlock{reworded, cwBlock("c-live", marked)}),
-			want: []string{"c-removed", "c-reworded"}},
-		{name: "no approved version",
-			approval: &CheckApproval{Current: []dispatch.DocumentBlock{reworded}}},
-		{name: "no Verification document"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := UnapprovedChecks(tc.approval); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("UnapprovedChecks = %q, want %q", got, tc.want)
 			}
 		})
 	}

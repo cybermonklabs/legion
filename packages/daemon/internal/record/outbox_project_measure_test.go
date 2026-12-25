@@ -218,8 +218,8 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
 	capture := captureProjectOutboxStatements(t)
-	if len(capture.cases) != 19 {
-		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
+	if len(capture.cases) != 18 {
+		t.Fatalf("captured %d outbox cases, want 18", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")

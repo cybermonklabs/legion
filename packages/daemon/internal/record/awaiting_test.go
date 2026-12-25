@@ -83,20 +83,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			t.Fatalf("declared = %d at %s, want it cleared", cleared.DeclaredSeq, cleared.DeclaredAt)
 		}
 
-		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 20, At: at}))
-		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 18))
-		kept20, err := records.Issue(ctx, tx, "LEGION-1")
-		must(t, err)
-		if kept20.DeclaredSeq != 20 || !kept20.DeclaredAt.Equal(at) || kept20.HandoutSeq != 18 {
-			t.Fatalf("after a notice of a review at 18: declared %d at %s, handout %d; want 20 kept, handout 18",
-				kept20.DeclaredSeq, kept20.DeclaredAt, kept20.HandoutSeq)
-		}
-		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 20))
-		if taken, err := records.Issue(ctx, tx, "LEGION-1"); err != nil || taken.DeclaredSeq != 0 || !taken.DeclaredAt.IsZero() || taken.HandoutSeq != 20 {
-			t.Fatalf("after a notice of a review at 20: %+v, %v; want nothing declared and handout 20", taken, err)
-		}
-		must(t, records.ClearDeclared(ctx, tx, "LEGION-1"))
-
 		admitted := *cleared
 		admitted.Awaiting = nil
 		seedAt(t, tx, admitted, phase.Admitted)

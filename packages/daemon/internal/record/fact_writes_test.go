@@ -163,9 +163,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a hand-back declared", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.Declare(ctx, tx, key, EventMark{Seq: 50, At: at}))
 		}, marks: true},
-		{name: "the hand-backs taken in", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.TakeInThrough(ctx, tx, key, 50))
-		}, marks: true},
 		{name: "a hand-back cleared", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.ClearDeclared(ctx, tx, key))
 		}, marks: true},
