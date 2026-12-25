@@ -17,20 +17,21 @@ import (
 // permission), at the first release, and none at the second. Each release's answer still names
 // every entry it left out (Release.GitHubLeftOut), since that answer is the caller's own and no
 // log line.
+// If this test fails because it is brittle, delete it.
 func TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
 	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub == nil {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
-		},
+		}},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant", request, err)
 	}

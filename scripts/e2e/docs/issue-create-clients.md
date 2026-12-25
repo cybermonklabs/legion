@@ -23,13 +23,6 @@ export ISSUE_CREATE_CLIENTS_EVIDENCE_DIR=/path/to/results/issue-create-clients
 bash scripts/e2e/issue-create-clients.sh
 ```
 
-The script registers in `.github/e2e-scripts.json` under `hosted`, so `.github/workflows/e2e.yaml` runs it on demand through:
-
-```sh
-gh workflow run e2e.yaml --ref <branch> -f script=issue-create-clients
-```
-
-The nightly run also runs it.
 It never runs on push or on a pull request and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
@@ -102,7 +95,7 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
 | `signin-scopes` | Removes `issue-create` from advertised `DISPATCH_SIGN_IN_SCOPES` while staying type-correct | `cli-consent-grants-exactly-issue-create` |
-| `old-constraint` | Retains the pre-widening `agent_tokens.scopes` check constraint on the real migration path | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
+| `old-constraint` | Removes `issue-create` from the `agent_tokens.scopes` check constraint (`agent_tokens_scopes_check`) in migration `20261222194902`, the newest migration that sets it; a later migration that sets that constraint again puts `issue-create` back on the real migration path, so the patch must move to that migration | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
 | `edit-drops` | Drops `issue-create` in `updateAgentTokenScopesFrom` (shared by v1 and v2 token PATCH) | `api-v1-restore-stored`, `api-v2-restore-stored`, `api-v1-restored-v1-creates-once`, `api-v1-restored-v2-creates-once`, `api-v2-restored-v1-creates-once`, `api-v2-restored-v2-creates-once` |
 | `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v1-read-plus-issue-create-refuses`, `api-v2-read-plus-issue-create-refuses` |
 | `p0` | Lets `issue-create` pass `makesP0WithoutScope` | `issue-create-only-v1-p0-refuses`, `issue-create-only-v2-p0-refuses` |

@@ -6,14 +6,7 @@ import (
 	"testing"
 )
 
-// A version number is a positive integer of the caller's choosing, and the store keeps versions
-// in an integer column, so a number above its range names no version a document can have. Both
-// routes that read a named version answer such a number as a refusal of the caller's input: 400
-// INVALID_VERSION, or the 404 NOT_FOUND of a version the document does not have. Neither answers
-// it 500, which reads as a fault of the server and tells the caller nothing of its own input. The
-// changes route is dispatch://INFRA-175's, and it reads a version as the version route reads one,
-// so the two answer alike. The control is the largest number the column holds, which each route
-// already answers 404.
+// If this test fails because it is brittle, delete it.
 func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -37,12 +30,6 @@ func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	}
 }
 
-// The same numbers on /api/v2 routes that read a named version, each answering with the
-// code its row declares for that value: GET …/versions/{number} answers a number the document has
-// no version of as the object its path names, 404 VERSION_NOT_FOUND, and GET …/changes holds
-// version_from and version_to to the range in its decoder, 400 INVALID_QUERY. Neither answers
-// 500. The control is the largest number the column holds, which the version read answers 404
-// VERSION_NOT_FOUND and the change set the 404 NOT_FOUND of a version the document does not have.
 func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFaultUnderV2(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

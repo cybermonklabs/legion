@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-// conversationFrameOriginsReachTheRouter hands DISPATCH_CONVERSATION_FRAME_ORIGINS, through the
-// settings read alone, to the router: an issue's conversation page names the two sites, in the
-// order given, and no X-Frame-Options, while another issue page still refuses every frame; unset,
-// the conversation page carries no frame protection; an http entry is refused by its position.
 func conversationFrameOriginsReachTheRouter(t *testing.T) {
 	t.Helper()
 	webDist := t.TempDir()
@@ -63,13 +59,6 @@ func conversationFrameOriginsReachTheRouter(t *testing.T) {
 		"DISPATCH_CONVERSATION_FRAME_ORIGINS entry 2 of 2: http://dashboards.example is not an https origin")
 }
 
-// TestConversationFrameOriginsAreRefusedAtBoot: the server refuses to start, naming the setting and
-// the entry, on a DISPATCH_CONVERSATION_FRAME_ORIGINS entry that is not an https origin (an http
-// one, one with a path, a wildcard, an empty entry, one carrying a user and a query, which it does
-// not echo) and on one on the host name, at any port, of one of Dispatch's own addresses: the
-// canonical origin, a served address, a former address and a proof origin. The control: two https
-// sites on host names of their own beside each kind of Dispatch's own address start the server,
-// and so does the setting unset.
 func TestConversationFrameOriginsAreRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	const canonical = "https://a.example.test"

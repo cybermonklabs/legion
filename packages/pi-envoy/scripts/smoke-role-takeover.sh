@@ -9,10 +9,10 @@ readonly session_live_window=10s
 readonly live_window_seconds="${session_live_window%s}"
 readonly role_claim_reap_interval=2s
 readonly curl_max_time=20
-readonly client_reply_timeout=180
-readonly listener_wait_timeout=60
-readonly takeover_timeout=90
-readonly live_restart_window=90
+readonly client_reply_timeout=$((omp_pass_deadline_ms / 1000 + 10))
+readonly listener_wait_timeout=$((2 * live_window_seconds))
+readonly takeover_timeout=$((2 * live_window_seconds))
+readonly stack_start_timeout=20
 
 refuse() {
   printf 'smoke-role-takeover: %s\n' "$1" >&2
@@ -110,6 +110,9 @@ case "${SMOKE_DROP_ROLE_FROM_COPY:-}" in
   *) refuse "SMOKE_DROP_ROLE_FROM_COPY is 1 or unset, not '${SMOKE_DROP_ROLE_FROM_COPY}'" ;;
 esac
 readonly drop_role_from_copy
+live_restart_window=10
+((drop_role_from_copy == 0)) || live_restart_window=90
+readonly live_restart_window
 
 [[ -n "${EPOCHREALTIME:-}" ]] || refuse "bash 5 or later is required (EPOCHREALTIME)"
 
@@ -318,7 +321,7 @@ set_natsd_argv "$natsd_exe" "${work}/nats-store" monitor
 (exec env -i PATH="$PATH" HOME="${work}/nats-home" "${natsd_argv[@]}") \
   >"${work}/logs/natsd.log" 2>&1 &
 service_pids+=($!)
-wait_for 60 natsd_serving "${work}/logs/natsd.log" ||
+wait_for "$stack_start_timeout" natsd_serving "${work}/logs/natsd.log" ||
   refuse "natsd did not start: $(tail -n 5 "${work}/logs/natsd.log")"
 natsd_address "${work}/logs/natsd.log" client nats_address ||
   refuse "natsd named no client address: $(tail -n 5 "${work}/logs/natsd.log")"
@@ -338,11 +341,11 @@ listener_env+=(
 (exec env -i PATH="$PATH" HOME="${work}/listener-home" "${listener_env[@]}" \
   "$listener_exe") >"${work}/logs/listener.log" 2>&1 &
 service_pids+=($!)
-wait_for 90 listener_addr "${work}/logs/listener.log" ||
+wait_for "$stack_start_timeout" listener_addr "${work}/logs/listener.log" ||
   refuse "the listener reported no address it serves on: $(tail -n 5 "${work}/logs/listener.log")"
 envoy_url="http://$(listener_addr "${work}/logs/listener.log")"
 readonly envoy_url
-wait_for 90 listener_healthy "$envoy_url" ||
+wait_for "$stack_start_timeout" listener_healthy "$envoy_url" ||
   refuse "the listener did not become healthy: $(tail -n 5 "${work}/logs/listener.log")"
 note "the listener is healthy at ${envoy_url}"
 

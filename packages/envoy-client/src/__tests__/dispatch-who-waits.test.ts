@@ -235,6 +235,7 @@ test("dispatch ask prints the person the question waits on", async () => {
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("dispatch request-approval prints the person a new request waits on", async () => {
   const { code, stdout, stderr } = await run([
     "request-approval",

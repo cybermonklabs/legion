@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The admission pass's stop of an issue whose key claim.IsIssueKey refuses (the admit tests'
-// lingering root) for an open child retires its stopped phase's task and sends the phase-ended
-// message, each in a row naming no claim. Such an issue has no claim token, so the stop reads no
-// worker for it (recordsSteps), where reading the role's own token failed the whole fact.
 func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -57,7 +53,6 @@ func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	}
 }
 
-// A key that names no claim has no worker even where the record holds a role's row.
 func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-LINGER"
@@ -101,8 +96,6 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindIssueSuspend)); len(rows) != 1 {
 			t.Fatalf("the leave queued %d issue suspensions, want one because no claim was spared", len(rows))
 		}
-		// claimTargets names no role's worker for such a key, so the close reaches no claim: a
-		// target of the empty worker would queue an issue_close row naming no claim for each role.
 		if closes := superviseRowsOf(t, pool, key, "issue_close"); len(closes) != 0 {
 			t.Fatalf("the leave queued the issue closes %+v, want none: an issue whose key names no claim has no worker to close", closes)
 		}
@@ -114,8 +107,6 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			ctx := t.Context()
 			records := record.NewStore()
-			// A run the record holds no row of gets its start at the retro's first, on the line of
-			// the release before, as the workflow's markRunStartedAtRetro writes it.
 			if err := records.MarkRunStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, false); err != nil {
 				return err
 			}
@@ -182,21 +173,5 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			return engine.tellStuckReview(ctx, tx, s, stuck, "the reviewer")
 		})
 		wantNotice(t, pool)
-	})
-	t.Run("stepMovedRefusal", func(t *testing.T) {
-		pool := migratedPool(t)
-		stepRootOf(t, pool, key, phase.Testing)
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester})
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			refusal, err := engine.stepMovedRefusal(ctx, tx, s, claim.RoleTester, agent)
-			if err == nil && refusal != nil {
-				return fmt.Errorf("the restart was refused with %+v, want no refusal without a worker", refusal)
-			}
-			return err
-		})
 	})
 }

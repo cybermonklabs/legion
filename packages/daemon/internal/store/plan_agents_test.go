@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Named agents retain their own roles; configured canonical role slots need no inventory entry.
-// Earlier generations, other projects, owner steps and unnamed configured steps contribute none.
 func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -62,8 +60,6 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 		if err := put(tx, "OTHER-7", 1, []record.PlanStep{{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-9"}}); err != nil {
 			return err
 		}
-		// Each issue is seeded over its plan's rows (recordtest.SeedAt), in implementing, but the
-		// one with no plan rows, which stands at admitted: a working phase stands on plan rows.
 		for _, seeded := range []struct {
 			issue record.Issue
 			at    phase.Phase
@@ -90,10 +86,6 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 	}
 }
 
-// A plan edit before claim creation changes the role its first start will use. Once the claim
-// exists, its recorded role survives removal of that first place. Slots and starts must agree.
-// Controls: always reading the current plan fails the claim-created case; always using run
-// history fails the pre-claim case. Neither case may rewrite an earlier run's stored worker.
 func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *testing.T) {
 	t.Parallel()
 	for _, delivered := range []bool{false, true} {
@@ -197,7 +189,6 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 	}
 }
 
-// A retained name can follow its key to another step, but cannot take a built-in role's claim.
 func TestARetainedNameCannotTakeABuiltinRolesClaimOrSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -332,17 +323,6 @@ func TestARetainedNameCannotTakeABuiltinRolesClaimOrSlot(t *testing.T) {
 	}
 }
 
-// Before any claim exists, a key's stored name and the role that owns it agree, whatever order the
-// owner's document lists its tasks in. The plan lists build-a (implementer, no key), build-b
-// (implementer:k) and audit (needs build-b, reviewer:k), in that order. audit is k's first task by
-// task id, so the store's own-role read gives k to reviewer, and k is named reviewer. build-b's
-// implementer step starts on the implementer's own claim beside build-a's, the accepted cost until
-// one claim spans roles. No claim serves two roles, and no step runs in a slot whose
-// App is another role's: the slot of each step's claim is that claim's plan agent's, holding that
-// agent's own role, or the step role's own.
-//
-// Control: naming agents in the document's order names k implementer-2, a numbered implementer,
-// while the own-role read gives k to reviewer, so audit's reviewer step runs on implementer-2.
 func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -437,8 +417,6 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 	}
 }
 
-// A shared key keeps its logical name, but a plan-defined step of another role needs its own
-// canonical slot as well. The runtime has no configured slot for that role.
 func TestThePlanInventoryIncludesEveryEffectiveSlotOfASharedKey(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

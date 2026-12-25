@@ -20,6 +20,7 @@ go_test(
         "selection_test.go",
     ],
     deadline = 30,  # keep
+    tools = ["jj"],  # keep
     deps = [
         ":gitx",
         "//tools/moves/internal/refuse",

@@ -22,16 +22,11 @@ export function useComposerEscape({
   cancelReplyNow,
   closeOrAskNow,
 }: ComposerEscapeInput): void {
-  // A dormant composer renders no form; the one it renders when it wakes takes the listener.
   useEffect(() => {
     const form = formRef.current;
     if (form === null || dormant) return;
     const handleEscape = (event: KeyboardEvent) => {
-      // Escape during input method composition belongs to the input method. An open picker
-      // stops a plain Escape on the field before it reaches the composer.
       if (event.key !== "Escape" || inputMethodKey(event)) return;
-      // The issue page's line stays mounted with its draft, so Escape ends its target without
-      // asking about discarding the draft.
       if (outlined) {
         event.preventDefault();
         event.stopPropagation();

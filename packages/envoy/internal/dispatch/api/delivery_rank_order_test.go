@@ -14,15 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// otherTestProject is a third public project of the rig, beside brokerTestProject and
-// privateTestProject.
 const otherTestProject = "OTH"
 
-// TestDeliveryRankOrderRanksIssuesOfAnyProjects asks for issues of BRK and OTH. In the one board
-// order a1 of BRK sits between b1 and b2 of OTH. a2 and b3 share one board rank string and b3 was
-// made first, though a2's key sorts first. top, at the top of the board, is blocked by x1, which is
-// blocked by x2, which is blocked by x3, three links down, across the two projects. The done mid
-// ends the chain from broken to foot.
 func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -92,9 +85,6 @@ func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne: a token that names BRK asks for an
-// issue of the private PRIV, and for a key no issue holds, and is answered alike, naming neither.
-// The token that names PRIV, and the person, are answered the order.
 func TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -141,11 +131,6 @@ func TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead: h, an issue of the private PRIV above b1,
-// is blocked by b2, and top, near the top of the board, is blocked by mid of PRIV, which is blocked
-// by foot. For a token that names BRK the order is as if h and mid did not exist: b2 and foot keep
-// their own places, and the answer holds nothing of h or mid. The token that names PRIV, and the
-// person, read both: b2 ranks above b1 by h's rank, and foot by top's.
 func TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -240,8 +225,6 @@ func TestDeliveryRankOrderRefusesBadInput(t *testing.T) {
 	}
 }
 
-// requireDeliveryRankOrder fails t unless response is an order across projects with a snapshot
-// time and a stack lending array, empty where none is stored, never null or omitted.
 func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder) deliveryRankOrder {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -259,7 +242,6 @@ func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder)
 	return answer
 }
 
-// wantRankOrder fills empty arrays and sorts the expected key sets, never the path or order.
 func wantRankOrder(entries ...deliveryrank.OrderEntry) []deliveryrank.OrderEntry {
 	for i := range entries {
 		if entries[i].RankChain == nil {

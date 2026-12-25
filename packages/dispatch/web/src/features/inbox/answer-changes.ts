@@ -1,17 +1,12 @@
 import { useSyncExternalStore } from "react";
 
-/**
- * The asks whose recorded answer a form is changing - its Change answer open, whatever its words
- * or pick hold: writing under way, for which the Inbox keeps the ask's row on screen after it
- * leaves the list (`changeUnderWay` in `pane-selection.ts`). The words stay the form's own and no
- * draft (`changeAnswerWords` in `useAskAnswerForm.ts`): this holds only that a change is under
- * way, by ask and by the form making it.
- */
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { type InboxListRow, rowId } from "./list-row";
+
 const changing = new Map<string, Set<symbol>>();
 const listeners = new Set<() => void>();
 let version = 0;
 
-/** Records whether `form`'s change of `askId`'s recorded answer is under way. */
 export function markAnswerChange(askId: string, form: symbol, underWay: boolean): void {
   const forms = changing.get(askId);
   if ((forms?.has(form) ?? false) === underWay) return;
@@ -26,9 +21,40 @@ export function markAnswerChange(askId: string, form: symbol, underWay: boolean)
   for (const listener of [...listeners]) listener();
 }
 
-/** Whether a form is changing `askId`'s recorded answer. */
 export function answerChangeUnderWay(askId: string): boolean {
   return changing.has(askId);
+}
+
+export function changedAskOf(row: InboxListRow): string | undefined {
+  if (row.kind === "answered") return row.answered.id;
+  if (row.kind === "ask") return row.ask.id;
+  return row.thread.kind === "ask" ? row.thread.thread_id : undefined;
+}
+
+export function askMovedTo(
+  rows: Iterable<InboxListRow>,
+  ask: string | undefined,
+  from: string
+): string | undefined {
+  if (ask === undefined) return undefined;
+  for (const row of rows) {
+    if (rowId(row) !== from && changedAskOf(row) === ask) return rowId(row);
+  }
+  return undefined;
+}
+
+const endedBy = new Map<string, WritePress>();
+
+export function recordChangeEnd(askId: string, press: WritePress): void {
+  if (press !== null) endedBy.set(askId, press);
+}
+
+export function changeEndPress(askId: string): WritePress {
+  const press = endedBy.get(askId);
+  if (press === undefined) return null;
+  if (press === pressOfWrite()) return press;
+  endedBy.delete(askId);
+  return null;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -38,8 +64,6 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Draws the caller again whenever a change starts or stops being under way, so a row kept for
- *  one is let go the moment it is sent or cancelled. */
 export function useAnswerChanges(): number {
   return useSyncExternalStore(
     subscribe,

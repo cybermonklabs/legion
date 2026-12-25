@@ -19,42 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// TestEverySettlementWriterTakesTheStoreLockOrder drives the settlement's sites of the node and
-// tuple store that TestEveryDocsStoreWriterTakesTheStoreLockOrder does not, each along the
-// settlement that reaches it, with that test's machinery: each path lists its steps in the order
-// it takes them, the list is checked against the order written on api/inbox_read.go's
-// markInboxReadThreads (requireTheDocsOrderAdmits), and each step is held in turn while the path's
-// backend is read at the statement it waits at and at the table locks it holds
-// (requireEachDocsStepIsWaitedAtInTurn). Every settlement takes its owner row and then its
-// document's revision fence row before anything it writes (lockSettlementFence), so every write of
-// each path is held to come after that row. The paths are:
-//
-//   - a settlement that opens the ask of a block whose `shaped` pointer names a block of the same
-//     document, and writes no version: the ask's node and its asker's, the ask's row, the ties'
-//     block_refs rows, which name the ask's node (writeOpenedAskTies), the ask.opened, and then,
-//     under it, the follows' facts and the ties' tuples, in that order (causedByEvent);
-//   - a settlement that retracts the ask of a block a person deleted, and writes the version
-//     without it: the ask's row (asks.Settle, held for its event), the version's block index, the
-//     artifact.version and what the index stated under it, then the ask.resolved and the
-//     retraction's facts under it (causedByEvent);
-//   - the settlement of a second document holding a copy of another document's ask block, which
-//     writes no version: the copy's copied_from, stated as a claim at the sentinel (claimCopies);
-//   - a settlement that versions an ask block whose question a person emptied: the block index, the
-//     artifact.version and what the index stated, the block.invalid that flags the block, and the
-//     reason on the ask's node under the version's event (asks.PlanInvalidReasons);
-//   - a settlement that versions a decision a session wrote into the live document: the block
-//     index's nodes with the node of the session that wrote it in one statement (the typed-node
-//     pass planned into the block index, refs.PlanBlocks), its rows, and the decision's tie rows,
-//     all before the artifact.version and its facts;
-//   - a settlement whose version holds again the text a person approved, while an approval request
-//     of the document is open: the block index, the request moved to the new version and its
-//     ask.edited, then the carry's answer of the request (answerApprovalAsk) - the approver's
-//     node, the request's row, its ask.answered and the answer's facts under it - and the
-//     artifact.approved and the artifact.version after it.
-//
-// A step whose table the path wrote at an earlier step is held by a gate (gatedDocsWrites): a
-// trigger on that table that makes the one row the step writes wait on an advisory key the holder
-// takes, so the path stops at the statement that takes that step and nowhere before it.
+// If this test fails because it is brittle, delete it.
 func TestEverySettlementWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

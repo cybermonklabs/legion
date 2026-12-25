@@ -14,34 +14,19 @@ import (
 	"strings"
 )
 
-// packageRoots are the Dispatch roots that the walk always reads, whatever the notes claim, so a
-// package that no note claims is still walked. cmd/dispatch* is a glob.
 var packageRoots = []string{
 	EnvoyTree + "/internal/dispatch", EnvoyTree + "/cmd/dispatch*", EnvoyTree + "/dispatchwire",
 	EnvoyTree + "/dispatchbody", EnvoyTree + "/steprecord", EnvoyTree + "/going",
 	EnvoyTree + "/loadtest", EnvoyTree + "/internal/tests3",
 }
 
-// lintRoots are the lint's fixed roots, ./cmd/dispatch/... and ./internal/dispatch/..., which
-// LintPackages adds to the notes' patterns.
 var lintRoots = []string{"./cmd/dispatch/...", "./internal/dispatch/..."}
 
-// Package is a directory of the source tree that holds a .go file outside testdata.
 type Package struct {
-	// Dir is the repository-relative directory.
-	Dir string
-	// Files are the names of its .go files, test files among them, sorted.
+	Dir   string
 	Files []string
 }
 
-// Packages walks the source tree for the Dispatch packages, sorted by directory: each directory
-// that holds a .go file, outside testdata, under the fixed roots (packages/envoy/internal/dispatch,
-// each packages/envoy/cmd/dispatch*, packages/envoy/dispatchwire, dispatchbody, steprecord, going,
-// loadtest and internal/tests3) and under each directory in packages/envoy that a module claims. It
-// stops at a directory that holds a go.mod of its own, another Go module, and applies no ignore line
-// of packages/envoy/go.mod; it walks a directory whose name starts with . or _, and one that a build
-// constraint empties, which go's ... wildcard leaves out, so that the inventory and OrderProblems
-// can refuse them. It runs no go list.
 func (s *Set) Packages() ([]Package, error) {
 	var roots []string
 	for _, root := range packageRoots {
@@ -95,7 +80,7 @@ func walkPackages(repo fs.FS, dir string, seen map[string]bool, pkgs *[]Package)
 				dirs = append(dirs, name)
 			}
 		case name == "go.mod" && dir != EnvoyTree:
-			return nil // Another Go module.
+			return nil
 		case strings.HasSuffix(name, ".go"):
 			files = append(files, name)
 		}
@@ -111,8 +96,6 @@ func walkPackages(repo fs.FS, dir string, seen map[string]bool, pkgs *[]Package)
 	return nil
 }
 
-// inNestedModule says whether dir, under packages/envoy, is in or under a directory below
-// packages/envoy that holds a go.mod of its own.
 func (s *Set) inNestedModule(dir string) (bool, error) {
 	for ; dir != EnvoyTree && dir != "."; dir = path.Dir(dir) {
 		_, err := fs.Stat(s.repo, dir+"/go.mod")
@@ -126,8 +109,6 @@ func (s *Set) inNestedModule(dir string) (bool, error) {
 	return false, nil
 }
 
-// EnvoyRel gives dir's path under packages/envoy, "" for packages/envoy itself, and false where dir,
-// a repository-relative path, is not at or under packages/envoy.
 func EnvoyRel(dir string) (string, bool) {
 	if dir == EnvoyTree {
 		return "", true
@@ -136,7 +117,6 @@ func EnvoyRel(dir string) (string, bool) {
 	return rel, ok
 }
 
-// claimedFiles returns each existing file that a module's file claim names or glob claim matches.
 func (s *Set) claimedFiles() ([]string, error) {
 	var files []string
 	for _, c := range s.claims {
@@ -158,8 +138,6 @@ func (s *Set) claimedFiles() ([]string, error) {
 	return files, nil
 }
 
-// sourceTree reads the tree as go's ... wildcard does: the ignore lines of packages/envoy/go.mod, and
-// build.Default's choice of files, read through the repository's file system.
 type sourceTree struct {
 	ignore []string
 	build  build.Context
@@ -176,11 +154,6 @@ func newSourceTree(repo fs.FS) (*sourceTree, error) {
 	return tree, nil
 }
 
-// loads says whether go's ... wildcard loads the package: a directory under packages/envoy, with no
-// element that starts with . or _ or is testdata, no element vendor but its last, that no ignore
-// line matches and that holds a non-test .go file that build.Default.MatchFile accepts (Go 1.27.3's
-// cmd/go/internal/modload walkFromIndex and cmd/internal/pkgpattern). A package in a nested module
-// is never one of the walk's.
 func (t *sourceTree) loads(pkg Package) bool {
 	rel, ok := EnvoyRel(pkg.Dir)
 	if !ok {
@@ -201,7 +174,6 @@ func (t *sourceTree) loads(pkg Package) bool {
 		if !IsNonTestGo(name) {
 			continue
 		}
-		// go keeps a directory whose file it cannot read, and fails to build it: so does the lint.
 		if matched, err := t.build.MatchFile(pkg.Dir, name); matched || err != nil {
 			return true
 		}
@@ -209,8 +181,6 @@ func (t *sourceTree) loads(pkg Package) bool {
 	return false
 }
 
-// loadable returns the packages that go's ... wildcard loads, sorted by directory: of the walk, and
-// the directories of the existing Go files that the claims name.
 func (s *Set) loadable(tree *sourceTree) ([]Package, error) {
 	pkgs, err := s.Packages()
 	if err != nil {
@@ -254,10 +224,6 @@ func (s *Set) loadable(tree *sourceTree) ([]Package, error) {
 	return pkgs, nil
 }
 
-// lintTargets returns the directories of the packages that the lint must load, sorted: each
-// package that go's ... wildcard loads and that holds a non-test file that a module claims, by a
-// directory claim or a file claim, or that lies under one of the lint's fixed roots,
-// ./cmd/dispatch/... and ./internal/dispatch/....
 func (s *Set) lintTargets(tree *sourceTree) ([]string, error) {
 	pkgs, err := s.loadable(tree)
 	if err != nil {
@@ -282,13 +248,10 @@ func (s *Set) holdsClaimedFile(pkg Package) bool {
 			return false
 		}
 		module, err := s.ModuleOf(path.Join(pkg.Dir, name))
-		return module != "" || err != nil // Two notes' globs on one file claim it too.
+		return module != "" || err != nil
 	})
 }
 
-// claimCandidates gives, in the claims' order, the pattern of each directory claim in
-// packages/envoy and of the directory of each existing non-test .go file that a file claim names or
-// a glob claim matches. A claim of another kind of file gives none.
 func (s *Set) claimCandidates() []string {
 	var candidates []string
 	add := func(dir string) {
@@ -305,7 +268,7 @@ func (s *Set) claimCandidates() []string {
 				add(path.Dir(c.path))
 			}
 		case globClaim:
-			matches, _ := fs.Glob(s.repo, c.path) // A glob claim holds no [ or \, so it is well formed.
+			matches, _ := fs.Glob(s.repo, c.path)
 			for _, name := range matches {
 				if info, err := fs.Stat(s.repo, name); err == nil && !info.IsDir() && IsNonTestGo(name) {
 					add(path.Dir(name))
@@ -355,11 +318,6 @@ func readLintTree(root string) (*Set, *sourceTree, error) {
 	return set, tree, nil
 }
 
-// ClaimPatterns reads the module notes and the tree in the repository at root and returns the
-// sorted patterns of the notes' claims: ./<dir>/... for each directory claim in packages/envoy and
-// for the directory of each existing non-test .go file that a file claim names or a glob claim
-// matches, each kept only where it covers a package that go's ... wildcard loads. It drops no
-// pattern as covered by another, so each claim keeps its own pattern, and it runs no go list.
 func ClaimPatterns(root string) ([]string, error) {
 	set, tree, err := readLintTree(root)
 	if err != nil {
@@ -368,8 +326,6 @@ func ClaimPatterns(root string) ([]string, error) {
 	return set.claimPatterns(tree)
 }
 
-// LintPackages returns the sorted Go package patterns of the Dispatch lint, from packages/envoy:
-// ClaimPatterns and the lint's fixed roots, ./cmd/dispatch/... and ./internal/dispatch/....
 func LintPackages(root string) ([]string, error) {
 	patterns, err := ClaimPatterns(root)
 	if err != nil {
@@ -380,12 +336,6 @@ func LintPackages(root string) ([]string, error) {
 	return slices.Compact(patterns), nil
 }
 
-// SameCoverage reads the module notes and the tree in the repository at root and compares two
-// lists of patterns, from packages/envoy, by the packages that the lint must load that each covers:
-// each package that go's ... wildcard loads and that holds a non-test file that a module claims, or
-// that lies under ./internal/dispatch/... or ./cmd/dispatch/.... It names each such package that one
-// list covers and the other does not, so two lists that differ only in order, in a pattern another
-// covers, or in a pattern that covers no such package give none. It runs no go list.
 func SameCoverage(root string, a, b []string) ([]string, error) {
 	set, tree, err := readLintTree(root)
 	if err != nil {
@@ -413,9 +363,6 @@ func sameCoverage(targets, a, b []string) []string {
 	return differences
 }
 
-// matchers compiles each pattern of a list, read from packages/envoy, as go's ... wildcard matches
-// a package that it loads: ./x/... matches x and each directory below it, ./... every directory,
-// and ./x x alone. A pattern that does not start with ./ matches no directory.
 func matchers(patterns []string) []*regexp.Regexp {
 	var compiled []*regexp.Regexp
 	for _, pattern := range patterns {
@@ -436,8 +383,6 @@ func covered(patterns []*regexp.Regexp, rel string) bool {
 	return slices.ContainsFunc(patterns, func(pattern *regexp.Regexp) bool { return pattern.MatchString(rel) })
 }
 
-// readIgnoreLines returns the paths of the ignore lines of packages/envoy/go.mod, or none where the
-// file is absent.
 func readIgnoreLines(repo fs.FS) ([]string, error) {
 	data, err := fs.ReadFile(repo, EnvoyTree+"/go.mod")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -487,9 +432,6 @@ func readIgnoreLines(repo fs.FS) ([]string, error) {
 	return lines, nil
 }
 
-// ignoredBy returns the ignore line that matches rel, a directory under packages/envoy, as Go
-// 1.27.3's cmd/go/internal/search.IgnorePatterns does: ./x matches x and each directory below it,
-// and x each directory named x, with all below it, anywhere in the module.
 func ignoredBy(ignore []string, rel string) (string, bool) {
 	if rel == "" {
 		return "", false

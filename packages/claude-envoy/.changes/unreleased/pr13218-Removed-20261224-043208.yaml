@@ -1,0 +1,5 @@
+kind: Removed
+body: The Claude Code and Codex plugins no longer ship the personal `sdd` skill. Envoy's own skills are unchanged.
+time: 2026-12-24T04:32:08Z
+custom:
+    Issue: pr13218

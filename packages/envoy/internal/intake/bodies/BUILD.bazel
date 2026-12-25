@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "bodies_test",
+    size = "small",  # keep
     srcs = ["bodies_test.go"],
     deps = select({
         "@rules_go//go/platform:aix": [

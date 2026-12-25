@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// goingCandidateRead takes a resolved caller and a Doer bound to the same person. Exact issue
-// reads need a project check here: the issue detail handler reads a known key without it.
 func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
@@ -255,8 +253,6 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	return answer, err
 }
 
-// goingVisibleCandidateChildren keeps the direct children the person may read. A child's detail
-// rollup spans its entire subtree, including private projects, so this projection omits rollups.
 func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	var detail map[string]json.RawMessage
 	if err := json.Unmarshal(answer.Body, &detail); err != nil {
@@ -293,8 +289,6 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	return answer, err
 }
 
-// goingPeopleCandidates narrows the existing directory. It never invents a people tool or
-// treats a matching display name as proof that the person can be assigned to an issue.
 func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {

@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// A single idle answer near the start of the hour must not move its last-minute reading.
 func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 	for _, anomaly := range []bool{false, true} {
 		t.Run(map[bool]string{false: "control", true: "one anomaly at +2m"}[anomaly], func(t *testing.T) {
@@ -31,7 +30,6 @@ func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 			if err != nil || !held.Reset.Equal(real) {
 				t.Errorf("the reading's reset = %s (err %v), want the real %s", held.Reset.Format(time.TimeOnly), err, real.Format(time.TimeOnly))
 			}
-			// The next hour still conflicts at the real hour's last-minute reading.
 			now = held.Reset.Add(-BeforeReset)
 			_, err = counter.Observe("101", Core, Bucket{Used: 3, Limit: 15000, Reset: real.Add(time.Hour)})
 			if err == nil {

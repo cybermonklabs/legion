@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The bucket download of workspace-init: a download through a fill's bucket client
-// (bucketFillClient) from a bucket that takes the connection and never answers TLS fails after
-// net/http's 10 s with the error bucketClient, the same client with no record, gives the same
-// download, and the record under it writes one line naming legion, the host and port alone and the
-// handshake timeout as its event, with nothing of the signed address's path or query. Its curl
-// starts through the start the fill was given (CacheStream.Start), once.
 func TestTheBucketDownloadClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
 	var stderr testlog.Buffer
@@ -55,10 +49,14 @@ func TestTheBucketDownloadClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		}
 		return err
 	}
-	// The same download through bucketClient, beside it, so the two wait out their 10 s at once.
+	transport := bucketClient.Transport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	transport.TLSHandshakeTimeout = 100 * time.Millisecond
+	client := *bucketClient
+	client.Transport = transport
 	bare := make(chan error, 1)
-	go func() { bare <- download(bucketClient) }()
-	recorded := download(bucketFillClient(stream))
+	go func() { bare <- download(&client) }()
+	recorded := download(bucketFillClient(&client, stream))
 	unrecorded := testwait.Receive(t, "the download through bucketClient", bare)
 	if !tlstimeout.IsTimeout(recorded) || unrecorded == nil || recorded.Error() != unrecorded.Error() {
 		t.Errorf("the download answered %v, want net/http's TLS handshake timeout, as bucketClient answered: %v", recorded, unrecorded)

@@ -36,8 +36,8 @@ def split_dsn(dsn):
     scheme, separator, rest = dsn.partition("://")
     if not separator or scheme not in ("postgres", "postgresql"):
         _refuse("it is not a postgres:// or postgresql:// URL")
-    # An @ between the first / and the ? is a password's raw /: libpq's credentials run only to the
-    # first /, so it would read the user as a host, the password's head as a port, and print it.
+
+
     if "@" in rest.partition("?")[0].partition("/")[2]:
         _refuse("an @ sits between the first / and the ?")
     password = None
@@ -50,13 +50,13 @@ def split_dsn(dsn):
         if colon and given:
             password = _decode(given, "its password")
             user = name + "@"
-    # libpq takes the credentials to the first @ and reads a second one as part of a host, whose
-    # error then prints it: a password's @ that is not written %40 leaves its tail there.
+
+
     if "@" in re.split(r"[/?]", location, maxsplit=1)[0]:
         _refuse("a host holds a raw @")
-    # The query string starts at the first ? past the hosts, read as libpq reads them: a host in
-    # [ ] runs to its ], every other host and each port to a :, /, ? or the , before the next host,
-    # and the database to a ?.
+
+
+
     tail = location
     while True:
         if tail.startswith("["):

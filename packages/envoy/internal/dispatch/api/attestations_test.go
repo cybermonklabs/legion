@@ -18,20 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The attestations of an issue (PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
-// and GET /issues/{key}/attestations, each served at /api/v1 and /api/v2), which its Legion daemon
-// alone writes, and the acceptance an issue's assignee records through the step write and the
-// commits write beside the daemon's runs.
-
-// hexOf is a commit id of 40 hexadecimal digits that repeats digit.
 func hexOf(digit string) string { return strings.Repeat(digit, 40) }
 
 func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenAttestation) }
 
-// seedHiddenAttestation records one attestation of HIDDEN's issue as HIDDEN's own daemon writes it
-// (workflowstore.PutAttestation), so GET /api/v1|v2/issues/{key}/attestations answers a viewer that
-// sees HIDDEN that attestation at HIDDEN's values, and the mounted walk can tell the read holds it
-// to its caller: the outsider and the restricted member read none of it.
 func seedHiddenAttestation(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	ctx := t.Context()
@@ -53,8 +43,6 @@ func seedHiddenAttestation(t *testing.T, tour *routeTour, f *sightFixture) {
 	}
 }
 
-// attestationBody is the daemon's write of the attestation step 1 of task c gives on task a: it
-// read a's head aaaa… at cccc… and passed it, with its run's step record id and entry and attempt 1.
 func attestationBody(actor map[string]any, step, verdict string) map[string]any {
 	return map[string]any{
 		"actor": actor, "step": step, "entry": 1, "attempt": 1, "source_head": hexOf("a"),
@@ -194,6 +182,22 @@ func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
 	}
 	write(firstC, "pass", oldStep, 4)
 	visible(newStep)
+
+	namedStep := uuid.NewString()
+	body := attestationBody(actor, namedStep, "pass")
+	body["task_block_id"], body["attester_block_id"] = a, secondC
+	named := requireAttestationResponse(t, namedAttestation(t, handler, "/api/v2", issue, "AcMe/WidGets/12", body))
+	if named.TaskBlockID != a || named.AttesterBlockID != secondC || named.Repo == nil || *named.Repo != "acme/widgets" ||
+		named.PullRequest == nil || *named.PullRequest != 12 || named.Step != namedStep || named.Verdict != "pass" {
+		t.Fatalf("named write did not retain both identities: %s", asJSON(t, named))
+	}
+	stale := attestationBody(actor, uuid.NewString(), "fail")
+	stale["task_block_id"], stale["attester_block_id"], stale["attempt"] = a, firstC, 9
+	requireAttestationResponse(t, namedAttestation(t, handler, "/api/v2", issue, "acme/widgets/13", stale))
+	rows := listedAttestations(t, handler, "/api/v2", issue)
+	if len(rows) != 2 || rows[0].Step != newStep || rows[0].PullRequest != nil || rows[1].Step != namedStep || rows[1].Verdict != "pass" {
+		t.Fatalf("a stale block's fail changed the visible records: %s", asJSON(t, rows))
+	}
 }
 
 func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {
@@ -255,8 +259,6 @@ func TestOnlyTheDaemonWritesAnAttestation(t *testing.T) {
 	}
 }
 
-// acceptanceBody is an acceptance of acme/widgets#12, the run of task default at place 4 that the
-// issue's assignee records, ended passed.
 func acceptanceBody() map[string]any {
 	return map[string]any{
 		"task": "default", "step": 4, "kind": "step", "role": "acceptance", "generation": 1,
@@ -264,8 +266,6 @@ func acceptanceBody() map[string]any {
 	}
 }
 
-// madeByOf is the maker of run id of issue, as the store reads it for Dispatch's check
-// (workflowstore.Step.MadeBy).
 func madeByOf(t *testing.T, database *store.Store, issue, id string) model.Actor {
 	t.Helper()
 	steps, err := workflowstore.IssueSteps(context.Background(), database.Pool, issue)

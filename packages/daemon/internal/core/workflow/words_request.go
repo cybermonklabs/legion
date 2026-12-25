@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-// The words of the three requests the workflow core takes: the move back (request_backward_move),
-// the retry of a step's worker (legion claims retry) and the scope of an owner's act. Each is the
-// engine's sentence, word for word.
-
-// taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase.
 func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {
 	if stands == "" {
 		return fmt.Sprintf("the plan of %s holds no task %s, so it stands at no %s.", issue, task, at)
@@ -17,18 +12,14 @@ func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {
 	return fmt.Sprintf("task %s of %s stands at %s, not at %s.", task, issue, stands, at)
 }
 
-// taskRequiredWords is the engine's intake.TaskRequired.
 func taskRequiredWords(issue string, tasks []string, at Phase) string {
 	return fmt.Sprintf("tasks %s of %s each stand at %s: name the task with task.", strings.Join(tasks, ", "), issue, at)
 }
 
-// taskOfNoPlanWords is the engine's intake.TaskOfNoPlan.
 func taskOfNoPlanWords(issue, task string) string {
 	return fmt.Sprintf("%[1]s has no plan of tasks in Legion's record, so it has no task %[2]s; a call that names no task acts on %[1]s itself. This call changed nothing.", issue, task)
 }
 
-// describeEntry names a run of a step as the architect's request fence does (the engine's
-// BackwardMove.StaleEntry).
 func describeEntry(e StepEntry) string {
 	if e == (StepEntry{}) {
 		return "no run of a step"
@@ -46,7 +37,6 @@ func backwardStaleEntryWords(issue string, asked, current StepEntry) string {
 		describeEntry(asked), issue, issue, describeEntry(current))
 }
 
-// theRoles is roles as a refusal names them, "the implementer and the reviewer", and "" for none.
 func theRoles(roles []string) string {
 	if len(roles) == 0 {
 		return ""
@@ -119,10 +109,6 @@ func backwardNotTheWorkerWords(by, role, issue, worker string) string {
 	return fmt.Sprintf("%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing", by, role, issue, worker)
 }
 
-// BackwardMoveReason is the move back as the issue shows it, posted on the issue: the phase it left,
-// the one it went to, the role that asked and that role's own words, or that it gave none. The route
-// measures it against Dispatch's bounds and refuses a reason past them before the fact (api's
-// phaseBackward).
 func BackwardMoveReason(from, to Phase, role, reason string) string {
 	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, role)
 	switch {
@@ -134,25 +120,20 @@ func BackwardMoveReason(from, to Phase, role, reason string) string {
 	return asked + ": " + reason + "."
 }
 
-// backwardNoticeWords is what the move back's phase-finished notice tells the owner.
 func backwardNoticeWords(to Phase, ended, reason string) string {
 	return fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)
 }
 
 const requestBackwardMove = "request_backward_move"
 
-// goesBackWords is where the return out of awaiting_children takes the start t holds (the engine's
-// goesBack).
 func goesBackWords(t Task) string {
 	if back := childrenReturnPlace(t); back != t.At {
-		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)",
+		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait",
 			startNamed(t, back), startNamed(t, t.At))
 	}
 	return fmt.Sprintf("goes back to %s, the start it holds, by itself", startNamed(t, t.At))
 }
 
-// waitingRefusalWords is the engine's waitingRefusal of a move back of requester while t waits in
-// awaiting_children.
 func waitingRefusalWords(s State, t Task, requester string) string {
 	if len(s.OpenChildren) == 0 {
 		return fmt.Sprintf("%s waits in awaiting_children, holding the start of %s, and no Dispatch child of it is open now: at the next admission pass it %s. ",
@@ -173,9 +154,6 @@ func phaseNotRestartedWords(role, issue string, p Phase) string {
 	return fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it", role, issue, p)
 }
 
-// restartsStoppedWords is the architect's notice that the core owes o's entry no more: the sessions
-// of o's claim at that run of the step ended at least limit times (workerLostJudge).
-// The architect escalates to request a controller retry once the cause is fixed.
 func restartsStoppedWords(issue string, o Owe, limit int64) string {
 	return fmt.Sprintf("the %s's session of task %s of %s, the claim %s at run %d of the step at place %d, ended at least %d times, "+
 		"so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller "+
@@ -188,21 +166,4 @@ func stepMovedWords(role, issue, now, asked string) string {
 
 func restartLingeringWords(tree, role, issue string) string {
 	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the operator's restart of the %s of %s changed nothing", tree, role, issue)
-}
-
-// retryHeldParentWords is why a parent held before its retro is not retried, by the first hold on its
-// acceptance, or, where none holds it, by its tree (the engine's intake.RetryOfHeldParent and
-// RetryOfHeldParentUntilTreeRuns).
-func retryHeldParentWords(s State, t Task) string {
-	hold, holds := retroHoldOf(s, t)
-	before, _ := heldBefore(t)
-	if holds {
-		holding, _, _ := retroHoldTexts(hold.code)
-		return fmt.Sprintf("%s waits before %s while %s. %s This retry changed nothing.", s.Issue, before, holding+": "+hold.names, heldParentRetroStarts)
-	}
-	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", s.Tree, before)
-	if s.Lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", s.Tree, before)
-	}
-	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s. This retry changed nothing.", s.Issue, before, waits)
 }

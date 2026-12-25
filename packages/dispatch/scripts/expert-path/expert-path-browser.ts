@@ -22,7 +22,7 @@ import {
   selectionLabel,
 } from "./expert-path-schema";
 
-export function displayMilliseconds(mark: Mark): number | undefined {
+function displayMilliseconds(mark: Mark): number | undefined {
   return displayDurationMs(mark.published, mark.relayed, mark.roundTrip, mark.arrivalToDraw);
 }
 

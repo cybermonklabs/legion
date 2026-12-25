@@ -100,6 +100,7 @@ describe("the Codex inbox", () => {
     expect(await discardWaiting(join(root, "missing"))).toBe(0)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the session id is one path segment, whatever it holds", () => {
     expect(codexInboxDirectory("/state", "a/../b")).toBe("/state/codex-inbox/a%2F..%2Fb")
   })
@@ -108,6 +109,7 @@ describe("the Codex inbox", () => {
     expect(await takeInbox(join(root, "missing"), "hook")).toEqual([])
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the hook's context quotes every message whole, in order", () => {
     expect(inboxContext([{ content: "one" }, { content: "two\nlines" }])).toBe(
       "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\none\n\ntwo\nlines",

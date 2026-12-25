@@ -4,7 +4,10 @@ go_library(
     name = "keyedwrite",
     srcs = ["keyedwrite.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/keyedwrite",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/copylockorder",
         "//packages/envoy/internal/lint/internal/program",

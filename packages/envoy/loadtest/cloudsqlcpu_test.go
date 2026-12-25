@@ -21,7 +21,6 @@ var (
 	cgWinEnd   = cgWinStart.Add(10 * time.Minute)
 )
 
-// cloudsqlStepDir is a step directory whose meta.json holds the test window.
 func cloudsqlStepDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -35,8 +34,6 @@ func cloudsqlStepDir(t *testing.T) string {
 	return dir
 }
 
-// TestCloudSQLCPURefusesAMetadataServerWithNoToken: a pod whose identity gives no access token
-// says so, rather than reading Cloud Monitoring without one.
 func TestCloudSQLCPURefusesAMetadataServerWithNoToken(t *testing.T) {
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no service account", http.StatusNotFound)

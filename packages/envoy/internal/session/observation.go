@@ -8,18 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// CensusKeyPrefix begins every key the absence census (internal/census) keeps in the
-// known-session bucket. No session id holds a dot (bus.SessionConsumerName), so no session's
-// record can take one of these keys.
 const CensusKeyPrefix = "census."
 
-// CensusRow is one census value as the known-session watcher delivered it, with its stored time.
 type CensusRow struct {
 	Value   []byte
 	Written time.Time
 }
 
-// Registration is what the census reads of one cached session record.
 type Registration struct {
 	AdmissionToken       string
 	MachineID            string
@@ -37,8 +32,6 @@ func (s *KnownSessions) Observe(ctx context.Context, bound time.Duration) (kvwat
 	return s.watch().Observe(ctx, bound)
 }
 
-// CopyRegistrations includes every decoded cached registration, even an unresponsive one's:
-// admission age is measured against the census's observed clock, not this process's wall clock.
 func (r *SessionRegistry) CopyRegistrations(into map[string]Registration) {
 	clear(into)
 	if r == nil {
@@ -51,8 +44,6 @@ func (r *SessionRegistry) CopyRegistrations(into map[string]Registration) {
 	}
 }
 
-// CachedRegistration reads sessionID's current decoded cache row, including one past its live
-// deadline, as CopyRegistrations does.
 func (r *SessionRegistry) CachedRegistration(sessionID string) (Registration, bool) {
 	if r == nil {
 		return Registration{}, false
@@ -70,9 +61,6 @@ func registrationOf(entry SessionEntry) Registration {
 	return Registration{AdmissionToken: entry.AdmissionToken, MachineID: entry.MachineID, UpdatedAt: entry.UpdatedAt, WrittenAt: entry.WrittenAt}
 }
 
-// EachKnown visits logical records within the retention, not their chunks and not census rows,
-// with the time each was last written, under the cache's read lock. visit must not block or call
-// back into the store.
 func (s *KnownSessions) EachKnown(visit func(sessionID string, lastSeen time.Time)) {
 	if s == nil {
 		return
@@ -87,7 +75,6 @@ func (s *KnownSessions) EachKnown(visit func(sessionID string, lastSeen time.Tim
 	}
 }
 
-// EachCensusRow visits the census rows the watcher holds, under the cache's read lock.
 func (s *KnownSessions) EachCensusRow(visit func(key string, row CensusRow)) {
 	if s == nil {
 		return
@@ -99,7 +86,6 @@ func (s *KnownSessions) EachCensusRow(visit func(key string, row CensusRow)) {
 	}
 }
 
-// Bucket is the handle the store's watcher reads through, false while the bucket is not open.
 func (s *KnownSessions) Bucket() (bus.KeyValue, bool) {
 	watcher := s.watch()
 	if watcher == nil {

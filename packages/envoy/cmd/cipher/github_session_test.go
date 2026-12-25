@@ -287,9 +287,6 @@ func githubSessionTestAncestorOwner(fixture string) func(string, int) int {
 	if !githubSessionBazelFixture() {
 		return nil
 	}
-	// The Bazel fixture models root-owned outer directories where the sandbox does
-	// not report an owner the relay can trust. Keep the real owner on the fixture
-	// itself and on all of its children. Do not change any type or mode checks.
 	base := filepath.Dir(fixture)
 	euid := os.Geteuid()
 	for path := base; ; path = filepath.Dir(path) {
@@ -316,8 +313,6 @@ func githubSessionBazelFixture() bool {
 	return os.Getenv(githubSessionBazelFixtureVar) == "1"
 }
 
-// This entry point is linked only into the test binary. It uses the command's
-// original stdin, readiness descriptor and exit code without running the test harness.
 func init() {
 	if len(os.Args) >= 3 && os.Args[1] == githubSessionSandboxChild {
 		recordTLSTimeouts()

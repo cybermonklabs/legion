@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// repairBootIssues are the issues of each boot's database: ACME-2 is open under ACME-1, which is
-// done, so the repair reopens ACME-1; ACME-4 is in work under ACME-3, which is held on the backlog,
-// which the rule leaves as it is.
 var repairBootIssues = []struct{ key, status, parent string }{
 	{"ACME-1", "done", ""},
 	{"ACME-2", "backlog", "ACME-1"},
@@ -32,22 +29,15 @@ var repairBootIssues = []struct{ key, status, parent string }{
 	{"ACME-4", "in_progress", "ACME-3"},
 }
 
-// repairBootListed is the environment that holds the rule in ACME, so the boot runs the repair.
 var repairBootListed = map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "ACME"}
 
-// repairBootAsked are the requests the test sends a booting process: the health probe, and a read
-// of the issue that the repair reopens.
 var repairBootAsked = []string{"/healthz", "/api/v1/issues/ACME-1"}
 
-// repairBootAskBound is how long one request waits for its answer, and repairBootAskPause how long
-// an asker waits after an answer before it asks again.
 const (
 	repairBootAskBound = 250 * time.Millisecond
 	repairBootAskPause = 50 * time.Millisecond
 )
 
-// Hold the parent's owner lock so the test can distinguish a repair that blocks startup from
-// one that happens to finish before the first request reaches the server.
 func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	t.Parallel()
 	database := closeOverAnOpenIssue(t)
@@ -155,7 +145,6 @@ func TestTheParentStatusRepairValidatesTheProjectList(t *testing.T) {
 	})
 }
 
-// closeOverAnOpenIssue is a fresh database whose issues are repairBootIssues.
 func closeOverAnOpenIssue(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -176,8 +165,6 @@ func closeOverAnOpenIssue(t *testing.T) *store.Store {
 	return database
 }
 
-// repairBootLoaded is each issue as closeOverAnOpenIssue loads it, as "<status> <parent>", with
-// "-" for no parent.
 func repairBootLoaded() map[string]string {
 	loaded := make(map[string]string, len(repairBootIssues))
 	for _, issue := range repairBootIssues {
@@ -186,15 +173,12 @@ func repairBootLoaded() map[string]string {
 	return loaded
 }
 
-// repairBootRepaired is each issue as the repair leaves it: ACME-1 in work, every link and every
-// other status as loaded.
 func repairBootRepaired() map[string]string {
 	repaired := repairBootLoaded()
 	repaired["ACME-1"] = "in_progress -"
 	return repaired
 }
 
-// requireRepairBootIssues fails t unless the database holds each issue as want gives it.
 func requireRepairBootIssues(t *testing.T, database *store.Store, want map[string]string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select key, status || ' ' || coalesce(parent_key, '-') from issues`)
@@ -214,8 +198,6 @@ func requireRepairBootIssues(t *testing.T, database *store.Store, want map[strin
 	}
 }
 
-// requireRepairBootComments fails t unless the comments that Dispatch's system actor wrote are one
-// on each of keys, as the repair's reopens leave them.
 func requireRepairBootComments(t *testing.T, database *store.Store, keys ...string) {
 	t.Helper()
 	var commented []string
@@ -230,8 +212,6 @@ func requireRepairBootComments(t *testing.T, database *store.Store, keys ...stri
 	}
 }
 
-// repairBootIssueRecord is what a boot that runs no repair leaves as it found it, as JSON text:
-// each issue's status, parent and last sequence, and every comment and every event.
 func repairBootIssueRecord(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var record string
@@ -247,8 +227,6 @@ func repairBootIssueRecord(t *testing.T, database *store.Store) string {
 	return record
 }
 
-// startRepairBoot starts Dispatch on database with env added to its environment, and logs its
-// output when the test fails.
 func startRepairBoot(t *testing.T, database *store.Store, env map[string]string) *dispatchProcess {
 	t.Helper()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
@@ -280,7 +258,6 @@ func requireRepairRule(t *testing.T, process *dispatchProcess, on bool) {
 	}
 }
 
-// stopRepairBoot stops the process as a deploy does, and fails t unless it exits 0.
 func stopRepairBoot(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	process.Terminate(t)
@@ -290,8 +267,6 @@ func stopRepairBoot(t *testing.T, process *dispatchProcess) {
 	}
 }
 
-// repairBootAnswer is one answer of a booting process: the path it answered, when it came, and its
-// status and body.
 type repairBootAnswer struct {
 	path   string
 	at     time.Time
@@ -299,17 +274,11 @@ type repairBootAnswer struct {
 	body   []byte
 }
 
-// repairBootAsker sends a booting process each of repairBootAsked over and over, from a goroutine
-// for each, every request bounded by repairBootAskBound, and keeps each answer with the moment it came.
-// A process that does not serve yet answers nothing: the kernel queues each connection on the
-// socket that the process holds (cmdtest.HoldPort), and the request waits there until its bound
-// ends it.
 type repairBootAsker struct {
 	stop    context.CancelFunc
 	running sync.WaitGroup
 
-	mu sync.Mutex
-	// unanswered counts, by path, the requests whose bound ended them.
+	mu         sync.Mutex
 	unanswered map[string]int
 	answers    []repairBootAnswer
 }
@@ -334,7 +303,6 @@ func askDuringRepairBoot(t *testing.T, process *dispatchProcess) *repairBootAske
 	return asker
 }
 
-// ask sends request, the request of path, once, and keeps what came of it.
 func (a *repairBootAsker) ask(ctx context.Context, request *http.Request, path string) {
 	bounded, cancel := context.WithTimeout(ctx, repairBootAskBound)
 	defer cancel()
@@ -359,21 +327,17 @@ func (a *repairBootAsker) ask(ctx context.Context, request *http.Request, path s
 	}
 }
 
-// state is what the asker has kept so far.
 func (a *repairBootAsker) state() (map[string]int, []repairBootAnswer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return maps.Clone(a.unanswered), slices.Clone(a.answers)
 }
 
-// halt stops the asker and waits for its goroutines.
 func (a *repairBootAsker) halt() {
 	a.stop()
 	a.running.Wait()
 }
 
-// waitUnanswered waits until two more requests of each path have gone unanswered, and fails t
-// when the process answers any request meanwhile: the test holds the boot before it serves.
 func (a *repairBootAsker) waitUnanswered(t *testing.T, process *dispatchProcess, what string) {
 	t.Helper()
 	before, _ := a.state()
@@ -392,9 +356,6 @@ func (a *repairBootAsker) waitUnanswered(t *testing.T, process *dispatchProcess,
 	})
 }
 
-// untilAnswered waits until the process has joined the registry of live server processes and
-// answered each path 200, then stops the asker and answers every answer it kept, in the order
-// they came.
 func (a *repairBootAsker) untilAnswered(t *testing.T, process *dispatchProcess) []repairBootAnswer {
 	t.Helper()
 	testwait.Eventually(t, "an answer of 200 to each request, once the process has joined the registry", func() bool {

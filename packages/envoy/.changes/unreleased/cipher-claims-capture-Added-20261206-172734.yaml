@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Add the opt-in captureclaims test command for verified identity-provider fixtures.
+  It reuses existing pod, metadata, pool, IAM and person sign-in clients.
+  It verifies tokens before provider-shape checks, sanitization or output.
+  Only allowlisted sanitized fields and their JSON types are saved, with acquisition provenance.
+  Tokens, signatures and OAuth credentials stay in memory.
+  Normal authentication, saved sign-ins, issuer trust and grants are unchanged.
+time: 2026-12-06T17:27:34Z
+custom:
+    Issue: cipher-claims-capture

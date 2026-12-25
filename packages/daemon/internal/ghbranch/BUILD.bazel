@@ -3,18 +3,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ghbranch",
     srcs = [
+        "comment_marker.go",
         "ghbranch.go",
-        "merge.go",
-        "pull.go",
-        "refusal.go",
-        "reset.go",
+        "head.go",
+        "refs.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/ghbranch",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
-        "//packages/daemon/internal/leakguard",
     ],
 )
 
@@ -22,24 +20,19 @@ go_test(
     name = "ghbranch_test",
     srcs = [
         "ghbranch_test.go",
+        "head_test.go",
         "holds_test.go",
         "main_test.go",
-        "merge_test.go",
-        "pull_test.go",
-        "refusal_test.go",
-        "reset_test.go",
     ],
-    deadline = 900,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghbranch/ghbranch_test.tsv",
     embed = [":ghbranch"],
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
-        "//packages/daemon/internal/leakguard",
-        "//packages/daemon/internal/leakguard/leakguardtest",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
     ],
 )

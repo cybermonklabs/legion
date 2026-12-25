@@ -23,12 +23,6 @@ const roomLoadCommentCreatedAt = "2026-10-28T00:00:00Z"
 
 var roomLoadActor = model.Actor{Kind: "user", ID: "alice"}
 
-// BenchmarkRoomLoad measures what a document's room load runs: the persistence adapter's LoadDoc
-// and the room's load hook's decode of the state it read into a fresh document
-// (bootstrapLoadedState). Each document is a ~98 KB spec of 400 paragraphs whose every version
-// rewrites 5% of them through the upload write path, with 25 anchored comments once it has 30
-// versions or more. Its history is compacted to one row (compacted), or to one row followed by 15
-// young versions left as rows of their own (compacted+15young).
 func BenchmarkRoomLoad(b *testing.B) {
 	for _, versions := range []int{1, 30, 60, 120, 240} {
 		for _, young := range []int{0, roomLoadYoung} {

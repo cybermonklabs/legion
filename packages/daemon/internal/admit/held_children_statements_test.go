@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Every pass looks at every child a blocker holds: admission's promotion hands the workflow the
-// project's records and the mirror rows, and the workflow judges the tree of each child nothing
-// holds any longer (StartUnblockedChildren). That judgement reads what every one of those trees
-// is: a project whose trees each hold such a child paid a root, a slot list, a record list and a
-// design gate per tree, on every pass (the pass rule, Admission.Apply) of every consumer, the API
-// and the boot's replay, under the one fact lock. It now reads the slots once and the gates of
-// those trees once, whatever their number.
-//
-// Each tree here is a root of the waiting line that waits on an unfinished issue, so promotion
-// starts nothing and writes nothing, and no tree holds an open gate, so no child starts: the
-// statements counted are the judgement itself.
 func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, trees int) int64 {
@@ -40,7 +29,6 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 			putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: child, Tree: root, Parent: &root, Phase: phase.Admitted, Generation: 1,
 				Status: "todo", Rank: fmt.Sprintf("B%04d", i), LastDispatchSeq: 1})
-			// The child waits on nothing any longer, so each fact judges whether its tree starts it.
 			seedMirror(t, pool, child, "todo")
 		}
 		counter := &statementCounter{}
@@ -51,16 +39,12 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", "a document version", fact, handlers...); err != nil {
 			t.Fatalf("apply a fact with %d trees holding a child: %v", trees, err)
 		}
-		// The fact owes its pass (Apply's pass rule), which runs on the same counted pool, so the
-		// count is the fact's and its owed pass's.
 		settleOwedPasses(t, counted, admission)
 		sent := counter.sent.Load()
 		if sent == 0 {
 			t.Fatalf("apply a fact with %d trees holding a child: the counting pool saw no statement", trees)
 		}
 		t.Logf("a fact with %d trees holding a child sent %d statements", trees, sent)
-		// Nothing starts: no tree's design gate is open, so each child stays where it was, and
-		// each root waits on its unfinished issue rather than taking a slot.
 		if child := issue(t, pool, "LEGION-201"); child.Phase != phase.Admitted {
 			t.Fatalf("the held child = %s, want it still admitted: its tree has no open gate", child.Phase)
 		}
@@ -75,11 +59,6 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 	}
 }
 
-// One judgement covers several trees, and each tree's own state decides its own children: the
-// child of a live tree whose design gate is open starts, and the child of a live tree whose gate
-// is closed waits for that gate, in the very same fact. The closed tree sorts first and holds the
-// first slot, so a judgement that stops at the first tree or child it does not start leaves the
-// open tree's child behind and fails here.
 func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

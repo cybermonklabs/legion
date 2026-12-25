@@ -15,7 +15,6 @@ import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
 import { stubbed } from "./stub/stub-test";
 
-/** Three Todo issues, in the order the list roves over them. */
 const listTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const seed = async (title: string) => {
@@ -29,7 +28,6 @@ const listTest = stubbed(async () => {
   return { alpha: alpha.key, bravo: bravo.key, project: "CORE" };
 });
 
-/** One issue in each of four bands, so a collapsed one sits between two open ones. */
 const bandsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const seed = async (title: string, status: "backlog" | "todo" | "in_progress" | "done") => {
@@ -50,7 +48,6 @@ const bandsTest = stubbed(async () => {
   };
 });
 
-/** A closed issue, whose header disables most of what the shortcuts reach. */
 const closedTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Closed issue" });
@@ -58,7 +55,6 @@ const closedTest = stubbed(async () => {
   return { issue: issue.key };
 });
 
-/** Two issues in two bands, both of which the reader collapses. */
 const collapsedTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const keys: Record<string, string> = {};
@@ -73,7 +69,6 @@ const collapsedTest = stubbed(async () => {
   return { bravo: keys.bravo ?? "", project: "CORE" };
 });
 
-/** One Todo issue, for the Board's own scope. */
 const boardTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Alpha" });
@@ -81,11 +76,6 @@ const boardTest = stubbed(async () => {
   return { project: "CORE" };
 });
 
-/** Lets an opened issue page make its own reads before the row goes back: the recording answers
- *  the page with them (its spec and read mark, coverage, decisions, subscribers), and going back
- *  first leaves whichever had not started out of a re-recording, so timing would choose what the
- *  recording holds. The heading says the page has mounted and its reads have begun; network idle
- *  says they, and the read mark they lead to, have finished. */
 async function letTheIssuePageLoad(page: Page, title: string): Promise<void> {
   await expect(
     page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title })
@@ -101,7 +91,6 @@ listTest(
     const rows = page
       .getByRole("table", { name: "Project issues table" })
       .locator("[data-issue-row]");
-    // The seeded order is the order the rows rove in, so assert it before roving over it.
     await expect(rows).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
     await page.locator("body").focus();
 
@@ -118,7 +107,6 @@ listTest(
     await expect(page).toHaveURL(new RegExp(`/issues/${scene.alpha}$`));
     await letTheIssuePageLoad(page, "Alpha");
 
-    // o opens the row the reader is on, not the first one.
     await page.goBack();
     await expect(rows).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
     await page.locator("body").focus();
@@ -145,13 +133,9 @@ bandsTest(
   "j and k cross a collapsed band instead of dead-ending in it, and reach its rows once it opens",
   async ({ page, scene }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
-    // Grouped by status, sorted by key and with every status shown: the table's own shape for
-    // the bands this row was written against, where a group is a heading the reader collapses.
     await page.goto(`/projects/${scene.project}/issues?group=status&sort=key&nofilter=1`);
     const row = (key: string) => page.locator(`[data-issue-row="${key}"]`);
     await expect(row(scene.zulu)).toBeVisible();
-    // A collapsed group between two open ones: its rows leave the page, and the keys step over
-    // the heading to the next group's rows rather than dead-ending in it.
     await page.getByRole("button", { name: /Todo.*1 issue/ }).click();
     await expect(row(scene.bravo)).toHaveCount(0);
     await row(scene.alpha).focus();
@@ -163,7 +147,6 @@ bandsTest(
     await expect(row(scene.mike)).toBeFocused();
     await page.keyboard.press("k");
     await expect(row(scene.alpha)).toBeFocused();
-    // Opening it again puts its rows back between the two they sit between.
     await page.getByRole("button", { name: /Todo.*1 issue/ }).click();
     await row(scene.alpha).focus();
     await page.keyboard.press("j");
@@ -183,8 +166,6 @@ closedTest(
       .getByRole("dialog", { name: "Keyboard shortcuts" })
       .getByRole("region", { name: "Issue", exact: true });
     const row = (label: string) => issueSection.getByRole("listitem").filter({ hasText: label });
-    // The title heading takes no focus while the issue is closed, so `e` is greyed with the
-    // controls the header disables; pinning a closed issue still works, so Shift+P is not.
     await expect(row("Edit the title")).toHaveAttribute("data-enabled", "false");
     await expect(row("Focus the status")).toHaveAttribute("data-enabled", "false");
     await expect(row("Edit labels")).toHaveAttribute("data-enabled", "false");
@@ -235,8 +216,6 @@ boardTest(
     await expect(page.getByRole("region", { name: "Todo" }).getByRole("article")).toHaveCount(1);
     await focusThePage(page);
 
-    // The List's rows are gone, so its keys are not the reader's here and `?` must not list
-    // them: `o` and `Enter` would otherwise appear twice over, once per scope.
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(dialog.getByRole("region", { name: "Board", exact: true })).toBeVisible();

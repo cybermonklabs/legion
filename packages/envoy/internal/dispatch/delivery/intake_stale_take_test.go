@@ -15,25 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A standby takes its durable's hold in two statements: a read of the hold's token, which finds
-// the hold free, and then the take (heldDurable.takeHold). Between them another process can take
-// the hold, record its take-over's start as the token, delete the durable and stop before any
-// create succeeds, which lapses its hold with that start still recorded (heldDurable.stop). The
-// standby's take then finds the row lapsed. It must not replace the start with the older token
-// its read found: with no start recorded, its take-over creates the durable after the stream's
-// last message, and every message from the recorded start to the stream's end is never
-// delivered. The take keeps the start, and the standby creates the durable there and is handed
-// each unacknowledged message once.
-//
-// The standby's take statement waits, once its read has found no row, until the other process
-// has stopped (heldTake): the gap between the two statements, stretched for as long as the row
-// needs. The standby's hold clock is a fake (holdTries) that stands still while the take waits,
-// so the take's own bound, intakeHoldRenew on that clock, never runs out. The other process is
-// its statements, in the order heldDurable.takeOver and heldDurable.stop send them: it takes the
-// hold, records the start its take-over would create the durable at (the stream sequence after
-// the floor, takeOverStart's), deletes the durable and lapses the hold. Its hold renews at no
-// moment of the test, so its row stays as its lapse left it until the standby's take. The row
-// then lets the take go and moves the standby through its tries until one delivers.
 func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -70,8 +51,6 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err != nil || other == nil {
 		t.Fatalf("the other process's take of the free hold = %v, %v; want its hold", other, err)
 	}
-	// Ends the other process's renewals when the row fails before the lapse; after the standby's
-	// take, the release finds no row of the other process's.
 	t.Cleanup(func() { _ = other.Release(context.Background()) })
 	if err := other.SetToken(ctx, intakeHoldToken{start: start}.String()); err != nil {
 		t.Fatalf("record the other process's take-over start: %v", err)
@@ -95,8 +74,6 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err != nil {
 		t.Fatalf("read the durable the standby created: %v", err)
 	}
-	// Created after the stream's last message, as a durable with no start recorded is, it never
-	// delivers the messages from the recorded start to that end.
 	if created.Config.OptStartSeq != start {
 		t.Fatalf("the standby created the durable at stream sequence %d, want %d, the start the other process recorded; %s",
 			created.Config.OptStartSeq, start, consumerState(publisher))
@@ -104,9 +81,6 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	requireDeliveredFromTheFloor(t, publisher, standby, acknowledged, unacknowledged)
 }
 
-// heldTake is one process's lease pool whose first take of a hold (duty.TryHold's statement) waits,
-// once the process sends it, until the row closes release: it closes reached as the take arrives.
-// Every other statement goes straight through.
 type heldTake struct {
 	DurableLeases
 	reached, release chan struct{}

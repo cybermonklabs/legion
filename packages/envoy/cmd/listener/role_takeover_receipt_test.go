@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// publishOwing stores on holder's agent subject a Legion daemon's role message of role, keyed on
-// key, as the publish route forwards one the daemon published under its own session to the role's
-// holder (owedFrame): the frame carries the daemon's ask for receipts and the receipt it owes. The
-// row's holder claimed the role through the claim route already. It returns the message.
 func (rig *copiesRig) publishOwing(t *testing.T, role, holder, key string) contracts.Envelope {
 	t.Helper()
 	item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
@@ -22,7 +18,6 @@ func (rig *copiesRig) publishOwing(t *testing.T, role, holder, key string) contr
 	return item
 }
 
-// receiptsOf is each receipt the daemon's agent subject holds for eventID.
 func (rig *copiesRig) receiptsOf(t *testing.T, eventID string) []contracts.Envelope {
 	t.Helper()
 	var found []contracts.Envelope
@@ -34,15 +29,6 @@ func (rig *copiesRig) receiptsOf(t *testing.T, eventID string) []contracts.Envel
 	return found
 }
 
-// TestARoleMessageWhoseHolderLostTheRoleBeforeAnsweringItSendsTheNextHoldersReceipt: a Legion
-// daemon's role message reaches the role's holder A, whose session takes it but never answers it
-// done, and the role moves to B before it does. No receipt names A: the stream stored the frame
-// for A, and A's session never answered it. The takeover copies the frame to the role's kept lane
-// with the daemon's ask, the walk forwards the copy to B owing a receipt of its own, and B's
-// session answers it done, so the daemon is sent exactly one receipt, naming B, under the key the
-// daemon gave the message. A's process crashes in one row and stays live in the other, its relay
-// then reading the frame again under the moved claim (takeOverFrame) once its registration starts
-// a new relay.
 func TestARoleMessageWhoseHolderLostTheRoleBeforeAnsweringItSendsTheNextHoldersReceipt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

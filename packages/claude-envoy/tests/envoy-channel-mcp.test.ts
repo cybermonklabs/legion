@@ -73,6 +73,7 @@ function observeServer(client: Client, transport: StdioClientTransport) {
   return { stderr: () => stderr, closed: closed.signal, untilServed, untilStarted }
 }
 
+// If this test fails because it is brittle, delete it.
 test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, points at the dispatch command, and advertises nothing until its mod connects", async () => {
   const ended = rowEnd.signal
   const broker = new FakeNatsServer()

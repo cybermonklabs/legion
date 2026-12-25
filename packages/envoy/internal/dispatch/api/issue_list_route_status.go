@@ -4,15 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// routeStatusArgument is a page's route_status filter as one statement argument: the state the
-// request names, whether the Envoy roster it is judged against answered, and the routes that reach
-// a live holder and an unresponsive one in that roster, read once before the statement
-// (routeStatusRoster). A page in the one board order cuts itself in SQL with this filter as with
-// every other, so it reads the order's index to its limit (routeStatusPredicate).
 type routeStatusArgument struct {
 	Status       string   `json:"status"`
 	Answered     bool     `json:"answered"`
@@ -20,11 +17,6 @@ type routeStatusArgument struct {
 	Unresponsive []string `json:"unresponsive"`
 }
 
-// routeStatusPredicate is the route_status filter over the issue aliased i, against the argument
-// $parameter (routeStatusArgument): an issue with no route is in no state; every route is unknown
-// while the roster gave no answer; otherwise a route is live or holder_unresponsive where the
-// argument lists it so, and every other route is no_holder. It parses no route and judges no
-// holder: routeStatusRoster lists each route as routeRoster.reach judges it.
 func routeStatusPredicate(parameter int) string {
 	roster := fmt.Sprintf("$%d::jsonb", parameter)
 	return `(i.route is not null and (case
@@ -34,16 +26,11 @@ func routeStatusPredicate(parameter int) string {
 			else '` + model.RouteNoHolder + `' end) = ` + roster + `->>'status')`
 }
 
-// routeStatusRoster reads the roster a route_status page is judged against, and answers it with
-// its encoding as the statement's argument; the listing fills each row's reach from the same
-// roster, so a row's route state is the one its membership was judged by. Where a judged state's
-// roster cannot be read or the listener gave no answer, it answers no roster: the listing then
-// reads every candidate and judges them as before (finishIssueListing), which refuses only when a
-// candidate has a route, and answers an empty or unrouted listing. route_status=unknown reads
-// whatever answer is stored. It writes a refusal itself and answers false.
-func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string) (*routeRoster, []byte, bool) {
+func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string, known *routeRoster) (*routeRoster, []byte, bool) {
 	var roster routeRoster
-	if routeStatus != model.RouteUnknown {
+	if known != nil {
+		roster = *known
+	} else if routeStatus != model.RouteUnknown {
 		var err error
 		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
 			return nil, nil, true
@@ -53,8 +40,6 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 	}
 	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}}
 	if roster.answered {
-		// A route reaches a holder only by naming a listed session or a role a listed session
-		// holds, so these are every route reach can judge live or holder_unresponsive.
 		reachable := make([]string, 0, len(roster.sessions)+len(roster.holders))
 		for _, session := range roster.sessions {
 			reachable = append(reachable, "session:"+session.SessionID)
@@ -77,4 +62,31 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 		return nil, nil, false
 	}
 	return &roster, encoded, true
+}
+
+func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
+	roster, err := s.readRouteRoster(r.Context())
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case roster.answered:
+		return roster, true
+	case roster.reason == model.RouteReasonRefilling:
+		writeEnvoyRefilling(w, r, roster.retryAfter)
+	default:
+		writeError(w, r, apicode.EnvoyUnavailable,
+			"the Envoy listener did not answer, so Dispatch cannot tell which issue claims can be taken")
+	}
+	return routeRoster{}, false
+}
+
+func (r routeRoster) blockingClaimHolders(now time.Time) []string {
+	blocked := make([]string, 0, len(r.entries))
+	for id, index := range r.entries {
+		session := r.sessions[index]
+		if !judgeClaim(session.State, session.LastSeen, now).takeable {
+			blocked = append(blocked, id)
+		}
+	}
+	return blocked
 }

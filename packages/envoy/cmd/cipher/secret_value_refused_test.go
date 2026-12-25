@@ -21,20 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes is the case the broker's
-// own value check is for: a person who may retag a secret and may not read its value retags a
-// stored secret holding a value with no app_id to github-app. The retag cannot check the value (its
-// GetSecretValue is refused AccessDeniedException), so it writes the tags and says on stderr that
-// the value was not checked. The broker (ciphertest's, over the same awstest.Local, reading with
-// its own access) reads and decodes the value at the reread the retag asks for, before any mint,
-// and refuses the secret as value-malformed: one RefusedMessage line and one
-// broker_unservable_secrets series for the secret. The broker serves a github-app secret only
-// through a profile, so APP_KEY is served by the profile of its own name, on the one account the
-// retag names, and a reread of that name answers the profile (policy.Current.RefreshOne): the
-// retag exits 1 on its refusal, profile-source-missing, whose source the broker refuses, and the
-// profile has a series of its own. A reload writes no further line and reads no value. Once
-// `secret set` stores a value the decoder reads, the reread it asks for writes one
-// ServableMessage line, both series are gone, and a release of the secret mints.
 func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of AGENT_SECRETS_URL, awstest.Use, useRigSession); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault); it sets a package variable the package's other tests read (main.useStdin, secretStdin).
 	recorder := &logtest.Recorder{}
@@ -46,7 +32,6 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 7, "account": map[string]string{"login": "acme-org"}, "permissions": map[string]string{"contents": "write", "metadata": "read"}}})
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
 			tokensAsked.Add(1)
-			// The token holds what its request asked, as GitHub's does.
 			var asked struct {
 				Permissions map[string]string `json:"permissions"`
 			}
@@ -63,13 +48,12 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	t.Cleanup(github.Close)
 
 	profile := `{"name": "APP_KEY", "github": {"accounts": ["acme-org"], "permissions": {"metadata": "read"}}}`
-	rig, local := awsRig(t, ciphertest.WithProfiles(policytest.ProfilesFile(profile)), ciphertest.WithMinters(map[string]requests.Minter{
-		policy.TypeGitHubApp: secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}.Mint,
-	}))
+	app := secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}
+	rig, local := awsRig(t, ciphertest.WithProfiles(policytest.ProfilesFile(profile)), ciphertest.WithMinters(
+		map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
+	))
 	noAppID := appValue(t, map[string]string{"private_key": appKeyPEM(t)})
 	local.Put(awstest.Secret("APP_KEY", rig.Operator, policy.TierAgent, noAppID))
-	// The person's own sign-in reads through valueReads, which refuses every GetSecretValue as
-	// IAM refuses a role that holds no read; the broker reads local itself.
 	signedIn := &valueReads{Local: local}
 	awsTypeStore{sm: signedIn}.refuseValueReads(true)
 	stores := newTestStores(t)
@@ -115,13 +99,9 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		}
 		return "0"
 	}
-	// The secret's own refusal and its profile's, keyed as the profile's RefusedMessage line names
-	// it (profile:APP_KEY), each under the secret's owner.
 	refusedSeries := `broker_unservable_secrets{secret="` + id + `",reason="` + policy.ReasonValueMalformed + `",owner="` + rig.Operator + `"} 1` + "\n" +
 		`broker_unservable_secrets{secret="profile:APP_KEY",reason="` + policy.ReasonProfileSourceMissing + `",owner="` + rig.Operator + `"} 1` + "\n"
 
-	// The retag: tags written, the value unchecked, and the broker's refusal of the profile its
-	// reread answers.
 	stdout, stderr, code := runSecretOn(t, stores, "retag", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
 	if code != 1 {
 		t.Fatalf("retag: exit %d, stdout %q, stderr %q; want 1, the broker refusing the secret it reread", code, stdout, stderr)
@@ -154,7 +134,6 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		t.Fatalf("the broker has read %s values; want the one its reread decoded", got)
 	}
 
-	// A reload: no further line, and no value read.
 	if err := rig.Policy.Refresh(context.Background()); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -168,7 +147,6 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		t.Fatalf("broker_unservable_secrets after a reload reads\n%s\nwant\n%s", got, refusedSeries)
 	}
 
-	// A value that decodes: the next reread serves the secret again.
 	useStdin(t, policytest.TypeValue(policy.TypeGitHubApp))
 	stdout, stderr, code = runSecretOn(t, stores, "set", "APP_KEY")
 	if code != 0 || !strings.Contains(stdout, "broker: serving APP_KEY") {
@@ -184,8 +162,6 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		t.Fatalf("after the set the broker has read %s values; want 2, one for the new version", got)
 	}
 
-	// A release mints: an operator's session, which the rig inserts (rig.NewSession), is granted the
-	// agent-tier secret its own person owns at once.
 	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
 	client := ciphertest.NewClient(t, rig.URL, strings.TrimPrefix(rig.URL, "http://"))
 	grantID := client.RequestAgentSecret(t, sessionKey, enrollmentID, "the stored value decodes now", "APP_KEY")

@@ -16,16 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// plansBaseCommit is the commit of cybermonklabs/legion baseIssuesPlansStatement and
-// baseIssuesPlans were copied from: main at fa1a7917.
 const plansBaseCommit = "fa1a7917"
 
-// baseIssuesPlansStatement is IssuesPlans' statement at fa1a7917 of cybermonklabs/legion
-// (workflowstore/read.go), as it was sent, with the constants and PlanTuplesOf's term written in,
-// frozen verbatim: the oracle a rewrite of the read answers the same versions and counts as. It
-// answers one row for each `tasks` value tuple of each plan node of the issues, with the `version`
-// tuples of the same moment, or one row from the node itself where it holds no `tasks` tuple, and
-// counts the issue's plan tuples on every row.
 const baseIssuesPlansStatement = `
 		select t.to_id, n.id,
 			n.attributes || coalesce(jsonb_build_object('tasks', v.to_id::jsonb), '{}'::jsonb)
@@ -47,11 +39,6 @@ const baseIssuesPlansStatement = `
 			and t.from_kind = 'plan' and t.asserted
 	`
 
-// baseIssuesPlans is IssuesPlans at fa1a7917 of cybermonklabs/legion, its statement
-// (baseIssuesPlansStatement) and its loop both frozen: each row is one version of its node's plan
-// at its moment, the issue's count is the one its rows carry, and each issue's versions are sorted
-// oldest first in MadePlan.compare's order, which leaves two versions of one node at one moment in
-// either order.
 func baseIssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, baseIssuesPlansStatement, keys)
 	if err != nil {
@@ -85,16 +72,11 @@ func baseIssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[s
 	return plans, nil
 }
 
-// versionGroup is the versions of one place in compare's order: of one generation, one moment and
-// one plan id, each written whole (its plan and its moment) and sorted, since compare leaves the
-// order of versions at one place open.
 type versionGroup struct {
 	place    string
 	versions []string
 }
 
-// versionGroups is versions, already in compare's order, as the run of groups of one place each
-// (versionGroup), so two reads compare in order between places and as sets within one.
 func versionGroups(t *testing.T, versions []MadePlan) []versionGroup {
 	t.Helper()
 	var groups []versionGroup
@@ -121,7 +103,6 @@ func versionGroups(t *testing.T, versions []MadePlan) []versionGroup {
 	return groups
 }
 
-// groupsText is groups one place a line, each with its versions, for a failure to print whole.
 func groupsText(groups []versionGroup) string {
 	lines := make([]string, 0, len(groups))
 	for _, group := range groups {
@@ -130,16 +111,6 @@ func groupsText(groups []versionGroup) string {
 	return strings.Join(lines, "\n    ")
 }
 
-// TestIssuesPlansAnswersTheBasesVersionsAndCounts (R2, the same facts): IssuesPlans answers, issue
-// by issue, the versions and the count of plan tuples the base's read (baseIssuesPlans, fa1a7917)
-// answers: each version's plan and moment in order, two versions of one node at one moment as a
-// set, and Tuples, which also equals PlanTuplesOf read alone for the issue. LEG-1 holds two plan
-// nodes of two generations written as the daemon writes them, the first of four versions and the
-// second of two, to which the log adds a `tasks` tuple with no `version` tuple at its moment, two
-// `version` tuples at one moment beside one `tasks` tuple, a `version` tuple with no `tasks` tuple
-// at its moment and a `reports` relation, and a third node, of a third generation, that holds no
-// `tasks` tuple at all; LEG-1's run of a step stands beside its plans. LEG-2 holds one default plan,
-// LEG-3, which the read asks about, holds none, and LEG-4, which it does not ask about, holds one.
 func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -169,7 +140,6 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 		return string(text)
 	}
 
-	// LEG-1's first run: one node, four versions of the owner's document.
 	first, document := uuid.NewString(), uuid.NewString()
 	for version, steps := range [][]string{
 		{"implementer"},
@@ -181,7 +151,6 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 			Document: PlanDocument{ArtifactID: document, Version: version + 1},
 			Tasks:    []PlanTask{{ID: "a", Steps: steps}}}, minute(10*(version+1)))
 	}
-	// LEG-1's second run: a default plan, then the owner's version 1, then what the log adds.
 	second := uuid.NewString()
 	putPlan(t, pool, defaultPlan(second, "LEG-1", 2), minute(50))
 	putPlan(t, pool, PlanWrite{ID: second, Issue: "LEG-1", Generation: new(int64(2)), Source: new(PlanSourceOwner),
@@ -193,7 +162,6 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	tuple(second, AttributeVersion, KindValue, "3", minute(80))
 	tuple(second, AttributeVersion, KindValue, "4", minute(90))
 	tuple(second, RelationReports, KindHandoff, uuid.NewString(), minute(95))
-	// LEG-1's third run: a node with no `tasks` tuple.
 	third := uuid.NewString()
 	exec("make LEG-1's third plan", `
 		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -213,10 +181,6 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the base's read (%s): %v", plansBaseCommit, err)
 	}
-	// The base's answer holds each case the fixture states, so the comparison covers each of them:
-	// LEG-1's four versions of its first node, its second node's default, its owner's version 1,
-	// the `tasks` tuple with no version, the two versions at one moment and its third node, and
-	// LEG-2's one plan.
 	leg1 := versionGroups(t, want["LEG-1"].Versions)
 	if len(want) != 2 || len(want["LEG-1"].Versions) != 10 || len(leg1) != 9 || len(want["LEG-2"].Versions) != 1 {
 		t.Fatalf("the base's read (%s) answers %d issues, %d versions of LEG-1 in %d places and %d of LEG-2, and the fixture states 2 issues, 10 versions of LEG-1 in 9 places (two at one) and 1 of LEG-2:\n    %s",

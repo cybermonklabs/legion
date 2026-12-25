@@ -10,9 +10,6 @@ import {
 } from "../../../components/TableShell";
 import { type BlockOf, cellText } from "./block-cells";
 
-/** The agents' status: each session the roster read returned, with its state, its open asks and
- *  when it was last active, as Dispatch's copy of the roster holds them, in the shared table at
- *  the type and padding of a table read beside other content (`TableShell`'s `dense`). */
 export function AgentStatusBlock({
   block,
 }: {

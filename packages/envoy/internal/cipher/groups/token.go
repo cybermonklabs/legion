@@ -19,29 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// tokenCallTimeout bounds the mint: oauth2.TokenSource's Token takes no context, so a client with
-// no timeout of its own would let one hung call hold every read.
 const tokenCallTimeout = 30 * time.Second
 
-// answerLimit is the most of an answer a call reads: a token or a refusal is a few hundred bytes,
-// and a page of two hundred members a few tens of kilobytes.
 const answerLimit = 1 << 20
 
-// ErrNoDirectoryAccount is the directory token's refusal when the deployment names no reader
-// account (BROKER_DIRECTORY_ACCOUNT): the broker then reads no group, and every group admits
-// nobody.
 var ErrNoDirectoryAccount = errors.New("no directory account")
 
-// TokenOptions are the directory token's reader account, its endpoint, its transport and the
-// credential it mints with. Account is the reader account (BROKER_DIRECTORY_ACCOUNT), a
-// user-managed Google service account that holds Workspace's Groups Reader role; config.Load holds
-// it to that form. IAMCredentialsURL is Google's when empty; a test names its stand-in. HTTP is a
-// client with a 30-second timeout when nil, and follows no redirect either way. Default, which is
-// required, is the broker pod's own credential (secrets.OwnGoogleCredential in cmd/cipherd), which
-// must hold Token Creator on Account: the Admin SDK refuses that credential's own token, and IAM
-// takes it to mint the one the Directory reads. Scopes are the scopes the token carries, in order,
-// the directory's one Scope when empty: the broker mints the account it reads a person's pods'
-// cluster as (podperson.Scopes) the same way.
 type TokenOptions struct {
 	Account           string
 	Scopes            []string
@@ -50,11 +33,6 @@ type TokenOptions struct {
 	Default           oauth2.TokenSource
 }
 
-// NewTokenSource answers the token the group read sends the Directory: the reader account's access
-// token, minted through generateAccessToken with Scopes (the directory's Scope when empty), called
-// with the pod's own credential. With no Account it answers ErrNoDirectoryAccount and mints
-// nothing. A token is handed out again until it is about to end (oauth2.ReuseTokenSource). No error
-// quotes a token.
 func NewTokenSource(o TokenOptions) oauth2.TokenSource {
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: tokenCallTimeout}
@@ -62,7 +40,6 @@ func NewTokenSource(o TokenOptions) oauth2.TokenSource {
 	return oauth2.ReuseTokenSource(nil, directoryToken{o})
 }
 
-// directoryToken mints one directory token per Token call; NewTokenSource reuses it.
 type directoryToken struct{ o TokenOptions }
 
 func (d directoryToken) Token() (*oauth2.Token, error) {
@@ -101,8 +78,6 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	return &oauth2.Token{AccessToken: minted.AccessToken, TokenType: "Bearer", Expiry: expiry}, nil
 }
 
-// googleRefusal is a Google endpoint's answer other than 200: who answered, the status, and
-// Google's own status and reason where its body names them. Its text holds no body beyond them.
 type googleRefusal struct {
 	who            string
 	code           int
@@ -119,16 +94,8 @@ func (e *googleRefusal) Error() string {
 	return text
 }
 
-// googleWord is the form of a status or reason Google answers (PERMISSION_DENIED,
-// IAM_PERMISSION_DENIED, authError): a word that is not one is left out of the refusal, since
-// a body that is not Google's could put anything there.
 var googleWord = regexp.MustCompile(`^[A-Za-z0-9_.]{1,64}$`)
 
-// call sends request and answers its body when the status is 200, and a *googleRefusal naming
-// who answered otherwise. It follows no redirect (redirects.Refused): the request carries a token,
-// which no 3xx may take anywhere. A call that fails is named by its class alone
-// (secrets.TransportFailure), since Go's client can quote a malformed status line. An answer past
-// answerLimit is refused rather than read in part.
 func call(client *http.Client, request *http.Request, who string) ([]byte, error) {
 	response, err := redirects.Refused(client).Do(request)
 	if err != nil {
@@ -148,9 +115,6 @@ func call(client *http.Client, request *http.Request, who string) ([]byte, error
 	return payload, nil
 }
 
-// refusalOf reads Google's status and reason from an error body: the reason of its ErrorInfo
-// detail, which IAM names IAM_PERMISSION_DENIED in, and else the first of its errors, as the
-// Directory API names them.
 func refusalOf(who string, code int, body []byte) *googleRefusal {
 	refusal := &googleRefusal{who: who, code: code}
 	var answer struct {

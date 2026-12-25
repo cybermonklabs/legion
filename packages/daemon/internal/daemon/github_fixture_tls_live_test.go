@@ -17,8 +17,6 @@ import (
 	"time"
 )
 
-// githubFixtureCert returns an ephemeral self-signed certificate for the loopback GitHub
-// stand-in and its CA PEM. Each caller publishes the PEM where its daemon can read it.
 func githubFixtureCert(t *testing.T) (tls.Certificate, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -33,8 +31,6 @@ func githubFixtureCert(t *testing.T) (tls.Certificate, []byte) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// relayConnect joins a CONNECT that its caller's host policy admitted to the loopback stand-in at
-// address.
 func relayConnect(w http.ResponseWriter, address, unavailable string) {
 	upstream, err := net.DialTimeout("tcp", address, time.Second)
 	if err != nil {

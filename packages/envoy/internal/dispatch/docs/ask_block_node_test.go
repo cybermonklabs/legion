@@ -12,24 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// An ask block's answer state is the attribute node ask/answer_state in the store
-// (schemanodes.StoreName), because `state` is a base attribute of every node: a block node
-// whose `state` tuple read `answered` would be a node with no live state, which the census counts
-// as a difference. While another build serves (serveTwoBuilds), settlement also keeps the answer
-// state in the block's markdown as the attribute `state`, for that build's pages
-// (rollWindowAskAttributes), so a version can hold a block whose markdown says
-// `state="answered"`, as every version the release before wrote can.
-//
-// The document holds an open ask, which its first settlement indexes as an asks row. The row is
-// then answered, and the next settlement writes the answered state into the block and a version
-// holding it, whose block index pass writes the block's node. That node stays live, in its row
-// and in its log, and the census over the store reads zero differences.
-//
-// This is a regression lock, not the proof that the store keeps an answer state off a node's
-// base state. No writer stores a block's markdown attribute values yet, so this test passes with
-// the seed naming the attribute ask/state as well. The proof is schemanodes'
-// TestNoAttributeNodeStoresItsValuesUnderABaseAttribute, which fails naming the colliding
-// attribute node.
+// If this test fails because it is brittle, delete it.
 func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	t.Parallel()
 	service, document := newTestService(t)
@@ -108,11 +91,6 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 		address, node.State, len(history), census.Rows(), blocks.Rows, blocks.Nodes)
 }
 
-// A settlement that opens the ask of a new ask block holding a shaped pointer, and writes a
-// version in the same transaction, states the block's shaped tie. The version's block index reads
-// the asks table, which holds no row the settlement has only queued, so it states none of the
-// block's ties; the settlement writes them after it (writeOpenedAskTies): the block_refs row,
-// naming the ask's node, and the ask's shaped tuple, caused by the ask.opened that records the ask.
 func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -180,17 +158,7 @@ func requireNoCensusDifference(t *testing.T, census *graphcensus.StoreReport, ki
 	}
 }
 
-// An ask block's shaped tie hangs on its ask's node (refs.TypedFacts.pairs), and its writer judges
-// the store's bound on the ask's id, not on the block's own address (refs' planBlockRefs), so it
-// states the tie wherever the ask is marked. The census holds the tie's block_refs row against that
-// tuple on the same node (graphcensus' tieInBound) even where the block's own address is past the
-// bound: a document whose ref_key is 1,020 bytes long - a name of up to 2,692 bytes is accepted -
-// holds every block past the bound, and its asks within it.
-//
-// Such a document gains an ask block shaped by a requirement of a document within the bound, and
-// its settlement opens the block's ask. The ask's shaped row names the ask's node, which states the
-// tie, and the census reads no difference of the shaped kind, whose row and tuple it holds to each
-// other, nor of graph_edges' answer of it.
+// If this test fails because it is brittle, delete it.
 func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

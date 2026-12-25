@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// testAppKey is the one App key every test in this package signs with: generating a 2048-bit key
-// costs more than any of these tests does.
 var testAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 type mintedInstallation struct {
@@ -50,21 +48,12 @@ func githubAppValue(t *testing.T, appID string, key *rsa.PrivateKey) string {
 	return string(encoded)
 }
 
-// mintFor is a release of value for a profile of contents at read on accounts, the scope's
-// lowercase logins (readScope).
 func mintFor(value string, accounts ...string) secrets.MintRequest {
 	return secrets.MintRequest{Value: value, GitHub: readScope(accounts...)}
 }
 
-// listedHolding is what each installation the stubs of this file list holds: contents at write,
-// which the cut asks for at the read a profile of contents at read names (readScope). Mint cuts
-// a profile's permissions to what the listing says an installation holds, and an installation
-// listed with none holds nothing to cut to, so a stub whose subject is not the cut lists this.
 var listedHolding = map[string]string{"contents": "write", "metadata": "read"}
 
-// readToken is the 201 answer GitHub gives the token request of a profile of contents at read:
-// token, expiring at expiresAt, holding that permission alone, which is what Mint checks the
-// answer against before it releases the token.
 func readToken(token, expiresAt string) map[string]any {
 	return map[string]any{"token": token, "expires_at": expiresAt, "permissions": map[string]string{"contents": "read"}}
 }
@@ -188,9 +177,6 @@ func TestGitHubAppMintRefusesAppWithoutInstallations(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintSkipsSuspendedInstallations: GitHub refuses a token for an installation the
-// App is suspended on, so Mint leaves that owner out rather than failing every other owner, and
-// an App suspended everywhere has no installation to mint for.
 func TestGitHubAppMintSkipsSuspendedInstallations(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -312,15 +298,6 @@ func TestGitHubAppMintAcceptsPKCS8Key(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintNamesTheClassOfEachFailure: every failure wraps the class the broker's log
-// names, so an operator can tell a bad stored key from GitHub refusing from GitHub being down. A
-// rate limit is no verdict on the App and not its owner's to fix, so a rate-limited 4xx is
-// upstream, never refused: GitHub's primary limit (a 403 with X-RateLimit-Remaining: 0), a 429,
-// and a 403 whose body names its secondary limit.
-// Each row mints under a Retry on a clock the test sets, and names the attempts it made: a 502, a
-// 408 (GitHub timing the request out) and a GitHub it cannot reach are tried three times; a refusal
-// once; and each rate limit here names no wait, which counts as a minute and so ends the mint at
-// its first attempt. A stored value the minter refuses makes no attempt at all.
 func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -342,6 +319,9 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 	primary := answer(http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"message":"API rate limit exceeded for installation."}`)
 	tooMany := answer(http.StatusTooManyRequests, nil, "no")
 	secondary := answer(http.StatusForbidden, nil, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	named := answer(http.StatusForbidden, http.Header{"Retry-After": {"120"}}, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	forbiddenWaits := answer(http.StatusForbidden, http.Header{"Retry-After": {"120"}}, "no")
+	unprocessableWaits := answer(http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, "no")
 	github := func(server *httptest.Server) secrets.GitHubApp {
 		return secrets.GitHubApp{Base: server.URL, HTTP: server.Client()}
 	}
@@ -351,19 +331,22 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		app       secrets.GitHubApp
 		value     string
 		class     string
-		rateLimit bool
+		rateLimit string
 		attempts  int
 	}{
-		"stored value is not JSON":           {secrets.GitHubApp{}, "not json", "stored-value", false, 0},
-		"stored key is corrupt":              {secrets.GitHubApp{}, `{"app_id":"1","private_key":"x"}`, "stored-value", false, 0},
-		"GitHub answers 401":                 {github(refused), value, "refused", false, 1},
-		"GitHub answers 403":                 {github(forbidden), value, "refused", false, 1},
-		"GitHub answers 502":                 {github(down), value, "upstream", false, 3},
-		"GitHub answers 408":                 {github(timedOut), value, "upstream", false, 3},
-		"GitHub cannot be reached":           {secrets.GitHubApp{Base: unreached}, value, "upstream", false, 3},
-		"GitHub's primary rate limit, 403":   {github(primary), value, "upstream", true, 1},
-		"GitHub answers 429":                 {github(tooMany), value, "upstream", true, 1},
-		"GitHub's secondary rate limit, 403": {github(secondary), value, "upstream", true, 1},
+		"stored value is not JSON":                      {secrets.GitHubApp{}, "not json", "stored-value", "", 0},
+		"stored key is corrupt":                         {secrets.GitHubApp{}, `{"app_id":"1","private_key":"x"}`, "stored-value", "", 0},
+		"GitHub answers 401":                            {github(refused), value, "refused", "", 1},
+		"GitHub answers 403":                            {github(forbidden), value, "refused", "", 1},
+		"GitHub answers 502":                            {github(down), value, "upstream", "", 3},
+		"GitHub answers 408":                            {github(timedOut), value, "upstream", "", 3},
+		"GitHub cannot be reached":                      {secrets.GitHubApp{Base: unreached}, value, "upstream", "", 3},
+		"GitHub's primary rate limit, 403":              {github(primary), value, "upstream", "a rate limit; retry after 60s", 1},
+		"GitHub answers 429":                            {github(tooMany), value, "upstream", "a rate limit; retry after 60s", 1},
+		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1},
+		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1},
+		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1},
+		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := tc.app
@@ -372,8 +355,8 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 			if got := secrets.MintErrorClass(err); err == nil || got != tc.class {
 				t.Fatalf("Mint = %v (class %s); want class %s", err, got, tc.class)
 			}
-			if said := strings.Contains(err.Error(), "a rate limit"); said != tc.rateLimit {
-				t.Fatalf("Mint = %v; saying a rate limit is %t, want %t", err, said, tc.rateLimit)
+			if said := strings.Contains(err.Error(), "a rate limit"); said != (tc.rateLimit != "") || !strings.Contains(err.Error(), tc.rateLimit) {
+				t.Fatalf("Mint = %v; want it to say %q", err, tc.rateLimit)
 			}
 			if strings.Contains(err.Error(), "few minutes") || strings.Contains(err.Error(), "for installation") {
 				t.Fatalf("Mint = %v quotes GitHub's own text", err)
@@ -385,11 +368,6 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintLeavesOutAnAccountItsScopeDoesNotName: a public App can be installed on any
-// account, so Mint asks GitHub for a token only for an installation on an account the profile's
-// scope names, matched without regard to case, and leaves out every other installation without a
-// request for it. An App installed only on accounts the scope does not name mints nothing, and is
-// refused as the App with no installation there.
 func TestGitHubAppMintLeavesOutAnAccountItsScopeDoesNotName(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -443,10 +421,6 @@ func TestGitHubAppMintLeavesOutAnAccountItsScopeDoesNotName(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintSkipsAnInstallationThatNamesNoAccount: an installation whose account carries
-// neither a login nor a slug names no account a scope can name, so it is left out like any
-// installation on an account the scope does not name, and the scope's accounts still mint: one
-// outsider's malformed installation never fails the whole release.
 func TestGitHubAppMintSkipsAnInstallationThatNamesNoAccount(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -486,9 +460,6 @@ func TestGitHubAppMintSkipsAnInstallationThatNamesNoAccount(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintSkipsAnInstallationWithNoID: an installation record whose id is missing, null,
-// zero or negative names no installation a token can be asked for, so it is left out, and the
-// scope's account's valid installation still mints: no token request is sent for installation 0.
 func TestGitHubAppMintSkipsAnInstallationWithNoID(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -525,10 +496,6 @@ func TestGitHubAppMintSkipsAnInstallationWithNoID(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintReportsTheEarliestInstallationExpiry: a release of several installations is
-// usable while all of its tokens are, so the expiry the minter reports is the earliest of them.
-// The airlock's proxy mints again five minutes before it, which is what keeps the token of the
-// installation that ends first from being handed to a call about to use it.
 func TestGitHubAppMintReportsTheEarliestInstallationExpiry(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {

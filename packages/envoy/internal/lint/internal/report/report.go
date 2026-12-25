@@ -1,9 +1,3 @@
-// Package report writes every diagnostic of the module's code-rule analyzers (package lint). Each
-// message starts with its analyzer's name, so the line go vet prints, "<file>:<line>:<column>:
-// <message>", names the file, the line and the rule broken. A site in a file of another package,
-// which a rule judged in the program's root package finds through facts, is reported at that
-// file's own line (At), and something a rule needs and the package lacks is reported at the
-// declaration that should hold it (Absence).
 package report
 
 import (
@@ -16,39 +10,26 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// ModulePath is the import path of this module, packages/envoy: the module whose files a Site
-// names, and whose packages the code rules read.
 const ModulePath = "github.com/sjawhar/envoy"
 
-// InModule is whether path is the import path of a package of the module.
 func InModule(path string) bool {
 	return path == ModulePath || strings.HasPrefix(path, ModulePath+"/")
 }
 
-// Site is a place in a file of the module, named the way a fact can carry it from the pass of the
-// package that holds the file to the pass of a package that imports it: a token.Pos means
-// nothing outside its own pass's file set.
 type Site struct {
 	Path   string
 	Line   int
 	Column int
 }
 
-// String gives the site as go vet prints a position: "<path>:<line>:<column>".
 func (s Site) String() string {
 	return fmt.Sprintf("%s:%d:%d", s.Path, s.Line, s.Column)
 }
 
-// Reportf reports a diagnostic at pos whose message is the analyzer's name, ": " and the
-// formatted text.
 func Reportf(pass *analysis.Pass, pos token.Pos, format string, args ...any) {
 	pass.Report(analysis.Diagnostic{Pos: pos, Message: pass.Analyzer.Name + ": " + fmt.Sprintf(format, args...)})
 }
 
-// SiteOf names pos, a position in a file of the pass's own package, as a Site. It reads the
-// file's own name and line, not those of a //line directive, so the path is a file of the
-// module. ok is false when the pass's package is not a package of the module, or pos is not in a
-// file under the module directory.
 func SiteOf(pass *analysis.Pass, pos token.Pos) (site Site, ok bool) {
 	dir, ok := moduleDir(pass)
 	if !ok || !pos.IsValid() {
@@ -62,15 +43,6 @@ func SiteOf(pass *analysis.Pass, pos token.Pos) (site Site, ok bool) {
 	return Site{Path: filepath.ToSlash(rel), Line: position.Line, Column: position.Column}, true
 }
 
-// At reports a diagnostic at site, which need not be in a file of the pass's package, with the
-// message Reportf writes. It adds to pass.Fset a token.File named by the site's file, whose line
-// table places the site's line and column, and reports at that position, so go vet prints the
-// site's own file, line and column (driverutil.PrintPlain prints fset.Position of the diagnostic
-// and reads that file for its context lines). The file's name is the site's path joined to the
-// module directory, which the pass's package names: the directory of its own files less the
-// package's path within the module. At returns an error, and reports nothing, for a site it
-// cannot place: a path outside the module directory, a line or column below 1, or a pass whose
-// package is not a package of the module.
 func At(pass *analysis.Pass, site Site, format string, args ...any) error {
 	if !filepath.IsLocal(filepath.FromSlash(site.Path)) || site.Line < 1 || site.Column < 1 {
 		return fmt.Errorf("report: %s names no place in a file of module %s", site, ModulePath)
@@ -83,11 +55,6 @@ func At(pass *analysis.Pass, site Site, format string, args ...any) error {
 	return nil
 }
 
-// Absence reports something a rule needs and the pass's package lacks (a check deleted, a call
-// missing) at at, the position of the declaration that should hold it. Where that declaration is
-// gone too, at is token.NoPos, and the diagnostic is at the package clause of the package's first
-// file by name, a non-test file where the package has one, so the package's pass and its test
-// variant's pass name the same file.
 func Absence(pass *analysis.Pass, at token.Pos, format string, args ...any) {
 	if !at.IsValid() {
 		at = firstPackageClause(pass)

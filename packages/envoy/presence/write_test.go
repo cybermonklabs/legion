@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-// recordOf is p as a vector's record holds it: plain JSON values under the record's names.
 func recordOf(p native.Presence) map[string]any {
 	capabilities := make([]any, len(p.Capabilities))
 	for i, capability := range p.Capabilities {
@@ -55,12 +54,6 @@ func recordOf(p native.Presence) map[string]any {
 	return record
 }
 
-// Write stores each shared presence vector's record under the vector's key as the vector's exact
-// bytes, which native's codec decodes back to the vector's record, on a three-server cluster. The
-// two instances of ses_a are two keys, and its client with no instance id keeps the key ses_a._,
-// whose value names no instance and says it is missing: no id is made up for it. ReadSession then
-// reads ses_a's three entries, each the instance its key names at the revision its write answered.
-// A record of another session than the one the write names is refused before anything is sent.
 func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 	r := startRig(t)
 	ctx := testnats.Context(t)
@@ -112,21 +105,10 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 	})
 }
 
-// clientTimes is value, a presence value, with two time fields of a client whose clock reads
-// claimed: an RFC 3339 stored_at and a unix updated_at. native's codec refuses either, so no write
-// through Write stores one; a client that puts its own bytes can.
 func clientTimes(value string, claimed time.Time) []byte {
 	return fmt.Appendf(nil, `%s,"stored_at":%q,"updated_at":%d}`, strings.TrimSuffix(value, "}"), claimed.UTC().Format(time.RFC3339Nano), claimed.Unix())
 }
 
-// A presence's age is its entry's server-stored time. On a three-server cluster in this process,
-// whose servers read the test's own clock, one instance of ses_a is written through Write and
-// another put by a client whose clock runs an hour behind, its value claiming in two time fields a
-// moment an hour before the server stores it. ReadSession answers each entry at its write's
-// revision, stored between the moments just before and just after its write, never at the moment
-// the value claims. Under a reader's clock 299, 300 and 301 seconds past an entry's stored time
-// its age is exactly that, and under a clock 300 seconds past the write it is 300 seconds and at
-// most the write's own span more, for the entry whose value claims an hour less too.
 func TestPresenceAgeIsTheEntryStoredTime(t *testing.T) {
 	r := startRig(t)
 	ctx := testnats.Context(t)

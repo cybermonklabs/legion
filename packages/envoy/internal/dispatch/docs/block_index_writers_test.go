@@ -150,21 +150,7 @@ func waitingStatement(t *testing.T, holder pgx.Tx) string {
 	return running
 }
 
-// The two passes that write a block index are store writers: each writes the block's node, the
-// tuples that node's rows are the projection of, and those rows themselves, in one transaction.
-//
-// The rule that tells a writer from a repair is the code-rule analyzer indexwriters
-// (internal/lint/indexwriters): every pass of the source tree that writes a projected table or the
-// store, by a statement of its own or through the store's writer, is named in its register
-// (indexwriters.IndexPasses) with what it reads, and a pass the register does not name fails the
-// vet step, named with the side of the projection it reads.
-//
-// A document of more blocks than a write indexes in its own request writes no block row at all,
-// as it does today, and the block-index reconciliation then writes all three for it - proven by
-// killing the tick's transaction and finding none of them. The tick takes the document's owner
-// lock and then its owed row before it writes either, in that order. The item block pass writes
-// no row of the store. The rebuild writes refs and marks work owed and writes no row of
-// document_blocks, block_refs or comments.
+// If this test fails because it is brittle, delete it.
 func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

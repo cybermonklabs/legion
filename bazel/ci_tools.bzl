@@ -69,7 +69,7 @@ _DOWNLOADS = "_ci_tools_downloads"
 
 _ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".zip", ".whl")
 
-_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
+_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases", "nodejs-dist")
 
 def _base_name(url):
     return url.rpartition("/")[2]
@@ -283,7 +283,7 @@ def _npm_pinned_tarball_impl(rctx):
         where = str(rctx.attr.pin)
     else:
         integrity = rctx.attr.integrity.get(pinned, "")
-        where = "the integrity attribute of the repository %s in MODULE.bazel" % rctx.attr.name
+        where = "the integrity attribute of the repository %s in bazel/tools/tools.MODULE.bazel" % rctx.attr.name
     if not integrity.startswith("sha512-"):
         fail("npm_pinned_tarball: %s holds no sha512 integrity for %s@%s, which %s pins: add the dist.integrity the npm registry gives for it" % (where, rctx.attr.package, version, rctx.attr.pin))
 

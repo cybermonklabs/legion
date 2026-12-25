@@ -17,8 +17,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.getLegionSetting,
 		Shape: routeShape{
 			Status: http.StatusOK, Response: legion.Settings{},
-			// A project that names no daemon answers 200 and the JSON literal `null`
-			// (settings_legion.go).
 			Nullable: true,
 		},
 		OfINFRA979: true,

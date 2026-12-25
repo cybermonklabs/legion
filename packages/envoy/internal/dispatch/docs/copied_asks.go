@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -183,7 +184,7 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil
@@ -299,12 +300,6 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 	return slices.Compact(copies), nil
 }
 
-// ProjectsInLockOrder returns each of projects once, ordered by hashtext of the key and then by
-// key. It is the one order every caller holding several projects' locks takes them in: the copy
-// lock (lockProjectCopies, whose second key is that hashtext) and the API's dependency lock
-// (lockProjectIssueDependencies in package api, whose id is the same hashtext). Postgres computes
-// the order so it is hashtext's own; ties break by key so two colliding keys sit next to each
-// other.
 func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]string, error) {
 	if len(projects) == 0 {
 		return nil, nil
@@ -396,17 +391,6 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 	return owner, nil
 }
 
-// SettleCopiesOf marks owed, in the transaction ctx joined, the settlement of every other document
-// of ask's owner showing a copy of it (owedCopiesOf), and arms each once that transaction commits
-// (Ledger.Commit), so a copy shows an answer or a resolution of its source a settlement delay after
-// it, rather than at its own next edit. ask is a block ask, its BlockID and BlockArtifactID set.
-// The caller holds ask's owner lock, under which it read the ask, and calls this before it writes
-// the source's block or appends an event: the copy lock and the copies' pending rows come before
-// the source's room lock, its own pending row and its events. Every caller writes ask's block
-// right after it (KeepAskBlockInStep), so on a ledger that queues its writes this first takes the
-// document owner's lock with the read of the issue's state and the retirement beside it, which
-// that write's retire check takes from the ledger, and sends the reads that write makes next with
-// the copies read, in one batch after the copy lock (readAheadOfBlockWrite).
 func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {

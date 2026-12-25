@@ -29,129 +29,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The live test's environment. TestMemoryGuardLiveSandbox runs only where liveEnv is 1, which the
-// measurement Jobs of INFRA-3557 and the builds Jobs of the built-in scenarios set and CI does not.
-// liveHolderEnv is the test's own: it makes the copy of the test binary the test starts a holder
-// (holdMemory), the one holder of a scenario liveRunEnv names and a built-in scenario's grower.
 const (
-	liveEnv = "LEGION_MEMORY_GUARD_LIVE"
-	// liveGuardEnv is `on`, the guard at its defaults or at liveSettingsEnv's, or `off`, no guard
-	// at all: the negative control, which the kernel is expected to end.
-	liveGuardEnv = "LEGION_MEMORY_GUARD_LIVE_GUARD"
-	// liveSettingsEnv is the JSON of a shimwire.LauncherMemoryGuard, or empty for the defaults.
-	liveSettingsEnv = "LEGION_MEMORY_GUARD_LIVE_SETTINGS"
-	// liveRunEnv is the scenario, run as `/bin/sh -c`. A growth scenario starts with `exec`, so the
-	// scenario's root process is the one that grows, and the one the guard must end.
-	liveRunEnv = "LEGION_MEMORY_GUARD_LIVE_RUN"
-	// liveExpectEnv is `ended` or `kept`, what the guard must do to the scenario; the guard off
-	// ignores it.
-	liveExpectEnv = "LEGION_MEMORY_GUARD_LIVE_EXPECT"
-	// liveSecondsEnv bounds the scenario: a kept scenario still alive after it has been kept, and a
-	// scenario to be ended that the guard has not ended by then fails.
-	liveSecondsEnv = "LEGION_MEMORY_GUARD_LIVE_SECONDS"
-	// liveCPUSecondsEnv is how long the guard runs alone before the scenario, for its CPU time.
-	liveCPUSecondsEnv = "LEGION_MEMORY_GUARD_LIVE_CPU_SECONDS"
-	// liveScenarioEnv names a built-in scenario, one whose processes the test starts itself in
-	// place of liveRunEnv's: liveV2Scenario or liveV7Scenario. Empty, the test runs liveRunEnv's
-	// scenario. A built-in scenario runs the guard (liveGuardEnv on), names neither a liveRunEnv
-	// nor a liveExpectEnv, since its verdict is its own checks, and measures no CPU time
-	// (liveCPUSecondsEnv).
-	liveScenarioEnv = "LEGION_MEMORY_GUARD_LIVE_SCENARIO"
-	// liveSparedBytesEnv is how many bytes the test's own process, which the guard spares, holds,
-	// every page written, before the scenario (holdSpared); empty for none. liveV7Scenario holds
-	// liveV7SparedPercent of the limit there itself, and refuses it.
+	liveEnv            = "LEGION_MEMORY_GUARD_LIVE"
+	liveGuardEnv       = "LEGION_MEMORY_GUARD_LIVE_GUARD"
+	liveSettingsEnv    = "LEGION_MEMORY_GUARD_LIVE_SETTINGS"
+	liveRunEnv         = "LEGION_MEMORY_GUARD_LIVE_RUN"
+	liveExpectEnv      = "LEGION_MEMORY_GUARD_LIVE_EXPECT"
+	liveSecondsEnv     = "LEGION_MEMORY_GUARD_LIVE_SECONDS"
+	liveCPUSecondsEnv  = "LEGION_MEMORY_GUARD_LIVE_CPU_SECONDS"
+	liveScenarioEnv    = "LEGION_MEMORY_GUARD_LIVE_SCENARIO"
 	liveSparedBytesEnv = "LEGION_MEMORY_GUARD_LIVE_SPARED_BYTES"
-	// liveIssuePodEnv set to 1 runs the guard with Config.IssuePod true, the rules of an issue
-	// pod's guard alone (the end of a role's grown agent and the steps after a give-up); empty or 0
-	// runs it with the field false.
-	liveIssuePodEnv = "LEGION_MEMORY_GUARD_LIVE_ISSUE_POD"
-	liveHolderEnv   = "LEGION_MEMORY_GUARD_LIVE_HOLDER"
-	// liveHolderBytesEnv is how many bytes a holder holds, liveHolderBytes where it is empty, and
-	// liveHolderGrowEnv set to 1 makes the holder a grower, which then adds liveGrowStep every
-	// liveGrowEvery until it is killed.
+	liveIssuePodEnv    = "LEGION_MEMORY_GUARD_LIVE_ISSUE_POD"
+	liveHolderEnv      = "LEGION_MEMORY_GUARD_LIVE_HOLDER"
 	liveHolderBytesEnv = "LEGION_MEMORY_GUARD_LIVE_HOLDER_BYTES"
 	liveHolderGrowEnv  = "LEGION_MEMORY_GUARD_LIVE_HOLDER_GROW"
 )
 
 const (
-	liveProc   = "/proc"
-	liveCgroup = "/sys/fs/cgroup/memory"
-	// liveHolderBytes is what the holder allocates and writes: memory in a process the guard may
-	// end, smaller than any scenario it must end, so a guard that ends the holder ended the wrong
-	// process.
-	liveHolderBytes = 256 << 20
-	// liveIdleSleeps is how many idle processes the test starts beside the holder, so that a scan
-	// reads about as many processes as an issue pod holds whose deployment defines no role of its
-	// own.
+	liveProc              = "/proc"
+	liveCgroup            = "/sys/fs/cgroup/memory"
+	liveHolderBytes       = 256 << 20
 	liveIdleSleeps        = 50
 	liveSampleEvery       = 100 * time.Millisecond
 	liveSecondsDefault    = 120
 	liveCPUSecondsDefault = 60
-	// liveStartBound bounds the holder's start: writing 256 MiB takes about a second.
-	liveStartBound = time.Minute
-	// liveExitBound bounds how long a process sent SIGKILL takes to exit.
-	liveExitBound = time.Minute
-	// liveReportGrace is how long the test waits for the guard's report of a kill once the
-	// scenario has exited by SIGKILL: the guard reads the cgroup's counter between its kill and
-	// its report.
-	liveReportGrace = 5 * time.Second
-	// liveFallBound bounds the wait for the reading to fall after a kill: the longest wait the
-	// settings allow, so a fall slower than the guard's own wait is still measured.
-	liveFallBound = shimwire.MemoryGuardWaitMax * time.Second
-	// liveDeadlineMargin is what the test leaves of the test binary's deadline for its own end, so
-	// a -timeout shorter than the run ends in a verdict line and not in the binary's panic.
-	liveDeadlineMargin = 15 * time.Second
-	// liveRelayLineBytes bounds one relayed line of the holder's or the scenario's output, so each
-	// is one write that no other line splits.
-	liveRelayLineBytes = 1024
-	// liveStamp is RFC 3339 with milliseconds, the time every line carries.
-	liveStamp = "2006-01-02T15:04:05.000Z07:00"
+	liveStartBound        = time.Minute
+	liveExitBound         = time.Minute
+	liveReportGrace       = 5 * time.Second
+	liveFallBound         = shimwire.MemoryGuardWaitMax * time.Second
+	liveDeadlineMargin    = 15 * time.Second
+	liveRelayLineBytes    = 1024
+	liveStamp             = "2006-01-02T15:04:05.000Z07:00"
 
 	liveDeadlineReason = "the test binary's deadline came first: run with a longer -timeout"
 	liveGuardOffReason = "the guard turned off for good; its off line says why"
 )
 
-// The built-in scenarios (liveScenarioEnv), each the run of one live check of the guard, which this
-// file calls by the first part of its name, v2 and v7. liveV2Scenario is the processes line and
-// the act share at an issue pod's defaults: the spared process holds liveSparedBytesEnv's bytes
-// (1 GiB in the Jobs that run it), three holders the guard may end hold liveV2HolderBytes,
-// liveSmalls more hold liveSmallBytes each, and then one grower adds liveGrowStep every
-// liveGrowEvery up to the mark (runV2). liveV7Scenario is the step after a give-up: the spared
-// process holds liveV7SparedPercent of the limit and liveV7Holders holders the guard may end hold
-// liveV7HolderBytes each, so the guard gives the rise up with nothing to end, and once it has said
-// so one grower starts (runV7). Each holder and each small one is a python3 running
-// liveHolderScript; the grower is the test binary again (holdMemory).
 const (
-	liveV2Scenario = "v2-processes"
-	liveV7Scenario = "v7-after-stop"
-	// liveRole is the role the built-in scenarios' classifier gives the test's own process, which
-	// it protects, and each process the scenario starts, which it does not (classify), so each
-	// processes line names the spared process with its role and sums that role.
-	liveRole = "live"
-	// liveIssueActDefault is an issue pod's default act share, which v2's verdict holds the guard's
-	// started line and its first kill to where liveSettingsEnv sets no settings.
-	// It is the head's shimwire.MemoryGuardIssueActDefault, which this file cannot name: v2's
-	// negative control builds the file in main's package, which has no such constant.
+	liveV2Scenario      = "v2-processes"
+	liveV7Scenario      = "v7-after-stop"
+	liveRole            = "live"
 	liveIssueActDefault = 75
 	liveSmalls          = 100
 	liveSmallBytes      = 2 << 20
 	liveGrowStep        = 64 << 20
 	liveGrowEvery       = 250 * time.Millisecond
-	// liveKillSlack is how far above the mark v2 lets the first kill's reading be: 108 MB.
-	liveKillSlack = 108_000_000
-	// liveSizePercent is how far, in percent of the bytes a process printed it holds, the size a
-	// processes line gives that process may be from them (v2).
+	liveKillSlack       = 108_000_000
 	liveSizePercent     = 5
 	liveV7SparedPercent = 77
 	liveV7Holders       = 2
 	liveV7HolderBytes   = 50 << 20
-	// liveKillLineBound bounds v2's wait for the processes line of the first kill, whose scan
-	// starts at the kill's reading and whose line comes at the guard's reading after the scan ends.
-	liveKillLineBound = 30 * time.Second
-	// The guard's words a verdict reads that main's package lacks, so this file writes them itself:
-	// the processes line's prefix (processesLine), two of its triggers (triggerBand, triggerKill),
-	// the since-stop rule (ruleSinceStop), and the least time between two band scans of a stay
-	// (bandScanEvery).
+	liveKillLineBound   = 30 * time.Second
 	liveProcessesPrefix = linePrefix + "processes "
 	liveTriggerBand     = "band"
 	liveTriggerKill     = "kill"
@@ -159,20 +87,8 @@ const (
 	liveBandEvery       = 10 * time.Second
 )
 
-// liveV2HolderBytes is what v2's three holders hold, each a process the guard may end.
 var liveV2HolderBytes = []int{200 << 20, 400 << 20, 800 << 20}
 
-// liveHolderScript is a built-in scenario's holder and small process, run as `python3 -c` with
-// the bytes it holds as its argument: it maps them anonymous and private, as liveHold maps the
-// test's own, writes one byte of every page so each is resident, says so on stdout (`held
-// bytes=…`), and sleeps until it is killed. Python's mmap of no file maps shared by default, whose
-// pages are shared memory rather than the AnonPages the guard reads, so it asks for a private map.
-// Each is a python3 and not the test binary again because a copy of the Go test binary holds about
-// 13.5 MiB of anonymous memory of its own: in a v2 run the processes line read each 2 MiB one at
-// about 15.5 MiB, some of them past the line's 16 MiB floor, and the 200 MiB holder at
-// 223,854,592 B, 6.7% over its bytes. This script measured
-// in an issue pod under gVisor reads 7,452 kB of smaps Anonymous holding 2 MiB and 209,880 kB
-// holding 200 MiB, about 5 MiB over its bytes, 2.5% of the smallest holder's.
 const liveHolderScript = `import mmap, sys, time
 n = int(sys.argv[1])
 m = mmap.mmap(-1, n, flags=mmap.MAP_PRIVATE)
@@ -183,23 +99,6 @@ while True:
     time.sleep(3600)
 `
 
-// TestMemoryGuardLiveSandbox runs the real guard, with the pidfd kill and the wall clock, on this
-// machine's own /proc and memory cgroup, against one scenario: liveRunEnv's, or a built-in one
-// (liveScenarioEnv). INFRA-3557's Jobs run it in gVisor pods of each size, and its lines are the
-// record the act share's default is set from; builds Jobs run the built-in scenarios at a pull
-// request's head and, as their negative controls, in main's package with this file copied in,
-// which is why the file names nothing main's package lacks (liveSetBool, liveIssueActDefault). In a
-// scenario of liveRunEnv's the guard has no classifier, so it protects the test process alone, as
-// the launcher protects itself; a built-in scenario's classifier protects the test process too, and
-// gives it and the scenario's processes a role (classify).
-//
-// Every line goes straight to stdout, one write each and none buffered, starts `live: ` and ends
-// with its time (`at=`), so a pod the kernel ends keeps every line written before the end. The
-// last line is `live: verdict PASS` or `live: verdict FAIL reason=…`, except in a run the kernel
-// ends, which is what the guard off is expected to end in. A built-in scenario prints each check of
-// its verdict on a `live: check` line before it, and its verdict line names them: `live: verdict
-// PASS checks=…`, or `live: verdict FAIL reason=failed checks: …`, each failed check with what it
-// read, then the ones that passed.
 func TestMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(liveHolderEnv) == "1" {
 		holdMemory()
@@ -220,10 +119,6 @@ func TestMemoryGuardLiveSandbox(t *testing.T) {
 	out.printf("verdict PASS")
 }
 
-// holdMemory is a holder, the test binary started again with liveHolderEnv: it holds
-// liveHolderBytesEnv's bytes, liveHolderBytes where that names none, every page written (liveHold),
-// says so on stdout, and sleeps until it is killed. A grower (liveHolderGrowEnv) adds liveGrowStep
-// every liveGrowEvery after that, every page written, and says what it holds after each step.
 func holdMemory() {
 	n := liveHolderBytes
 	if text := os.Getenv(liveHolderBytesEnv); text != "" {
@@ -254,9 +149,6 @@ func holdMemory() {
 	}
 }
 
-// liveHold maps n bytes of anonymous memory outside the Go heap and writes every page of it, so
-// the process's smaps counts each page as Anonymous and no collection of the heap moves the size
-// the guard reads; nothing for n of 0. The mapping stays for the process's life.
 func liveHold(n int) ([]byte, error) {
 	if n == 0 {
 		return nil, nil
@@ -271,23 +163,17 @@ func liveHold(n int) ([]byte, error) {
 	return held, nil
 }
 
-// liveConfig is the run the environment asks for.
 type liveConfig struct {
-	guardOn bool
-	// settings are what the guard runs by; wire is liveSettingsEnv's, nil for the defaults.
+	guardOn   bool
 	settings  Settings
 	wire      *shimwire.LauncherMemoryGuard
 	run       string
 	expect    string
 	bound     time.Duration
 	cpuWindow time.Duration
-	// scenario is the built-in scenario (liveScenarioEnv), "" for liveRunEnv's; spared the bytes
-	// the test's own process holds before the scenario (liveSparedBytesEnv, or v7's share of the
-	// limit, which printStart reckons); issuePod whether the guard runs as an issue pod's
-	// (liveIssuePodEnv).
-	scenario string
-	spared   uint64
-	issuePod bool
+	scenario  string
+	spared    uint64
+	issuePod  bool
 }
 
 func readLiveConfig() (liveConfig, error) {
@@ -373,7 +259,6 @@ func readLiveConfig() (liveConfig, error) {
 	return c, nil
 }
 
-// liveSeconds is the whole number of seconds name holds, or fallback where it holds none.
 func liveSeconds(name string, fallback int) (time.Duration, error) {
 	text := os.Getenv(name)
 	if text == "" {
@@ -386,17 +271,12 @@ func liveSeconds(name string, fallback int) (time.Duration, error) {
 	return time.Duration(n) * time.Second, nil
 }
 
-// liveLog writes the live test's lines to stdout, each whole line in one write and none buffered,
-// so a pod the kernel ends keeps every line written before the end. A line starts `live: ` and
-// ends with its time.
 type liveLog struct{ mu sync.Mutex }
 
-// printf writes one line, stamped with the time it is written.
 func (l *liveLog) printf(format string, args ...any) {
 	l.write(fmt.Sprintf(format, args...) + " at=" + liveTime(time.Now()))
 }
 
-// write writes text, which carries its own time, as one line.
 func (l *liveLog) write(text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -405,7 +285,6 @@ func (l *liveLog) write(text string) {
 
 func liveTime(t time.Time) string { return t.UTC().Format(liveStamp) }
 
-// liveMS is d in milliseconds, or none for a d below 0, which is a time never measured.
 func liveMS(d time.Duration) string {
 	if d < 0 {
 		return "none"
@@ -413,14 +292,11 @@ func liveMS(d time.Duration) string {
 	return strconv.FormatFloat(float64(d)/float64(time.Millisecond), 'f', 1, 64)
 }
 
-// liveRun is one run of the live test, its steps in the order run takes them.
 type liveRun struct {
-	t   *testing.T
-	out *liveLog
-	cfg liveConfig
-	ctx context.Context
-	// limit is the container's limit, as printStart read it, and python the python3 a built-in
-	// scenario's holders run (runBuiltIn).
+	t      *testing.T
+	out    *liveLog
+	cfg    liveConfig
+	ctx    context.Context
 	limit  uint64
 	python string
 
@@ -435,25 +311,14 @@ type liveRun struct {
 	samplerDone chan struct{}
 	finished    bool
 
-	// A built-in scenario's processes (liveScenarioEnv): holders and smalls are the pids of the ones
-	// that hold still, in the order they started, and bytes what each of those and the test's own
-	// process said they hold. mu guards ours, each process the scenario started by its pid, with its
-	// kind, which the classifier reads on the guard's goroutines, and growth, the grower's bytes
-	// after each of its steps with the time the test read them, which the grower's relay writes.
 	holders, smalls []int
 	bytes           map[int]uint64
 	mu              sync.Mutex
 	ours            map[int]string
 	growth          []liveGrowth
-	// checks names the checks of a built-in scenario's verdict once every one has passed, for the
-	// verdict line.
-	checks string
+	checks          string
 }
 
-// run takes the run's steps and answers why it fails, or "" when it passes. Each step's processes
-// are ended before it returns, except the holders' and the idle sleeps', which the test's cleanup
-// ends after the verdict line. The test's own process holds its spared bytes first, before any
-// process of the scenario starts (holdSpared).
 func (r *liveRun) run() string {
 	cfg, err := readLiveConfig()
 	if err != nil {
@@ -496,7 +361,6 @@ func (r *liveRun) run() string {
 	}
 }
 
-// liveDeadline is a context that ends liveDeadlineMargin before the test binary's own deadline.
 func liveDeadline(t *testing.T) (context.Context, context.CancelFunc) {
 	if deadline, ok := t.Deadline(); ok {
 		return context.WithDeadline(context.Background(), deadline.Add(-liveDeadlineMargin))
@@ -504,11 +368,6 @@ func liveDeadline(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
 
-// printStart prints the start line: the guard's mode and settings, the limit and AnonPages read
-// once, the mark, the kernel's version (gVisor's own under gVisor), the test's pid, and the
-// built-in scenario, the bytes the test's own process holds before the scenario, and whether the
-// guard runs as an issue pod's, `absent` where this build's Config has no IssuePod (main's). It
-// keeps the limit, and reckons v7's spared bytes from it.
 func (r *liveRun) printStart() string {
 	anon, _, err := liveMeminfo()
 	if err != nil {
@@ -552,10 +411,6 @@ func (r *liveRun) printStart() string {
 	return ""
 }
 
-// holdSpared has the test's own process hold the run's spared bytes, every page written, outside
-// the Go heap (liveHold), so no collection moves the size the guard reads; the guard spares this
-// process, which it reads as its own. It prints the bytes once they are held, and keeps them as
-// what the process said it holds, which v2's verdict reads.
 func (r *liveRun) holdSpared() string {
 	if r.cfg.spared == 0 {
 		return ""
@@ -570,8 +425,6 @@ func (r *liveRun) holdSpared() string {
 	return ""
 }
 
-// startHelpers starts the holder, waits until it holds its memory, and starts the idle sleeps.
-// The test's cleanup kills and waits for each, whatever the outcome.
 func (r *liveRun) startHelpers() string {
 	ready := make(chan struct{})
 	var once sync.Once
@@ -617,13 +470,6 @@ func (r *liveRun) startHelpers() string {
 	return ""
 }
 
-// startGuard starts the real guard, its lines printed as the test's own, its readings, kills and,
-// in a built-in scenario, lines watched (guardWatch), at the settings the run asks for: the
-// defaults, or liveSettingsEnv's as the guard's Config.Start, which main's package and the head's
-// both take, where the arguments of Apply differ between them (the head's takes the role and
-// agentKills too). A built-in scenario's guard has a classifier (classify). The guard runs as an
-// issue pod's where liveIssuePodEnv says so, through Config.IssuePod set by its name
-// (liveSetBool), since main's Config has no such field; the start line says where it has none.
 func (r *liveRun) startGuard() {
 	r.watch = &guardWatch{act: r.cfg.settings.ActPercent, notify: make(chan struct{}, 1), keep: r.cfg.scenario != ""}
 	cfg := Config{
@@ -661,11 +507,6 @@ func (r *liveRun) startGuard() {
 	}
 }
 
-// measureCPU runs the guard alone for the CPU window, with no scenario and no sampling, and
-// prints the CPU time the test process used over it: the guard's own plus that of the idle rest of
-// the test process (the Go runtime, and the goroutines that wait on the holder and relay its
-// output), which one process cannot tell apart. The window starts as the guard does, so its first
-// reading, and the scan for the hourly line that reading starts, count in it.
 func (r *liveRun) measureCPU() string {
 	userBefore, sysBefore, err := liveCPU()
 	if err != nil {
@@ -691,7 +532,6 @@ func (r *liveRun) measureCPU() string {
 	return ""
 }
 
-// liveCPU is the user and system CPU time the test process has used so far, every thread of it.
 func liveCPU() (user, sys time.Duration, err error) {
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
@@ -700,17 +540,12 @@ func liveCPU() (user, sys time.Duration, err error) {
 	return time.Duration(usage.Utime.Nano()), time.Duration(usage.Stime.Nano()), nil
 }
 
-// startScenario starts the scenario in a process group of its own, so the test can end whatever
-// it started, and the sampler beside it.
 func (r *liveRun) startScenario() string {
 	cmd := exec.Command("/bin/sh", "-c", r.cfg.run)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	return r.runScenario("scenario", cmd, nil)
 }
 
-// runScenario starts cmd as the run's scenario, its output relayed behind name and each line also
-// handed to onLine where that is set, and the sampler beside it: liveRunEnv's scenario, or a
-// built-in scenario's grower (startGrower).
 func (r *liveRun) runScenario(name string, cmd *exec.Cmd, onLine func(string)) string {
 	scenario, err := startLiveChild(r.out, name, cmd, onLine)
 	if err != nil {
@@ -727,8 +562,6 @@ func (r *liveRun) runScenario(name string, cmd *exec.Cmd, onLine func(string)) s
 	return ""
 }
 
-// awaitOff waits, with no guard, for the scenario to end. The kernel is expected to end the pod
-// first, so a scenario that ends by itself is a negative control that never reached the kill.
 func (r *liveRun) awaitOff() string {
 	select {
 	case <-r.scenario.done:
@@ -740,9 +573,6 @@ func (r *liveRun) awaitOff() string {
 		r.scenario.state)
 }
 
-// awaitEnded waits for the guard to end the scenario, and passes when its first kill is the
-// scenario's root, the root ended by SIGKILL, and the holder is alive. It prints the kill's
-// measurements whenever the kill was the root's.
 func (r *liveRun) awaitEnded() string {
 	root := r.scenario.cmd.Process.Pid
 	k, reason := r.awaitFirstKill()
@@ -784,8 +614,6 @@ func (r *liveRun) awaitEnded() string {
 	return finish
 }
 
-// awaitFirstKill waits for the guard's first kill, and answers why there is none: the scenario
-// ended by itself, the bound passed, or the guard turned off.
 func (r *liveRun) awaitFirstKill() (watchedKill, string) {
 	bound := time.NewTimer(r.cfg.bound)
 	defer bound.Stop()
@@ -819,8 +647,6 @@ func (r *liveRun) awaitFirstKill() (watchedKill, string) {
 	}
 }
 
-// awaitKept waits for the scenario to end by itself or to outlive the bound, and passes when it
-// ended with status 0 or was alive at the bound, the guard ended nothing, and the holder is alive.
 func (r *liveRun) awaitKept() string {
 	bound := time.NewTimer(r.cfg.bound)
 	defer bound.Stop()
@@ -870,15 +696,11 @@ func liveKeptKillReason(k watchedKill) string {
 	return fmt.Sprintf(`the guard ended pid %d: executable="%s"`, k.PID, k.Executable)
 }
 
-// liveSIGKILL is whether state is a process ended by SIGKILL.
 func liveSIGKILL(state *os.ProcessState) bool {
 	status, ok := state.Sys().(syscall.WaitStatus)
 	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
-// finishScenario ends the scenario's process group, whatever of it still runs, stops the sampler
-// and prints the end line, once. byTest is the scenario's root still running when the test ended
-// it, and reason is why the run's samples cannot be trusted, or "".
 func (r *liveRun) finishScenario() (byTest bool, reason string) {
 	if r.finished {
 		return false, ""
@@ -904,8 +726,6 @@ func (r *liveRun) finishScenario() (byTest bool, reason string) {
 	return byTest, ""
 }
 
-// teardown ends what the run started and has not ended, before the verdict line: the scenario
-// and the guard.
 func (r *liveRun) teardown() {
 	if r.scenario != nil {
 		r.finishScenario()
@@ -915,20 +735,13 @@ func (r *liveRun) teardown() {
 	}
 }
 
-// liveChild is a process the live test started, its output relayed as the test's own lines and
-// its exit watched on a goroutine of its own.
 type liveChild struct {
-	cmd *exec.Cmd
-	// group is the child leading a process group of its own, which end kills whole.
+	cmd   *exec.Cmd
 	group bool
 	done  chan struct{}
-	// state is the child's exit, set before done closes.
 	state *os.ProcessState
 }
 
-// startLiveChild starts cmd with its stdout and stderr relayed as lines that start with name,
-// each also handed to onLine when it is set. The child holds the pipe's write end alone, so Wait
-// does not wait for the relay, nor for a grandchild that keeps the pipe open.
 func startLiveChild(out *liveLog, name string, cmd *exec.Cmd, onLine func(string)) (*liveChild, error) {
 	read, write, err := os.Pipe()
 	if err != nil {
@@ -951,9 +764,6 @@ func startLiveChild(out *liveLog, name string, cmd *exec.Cmd, onLine func(string
 	return c, nil
 }
 
-// relayLines prints each line of r as the test's own, escaped and cut to liveRelayLineBytes. A
-// line longer than the scanner holds ends the relay, and the rest is read and dropped so the child
-// never blocks on a full pipe.
 func relayLines(out *liveLog, name string, r *os.File, onLine func(string)) {
 	defer r.Close()
 	scanner := bufio.NewScanner(r)
@@ -980,8 +790,6 @@ func (c *liveChild) alive() bool {
 	}
 }
 
-// end sends SIGKILL to the child, or to its whole process group when it leads one, and answers
-// whether the child has exited within liveExitBound.
 func (c *liveChild) end() bool {
 	if c.group {
 		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
@@ -996,37 +804,20 @@ func (c *liveChild) end() bool {
 	}
 }
 
-// guardWatch is what the test learns from the guard's own loop: each reading through the guard's
-// observe hook, each kill through its Sink and, where keep is set, each line through its Logf, all
-// called on that loop and read by the test's goroutine under mu. notify wakes the test at each
-// kill, at each kill's fall and at each line the watch keeps.
 type guardWatch struct {
 	act    int
 	notify chan struct{}
-	// keep is whether the watch keeps every reading and every line of the guard's, which a built-in
-	// scenario's verdict reads (liveScenarioEnv). It is set before the guard starts.
-	keep bool
+	keep   bool
 
-	mu sync.Mutex
-	// last is the latest reading's time, and longest the longest time from one reading to the
-	// next over the whole run.
-	last    time.Time
-	longest time.Duration
-	// riseStart is the time of the first reading at or above the mark since the reading was last
-	// below it: the start of the rise a kill decides on.
+	mu        sync.Mutex
+	last      time.Time
+	longest   time.Duration
 	riseStart time.Time
 	killed    []watchedKill
-	// readings and lines are the guard's readings and lines, in the order it took and wrote them,
-	// where keep is set.
-	readings []liveReading
-	lines    []liveGuardLine
+	readings  []liveReading
+	lines     []liveGuardLine
 }
 
-// watchedKill is one kill the guard reported, with the time from its rise's first reading at or
-// above the mark to the kill (decision, below 0 when none was seen), and from the kill to the
-// first reading that has fallen by the guard's own rule (fall, once fallen). reading is the index
-// among the watch's readings of the reading the guard sent it at, its latest when its sink took the
-// kill, -1 where the watch keeps none.
 type watchedKill struct {
 	Kill
 	decision time.Duration
@@ -1054,8 +845,6 @@ func (w *guardWatch) observe(now time.Time, reading, limit uint64) {
 	}
 	for i := range w.killed {
 		k := &w.killed[i]
-		// The guard's own rule (fell): below the reading at the kill by any amount, or below the
-		// mark.
 		if !k.fallen && fell(k.ReadingBytes, reading, mark) {
 			k.fallen, k.fall = true, now.Sub(k.At)
 			w.poke()
@@ -1074,8 +863,6 @@ func (w *guardWatch) sink(k Kill) {
 	w.poke()
 }
 
-// line keeps one of the guard's lines where the watch keeps them, with the time it came and the
-// index of the guard's latest reading, the one it wrote the line at, and wakes the test.
 func (w *guardWatch) line(text string) {
 	if !w.keep {
 		return
@@ -1086,7 +873,6 @@ func (w *guardWatch) line(text string) {
 	w.poke()
 }
 
-// findLine is the index among the kept lines of the first that match holds for.
 func (w *guardWatch) findLine(match func(string) bool) (int, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1094,7 +880,6 @@ func (w *guardWatch) findLine(match func(string) bool) (int, bool) {
 	return i, i >= 0
 }
 
-// kept is the readings and the lines the watch has kept so far.
 func (w *guardWatch) kept() ([]liveReading, []liveGuardLine) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1108,7 +893,6 @@ func (w *guardWatch) poke() {
 	}
 }
 
-// firstKill is the first kill the guard reported, as the watch knows it now.
 func (w *guardWatch) firstKill() (watchedKill, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1130,7 +914,6 @@ func (w *guardWatch) longestInterval() time.Duration {
 	return w.longest
 }
 
-// await waits until done holds, d passes or ctx ends, asking done again at each kill and fall.
 func (w *guardWatch) await(ctx context.Context, d time.Duration, done func() bool) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -1145,15 +928,10 @@ func (w *guardWatch) await(ctx context.Context, d time.Duration, done func() boo
 	}
 }
 
-// liveSampler prints one sample line each liveSampleEvery while the scenario runs, and keeps the
-// highest sample by AnonPages and the largest rise of AnonPages from one sample to the next. Its
-// fields are the sampler's goroutine's until that has stopped.
 type liveSampler struct {
-	out   *liveLog
-	root  int
-	smaps []byte
-	// memfds are the memfds a sample's sizes have counted (addHeldMemfds), emptied at each
-	// sample.
+	out    *liveLog
+	root   int
+	smaps  []byte
 	memfds map[memfdID]bool
 
 	samples     int
@@ -1183,8 +961,6 @@ func (s *liveSampler) run(ended, stop <-chan struct{}) {
 	}
 }
 
-// take prints one sample: the pod's AnonPages, the cgroup's counter and Shmem, and the
-// scenario's largest process (largest).
 func (s *liveSampler) take() error {
 	at := time.Now()
 	anon, shmem, err := liveMeminfo()
@@ -1210,7 +986,6 @@ func (s *liveSampler) take() error {
 	return nil
 }
 
-// highestField is the highest sample's whole line, quoted, or none before the first sample.
 func (s *liveSampler) highestField() string {
 	if s.samples == 0 {
 		return "none"
@@ -1218,19 +993,11 @@ func (s *liveSampler) highestField() string {
 	return `"` + s.highestText + `"`
 }
 
-// liveProcess is one of the scenario's processes as a sample prints it: its smaps' Anonymous
-// sum, its size by the guard's own rule (smapsSize and addHeldMemfds), and its VmRSS.
 type liveProcess struct {
 	pid                    int
 	anonymous, size, vmRSS uint64
 }
 
-// largest is the scenario's largest process by the guard's own rule, among its root and the
-// root's descendants by their PPid chain: each one's smaps size, and the memfds it holds open by
-// a descriptor that none of them maps and no larger one of them holds, each at its size or shmem,
-// the sample's Shmem reading, whichever is less, ranked as the guard ranks them (addHeldMemfds),
-// so a process that grows a memfd it never maps shows that memfd's size up to Shmem. pid 0 when
-// none could be read.
 func (s *liveSampler) largest(shmem uint64) liveProcess {
 	if s.memfds == nil {
 		s.memfds = map[memfdID]bool{}
@@ -1258,8 +1025,6 @@ func (s *liveSampler) largest(shmem uint64) liveProcess {
 	return top
 }
 
-// liveDescendants is root and every process whose PPid chain leads to it, each as its stat reads
-// (the root by its pid alone where its stat cannot be read).
 func liveDescendants(root int) []*Process {
 	procs := map[int]*Process{root: {PID: root}}
 	entries, err := os.ReadDir(liveProc)
@@ -1295,9 +1060,6 @@ func liveDescendants(root int) []*Process {
 	return family
 }
 
-// smapsAnonymous is the sum of a smaps' Anonymous lines alone, which a sample prints beside the
-// guard's size so a reader sees what the shared mappings and the memfds held by a descriptor
-// added.
 func smapsAnonymous(data []byte) uint64 {
 	var sum uint64
 	for line := range bytes.Lines(data) {
@@ -1310,7 +1072,6 @@ func smapsAnonymous(data []byte) uint64 {
 	return sum
 }
 
-// liveMeminfo is the pod's AnonPages and Shmem from /proc/meminfo, in bytes.
 func liveMeminfo() (anon, shmem uint64, err error) {
 	path := filepath.Join(liveProc, "meminfo")
 	data, err := os.ReadFile(path)
@@ -1325,7 +1086,6 @@ func liveMeminfo() (anon, shmem uint64, err error) {
 	return anon, shmem, nil
 }
 
-// liveCount is the one number the file at path holds, such as the cgroup's limit or counter.
 func liveCount(path string) (uint64, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1338,39 +1098,28 @@ func liveCount(path string) (uint64, error) {
 	return n, nil
 }
 
-// liveReading is one of the guard's readings as its observe hook took it: the time its clock read
-// as it took it, AnonPages and the limit.
 type liveReading struct {
 	at             time.Time
 	reading, limit uint64
 }
 
-// liveGuardLine is one of the guard's lines, with the time the watch took it and the index among
-// the watch's readings of the reading the guard wrote it at, -1 before the first.
 type liveGuardLine struct {
 	text    string
 	reading int
 	at      time.Time
 }
 
-// liveGrowth is what the grower said it held after one of its steps, at the time the test read it.
 type liveGrowth struct {
 	at    time.Time
 	bytes uint64
 }
 
-// liveCheck is one part of a built-in scenario's verdict: its name, whether it held, and what it
-// read.
 type liveCheck struct {
 	name   string
 	ok     bool
 	detail string
 }
 
-// runBuiltIn runs a built-in scenario (liveScenarioEnv) once the test's own process holds its
-// spared bytes: it finds the python3 its holders run, starts the processes that hold still and
-// waits until each holds its bytes (startHolders), starts the guard after them, so its first reading
-// reads them, waits for the guard's started line, and goes on as the scenario does (runV2, runV7).
 func (r *liveRun) runBuiltIn() string {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -1393,9 +1142,6 @@ func (r *liveRun) runBuiltIn() string {
 	return r.runV7()
 }
 
-// startHolders starts the built-in scenario's processes that the guard may end and that hold
-// still, each a python3 holder (startHeld), and waits until each holds its bytes: v2's three
-// holders, and after them its liveSmalls small ones, or v7's liveV7Holders holders.
 func (r *liveRun) startHolders() string {
 	if r.cfg.scenario != liveV2Scenario {
 		return r.startBatch("holder", slices.Repeat([]int{liveV7HolderBytes}, liveV7Holders), &r.holders)
@@ -1406,9 +1152,6 @@ func (r *liveRun) startHolders() string {
 	return r.startBatch("small", slices.Repeat([]int{liveSmallBytes}, liveSmalls), &r.smalls)
 }
 
-// startBatch starts one holder of kind for each of sizes, all at once, keeps each one's pid in pids
-// and its bytes as what it holds, and waits until each says it holds them, liveStartBound at most
-// for the batch.
 func (r *liveRun) startBatch(kind string, sizes []int, pids *[]int) string {
 	children := make([]*liveChild, 0, len(sizes))
 	readies := make([]<-chan struct{}, 0, len(sizes))
@@ -1438,10 +1181,6 @@ func (r *liveRun) startBatch(kind string, sizes []int, pids *[]int) string {
 	return ""
 }
 
-// startHeld starts one holder of a built-in scenario, a process the guard may end that holds n
-// bytes, a python3 running liveHolderScript, takes its pid as the scenario's for the classifier as
-// soon as it has started, and answers a channel closed once it says it holds them (heldLines). The
-// test's cleanup kills it.
 func (r *liveRun) startHeld(kind string, n int) (*liveChild, <-chan struct{}, error) {
 	ready := make(chan struct{})
 	var once sync.Once
@@ -1457,10 +1196,6 @@ func (r *liveRun) startHeld(kind string, n int) (*liveChild, <-chan struct{}, er
 	return child, ready, nil
 }
 
-// startGrower starts the built-in scenario's grower, the test binary again as a holder of no bytes
-// that grows (holdMemory), as the run's scenario, in a process group of its own, with the sampler
-// beside it (runScenario), so the waits for the guard's kill read its end as they read a liveRunEnv
-// scenario's, and takes its pid as the scenario's for the classifier.
 func (r *liveRun) startGrower() string {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryGuardLiveSandbox$")
 	cmd.Env = append(os.Environ(), liveHolderEnv+"=1", liveHolderBytesEnv+"=0", liveHolderGrowEnv+"=1")
@@ -1473,10 +1208,6 @@ func (r *liveRun) startGrower() string {
 	return ""
 }
 
-// heldLines is the function cmd's relay hands each line of the process's output, a built-in
-// scenario's process of kind, the grower where grow is set: each line that says what the process
-// holds is printed with the process's kind, pid and bytes, the grower's bytes are kept after each
-// step (growth), and the first such line calls held.
 func (r *liveRun) heldLines(kind string, cmd *exec.Cmd, grow bool, held func()) func(string) {
 	return func(line string) {
 		said, first, ok := liveHeldBytes(line)
@@ -1488,7 +1219,6 @@ func (r *liveRun) heldLines(kind string, cmd *exec.Cmd, grow bool, held func()) 
 			r.growth = append(r.growth, liveGrowth{at: time.Now(), bytes: said})
 			r.mu.Unlock()
 		}
-		// The relay starts once cmd has started, so its Process is set.
 		r.out.printf("process kind=%s pid=%d bytes=%d", kind, cmd.Process.Pid, said)
 		if first {
 			held()
@@ -1496,8 +1226,6 @@ func (r *liveRun) heldLines(kind string, cmd *exec.Cmd, grow bool, held func()) 
 	}
 }
 
-// liveHeldBytes is the bytes a holder's line says it holds: its first, `held bytes=…`, or a
-// grower's after a step, `grew bytes=…`; ok is false for any other line.
 func liveHeldBytes(line string) (n uint64, first, ok bool) {
 	text, first := strings.CutPrefix(line, "held bytes=")
 	if !first {
@@ -1509,20 +1237,12 @@ func liveHeldBytes(line string) (n uint64, first, ok bool) {
 	return n, first, err == nil
 }
 
-// adopt takes pid as one of the built-in scenario's processes, of kind, for the classifier.
 func (r *liveRun) adopt(pid int, kind string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ours[pid] = kind
 }
 
-// classify is the built-in scenarios' classifier: the test's own process protected and of
-// liveRole, and each process the scenario started of liveRole and not protected, so each processes
-// line names the spared process with its role and sums that role over the scenario's processes.
-// Every other process, the go command that runs the test among them, is of no role and not
-// protected, as the guard reads any process no classifier knows. A pid the scenario's process held
-// keeps the role after that process has gone, which no scenario reads: each holder lives to the
-// test's end, and the grower's end is the scenario's.
 func (r *liveRun) classify(*Table) map[int]Class {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1534,8 +1254,6 @@ func (r *liveRun) classify(*Table) map[int]Class {
 	return classes
 }
 
-// awaitLine waits for a line of the guard's that match holds for, and answers its index among the
-// watch's lines, or why none came: bound passed, the guard turned off, or the test's deadline.
 func (r *liveRun) awaitLine(what string, bound time.Duration, match func(string) bool) (int, string) {
 	timer := time.NewTimer(bound)
 	defer timer.Stop()
@@ -1556,8 +1274,6 @@ func (r *liveRun) awaitLine(what string, bound time.Duration, match func(string)
 	}
 }
 
-// awaitGrowerEnd waits for the grower to exit where k, the guard's first kill, ended it, then ends
-// what of the scenario is left, which stops the sampler and prints the end line (finishScenario).
 func (r *liveRun) awaitGrowerEnd(k watchedKill) string {
 	if k.PID == r.scenario.cmd.Process.Pid {
 		select {
@@ -1571,11 +1287,6 @@ func (r *liveRun) awaitGrowerEnd(k watchedKill) string {
 	return reason
 }
 
-// runV2 runs v2 once its holders hold and the guard has started (runBuiltIn): it starts the
-// grower, waits for the guard's first kill, the grower's end and the processes line of the first
-// kill, stops the guard, so the line of a scan that ended after its last reading is written too
-// (Guard.Run), and judges every line the guard wrote (liveJudgeV2). A run without that processes
-// line, as main's package writes none, is judged all the same, and fails by name.
 func (r *liveRun) runV2() string {
 	if reason := r.startGrower(); reason != "" {
 		return reason
@@ -1609,10 +1320,6 @@ func (r *liveRun) runV2() string {
 	}))
 }
 
-// runV7 runs v7 once its holders hold and the guard has started (runBuiltIn): it waits for the
-// guard to give the rise up with nothing to end, which it does at its first reading, with the
-// spared bytes held at or above the mark; then it starts the grower, waits for the guard's first
-// kill and the grower's end, stops the guard, and judges the kill (liveJudgeV7).
 func (r *liveRun) runV7() string {
 	if _, reason := r.awaitLine("the guard's stopped line of reason "+reasonNothingToEnd, r.cfg.bound, liveStoppedNothingToEnd); reason != "" {
 		return reason
@@ -1633,9 +1340,6 @@ func (r *liveRun) runV7() string {
 	return r.judge(liveJudgeV7(liveV7Run{limit: r.limit, grower: r.scenario.cmd.Process.Pid, readings: readings, lines: lines, kill: k}))
 }
 
-// judge prints each check of a built-in scenario's verdict on a line of its own, keeps the names of
-// the ones that passed for the verdict line, and answers why the run fails, or "" where every
-// check passed (liveVerdict).
 func (r *liveRun) judge(checks []liveCheck) string {
 	for _, c := range checks {
 		result := "fail"
@@ -1649,9 +1353,6 @@ func (r *liveRun) judge(checks []liveCheck) string {
 	return fail
 }
 
-// liveVerdict is a built-in scenario's verdict from its checks: where each held, pass is
-// `checks=` and their names and fail is ""; else fail is every check that did not hold, each with
-// what it read, then the names of the ones that held.
 func liveVerdict(checks []liveCheck) (pass, fail string) {
 	var passed, failed []string
 	for _, c := range checks {
@@ -1667,10 +1368,6 @@ func liveVerdict(checks []liveCheck) (pass, fail string) {
 	return "", "failed checks: " + strings.Join(failed, "; ") + "; passed checks: " + cmp.Or(strings.Join(passed, ","), "none")
 }
 
-// liveV2Run is what v2's verdict reads (liveJudgeV2): the limit, the act share the verdict holds
-// the guard to and the guard's interval; the test's own pid, the holders', the small ones' and the
-// grower's, with the bytes each but the grower said it holds, and the grower's after each of its
-// steps; how many processes are of liveRole; and the guard's readings, lines and first kill.
 type liveV2Run struct {
 	limit    uint64
 	act      int
@@ -1687,36 +1384,11 @@ type liveV2Run struct {
 	kill     watchedKill
 }
 
-// liveParsed is one processes line of a run, read back, with its index among the run's lines.
 type liveParsed struct {
 	liveProcessesLine
 	line int
 }
 
-// liveJudgeV2 is v2's verdict, one check for each part of v2, each failing by name with what it
-// read, so a run of main's package, which writes no processes line and kills at its own mark of
-// 85%, fails each part it misses:
-//   - started_act_percent: the guard's started line gives the act share v2 holds it to (75);
-//   - first_kill_reading: the first kill came at a reading from that share of the limit to 108 MB
-//     above it;
-//   - first_kill_time: within one of the guard's intervals of its first reading at or above its
-//     mark, by the Observe seam (guardWatch);
-//   - first_kill_ended_grower: the first kill's ended line names the grower;
-//   - no_restart: the container did not restart, since the test is alive to judge;
-//   - processes_lines_read: every processes line reads back;
-//   - band_first: the first line of trigger band started at the first reading of the stay, at or
-//     above 65% of the limit, in which the first kill came;
-//   - band_apart: the band lines' scans started 10 s or more apart;
-//   - kill_line: a line of trigger kill comes after the first kill's ended line;
-//   - band_names: each band line names the spared process with its role, the three holders and the
-//     grower;
-//   - kill_names: the kill line names the spared process with its role and the three holders;
-//   - sizes: each of those lines gives each of those processes a size within 5% of the bytes it
-//     said it holds, the grower's between what it held at the scan's start and at the line;
-//   - small_rest: each of those lines names none of the small ones, and its rest holds their count
-//     and their bytes;
-//   - role_sums: in each of those lines each role's sums, and no role's, are those of its
-//     processes named and in the rest (liveRoleSums).
 func liveJudgeV2(v liveV2Run) []liveCheck {
 	var checks []liveCheck
 	check := func(name string, ok bool, format string, args ...any) {
@@ -1781,8 +1453,6 @@ func liveJudgeV2(v liveV2Run) []liveCheck {
 			gaps = append(gaps, "unknown")
 			continue
 		}
-		// The least the gap can be: from the latest reading the earlier scan may have started at to
-		// the earliest the later one may have.
 		gap := v.readings[after[0]].at.Sub(v.readings[before[len(before)-1]].at)
 		gaps = append(gaps, liveMS(gap))
 		apart = apart && gap >= liveBandEvery
@@ -1869,11 +1539,6 @@ func liveJudgeV2(v liveV2Run) []liveCheck {
 	return checks
 }
 
-// liveRoleSums is what does not add up in p's sums: each role's count and bytes, and no role's,
-// must hold those of the processes p names of it, and what is left of them together must be p's
-// rest; and liveRole's count must be live, the processes of that role the run started and the
-// test's own, less those the scan could not read, and less one more in a line of trigger kill,
-// whose scan may come after the grower the kill ended has gone.
 func liveRoleSums(p liveProcessesLine, live int) []string {
 	named := map[string]liveTotal{}
 	var namedNone liveTotal
@@ -1918,8 +1583,6 @@ func liveRoleSums(p liveProcessesLine, live int) []string {
 	return problems
 }
 
-// liveV7Run is what v7's verdict reads (liveJudgeV7): the limit, the grower's pid, and the guard's
-// readings, lines and first kill.
 type liveV7Run struct {
 	limit    uint64
 	grower   int
@@ -1928,17 +1591,6 @@ type liveV7Run struct {
 	kill     watchedKill
 }
 
-// liveJudgeV7 is v7's verdict, one check for each part of v7:
-//   - gave_up_nothing_to_end: the guard gave the rise up with nothing to end before the grower
-//     started, which the run waited for;
-//   - since_stop_kill: the guard's first kill is the grower's, and its ended line names the
-//     since-stop rule;
-//   - since_stop_reading: it came at a reading no more than 1% of the limit plus one interval's
-//     growth above the lowest reading since the give-up, the last stopped line before the kill's
-//     ended line, whatever its reason, since each give-up starts the lowest again;
-//     one interval's growth is the grower's step, or the largest rise between two of the guard's
-//     readings from the give-up to the kill where that is more;
-//   - no_restart: the container did not restart, since the test is alive to judge.
 func liveJudgeV7(v liveV7Run) []liveCheck {
 	var checks []liveCheck
 	check := func(name string, ok bool, format string, args ...any) {
@@ -1986,8 +1638,6 @@ func liveJudgeV7(v liveV7Run) []liveCheck {
 	return checks
 }
 
-// liveStartedAct is the act share the guard's started line gives, read by the guard's own format
-// (startedLine), and false for any other line.
 func liveStartedAct(line string) (int, bool) {
 	var act, floor int
 	var wait, interval string
@@ -1996,17 +1646,12 @@ func liveStartedAct(line string) (int, bool) {
 	return act, err == nil
 }
 
-// liveEnded is what the guard's ended line says of the process it ended: its pid, its role, the
-// rule that put it first, its size and the reading the kill was sent at.
 type liveEnded struct {
 	pid           int
 	role, rule    string
 	size, reading uint64
 }
 
-// liveParseEnded reads the guard's ended line (endedLine), and is false for any other line. It
-// reads only the fields before `executable="`: the executable comes last and quoted, and its name
-// may hold any text, a `rule=` among it.
 func liveParseEnded(line string) (liveEnded, bool) {
 	rest, ok := strings.CutPrefix(line, linePrefix+"ended ")
 	if !ok {
@@ -2032,8 +1677,6 @@ func liveParseEnded(line string) (liveEnded, bool) {
 	return e, e.pid != 0
 }
 
-// liveIsStopped is whether line is a stopped line of the guard's, of any reason (stoppedLine), and
-// liveStoppedNothingToEnd whether it is one of reason nothing to end (reasonNothingToEnd).
 func liveIsStopped(line string) bool {
 	return strings.HasPrefix(line, linePrefix+"stopped for this rise reason=")
 }
@@ -2042,10 +1685,6 @@ func liveStoppedNothingToEnd(line string) bool {
 	return strings.HasPrefix(line, linePrefix+"stopped for this rise reason="+reasonNothingToEnd+" reading=")
 }
 
-// liveProcessesLine is one processes line of the guard's as liveParseProcesses reads it back: its
-// trigger, the time and the reading its scan started at, the limit, how many
-// processes it names, its rest's count and bytes, its unread and left_out, and its three JSON
-// fields.
 type liveProcessesLine struct {
 	trigger   string
 	at        time.Time
@@ -2061,15 +1700,11 @@ type liveProcessesLine struct {
 	processes []liveListed
 }
 
-// liveTotal is the count and the bytes of the processes of a role, or of no role, that a processes
-// line sums.
 type liveTotal struct {
 	Count int    `json:"count"`
 	Bytes uint64 `json:"bytes"`
 }
 
-// liveListed is one process a processes line names: Role nil for a process of no role, which the
-// line writes null.
 type liveListed struct {
 	PID        int     `json:"pid"`
 	Role       *string `json:"role"`
@@ -2077,10 +1712,6 @@ type liveListed struct {
 	Executable string  `json:"executable"`
 }
 
-// liveParseProcesses reads back one of the guard's processes lines; ok is false for any other line,
-// and err says what of one does not read. The fields up to left_out are `key=value` words; the
-// three after them are each one JSON value, no_role and roles objects and processes the list, which
-// runs to the line's end, so a name's quotes, spaces and ` roles=` read back as they are.
 func liveParseProcesses(line string) (p liveProcessesLine, ok bool, err error) {
 	rest, ok := strings.CutPrefix(line, liveProcessesPrefix)
 	if !ok {
@@ -2140,9 +1771,6 @@ func liveParseProcesses(line string) (p liveProcessesLine, ok bool, err error) {
 	return p, true, nil
 }
 
-// liveStartsOf is the index of each of readings that p's scan may have started at: of p's reading,
-// in bytes, and taken in the second p's at names, since a processes line writes its start to the
-// second (stamp).
 func liveStartsOf(readings []liveReading, p liveProcessesLine) []int {
 	var starts []int
 	for i, r := range readings {
@@ -2153,7 +1781,6 @@ func liveStartsOf(readings []liveReading, p liveProcessesLine) []int {
 	return starts
 }
 
-// liveGrowthAt is what the grower last said it held at or before t, 0 before it said anything.
 func liveGrowthAt(growth []liveGrowth, t time.Time) uint64 {
 	var n uint64
 	for _, g := range growth {
@@ -2165,17 +1792,12 @@ func liveGrowthAt(growth []liveGrowth, t time.Time) uint64 {
 	return n
 }
 
-// liveWithin is whether size is within liveSizePercent of low below and of high above.
 func liveWithin(size, low, high uint64) bool {
 	return size*100 >= low*(100-liveSizePercent) && size*100 <= high*(100+liveSizePercent)
 }
 
 func livePercent(n, limit uint64) float64 { return 100 * float64(n) / float64(limit) }
 
-// liveSetBool sets the bool field name of the struct v points to, and answers whether the struct
-// has such a field. The built-in scenarios set the guard's Config.IssuePod through it by name
-// (startGuard): v2's and v7's negative controls build this file in main's package, whose Config has
-// no such field, so the file cannot name it, and there it sets nothing and answers false.
 func liveSetBool(v any, name string, to bool) bool {
 	field := reflect.ValueOf(v).Elem().FieldByName(name)
 	if !field.IsValid() || field.Kind() != reflect.Bool || !field.CanSet() {

@@ -14,25 +14,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// earlierImagePodRuntime is the fake runtime whose issue pod, pod-1, a daemon below the
-// task-branch-adoption entry (api.DaemonAPITaskBranchAdoption) made, so its shim adopts no task's
-// branch (PodLacksTaskBranch). It has every role and every slot.
 type earlierImagePodRuntime struct {
 	*fake.Runtime
 }
 
-// PodLacksTaskBranch says that the issue's live pod, pod-1, was made below the
-// task-branch-adoption entry.
 func (r *earlierImagePodRuntime) PodLacksTaskBranch(issue string) (string, bool) {
 	pod, _ := r.IssuePod(issue)
 	return pod, pod != ""
 }
 
-// A start of a step of a task on its own branch starts at once in a pod a daemon below the
-// task-branch-adoption entry made: the daemon changes no working copy for the task, so the pod
-// lacks nothing the start needs. The start makes its claim on its first try, and the task is sent
-// once the claim is ready, on its branch, to the agent, whose task offers `legion working-copy`
-// for the copy.
 func TestAStepOfATaskOnItsOwnBranchStartsInAPodOfAnEarlierImage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -97,6 +97,7 @@ function whileRunning(
 }
 
 for (const host of HOSTS) {
+  // If this test fails because it is brittle, delete it.
   test(
     `${host.name}: a connection closed for good while the start's flush waits is replaced, the session starts on the new one and registers with its relay, and the server keeps running`,
     async () => {
@@ -155,6 +156,7 @@ for (const host of HOSTS) {
     ROW_TIMEOUT_MS,
   )
 
+  // If this test fails because it is brittle, delete it.
   test(
     `${host.name}: a stop while that replacement is dialed ends the dial, and the server exits 0 leaving no connection open`,
     async () => {

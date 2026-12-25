@@ -9,9 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -220,7 +221,10 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if _, err := c.conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+		batch := &pgx.Batch{}
+		batch.Queue(store.LiftDefaultStatementTimeout)
+		batch.Queue(`select pg_advisory_lock($1)`, key)
+		if err := c.conn.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -392,7 +396,7 @@ func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		panic("decisions step interval must be positive")
 	}
-	runEvery(ctx, interval, func(ctx context.Context) {
+	runEvery(ctx, clock.Real(), interval, func(ctx context.Context) {
 		// kept for one release: decisions-step
 		s.tickStarted = time.Now()
 		s.backfillStatus = "not_run"
@@ -408,14 +412,14 @@ func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
 }
 
 // kept for one release: decisions-step
-func runEvery(ctx context.Context, interval time.Duration, tick func(context.Context)) {
+func runEvery(ctx context.Context, c clock.Clock, interval time.Duration, tick func(context.Context)) {
 	for {
-		started := time.Now()
+		started := c.Now()
 		tick(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		if clock.Real().Sleep(ctx, interval-time.Since(started)) != nil {
+		if c.Sleep(ctx, interval-c.Now().Sub(started)) != nil {
 			return
 		}
 	}

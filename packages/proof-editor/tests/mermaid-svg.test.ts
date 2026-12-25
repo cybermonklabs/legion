@@ -3,9 +3,6 @@ import { Window } from "happy-dom";
 import { renderMermaidMarkup } from "../src/mermaid-render";
 import { mermaidSvgElement, sanitizeMermaidSvg, showMermaidSvg } from "../src/mermaid-svg";
 
-// The document is passed in and never installed as `globalThis.document`: ELK, which lays out
-// flowcharts and state diagrams, fails to build while a global `document` exists. That is also
-// what shows `renderMermaidMarkup` needs no DOM, as it must to run in a Web Worker.
 const window = new Window();
 const document = window.document as unknown as Document;
 
@@ -200,7 +197,6 @@ describe("sanitizeMermaidSvg", () => {
     const local = rects[5];
     expect(local?.getAttribute("fill")).toBe("url(#grad)");
     expect(local?.getAttribute("marker-end")).toBe('url( "#arrow" )');
-    // A data-* attribute is no CSS, so beautiful-mermaid's copy of a label keeps its characters.
     expect(local?.getAttribute("data-label")).toBe("a\\b (x.example)");
   });
 

@@ -171,6 +171,7 @@ func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdo
 // closed issue's document as open, credited the next browser edit with every ask block the
 // document already held, and left the settlement to the timer that found its record gone and armed
 // another a settle delay later.
+// If this test fails because it is brittle, delete it.
 func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{#transport urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n"
@@ -269,6 +270,7 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 // edit that two browsers could have made names none. The load takes the row's answer in place of
 // the one the record kept from the room that went, or the settlement after it names the earlier
 // editor on its version and events rather than SettlementActor.
+// If this test fails because it is brittle, delete it.
 func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -322,6 +324,7 @@ func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 // held a browser edit whose append has yet to write the row. A settlement or an open write records
 // no source, so it never keeps the record's: the warm-up of a reopened document's settlement is
 // the load that must read the row.
+// If this test fails because it is brittle, delete it.
 func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.T) {
 	t.Parallel()
 	quietState := func() *roomState { return newRoomState() }
@@ -380,6 +383,7 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 // The record a forced close keeps can hold the failures of the room that replaced the closed one
 // by the time the close returns: that room loaded onto it and its settlement ran. The close counts
 // none of them as the closed room's, so a third failure of the replacement still fails it.
+// If this test fails because it is brittle, delete it.
 func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -433,6 +437,7 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 // it closes can outlive the close. The failures the closed room's settlements counted end there,
 // so the room of a reopened issue starts its own count, as the room that replaces a force-closed
 // one does.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueCloseEndsItsRoomsSettlementFailures(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

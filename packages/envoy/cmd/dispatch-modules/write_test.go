@@ -66,9 +66,6 @@ func TestTwoOwnersInOnePackage(t *testing.T) {
 	}
 }
 
-// TestATreeEntryMatchesAsDepguardsGlobDoes holds the entries to what gobwas glob v0.2.3, which
-// depguard compiles a files entry with, was measured to match: **/a/**.go matches each .go file at
-// or below a, and an alternation is refused, since gobwas matches no file with **/a/{**/,}*.go.
 func TestATreeEntryMatchesAsDepguardsGlobDoes(t *testing.T) {
 	t.Parallel()
 	entry := treeFiles(tables.EnvoyTree + "/a")
@@ -88,9 +85,6 @@ func TestATreeEntryMatchesAsDepguardsGlobDoes(t *testing.T) {
 	}
 }
 
-// TestAStandardLibraryEntryMatchesNoDottedImport holds a rule's lists to depguard v2.2.1's
-// strInPrefixList: an entry with no . and no /, as $gostd expands to, matches no import that holds
-// a dot, so $gostd's entry go allows no golang.org/x package.
 func TestAStandardLibraryEntryMatchesNoDottedImport(t *testing.T) {
 	t.Parallel()
 	std := compiled(t, rule{Name: "std", ListMode: "strict", Files: []string{"**/*.go"}, Allow: []string{gostd, "github.com/zz/"}})
@@ -110,10 +104,6 @@ func TestAStandardLibraryEntryMatchesNoDottedImport(t *testing.T) {
 	}
 }
 
-// TestARuleWithNoAllowEntryAllowsAsDepguardDoes holds a rule with deny entries and no allow entry
-// to depguard v2.2.1's importAllowed: strict refuses every import, the standard library's and a
-// third party's that no entry denies among them; original (also "") and lax refuse only a denied
-// one.
 func TestARuleWithNoAllowEntryAllowsAsDepguardDoes(t *testing.T) {
 	t.Parallel()
 	imports := map[string]bool{"fmt": false, "net/http": true, "github.com/other/kit": false, "github.com/jackc/pgx/v5": true}

@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAnIntakeReceiverServiceTakesNoMachineAndAllProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:intake-receiver"
 	services, err := ParseNATSServices("intake-receiver/-/*="+account, noIssuers)

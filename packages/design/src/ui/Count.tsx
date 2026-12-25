@@ -1,4 +1,3 @@
-/** A number at the meta type size, muted unless it signals attention. */
 export function Count({
   value,
   attention = false,

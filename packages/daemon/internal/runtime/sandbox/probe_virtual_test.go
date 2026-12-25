@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// A deployment that runs virtual-mode pods has its boot probe hold the image's jj to the vws
-// working copy (`legion probe-image --virtual-workspace`), so an image whose jj cannot register a
-// virtual workspace refuses the daemon's boot rather than every virtual pod's workspace-init. The
-// control is the same deployment with no virtual block, whose probe passes the flag to nothing,
-// since its images carry the fork release's jj.
 func TestTheImageProbeOfAVirtualDeploymentChecksItsJJ(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -2,7 +2,6 @@ package ghroute
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -21,32 +20,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// ghHelpDir holds the real gh's help of each command the resolver's tests read, saved from gh
-// 2.98.0 (testdata/gh-help/VERSION) in a fresh configuration, one file per path, its words joined
-// by "_", and gh's own help (`gh --help`) as gh.txt. It stays beside `legion gh`, whose tests read
-// it too, with the script that saves it (testdata/regenerate-gh-help.sh) and the CI check that
-// ties its version to the worker image's gh (.github/scripts/check-gh-version.sh).
 var ghHelpDir = filepath.Join("..", "..", "cmd", "legion", "testdata", "gh-help")
 
-// savedGhHelp answers gh's help of path from ghHelpDir as the real gh does
-// (ghroutetest.SavedHelp, which `legion gh`'s tests read the same directory with).
 var savedGhHelp = ghroutetest.SavedHelp(ghHelpDir)
 
-// noGitRepository is the git remotes of a working directory that is no git repository: none.
 var noGitRepository = ghroutetest.NoGitRepository[Remote]
 
-// ghHelpWhat is the command path as a refusal names a command whose every word gh's help lists:
-// `gh <path>` in backticks, what readGhCommand and parseGhHelp take for one (ghWalk.named).
 func ghHelpWhat(path []string) string {
 	return "`" + strings.Join(append([]string{"gh"}, path...), " ") + "`"
 }
 
-// parseGhHelp reads gh's own help: a group by its COMMANDS section, with every command and help
-// topic it lists and the gh aliases and extensions among them; a leaf's canonical path, a cobra
-// alias its ALIASES section lists; every option's arity, pflag's optional value, a shorthand taken
-// by another option than --help, and what its value selects; and the arguments its USAGE names,
-// each of a kind the tables know or none. It refuses a help it cannot read whole, and the help a gh
-// alias prints, its command's, which lists no such alias.
 func TestParseGhHelpReadsRealGhHelp(t *testing.T) {
 	t.Parallel()
 	read := func(path ...string) ghCommand {
@@ -164,9 +147,6 @@ func TestParseGhHelpReadsRealGhHelp(t *testing.T) {
 	if later, err := parseGhHelp(prView, "`gh pr view`", "USAGE\n  gh pr view [flags]\n\nFLAGS\n  --mirror string   Read the pull request from this repository instead\n  --notes string   Notes\n\nINHERITED FLAGS\n  --help   Show help\n"); err != nil || later.flags["mirror"].selects != "unknown" || later.flags["notes"].selects != "" {
 		t.Errorf("a later gh's options read as %+v, %v; want --mirror, which names a repository, unknown and --notes none of the table's", later.flags, err)
 	}
-	// A later gh that renames `<gitflags>` keeps a clone leaf's passed-on flags judged
-	// (ghCloneLeaves), so round 2's clone route cannot reopen through a new name; the same
-	// rename on a leaf that clones nothing is refused above. Control: today's name is judged.
 	for _, tc := range []struct{ path, help string }{
 		{"repo clone", "USAGE\n  gh repo clone <repository> [<directory>] [-- <git-args>...]\n\nFLAGS\n  --help   Show help\n"},
 		{"repo fork", "USAGE\n  gh repo fork [<repository>] [-- <git-flags>...] [flags]\n\nFLAGS\n  --clone   Clone the fork\n  --help   Show help\n"},
@@ -184,14 +164,6 @@ func TestParseGhHelpReadsRealGhHelp(t *testing.T) {
 	}
 }
 
-// Every argument gh's usages name, across every command its reference lists, is of a kind the
-// tables know, but for the few TargetOf refuses on purpose: what `gh copilot` and `gh extension
-// exec` hand another program, codespace arguments of no fixed shape, and gh api's endpoint, which
-// it reads itself. So the pinned gh refuses no command for an argument this does not know, and a
-// later gh's new spelling is refused rather than read as naming nothing. Each name's cardinality
-// holds too: a plural name (`{<numbers> | <urls>}`, one or more issues) is one the tables take as
-// one or more arguments even with no `...`, and every slot taking more than one fits one argument
-// more than the usage has slots, wherever the slot stands.
 func TestEveryArgumentGhsReferenceNamesIsOfAKnownKind(t *testing.T) {
 	t.Parallel()
 	refused := map[string]bool{"args": true, "command": true, "flags": true, "...": true, "public": true, "private": true, "org": true, "endpoint": true}
@@ -200,7 +172,6 @@ func TestEveryArgumentGhsReferenceNamesIsOfAKnownKind(t *testing.T) {
 			t.Errorf("ghSlotKinds knows <%s>, which TargetOf refuses on purpose", name)
 		}
 	}
-	// The one name gh spells ending in "s" that stands for one argument.
 	singular := map[string]bool{"alias": true}
 	leaves, many := 0, 0
 	for _, usage := range ghReferenceUsages(t) {
@@ -232,11 +203,6 @@ func TestEveryArgumentGhsReferenceNamesIsOfAKnownKind(t *testing.T) {
 	}
 }
 
-// Every option of every command gh's reference lists whose help mentions a repository, an owner,
-// an organization or a URL is one ghOptionKinds holds, as a selector or as naming nothing, so the
-// pinned gh refuses no command for an option this does not know, and an option a later gh adds
-// that names one is refused rather than read as naming nothing. No entry names nothing while its
-// placeholder is a repository's, an owner's or an organization's.
 func TestEveryOptionGhsReferenceNamesARepositoryWithIsInTheTable(t *testing.T) {
 	t.Parallel()
 	options, mentioning := 0, 0
@@ -267,15 +233,12 @@ func TestEveryOptionGhsReferenceNamesARepositoryWithIsInTheTable(t *testing.T) {
 	}
 }
 
-// ghReferenceUsage is one command of gh's reference (testdata/gh-help/reference.txt): its path,
-// the arguments its usage names after it, and its option lines.
 type ghReferenceUsage struct {
 	path  []string
 	args  string
 	flags []string
 }
 
-// ghReferenceUsages reads every command of gh's saved reference.
 func ghReferenceUsages(t *testing.T) []ghReferenceUsage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(ghHelpDir, "reference.txt"))
@@ -303,23 +266,8 @@ func ghReferenceUsages(t *testing.T) []ghReferenceUsage {
 	return usages
 }
 
-// TargetOf reads the owner a gh command targets from every selector gh's own help names, and
-// fails closed: an argument it cannot place is refused, naming it, and so is a command naming two
-// owners; only a command naming no repository at all is not named, once the working directory's
-// git remotes name no owner but the token's, and a command gh only prints the help or version of
-// sends nothing. GH_REPO names the owner only when nothing explicit does, and only for a leaf that
-// reads it. A read naming only owners the bundle holds no directory for and no repository a
-// configured rename moves, read in a working directory whose remotes name no github.com
-// repository for it, runs with GH_CONFIG_DIR's directory (R4 of dispatch://INFRA-3399); every
-// other call naming such an owner is routed and refused as with no R4. The rows that read no git
-// remote are ghroutetest.FailsClosedCalls, read under savedGhHelp, and
-// ghroutetest.HBeforeTheCommandCalls, a -h before the command's name, read under gh 2.98.0's help
-// of every command, saved whole. The rows below read the working directory's, or a bundle on disk.
 func TestGhTargetOfFailsClosed(t *testing.T) {
 	t.Parallel()
-	// A remote URL a CI checkout writes, a made-up token as its user info, built from its parts so
-	// that no source line holds a URL with a credential. No row's refusal holds a part of it (its
-	// user or its password) or a remote's ssh login.
 	const remoteToken = "x-access-token:madeUpRemoteToken0123"
 	walked := ghroutetest.HBeforeTheCommandCalls
 	for _, table := range []struct {
@@ -345,7 +293,6 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 			}
 		}
 	}
-	// A pane of the issue owner acme, whose GH_CONFIG_DIR is acme's directory of the bundle.
 	pane := map[string]string{"GH_CONFIG_DIR": "/owners/acme", "LEGION_GH_OWNERS_DIR": "/owners"}
 	paneWith := func(name, value string) map[string]string {
 		env := map[string]string{name: value}
@@ -357,8 +304,6 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 	}
 	acmeClone := Remote{name: "origin", url: "https://github.com/Acme/widgets.git"}
 	sjawharClone := Remote{name: "origin", url: "https://github.com/sjawhar/legion"}
-	// The marked fork checkout of dispatch://INFRA-3399: acme's fork, whose upstream is sjawhar's
-	// and whose origin carries gh's default marker, followed by more lines.
 	forkUpstream := Remote{name: "upstream", url: "git@github.com:sjawhar/legion.git"}
 	withToken := func(remote string) string { return strings.Replace(remote, "://", "://"+remoteToken+"@", 1) }
 	tokenUpstream := Remote{name: "upstream", url: withToken("https://github.com/sjawhar/legion.git")}
@@ -370,28 +315,16 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		argv    []string
 		env     map[string]string
 		remotes func() ([]Remote, error)
-		owner   string // "" with no refusal: not named
-		err     string // a refusal containing this
+		owner   string
+		err     string
 	}{
-		// The final gates' at 96e1672cd, as round 4 reads them. A command naming no repository acts
-		// on the working directory's: origin's fetch URL alone names its owner where the leaf
-		// honours gh's default marker and the marker makes origin's repository gh's own (the
-		// marked fork checkout's rows below); otherwise every github.com remote and gh-resolved
-		// setting names an owner, and they must name one.
 		{argv: []string{"pr", "view", "1"}, env: pane, remotes: remotes(acmeClone), owner: "acme"},
 		{argv: []string{"pr", "view", "1"}, env: pane, remotes: remotes(acmeClone, originBase), owner: "acme"},
 		{argv: []string{"pr", "view", "1"}, env: pane, remotes: remotes(sjawharClone), owner: "sjawhar"},
 		{argv: []string{"repo", "view"}, env: pane, remotes: remotes(sjawharClone), owner: "sjawhar"},
 		{argv: []string{"api", "repos/{owner}/{repo}"}, env: pane, remotes: remotes(sjawharClone), owner: "sjawhar"},
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(Remote{name: "origin", url: "https://github.com/octocat/hello"}), owner: "octocat"},
-		// An ssh remote's user name alone prints as the URL rule writes it (redact.URL, read from
-		// the rule, never written out here), its host with it: the rule cannot tell an SSH login
-		// from a token written as the user. gh reads the scp-like remote as an ssh URL.
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(acmeClone, Remote{name: "upstream", url: "git@github.com:sjawhar/legion.git"}), err: `more than one owner, acme (the working directory's remote "origin" (https://github.com/Acme/widgets.git) naming acme/widgets) and sjawhar (the working directory's remote "upstream" (` + redact.URL("ssh://git@github.com/sjawhar/legion.git") + `) naming sjawhar/legion)`},
-		// A remote URL a CI checkout writes with its token as the user info prints as the URL rule
-		// writes it beside another owner's, the path, the repository, still printed; a remote this
-		// refuses, naming no OWNER/REPO, is named by its git name alone and the rule's words for a
-		// URL not printed.
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(Remote{name: "origin", url: withToken("https://github.com/ownera/repo/tree/main")}),
 			err: `the working directory's remote "origin" ` + redact.URLNotPrinted + ` names no OWNER/REPO`},
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(acmeClone, tokenUpstream),
@@ -399,17 +332,12 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(acmeClone, markerLine("remote.origin.gh-resolved sjawhar/legion")), err: "sjawhar (the working directory's remote.origin.gh-resolved sjawhar/legion naming sjawhar/legion)"},
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(acmeClone, Remote{name: "fork", url: "ssh://git@ssh.github.com:443/Sjawhar/legion"}), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(acmeClone, Remote{name: "work", url: "git@gh-work:sjawhar/legion.git"}), err: `remote "work" ` + redact.URLNotPrinted + ` is an ssh remote whose host gh may read as github.com`},
-		// GitHub's 100-character limit counts a repository's name without the `.git` `gh repo
-		// clone` writes into a remote, so a 97 to 100 character name with it is a repository's, in
-		// a remote and in -R; 101 characters is none.
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(Remote{name: "origin", url: "https://github.com/acme/" + strings.Repeat("a", 97) + ".git"}), owner: "acme"},
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(Remote{name: "origin", url: "git@github.com:acme/" + strings.Repeat("b", 100) + ".git"}), owner: "acme"},
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(Remote{name: "origin", url: "https://github.com/acme/" + strings.Repeat("c", 101) + ".git"}), err: "names no OWNER/REPO"},
 		{argv: []string{"pr", "list", "-R", "acme/" + strings.Repeat("a", 97) + ".git"}, env: pane, remotes: remotes(sjawharClone), owner: "acme"},
 		{argv: []string{"pr", "list", "-R", "https://github.com/acme/" + strings.Repeat("b", 100) + ".git"}, env: pane, remotes: remotes(sjawharClone), owner: "acme"},
 		{argv: []string{"pr", "list", "-R", "acme/" + strings.Repeat("c", 101) + ".git"}, env: pane, remotes: remotes(sjawharClone), err: "a -R value names a repository whose name"},
-		// A remote whose host holds a letter beyond ASCII is refused, not passed over as another
-		// host's: gh lowers `gİthub.com` (U+0130) to github.com and acts on its repository.
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(Remote{name: "origin", url: "https://g\u0130thub.com/acme/widgets.git"}), err: "whose host holds a letter beyond ASCII"},
 		{argv: []string{"pr", "list"}, env: pane, remotes: remotes(acmeClone, Remote{name: "mirror", url: "https://gitlab.example.com/sjawhar/legion"}, Remote{name: "local", url: "/srv/legion"}), owner: "acme"},
 		{argv: []string{"pr", "list"}, env: map[string]string{"GH_CONFIG_DIR": "/owners", "LEGION_GH_OWNERS_DIR": "/owners"}, remotes: remotes(acmeClone), owner: "acme"},
@@ -423,13 +351,6 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"pr", "list", "-R", "ssh://git:" + madeUpGhToken + "@github.com/acme/widgets"}, env: pane, remotes: remotes(sjawharClone), err: "a -R value holds a user name or a password"},
 		{argv: []string{"pr", "list", "-R", "https://git@github.com/acme/widgets"}, env: pane, remotes: remotes(sjawharClone), err: "a -R value holds a user name or a password"},
 		{argv: []string{"pr", "view", "--help"}, env: pane, remotes: remotes(sjawharClone)},
-		// R1 of dispatch://INFRA-3399, in the marked fork checkout unless a row says otherwise: its
-		// conditions as unit rows, among them the remote lists real git cannot print (a push line
-		// alone, two origin fetch lines) and the marker lines it writes in no config file (a dotted
-		// key with no remote, a key with no dot). The leaf must honour the marker: a group gh builds
-		// without it (secret) takes the first of gh's sorted remotes, upstream, and repo set-default
-		// reads every remote's network unless --view or --unset is true, which a value that is no
-		// boolean is not, the last value given each option deciding, as pflag reads it.
 		{argv: []string{"secret", "set", "TOKEN", "--body", "dummy"}, remotes: markedFork(), err: "more than one owner"},
 		{argv: []string{"repo", "set-default", "--view"}, remotes: markedFork(), owner: "acme"},
 		{argv: []string{"repo", "set-default", "-v"}, remotes: markedFork(), owner: "acme"},
@@ -440,28 +361,18 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"repo", "set-default", "--view=false", "--view"}, remotes: markedFork(), owner: "acme"},
 		{argv: []string{"repo", "set-default", "--unset", "--unset=false", "acme/widgets"}, remotes: markedFork(), err: "more than one owner"},
 		{argv: []string{"repo", "set-default", "--unset=false", "--unset"}, remotes: markedFork(), owner: "acme"},
-		// One marker line gh reads must be left: a dotted key gh gives origin, `base` or empty, is
-		// a second, while a key with no dot, which names gh no remote, a key with no value and an
-		// empty value on a remote other than origin, as gh names it, are none.
 		{argv: []string{"pr", "list"}, remotes: markedFork(markerLine("remote.origin.fork.gh-resolved base")), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, remotes: markedFork(markerLine("origin base")), owner: "acme"},
 		{argv: []string{"pr", "list"}, remotes: markedFork(markerLine("remote.origin.gh-resolved")), owner: "acme"},
 		{argv: []string{"pr", "list"}, remotes: markedFork(markerLine("remote.origin.fork.gh-resolved ")), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, remotes: markedFork(markerLine("remote.upstream.x.gh-resolved ")), owner: "acme"},
-		// That line must be origin's `base`: `origin base` alone is no marker gh reads.
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, forkUpstream, markerLine("origin base")), err: "more than one owner"},
-		// origin must have one fetch line, whose URL gh keeps as github.com's with nothing the
-		// wrapper cannot read: two fetch lines, a push line alone and an ssh URL are refused; a
-		// port is no part of gh's host; a local path gh drops, taking upstream's repository, so
-		// every remote counts and sjawhar is the one owner. gh api naming nothing reads the marker.
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, Remote{name: "origin", url: "https://github.com/acme/other.git"}, forkUpstream, originBase), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, remotes: remotes(Remote{name: "origin", url: "https://github.com/Acme/widgets.git", push: true}, forkUpstream, originBase), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, remotes: remotes(Remote{name: "origin", url: "ssh://git@github.com/acme/widgets"}, forkUpstream, originBase), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, remotes: remotes(Remote{name: "origin", url: "https://github.com:443/acme/widgets"}, forkUpstream, originBase), owner: "acme"},
 		{argv: []string{"pr", "list"}, remotes: remotes(Remote{name: "origin", url: "/srv/widgets"}, forkUpstream, originBase), owner: "sjawhar"},
 		{argv: []string{"api", "graphql", "-f", "query=q"}, remotes: markedFork(), owner: "acme"},
-		// Round 4's: a remote URL gh reads as github.com's whatever its scheme, as gh's own parser
-		// reads it (deep 2, quality A, final B1).
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, Remote{name: "upstream", url: "git+https://github.com/sjawhar/legion.git"}), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, Remote{name: "upstream", url: "ftp://github.com/sjawhar/legion"}), err: "more than one owner"},
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, Remote{name: "upstream", url: "ftps://github.com/sjawhar/legion"}), err: "more than one owner"},
@@ -472,8 +383,6 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, Remote{name: "upstream", url: "GIT+HTTPS://github.com/sjawhar/legion"}), err: "is an ssh remote whose host gh may read as github.com"},
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, Remote{name: "upstream", url: "https://github.com/%zz/legion"}), err: "is a URL this cannot read as gh does"},
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, Remote{name: "upstream", url: "https://github.com/sjawhar/legion/extra"}), err: "names no OWNER/REPO"},
-		// Round 4's: an option or another repository naming one owner while gh takes the command's
-		// own repository from the working directory or GH_REPO (deep 1, quality B, final B2).
 		{argv: []string{"pr", "comment", "5", "--body", "https://github.com/sjawhar/legion/pull/2"}, remotes: remotes(acmeClone), owner: "acme"},
 		{argv: []string{"issue", "edit", "5", "--add-blocked-by", "https://github.com/sjawhar/legion/issues/9"}, remotes: remotes(acmeClone), err: "more than one owner"},
 		{argv: []string{"pr", "comment", "1", "--body", "https://github.com/acme/widgets/pull/9"}, remotes: remotes(sjawharClone), owner: "sjawhar"},
@@ -487,16 +396,9 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"repo", "fork", "acme/widgets", "--org", "sjawhar", "--clone=false"}, remotes: remotes(acmeClone), err: "more than one owner"},
 		{argv: []string{"issue", "transfer", "3", "sjawhar/legion"}, remotes: remotes(sjawharClone), owner: "sjawhar"},
 		{argv: []string{"issue", "transfer", "3", "sjawhar/legion"}, remotes: remotes(acmeClone), err: "more than one owner"},
-		// Round 4's minor findings: options mentioning URLs or a team, and project link and unlink,
-		// which read GH_REPO with -R a plain string (deep 3, deep 4).
 		{argv: []string{"issue", "create", "--title", "t", "--body", "b", "--blocked-by", "1,https://github.com/sjawhar/legion/issues/5"}, remotes: remotes(acmeClone), err: "more than one owner"},
 		{argv: []string{"issue", "create", "--title", "t", "--body", "b", "--blocking", "https://github.com/acme/widgets/issues/5"}, remotes: remotes(acmeClone), owner: "acme"},
 		{argv: []string{"project", "link", "1"}, env: map[string]string{"GH_REPO": "sjawhar/legion"}, remotes: remotes(acmeClone), owner: "sjawhar"},
-		// Round 5's: gh takes a passthrough leaf's repository from the first argument even after
-		// `--` (deep 1); `repo set-default` reads every remote's network whatever its argument
-		// names (deep 2, quality 1); project link and unlink read no repository of their own
-		// with --team (quality 2); a pr command reads OWNER/REPO#N and a URL other than a pull
-		// request's as a branch of its own repository (final F1).
 		{argv: []string{"repo", "fork", "--", "sjawhar/legion"}, remotes: remotes(acmeClone), owner: "sjawhar"},
 		{argv: []string{"repo", "clone", "--", "sjawhar/legion"}, remotes: remotes(acmeClone), owner: "sjawhar"},
 		{argv: []string{"repo", "set-default", "sjawhar/legion"}, remotes: remotes(acmeClone), err: "more than one owner"},
@@ -509,8 +411,6 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"pr", "view", "https://github.com/sjawhar/legion/tree/x"}, remotes: remotes(sjawharClone), owner: "sjawhar"},
 		{argv: []string{"pr", "view", "https://github.com/sjawhar/legion/pull/2/files"}, remotes: remotes(acmeClone), owner: "sjawhar"},
 		{argv: []string{"issue", "edit", "https://github.com/sjawhar/legion/issues/5", "--title", "x"}, remotes: remotes(acmeClone), owner: "sjawhar"},
-		// `gh agent-task` sends the token to the Copilot API host GitHub names, so it is refused
-		// whatever it names, a pull request's URL among them, before any repository is read.
 		{argv: []string{"agent-task", "view", "https://github.com/sjawhar/legion/pull/1"}, remotes: remotes(acmeClone), err: "`gh agent-task` sends the token"},
 	} {
 		target, err := TargetOf(tc.argv, tc.env, savedGhHelp, tc.remotes, ghroutetest.OwnersOwnDirectories)
@@ -528,18 +428,6 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		}
 	}
 
-	// R4 of dispatch://INFRA-3399, against a bundle written as the daemon writes one and routed by
-	// DirFor (ghroutetest.WriteRoutedBundle says what it holds), in acme's pane over that bundle
-	// (ghroutetest.RoutedPane). A call that writes nothing, whose every item is an owner with no
-	// directory and whose working directory's remotes name no github.com repository for it, runs
-	// with GH_CONFIG_DIR's directory: in a working directory that is no git repository, and in a
-	// checkout whose remotes the reader reads for no call naming its repository, acme's clone and
-	// the marked fork checkout. Every other call gets the routing and the refusal it gets with no
-	// fallback (selectors.dir): a write, a GraphQL mutation, a read beside an owner the bundle
-	// serves, a read with no GH_CONFIG_DIR, a read whose remotes were read for it (whether or not
-	// the remote's entry was kept), and a read of a pair's repository. The rows read in a working
-	// directory that is no git repository are ghroutetest.RoutedCalls; the rows below read the
-	// working directory's.
 	root := ghroutetest.WriteRoutedBundle(t)
 	routed := func(owner, name string) (string, error) { return DirFor(root, owner, name) }
 	for _, tc := range ghroutetest.RoutedCalls(root) {
@@ -560,12 +448,9 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		argv    []string
 		env     map[string]string
 		remotes func() ([]Remote, error)
-		dir     string // the directory the command runs with, where it is not refused
-		err     string // a refusal containing this
+		dir     string
+		err     string
 	}{
-		// Reads naming octocat/hello, by an argument, -R, gh api's endpoint and a GraphQL query's
-		// variables, in acme's clone and in the marked fork checkout: the reader reads no remote
-		// for a call naming its repository, so the checkout's remotes name none for it.
 		{argv: []string{"repo", "view", "octocat/hello", "--json", "nameWithOwner"}, env: bundlePane, remotes: remotes(acmeClone), dir: bundlePane["GH_CONFIG_DIR"]},
 		{argv: []string{"repo", "view", "octocat/hello", "--json", "nameWithOwner"}, env: bundlePane, remotes: markedFork(), dir: bundlePane["GH_CONFIG_DIR"]},
 		{argv: []string{"pr", "list", "-R", "octocat/hello", "--json", "number"}, env: bundlePane, remotes: remotes(acmeClone), dir: bundlePane["GH_CONFIG_DIR"]},
@@ -574,14 +459,7 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 		{argv: []string{"api", "repos/octocat/hello"}, env: bundlePane, remotes: markedFork(), dir: bundlePane["GH_CONFIG_DIR"]},
 		{argv: []string{"api", "graphql", "-f", "owner=octocat", "-f", "name=hello", "-f", "query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){nameWithOwner}}"}, env: bundlePane, remotes: remotes(acmeClone), dir: bundlePane["GH_CONFIG_DIR"]},
 		{argv: []string{"api", "graphql", "-f", "owner=octocat", "-f", "name=hello", "-f", "query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){nameWithOwner}}"}, env: bundlePane, remotes: markedFork(), dir: bundlePane["GH_CONFIG_DIR"]},
-		// A read for which gh reads the working directory's remotes and finds none on github.com
-		// still runs with GH_CONFIG_DIR's directory: only a github.com remote read for it counts.
 		{argv: []string{"pr", "view", "https://github.com/octocat/hello/tree/main", "--json", "number"}, env: bundlePane, remotes: remotes(Remote{name: "origin", url: "https://gitlab.example.com/acme/widgets.git"}), dir: bundlePane["GH_CONFIG_DIR"]},
-		// Reads for which gh takes a repository from the working directory's remotes: an owner
-		// named by a GraphQL query's variable beside a {repo} gh fills from the remote; a URL gh's
-		// pr finder reads as a branch of the command's own repository, where the remote is acme's,
-		// and where it is the URL's own repository, whose entry add drops; and an endpoint's
-		// {owner}, in a clone of the repository the endpoint names.
 		{argv: []string{"api", "graphql", "-F", "owner=octocat", "-F", "name={repo}", "-f", "query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id}}"}, env: bundlePane, remotes: remotes(octocatClone), err: unserved},
 		{argv: []string{"pr", "view", "https://github.com/octocat/hello/tree/main", "--json", "number"}, env: bundlePane, remotes: remotes(acmeClone), err: unserved},
 		{argv: []string{"pr", "view", "https://github.com/octocat/hello/tree/main", "--json", "number"}, env: bundlePane, remotes: remotes(octocatClone), err: unserved},
@@ -599,17 +477,6 @@ func TestGhTargetOfFailsClosed(t *testing.T) {
 	}
 }
 
-// Beside the owner, TargetOf reads the repository a command names, which is the repository the
-// leak guard is told the call acts on (leakguard.GhRequest.Repo): a `<repository>` argument, -R,
-// a pull request's URL, a search repo: qualifier, `gh api`'s repos/<owner>/<repo>/… endpoint,
-// GH_REPO and the working directory's remotes each name one. The name is keyed as gh reads a name
-// of it (ghconfig.RepositoryName), so `Legion` and `widgets.git` are `legion` and `widgets`, and
-// two spellings of one repository are one. They must all name the one repository: a command
-// naming none, one naming two of the one owner, and one where a selector named the owner alone —
-// an `<owner>` argument, orgs/<owner>/ or users/<owner>/, an owner:/org:/user: qualifier, a
-// team, an owner option — name none, and the command runs with the owner's directory all the
-// same. The rows that read no git remote are ghroutetest.OneRepositoryCalls; the rows below read
-// the working directory's.
 func TestGhTargetOfNamesTheOneRepositoryEverySelectorNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ghroutetest.OneRepositoryCalls {
@@ -626,19 +493,13 @@ func TestGhTargetOfNamesTheOneRepositoryEverySelectorNames(t *testing.T) {
 		argv    []string
 		remotes func() ([]Remote, error)
 		owner   string
-		repo    string // "" where the selectors name no one repository
+		repo    string
 	}{
-		// One repository, named by the working directory's remotes.
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone), owner: "acme", repo: "widgets"},
 		{argv: []string{"pr", "list"}, remotes: remotes(acmeClone, markerLine("remote.origin.gh-resolved base")), owner: "acme", repo: "widgets"},
 		{argv: []string{"pr", "list"}, remotes: remotes(markerLine("remote.origin.gh-resolved acme/widgets")), owner: "acme", repo: "widgets"},
-		// The same repository named twice is still the one: the leaf's own argument beside the
-		// working directory's remote.
 		{argv: []string{"pr", "view", "1", "-R", "acme/widgets"}, remotes: remotes(acmeClone), owner: "acme", repo: "widgets"},
-		// Two spellings of the one repository are one repository, not two: a remote's clone URL
-		// carries the `.git` the directory's name has not.
 		{argv: []string{"pr", "view", "1", "-R", "acme/Widgets"}, remotes: remotes(acmeClone), owner: "acme", repo: "widgets"},
-		// Two repositories of the one owner: the command reaches both, so it runs as the owner.
 		{argv: []string{"issue", "edit", "5", "--add-blocked-by", "https://github.com/acme/other/issues/9"}, remotes: remotes(acmeClone), owner: "acme"},
 		{argv: []string{"pr", "view", "https://github.com/acme/other/tree/x"}, remotes: remotes(acmeClone), owner: "acme"},
 	} {
@@ -649,50 +510,17 @@ func TestGhTargetOfNamesTheOneRepositoryEverySelectorNames(t *testing.T) {
 	}
 }
 
-// A read naming an owner the bundle holds no gh directory for, through any selector the selector
-// reader (fromCommand, fromOwnRepository) counts, runs with the directory a call naming no owner
-// runs with, GH_CONFIG_DIR's (R4 of dispatch://INFRA-3399): octocat's repository or account, read
-// through each, runs with acme's directory, the pane's, and is not refused, and the same read
-// naming sjawhar, whom the bundle serves, runs with sjawhar's directory as selectors.dir routes a
-// served owner. R4 is a rule over a class, so the class is read from the code and from gh's own
-// saved help rather than from memory, at both saved gh releases: each kind of argument
-// (ghSlot.kind) and of option (ghOptionKind) the help of a leaf of readLeaves gives, but the
-// kinds that select nothing, must have a row reading octocat through it, and a leaf an older help
-// does not list is skipped at that release. To those come, by name, the members no help lists:
-// the endpoint forms of gh api writesNothing admits, a GraphQL query's owner variables
-// (graphQLQueryRead), a search query's repo:, owner:, user: and org: qualifiers, and GH_REPO.
-// Two members the selector reader counts are no read writesNothing admits, so they keep the
-// OwnerNotServedError refusal of octocat: a whole URL as gh api's endpoint, since
-// apiRESTEndpoint admits a relative path alone, and a search endpoint's q given as a field,
-// since apiReadOptions holds neither -f nor -F, and gh sends a call with a field as a POST
-// (gh api's help: "adding request parameters will automatically switch the request method to
-// `POST`"). The rows are ghroutetest.SelectorKindReads, read at each release this reads and with
-// each owner.
 func TestGhTargetOfRoutesEverySelectorKindOfARead(t *testing.T) {
 	t.Parallel()
-	// Each row is octocat's read in acme's pane, whose bundle serves acme and sjawhar and holds no
-	// directory for octocat (ghroutetest.SelectorKindRead), and the read naming sjawhar is the same
-	// row with sjawhar in octocat's place.
 	const refusal = ghroutetest.OctocatNotServed
 	covered := map[[2]string]bool{}
 	for _, r := range ghroutetest.SelectorKindReads {
 		covered[[2]string{r.Leaf, r.Kind}] = true
 	}
-	// The kinds no read leaf carries are out of R4's reach, since every leaf whose help gives one
-	// is outside readLeaves, and so writes as writesNothing reads it: a repository the command
-	// creates (new-repository: repo create's <name>), another repository it acts on beside its
-	// own (second-repository: repo sync's, issue transfer's and label clone's), the repositories
-	// of an --org (org-repositories: secret set's and variable set's --repos), an option naming an
-	// issue or a pull request by URL (url: issue edit's --add-blocked-by, project item-add's
-	// --url), and a host (host: --hostname, gh api's, auth's and attestation's). No row reads
-	// octocat through one, and a read leaf or option that gives one fails here, to be given rows
-	// and R4 a reading of it.
 	outOfReach := map[string]bool{"org-repositories": true, "url": true, "host": true}
 	for _, version := range ghroutetest.SelectorKindReleases {
 		t.Run(version, func(t *testing.T) {
 			help := savedGhHelpOf(t, version)
-			// lists says whether this release's help lists path: whether its parent's help
-			// lists its last word.
 			lists := func(path []string) bool {
 				parent, err := readGhCommand(path[:len(path)-1], ghHelpWhat(path[:len(path)-1]), help)
 				if err != nil {
@@ -717,9 +545,6 @@ func TestGhTargetOfRoutesEverySelectorKindOfARead(t *testing.T) {
 					if slot.takes("new-repository") || slot.takes("second-repository") {
 						t.Errorf("gh %s's `gh %s` takes %v, a repository it creates or acts on beside its own, out of R4's reach", version, leaf, slot.args)
 					}
-					// An argument of no kind, or a number, names nothing the selector reader
-					// counts (fromCommand); one whose name no table knows is listed, and no row
-					// reads octocat through it, since fromCommand refuses it.
 					switch kind, unknown := slot.kind(); {
 					case unknown != "":
 						kinds = append(kinds, "argument <"+unknown+"> of no known kind")
@@ -780,9 +605,6 @@ func TestGhTargetOfRoutesEverySelectorKindOfARead(t *testing.T) {
 	}
 }
 
-// Every refusal names the argument it could not place and how to name the repository instead:
-// -R, or, for gh api, which has none, the endpoint; for a gh alias, the command it stands for
-// (ghroutetest.RefusalAdvice).
 func TestGhTargetOfRefusalsSayHowToNameTheRepository(t *testing.T) {
 	t.Parallel()
 	for argv, want := range ghroutetest.RefusalAdvice {
@@ -793,11 +615,6 @@ func TestGhTargetOfRefusalsSayHowToNameTheRepository(t *testing.T) {
 	}
 }
 
-// TargetOf names the leaf a command runs as gh's own help names it, a cobra alias read as its
-// command, and, for a leaf's --help, the leaf whose help gh prints; none for a command that runs
-// no leaf: `gh help` of a leaf here, and gh's version and a group alone in
-// TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne. The rows are
-// ghroutetest.LeafCommandCalls.
 func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ghroutetest.LeafCommandCalls {
@@ -808,13 +625,6 @@ func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 	}
 }
 
-// A call gh only prints for is print-only (printsOnly): no owner, no repository, no directory,
-// the zero GhSent, no read, and no git remote read. Its Command names the leaf whose help gh
-// prints for a leaf's help, by --help or by a -h no option of the leaf takes, wherever the -R and
-// the leaf's own arguments stand, and nothing for every other: gh alone, gh's --version, gh's -h
-// alone, a group alone and `gh help` of a group. Read at both saved gh releases, whose walks save
-// each command under its canonical path alone (a cobra alias's help call is
-// ghroutetest.LeafCommandCalls').
 func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 	t.Parallel()
 	unread := func() ([]Remote, error) {
@@ -843,20 +653,6 @@ func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 	}
 }
 
-// `gh codespace ports` runs by itself and lists two subcommands, forward and visibility (gh
-// 2.98.0's and 2.104.0's help: `USAGE gh codespace ports [flags]`, its own -R, -c and --json, and
-// AVAILABLE COMMANDS), so TargetOf reads it as a leaf wherever no word naming either follows it,
-// at both saved gh releases. It routes by its -R/--repo and its --repo-owner, wherever the -R
-// stands, to the owner's directory, naming the command `codespace ports`; a word one of its
-// options takes, `visibility` as --json's value among them, names no subcommand. Naming no owner,
-// it gets what any leaf naming no owner gets (`gh codespace list`, compared row by row): the
-// working directory's git remotes, every one, since codespace commands honour no default marker,
-// name its owner, two owners are refused, and with none it runs with no owner and no directory,
-// GH_CONFIG_DIR's; it reads those remotes, which no print-only target does. forward and
-// visibility still walk into their own leaves, an option before either is refused, since gh runs
-// the subcommand then (findsSubcommand), and its help alone is print-only, naming `codespace
-// ports`. `gh codespace` and `gh extension`, whose usage names `[flags]` too, still run nothing:
-// of every command each release's help lists, `codespace ports` alone runs by itself.
 func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 	t.Parallel()
 	ports := []string{"codespace", "ports"}
@@ -885,7 +681,6 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 					t.Fatal(err)
 				}
 				path := strings.Split(key, "_")
-				// A help topic names no usage, which the walk test reads; every other help parses.
 				if cmd, err := parseGhHelp(path, ghHelpWhat(path), string(text)); err == nil && cmd.runs {
 					runs = append(runs, strings.Join(cmd.path, " "))
 				}
@@ -979,26 +774,16 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 	}
 }
 
-// gh reads the repository of a command naming none from the working directory's git remotes, and
-// ReadGitRemotes reads them with git as gh does: every fetch and push URL `git remote -v` prints,
-// insteadOf applied, a partial clone's fetch line too (git prints its filter after it, as
-// `(fetch) [blob:none]`), and every remote's gh-resolved setting; a directory that is no git
-// repository has none.
 func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	fixture := fixturegit.Isolated(t, t.TempDir())
 	repository := t.TempDir()
-	t.Chdir(repository)
-	if remotes, err := ReadGitRemotes(context.Background(), os.Environ()); err != nil || remotes != nil {
+	if remotes, err := readGitRemotes(t.Context(), repository, fixture.Env); err != nil || remotes != nil {
 		t.Errorf("ReadGitRemotes outside a git repository = %v, %v; want none", remotes, err)
 	}
-	// One home for every fixture of this test: each command reads the repository it is given and
-	// the identity Isolated supplies, and nothing of the home but that.
-	fixture := fixturegit.Isolated(t, t.TempDir())
 	for _, args := range [][]string{
 		fixturegit.InitWorkTree("", "")[1:],
 		{"remote", "add", "origin", "https://github.com/acme/widgets.git"},
@@ -1009,15 +794,9 @@ func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
 		{"config", "remote.upstream.promisor", "true"},
 		{"config", "remote.upstream.partialclonefilter", "blob:none"},
 	} {
-		// ReadGitRemotes reads the process's working directory, so the fixture runs in the same
-		// directory by name rather than inheriting whatever the process has, and it carries an
-		// environment of its own rather than the test process's. The two t.Setenv lines above are
-		// not for this git: ReadGitRemotes runs in-process, in the test binary, and reads them
-		// there, while fixtureenv.Isolated keeps this git off any repository, configuration or
-		// credential a GIT_ variable planted back after the guard could name.
 		fixture.Run(repository, append([]string{"git"}, args...)...)
 	}
-	remotes, err := ReadGitRemotes(context.Background(), os.Environ())
+	remotes, err := readGitRemotes(t.Context(), repository, fixture.Env)
 	want := []Remote{
 		{name: "origin", url: "https://github.com/acme/widgets.git"},
 		{name: "origin", url: "https://github.com/acme/pushed.git", push: true},
@@ -1030,39 +809,25 @@ func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
 	}
 }
 
-// gh reads every line `git config --get-regexp` prints for a gh-resolved key, giving it the
-// remote its key's second `.`-separated part names and skipping one with no value (cli/cli
-// git/client.go, populateResolvedRemotes), so ReadGitRemotes hands each on as a marker line, in
-// git's order, with git's own key and value and whether git printed one: a key given two values,
-// a marker on a dotted remote name, an empty value and a key set with none.
 func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repository := t.TempDir()
-	t.Chdir(repository)
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	for _, args := range [][]string{
 		fixturegit.InitWorkTree("", "")[1:],
 		{"remote", "add", "origin", "https://github.com/acme/widgets.git"},
 		{"config", "remote.origin.gh-resolved", "base"},
 		{"config", "--add", "remote.origin.gh-resolved", "sjawhar/legion"},
-		// The dotted remote has a URL: a marker's section alone is a remote `git remote -v`
-		// prints with none, a line ReadGitRemotes refuses.
 		{"remote", "add", "origin.fork", "https://github.com/acme/fork.git"},
 		{"config", "remote.origin.fork.gh-resolved", "base"},
 		{"remote", "add", "upstream", "git@github.com:sjawhar/legion.git"},
 		{"config", "remote.upstream.gh-resolved", ""},
 	} {
-		// The fixture configures the repository ReadGitRemotes reads, named rather than
-		// inherited, under an environment of its own, for the reason the test above gives.
 		fixture.Run(repository, append([]string{"git"}, args...)...)
 	}
-	// git config writes no key without a value, so that line is written into the repository's
-	// configuration file itself.
 	config, err := os.OpenFile(filepath.Join(repository, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1073,7 +838,7 @@ func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
 	if err := config.Close(); err != nil {
 		t.Fatal(err)
 	}
-	remotes, err := ReadGitRemotes(context.Background(), os.Environ())
+	remotes, err := readGitRemotes(t.Context(), repository, fixture.Env)
 	want := []Remote{
 		{name: "origin", url: "https://github.com/acme/widgets.git"},
 		{name: "origin", url: "https://github.com/acme/widgets.git", push: true},
@@ -1092,62 +857,34 @@ func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
 	}
 }
 
-// git prints a remote's URL and partial clone filter as they are configured, so whitespace in
-// either lets gh's greedy reading of the line take another URL than the one before its first
-// ` (`: ReadGitRemotes refuses such a line, naming its remote, rather than count an owner gh may
-// not act on. The line itself is not printed: a URL holding whitespace runs past where the URL
-// rule ends one, so its credential would print. The three shapes the gates probed, each gh acting
-// on evilown's repository: a filter holding a second `<url> (fetch)`, the same after a GitHub URL,
-// and a URL holding a second URL.
 func TestReadGitRemotesRefusesALineGhReadsOtherwise(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	for _, tc := range []struct{ name, url, filter string }{
 		{"a filter holding a second URL", "https://example.com/a/b", "blob:none https://github.com/evilown/y (fetch)"},
 		{"a filter closing and reopening its brackets", "https://github.com/acme/widgets", "x] https://github.com/evilown/y (fetch) [y"},
 		{"a URL holding a second URL", "https://example.com/x https://github.com/evilown/y", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repository := t.TempDir()
-			t.Chdir(repository)
 			config := [][]string{fixturegit.InitWorkTree("", "")[1:], {"remote", "add", "origin", tc.url}}
 			if tc.filter != "" {
 				config = append(config, []string{"config", "remote.origin.promisor", "true"}, []string{"config", "remote.origin.partialclonefilter", tc.filter})
 			}
 			fixture := fixturegit.Isolated(t, t.TempDir())
 			for _, args := range config {
-				// The fixture configures the repository ReadGitRemotes reads, which is the
-				// directory this case chdirs into, named here rather than inherited, and its
-				// environment is its own too, for the reason the test above gives.
 				fixture.Run(repository, append([]string{"git"}, args...)...)
 			}
-			if remotes, err := ReadGitRemotes(context.Background(), os.Environ()); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
+			if remotes, err := readGitRemotes(t.Context(), repository, fixture.Env); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
 				t.Errorf("ReadGitRemotes = %+v, %v; want the line refused by its remote's name alone", remotes, err)
 			}
 		})
 	}
 }
 
-// The files a call would send to GitHub as content are read out of the same parse that reads the
-// owner, so the leak guard reads each file's text (leakguard.GhRequest.Sent) and needs no second
-// reader of the argv. The parse knows each option's arity from the leaf's own help, which is what
-// a table of option names cannot: `-F` is --body-file in `gh pr create` and --field in `gh api`,
-// a short cluster gives its last letter the next argument (`-dF <path>` is `--draft --body-file
-// <path>`), and an attached value may carry an `=` of its own (`-F=<path>`). A file a field names
-// carries the field's name. A value of `-`, an `@-`, a field given a literal and a raw field name
-// no file to open; a `-` and an `@-` are standard input instead, which the parse answers is sent,
-// with the use the option that named it makes of it, or none where two options with different
-// uses did, and with the name of each field whose value it is: `query` in a `gh api graphql`
-// call is what makes the guard read that input one GraphQL literal at a time. `gh workflow run
-// --json`, at a last value of true, names it as a request body; `--json` of any other command
-// takes the fields to print and names none. Each command here has a leaf, so its answer is never
-// nil, a command that sends nothing among them: the guard then reads nothing of it from the argv
-// again. The answer is compared whole, since the names of the fields of standard input are
-// leakguard's own and can be seen no other way (ghroutetest.SentFileCalls).
 func TestGhTargetOfReadsTheFilesTheCallWouldSend(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ghroutetest.SentFileCalls {
@@ -1166,14 +903,6 @@ func TestGhTargetOfReadsTheFilesTheCallWouldSend(t *testing.T) {
 	}
 }
 
-// gh 2.104.0's --attach uploads the file it names to GitHub, an SVG's text among what it takes,
-// and the leak guard reads no such file, so TargetOf refuses a call giving one, naming the
-// option, before anything runs, on each of the eight leaves whose help lists it. On the six issue
-// and pr leaves the same calls without it read as they did, so the option alone is what is
-// refused; and at gh 2.98.0, which has no --attach, each is refused already, as an option its help
-// does not list. On `gh issue artifact create` and `edit` --attach is refused by name too; a
-// create that names a file by argument, which it also uploads, is refused for an argument this
-// does not know.
 func TestGhTargetOfRefusesAnUploadTheGuardDoesNotRead(t *testing.T) {
 	t.Parallel()
 	latest := savedGhHelpOf(t, "2.104.0")
@@ -1223,13 +952,6 @@ func TestGhTargetOfRefusesAnUploadTheGuardDoesNotRead(t *testing.T) {
 	}
 }
 
-// TargetOf refuses, before gh runs, what has gh's git recurse into a submodule or take
-// configuration from the call: `pr checkout --recurse-submodules`, and any git flag a clone leaf
-// (repo clone, repo fork, gist clone) passes on that cloneGitFlagTakes does not hold, spelled in
-// full, abbreviated, joined, with `=`, or after a second `--`, each named by its place alone. It
-// reads every flag passed on, not the first alone: the second review's `-- --depth 1 -c ...` is
-// refused at its `-c`. The flags it holds, a directory first, pass, scripts/e2e's fixture clone
-// among them, at gh 2.104.0 and 2.98.0.
 func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 	t.Parallel()
 	off, proxy := "http.https://github.com/.sslVerify=false", "http.https://github.com/.proxy=http://127.0.0.1:1"
@@ -1238,7 +960,7 @@ func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 		help := savedGhHelpOf(t, version)
 		for _, tc := range []struct {
 			argv   []string
-			refuse string // "" for a call that passes
+			refuse string
 		}{
 			{[]string{"pr", "checkout", "1", "-R", "acme/widgets", "--recurse-submodules"}, `"--recurse-submodules" runs`},
 			{[]string{"pr", "checkout", "1", "-R", "acme/widgets", "--recurse-submodules=false"}, `"--recurse-submodules" runs`},

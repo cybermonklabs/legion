@@ -57,12 +57,6 @@ func holdIDOf(got *holdrecord.RouteError) string {
 	return got.HoldID
 }
 
-// forkRows are TestTheHoldJournal's rows of a released restore while a live hold's journal shows
-// it held, and the log carries an entry from another history above the hold's own (N-E): a
-// prepare of another hold at a higher gen says nothing about the live hold, since gen order and
-// signing order disagree across histories, so each restore is refused, and the refusal names the
-// hand repair, since no held restore of the hold is admitted either. A refusal advises the held
-// restore only when the route admits it.
 func TestHoldJournalForkedHistory(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

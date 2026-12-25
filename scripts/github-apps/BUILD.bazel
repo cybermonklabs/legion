@@ -16,6 +16,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -24,13 +25,15 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/github-apps",
     ],
     data = glob(["**"]),
     directory = "",
+    tools = ["node"],
 )
 
 all_files()

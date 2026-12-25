@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldReplicaStore is a replicaStore that keeps each row it is given, in the order the writes
-// land. While hold is set, the next beat marks entered and lands only once hold is closed.
 type heldReplicaStore struct {
 	replicaStore
 	mu      sync.Mutex
@@ -45,11 +43,6 @@ func (s *heldReplicaStore) PolicyIdentity(context.Context) (policyrev.Head, erro
 	return policyrev.Head{}, nil
 }
 
-// TestAReplicaBeatNeverLandsAfterALaterOffer: a beat that took the row offering snapshot one is
-// held in its write while the process announces snapshot two. The beat holds the writes lock for
-// the whole write, so the announcement lands only after it, and the row the database keeps last
-// offers snapshot two: no beat brings back an offer the process has replaced. (The named revert:
-// release the writes lock before the store's write, and the lock is free while the beat is held.)
 func TestAReplicaBeatNeverLandsAfterALaterOffer(t *testing.T) {
 	t.Parallel()
 	st := &heldReplicaStore{entered: make(chan struct{}, 1)}
@@ -93,10 +86,6 @@ func TestAReplicaBeatNeverLandsAfterALaterOffer(t *testing.T) {
 	}
 }
 
-// TestServingAddressKeepsTheOriginAlone: the address policy_addresses records for a process is
-// its BROKER_PUBLIC_URL's scheme and host, lowercased, the scheme's own port left out, with no user
-// name, password, path, query or fragment, and a setting with no scheme and host records nothing
-// and says so without quoting it.
 func TestServingAddressKeepsTheOriginAlone(t *testing.T) {
 	t.Parallel()
 	for publicURL, want := range map[string]string{
@@ -118,10 +107,6 @@ func TestServingAddressKeepsTheOriginAlone(t *testing.T) {
 	}
 }
 
-// TestPolicyAddressesListsAndRetiresAnAddress: the built broker's policy-addresses prints each
-// address of policy_addresses with its live processes; --retire refuses an address with a live
-// process (exit 1) unless --force is given, retires it then, and exits 1 for an address the
-// database does not hold; a usage error exits 2 before any connection.
 func TestPolicyAddressesListsAndRetiresAnAddress(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)

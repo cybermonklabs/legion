@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// sdkWrites sends PutSecretValue, DeleteSecret and RestoreSecret through a real Secrets Manager
-// client, so the SDK retries and the writer's attempt record run; other calls go to the Local.
 type sdkWrites struct {
 	*awstest.Local
 	sm *secretsmanager.Client

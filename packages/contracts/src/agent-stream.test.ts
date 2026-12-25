@@ -25,8 +25,6 @@ import {
 } from "./agent-stream";
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
 
-// The one rule the session's publisher lists a command by and the page accepts one by: a name a
-// person types after the slash, as one token.
 test("a command name is one token a person can type", () => {
   expect(isTypableCommandName("compact")).toBe(true);
   expect(isTypableCommandName("skill:dispatch")).toBe(true);
@@ -52,28 +50,19 @@ describe("the command a person's message says to run", () => {
     expect(shellCommandFrom(" !printf hi")).toBeUndefined();
     expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
     expect(shellCommandFrom("")).toBeUndefined();
-    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
-    // starts no empty shell.
     expect(shellCommandFrom("!")).toBeUndefined();
     expect(shellCommandFrom("!   ")).toBeUndefined();
     expect(shellCommandFrom("!\n")).toBeUndefined();
   });
 });
 
-// The one rule the session writes a `!command`'s report by and the Agents page reads it back by:
-// the person's own line, whole, then a blank line, then what the command printed.
 test("a turn's text is the report of the `!` message whose body it carries", () => {
   expect(isShellCommandReport("!printf hi\n\n```\nhi\n```", "!printf hi")).toBe(true);
   expect(isShellCommandReport("!true\n\nThe command printed nothing.", "!true")).toBe(true);
   expect(isShellCommandReport("printf hi\n\nhi", "printf hi")).toBe(false);
   expect(isShellCommandReport("!printf hi", "!printf hi")).toBe(false);
-  // One line break is not the separator, and a report of another command is not this one's.
   expect(isShellCommandReport("!printf hi\nhi", "!printf hi")).toBe(false);
   expect(isShellCommandReport("!printf bye\n\nbye", "!printf hi")).toBe(false);
-  // The body is the person's line as they sent it and as Dispatch stored it, every space around
-  // the mark kept. A report opening with the trimmed command is the report of no message here,
-  // so the page draws that person's line twice: once as their message, once as the report
-  // (dispatch://INFRA-812, round 2).
   expect(isShellCommandReport("! ls\n\n```\none.txt\n```", "! ls")).toBe(true);
   expect(isShellCommandReport("!ls\n\n```\none.txt\n```", "! ls")).toBe(false);
   expect(
@@ -138,9 +127,6 @@ test("an Envoy card's heading names its sender, or names none", () => {
   });
 });
 
-// The one layout a frame that delivers a Dispatch message an Envoy card brought is written in and
-// read back by: the heading naming its sender, the body, then each later part, each a part of its
-// own, so the body is the second part whatever it holds.
 describe("the parts of a card that delivers a Dispatch message", () => {
   const text = (parts: readonly string[]) =>
     parts.map((part) => ({ text: part, type: "text" as const }));
@@ -206,14 +192,10 @@ describe("the parts of a card that delivers a Dispatch message", () => {
 
 const BOUND = DISPATCH_EVENT_BODY_MAX;
 
-/** A text as the fixture writes one: runs of `repeat`, each written `times` over. */
 function joinRuns(runs: readonly { readonly repeat: string; readonly times: number }[]): string {
   return runs.map(({ repeat, times }) => repeat.repeat(times)).join("");
 }
 
-// Each case is a body `model.EventBody`'s own tests cut, with the answer the Go server gives for
-// it, as packages/envoy/internal/dispatch/model/event_body_test.go writes them, so the two cuts
-// agree.
 describe("the body an event carries for a stored body, as Dispatch's server cuts it", () => {
   test.each(eventBodies.cases.map((entry) => [entry.name, entry] as const))(
     "%s is cut as the server cuts it",
@@ -300,7 +282,6 @@ test("a spawn failure with multiline details is not a completed report", () => {
   }
 });
 
-// The Go readers use the same rows, including values at and just past the wire limits.
 for (const { name, valid, value } of stop.turnFrames) {
   test(`turn frame: ${name}`, () => {
     expect(isAgentStreamTurnFrame(value)).toBe(valid);

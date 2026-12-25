@@ -49,8 +49,6 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 			Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 			Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 		}
-		// The project's live record names acme/widgets, which the sampled reader's read lease on
-		// acme names; held, its task stopped, so no role works it.
 		live := runningRoot(cfg.Project+"-1", phase.Held)
 		live.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
 		putPreviousRun(t, cfg, previousRun{issues: []record.Issue{live}})
@@ -61,7 +59,6 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	}) {
 		t.Fatalf("the subtest boot_and_stop failed; the daemon's log:\n%s", logs.String())
 	}
-	// The subtest's boot helper has drained and stopped the actual workflow.
 	raw := logs.String()
 	var opened, closed githubrate.Receipt
 	for _, line := range strings.Split(raw, "\n") {

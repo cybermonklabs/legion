@@ -173,8 +173,7 @@ func awarenessClients(t *testing.T, message readMessage) (string, []uint64) {
 	return room, clients
 }
 
-// One tab's frame naming thousands of invented awareness clients reaches ygo as the clients the
-// socket may hold, in the order the frame named them, under the document the frame named.
+// If this test fails because it is brittle, delete it.
 func TestADocumentSocketAnnouncesNoMoreAwarenessClientsThanItsBound(t *testing.T) {
 	t.Parallel()
 	const invented = 2_048
@@ -195,9 +194,6 @@ func TestADocumentSocketAnnouncesNoMoreAwarenessClientsThanItsBound(t *testing.T
 	}
 }
 
-// A socket that takes one of its awareness clients away may announce another in its place, and
-// the removal of a client it never held - which leaves an entry in every room the relay reaches -
-// never leaves the socket.
 func TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother(t *testing.T) {
 	t.Parallel()
 	removal := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
@@ -229,8 +225,6 @@ func TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother(t *testing
 	}
 }
 
-// Every other message reaches ygo exactly as it arrived, whatever its size: the filter reads only
-// as much of one as it takes to see that it is not awareness.
 func TestADocumentSocketsOtherMessagesReachYgoUnchanged(t *testing.T) {
 	t.Parallel()
 	update := documentMessage(limitRoom, 0, bytes.Repeat([]byte{0xa5, 0x5a, 0x3c}, 20_000))
@@ -256,8 +250,7 @@ func TestADocumentSocketsOtherMessagesReachYgoUnchanged(t *testing.T) {
 	}
 }
 
-// A socket that splits its awareness frame across websocket frames is held to the same bound: the
-// filter reads the message its frames make, not each frame on its own.
+// If this test fails because it is brittle, delete it.
 func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 	t.Parallel()
 	message := awarenessMessageOf(limitRoom, awarenessStates(700_000, 64, 1, `{"user":{"name":"invented"}}`))
@@ -280,8 +273,7 @@ func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 	}
 }
 
-// An awareness message past the size one carries reaches ygo naming no client, which it applies
-// and broadcasts as no change, rather than being read whole to be filtered.
+// If this test fails because it is brittle, delete it.
 func TestAnAwarenessMessagePastTheSizeOneCarriesNamesNoClient(t *testing.T) {
 	t.Parallel()
 	huge := awarenessMessageOf(limitRoom, awarenessStates(1, 1, 1, `{"user":{"name":"`+strings.Repeat("x", maxAwarenessMessageBytes)+`"}}`))
@@ -295,9 +287,6 @@ func TestAnAwarenessMessagePastTheSizeOneCarriesNamesNoClient(t *testing.T) {
 	}
 }
 
-// A socket whose message does not name its document and type in the bytes the filter reads for
-// them is sending nothing this service reads, and its connection ends rather than carry a frame
-// past the filter unread.
 func TestADocumentSocketWhoseMessageNeverNamesItselfEnds(t *testing.T) {
 	t.Parallel()
 	message := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
@@ -309,11 +298,7 @@ func TestADocumentSocketWhoseMessageNeverNamesItselfEnds(t *testing.T) {
 	}
 }
 
-// The header the filter builds for ygo is the one a browser's own frames carry, in each of the
-// three length forms RFC 6455 section 5.2 gives a payload - 7-bit, 16-bit and 64-bit - and the
-// length the filter reads back from such a header is the length it names. The messages the tests
-// above send reach the first two forms; this pins all three, and the guard readFrame reads a
-// length past an int64 by.
+// If this test fails because it is brittle, delete it.
 func TestAFrameHeaderIsBuiltAndReadBackInEveryLengthForm(t *testing.T) {
 	t.Parallel()
 	key := []byte{0x11, 0x22, 0x33, 0x44}

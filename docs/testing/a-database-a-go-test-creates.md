@@ -21,8 +21,8 @@ In Envoy, a test that already holds a server's URL makes its database with `inte
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
 `packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
 `packages/envoy/internal/dispatch/store/storetest`'s `Open` gives each test a clone of Dispatch's schema in the same way, but the template it clones is the server's, not the package's (below).
-The broker's `packages/envoy/internal/cipher/store/storetest` (`URL`, `Open`) copies a template that is the server's too: one per login and migration set, `broker_template_<digest of the embedded migrations>_<login key>` (the login key is 12 hex digits of the SHA-256 of the login's name), owned by that login and made once under an advisory lock taken in the server's `postgres` database.
-Every broker test binary of a run, and of every later run of the same migrations on that server as that login, copies it, so no binary owns it.
+The broker's `packages/envoy/internal/cipher/store/storetest` (`URL`, `Open`) copies a template that is the server's too: one per login, migration set and recorded applied texts, named `broker_template_<digest>_<login key>` (the login key is 12 hex digits of the SHA-256 of the login's name), owned by that login and made once under an advisory lock taken in the server's `postgres` database.
+Every broker test binary of a run, and of every later run with the same migrations and recorded texts on that server as that login, copies it, so no binary owns it.
 It is the login's because Postgres copies a database only for its owner, a superuser, or where the database is marked a template, and a copy keeps its template's owner of schema and tables:
 another login's template would refuse the copy, or hand it a schema and tables that login owns.
 It differs from Dispatch's in two ways.
@@ -30,7 +30,8 @@ Nothing drops it, where a process that builds Dispatch's Open template drops eac
 A test drops its own copy in its own cleanup (`testdb.AdminPool.DatabaseOn`) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
 The broker harness owns one admin pool of up to four connections per test binary for `BROKER_TEST_DATABASE_URL` because that login and database outlive the binary.
 Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a temporary login or admin database open after its test.
-CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one broker template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.
+CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login, set of migrations and recorded applied texts leaves one broker template.
+The name does not cover other changes to how `Migrate` applies the files, so such a change reuses the template the earlier code built.
 `drop database broker_template_<digest>_<login key>` makes the next run build it again, and the `broker_test_<hex>` copies a killed test binary left are dropped the same way when no run is going.
 `testdb.Database` is still there for a test that wants an empty database:
 `internal/record`'s own tests apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated clone would not let them do.
@@ -68,8 +69,11 @@ The package's `TestMain` drops the template (`scratchDispatchTemplateMain`), and
 A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_test_<hex>` databases behind: drop each with `drop database <name> with (force)` when no run is going.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
-Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
-A run builds one template for each version its tests ask for, from the template of the nearest version below it, and an ask waits only for the build of the template it answers (`templateLadder`).
+Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`):
+a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
+For an earlier version, `templateLadder` builds one template from the nearest earlier template it has.
+At the newest version, it starts with an empty template and runs `Store.Migrate` so the production baseline supplies the old schema in one step.
+The historical migration tests still apply and check the older versions individually.
 The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
@@ -100,7 +104,7 @@ A statement that judges later than the database's clock by the span that reached
 
 `storetest`'s `Open` clones a template that belongs to the Postgres server, not to one test binary.
 The server keeps one such template for each set of migrations and each login, named `dispatch_shared_v1_<16 hex>_<12 hex>`.
-The first 16 hex digits come from the embedded migration files (`store.MigrationsDigest`) and from the steps that `storetest` adds outside them (`templateForm`).
+The first 16 hex digits come from the embedded migration files (`store.MigrationsDigest`), from the steps that `storetest` adds outside them (`templateForm`), and from the checksum that the runner records as applied for each version (`recordedTexts`, read from `store.EmbeddedMigrations`).
 The last 12 hex digits come from the login.
 Only the owner of a database, or a superuser, can copy a database that is not marked as a template, so each login makes and copies its own.
 Every test process of that login on that server clones the same template.
@@ -118,8 +122,8 @@ A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
-Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
-On that connection it keeps the hold: a shared advisory lock on the template it uses.
+Each test process keeps two connections to the server's `postgres` database for its whole run: its template connection (`application_name` `storetest template <pid>`) and its owner connection (`storetest owner <pid>`, below); and one more while the sweep it starts as it opens its admin pool runs (`storetest sweep <pid>`, below).
+On the template connection it keeps the hold: a shared advisory lock on the template it uses.
 
 A test process drops a server template in two places only, both around a build of its own.
 A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the build lock before it builds the template again.
@@ -137,11 +141,24 @@ A process can lose its connection, and with it the hold, while it runs, and a sw
 The next clone of Open's template in that process, or its next copy of the template for a `Filled`, then finds the template gone.
 The process then finds or makes the template again, once, and writes its stderr line again, so no test fails for that.
 
-The template's name does not cover the Go code of the migration runner (`prepareVersionTable`, `pgmigrate`).
-After a change to the runner that leaves the migration files and `templateForm` as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
+The template's name covers the text that the runner records as applied for each version, but not the rest of the Go code of the migration runner (`prepareVersionTable`, `pgmigrate`).
+After another change to the runner that leaves the migration files, `templateForm` and those recorded texts as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
-Drop the `dispatch_template_…` and `dispatch_test_…` databases that a killed run left in the same way, when no run is going.
+Each private test database (`dispatch_test_run_<run>_<16 hex>`) and each template of a binary's own (`dispatch_template_run_<run>_<16 hex>`: `OpenFrom`'s, each `Filled`'s and each `Built`'s) that `storetest` makes carries its binary's 16-hex run.
+Before the first of them exists, the binary opens its owner connection to the server's `postgres` database and takes on it a session advisory lock keyed by the run (`claimRun`), which it holds while it runs.
+The owner connection sets its own `idle_session_timeout` and `idle_in_transaction_session_timeout` to 0 as it opens, so no idle timeout of the server, the login or the database ends it, however long the binary leaves it idle.
+The server lets the lock go once that session ends: when the binary's `Run` closes it, or when the binary is killed and the server reads its closed socket.
+When a binary opens its admin pool, it sweeps on a connection of its own (`storetest sweep <pid>`): it drops each `dispatch_test_run_…` and `dispatch_template_run_…` database of its login whose run's lock it takes without waiting, holds that lock through each drop of the run, and then lets it go (`sweepOrphans`).
+The lock is the server's, so the sweep reads it whatever machine, container or temporary directory each binary runs in, as each sandboxed test action of a Bazel run has a `TMPDIR` of its own.
+It drops plainly, never with force, so a database a session still uses stays for a later sweep: a process that a killed binary started, and that still uses one of its databases, keeps that database.
+A process that a binary started and that holds no session on a database keeps nothing once the binary has ended.
+A server restart, or a lost network, ends the owner session of a binary that still runs, and a later sweep may then drop its databases; it ends every other session of that binary too, whose run fails either way.
+It writes to stderr a line for each database it drops (`storetest: swept <name>, of run <run>, …`), for each it keeps because a session still uses it, and for each drop that fails, and one more as it ends (`storetest: the sweep of the databases that ended runs left ended (…): <n> dropped, <n> kept, <n> failed`).
+None of it changes the binary's exit code, since the databases are other binaries', and nothing waits for the sweep: where it has not ended once `Run`'s wait for the drops is over, `Run` writes a line that says so, and what it did not reach is the next sweep's.
+Drop a database that no sweep can drop, such as one of a login no binary runs as any longer, by hand when no run is going: `drop database <name>`.
+Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases that a test creates directly, as `internal/dispatch/store`'s own tests do, are outside that sweep;
+drop any that a killed run left by hand when no run is going.
 
 `OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
 `storetest.Run` drops them when the run ends.

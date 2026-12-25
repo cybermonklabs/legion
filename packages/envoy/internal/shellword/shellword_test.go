@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestWordReadsBackAsItself(t *testing.T) {
 	t.Parallel()
 	for _, in := range []string{"plain-word_1.0:a@b/c", "", "two words", "it's", "$HOME; printf unexpected"} {
@@ -24,6 +25,7 @@ func TestWordReadsBackAsItself(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCommandQuotesEachWordAfterThePrefix(t *testing.T) {
 	t.Parallel()
 	const account = "operator@example.test"

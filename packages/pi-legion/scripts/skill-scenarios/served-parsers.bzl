@@ -45,7 +45,6 @@ def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message, go_so
         ),
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
-        # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = mnemonic,
         progress_message = progress_message,
@@ -73,11 +72,8 @@ def _repository_parsers_impl(ctx):
     for dep in ctx.attr.deps:
         for package in dep[GoArchive].transitive.to_list():
             if not package.label.workspace_name:
-                # Match go_srcs: include source embeds, but let the module proxy supply external deps.
                 go_sources.extend([file for file in package.srcs + package._embedsrcs if file.is_source])
 
-    # The replay's glue-selection check also reads the docs package's Go sources. Keep the
-    # selection out of the parser outputs so other parser consumers do not get these runfiles.
     docs_sources = [
         file
         for file in go_sources

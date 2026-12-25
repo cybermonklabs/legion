@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A link written as its own text - a bare URL, an autolink, a www link or an email address - has
-// no markup but that text, so a find over the whole of it spells its markup, and with decides the
-// formatting over that text: the edit writes what with writes, and keeps no link to the old address
-// under it. An accepted suggestion over the whole of such a link writes its replacement the same
-// way. A with that is no address therefore leaves no link at all, rather than a
-// link whose text is the new words and whose target is still the old address: under a with that
-// looks like an address and is not linked by itself (`a.example/docs/2`), that link shows one
-// address and goes to another, the loss the refusal of a find over part of such a link exists to
-// stop.
 func TestAWholeLinkWrittenAsItsOwnTextReplacedByWordsThatAreNoAddressKeepsNoLinkToTheOldAddress(t *testing.T) {
 	t.Parallel()
 	const (

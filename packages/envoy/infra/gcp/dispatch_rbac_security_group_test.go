@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// exampleRbacSecurityGroup is the security group the tests set: gke-security-groups@ and a domain,
-// the one shape of name GKE takes for Google Groups for RBAC.
 const exampleRbacSecurityGroup = "gke-security-groups@example.com"
 
-// dispatchRbacSecurityGroupMode is one of the two modes that make the cluster rbacSecurityGroup
-// configures: its fixture, with the input unset; the run its program makes; and the providers that
-// program declares, which are all that registers when the component is refused.
 type dispatchRbacSecurityGroupMode struct {
 	name      string
 	args      func() *gcp.DispatchArgs
@@ -25,9 +20,6 @@ type dispatchRbacSecurityGroupMode struct {
 	providers []string
 }
 
-// dispatchRbacDefaultMode is the default mode, whose program declares the gcp, random and
-// tailscale providers, and dispatchRbacClusterOnlyMode is clusterOnly, whose program declares the
-// gcp provider alone (runDispatchClusterOnly).
 var (
 	dispatchRbacDefaultMode = dispatchRbacSecurityGroupMode{
 		name: "the default mode",
@@ -44,14 +36,9 @@ var (
 		run:       runDispatchClusterOnly,
 		providers: []string{gcpProviderType},
 	}
-	// dispatchRbacModes is both modes, for the tests that hold each to the same rule.
 	dispatchRbacModes = []dispatchRbacSecurityGroupMode{dispatchRbacDefaultMode, dispatchRbacClusterOnlyMode}
 )
 
-// rbacSecurityGroup reaches the cluster the component makes as its
-// authenticatorGroupsConfig.securityGroup, in the default mode and under clusterOnly alike, since
-// both make that cluster: it is what lets a RoleBinding's Group subject name a Google group nested
-// in gke-security-groups. The resolver takes the value, and m.One holds each run to one Cluster.
 func TestDispatchSetsTheRbacSecurityGroup(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchRbacModes {
@@ -68,16 +55,6 @@ func TestDispatchSetsTheRbacSecurityGroup(t *testing.T) {
 	}
 }
 
-// rbacSecurityGroup is refused, by the resolver and before anything registers, as a
-// core.InputError naming it: beside existingCluster, which replaces the cluster the input
-// configures with one the component neither makes nor changes; and for any value but
-// gke-security-groups@ followed by a lowercase domain name of two labels or more, since GKE takes
-// no other name: another group's address, the prefix with no domain, a domain of one label, a
-// domain with an uppercase letter, and a value with surrounding whitespace, which the rule refuses
-// because it judges the value as written. The rule rides on dispatchDomainShape, which the sign-in
-// domain rule owns, so the uppercase and whitespace rows hold rbacSecurityGroup's own boundary
-// should that pattern or dispatchDomainShaped change. The last row holds clusterOnly to the same
-// rule. Each engine run declares the providers its mode's program does, and those alone register.
 func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -115,8 +92,6 @@ func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 	}
 }
 
-// Unset, rbacSecurityGroup puts no authenticatorGroupsConfig in the Cluster's inputs at all, in
-// either mode, rather than an empty one.
 func TestDispatchRendersNoRbacSecurityGroupWhenUnset(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchRbacModes {
@@ -129,14 +104,6 @@ func TestDispatchRendersNoRbacSecurityGroupWhenUnset(t *testing.T) {
 	}
 }
 
-// A stack whose cluster exists sets rbacSecurityGroup: the component's own Cluster is the one
-// registration that changes, in authenticatorGroupsConfig alone, and every other registration of
-// either run is the same, the program's own providers, the network half and, in the default mode,
-// the database half and every Kubernetes object among them, so nothing is created or deleted. The
-// Cluster differs in propertyDependencies.authenticatorGroupsConfig beside the input, since the
-// SDK sends a dependency list, here an empty one, for every input it sends. A changed step is an
-// update or a replace to the derivation (deriveDispatchPlan), which runs no provider's diff. Both
-// modes make the cluster, so both are held.
 func TestDispatchRbacSecurityGroupChangesOnlyTheCluster(t *testing.T) {
 	t.Parallel()
 	cluster := dispatchPlanKey{clusterType, "example-dispatch", dispatchURN}

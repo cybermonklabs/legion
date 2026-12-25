@@ -290,6 +290,7 @@ describe("the command prints the priority an issue takes, and where it comes fro
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch issues prints each row's resolved priority and, where it is inherited, its issue", async () => {
     const { code, stdout, stderr } = await run(["issues", "--project", "ACME"]);
 
@@ -345,6 +346,7 @@ describe("the command prints the priority an issue takes, and where it comes fro
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch inbox prints the same words on an ask of an issue that inherits its priority", async () => {
     const { code, stdout, stderr } = await run(["inbox"]);
 

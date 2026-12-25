@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// CheckStepAnswers answers the first rule a step record's answers break, and the entry that
-// breaks it, in the order both callers' refusals name them. More than StepAnswersMax entries comes
-// first. Then, entry by entry, a model outside the form of an agent's text, fewer than 1 call, and
-// a model an earlier entry named. A list with no entry breaks none.
 func TestCheckStepAnswersAnswersTheFirstRuleTheAnswersBreak(t *testing.T) {
 	t.Parallel()
 	type answer struct {

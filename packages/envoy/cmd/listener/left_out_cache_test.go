@@ -7,19 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// The publish count (carriedFor) and the durable path (skipLeftOutInterest) ask, for each message
-// and each matching row that may leave a topic out, which topics the session's consumer filter
-// leaves out, and the answer is a whole reduction of the row (sessionFilter). The cache
-// (filterLeftOuts) keeps it per session and topic list: a row asked again, by either, is not
-// reduced again, and a write that changes the row's topics is reduced afresh, so the answer follows
-// the row and never a list it no longer holds.
-//
-// The row holds the exception-lane pair the filter's reduction merges into every session's failed
-// deliveries, so a message on notifications.envoy.exceptions.foo.bar reaches the session through
-// no topic its consumer carries. The row's next write drops the pair's second topic and adds a
-// wildcard that merges with nothing, so the same message reaches it through the first, now carried:
-// a cache that kept the first row's answer for the session would still call it left out.
-//
 //nolint:paralleltest // it counts the reductions of filterLeftOuts, the one cache that every publish count and durable read of the process shares (leftOutCache.isolate, reductions).
 func TestALeftOutSetIsReducedOncePerSessionAndRow(t *testing.T) {
 	const (

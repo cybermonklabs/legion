@@ -30,8 +30,6 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const planner: FakeSession = {
-  // The E7b retry assertion resends a steer-mode comment and expects it to succeed - a
-  // real live session normally advertises steer, so the fixture must too.
   capabilities: ["aside", "btw", "steer"],
   dir: "/w/planner",
   last_seen: 1_700_000_000_000,
@@ -55,10 +53,6 @@ async function issueCommentPayload(page: Page, issueKey: string): Promise<Record
   return (await response).request().postDataJSON() as Record<string, unknown>;
 }
 
-/** Types a comment, then clicks Send and the Reply on the turn reading `parent` in one task,
- *  before React can re-render, and refuses the send. The comment goes as it was written - top
- *  level, on the issue's comment route - and no reply starts: the draft stays on screen while the
- *  send is out and comes back with the refusal, with nothing attached to it. */
 async function sendBesideReply(page: Page, issueKey: string, parent: string): Promise<void> {
   const form = page.getByRole("form", { name: "Comment composer" });
   const field = form.getByLabel("Comment");
@@ -184,8 +178,6 @@ test("a conversation send holds Reply from the same task", async ({ browser }) =
   }
 });
 
-// A send's address is fixed in the task that starts it. A Reply clicked in that same task, before
-// React disables it, must not turn the comment on its way into a reply.
 test("a same-task Reply cannot make a conversation comment a reply", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Held conversation" });
@@ -201,8 +193,6 @@ test("a same-task Reply cannot make a conversation comment a reply", async ({ br
   }
 });
 
-// A Reply on an agent's message thread answers on the issue's message route, to that agent. In
-// Send's task it must not move the comment on its way there.
 test("a same-task Reply cannot send a conversation comment to an agent's message thread", async ({
   browser,
 }) => {
@@ -225,8 +215,6 @@ test("a same-task Reply cannot send a conversation comment to an agent's message
   }
 });
 
-// A thread card's own reply composer lives in the card's open thread, so the thread holds open
-// while that reply is out - from Send's own task on - and its refusal and draft stay there.
 test("a conversation thread's own reply holds Collapse thread while it is out", async ({
   browser,
 }) => {
@@ -266,9 +254,6 @@ test("a conversation thread's own reply holds Collapse thread while it is out", 
   }
 });
 
-// The issue closing under a send is not the reader leaving it, nor a refusal: a closed issue takes
-// comments, so the docked composer holds the draft until the server answers, and the comment the
-// server takes lands in the Conversation as on an open issue.
 test("a docked send out when its issue closes posts", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Closed under a send" });
@@ -308,11 +293,6 @@ test("a docked send out when its issue closes posts", async ({ browser }) => {
   }
 });
 
-// The client's deadline lets go of the controls that would take the reader away from a send; it
-// is not a refusal. A comment that mentions agents can take the server longer than that, and it
-// is still one comment: the deadline offers no Retry, and the answer that follows lands as any
-// answer does. Each attempt is held to KEYED_SEND_ATTEMPT_MS (15 s), so a 35 s wait asks again,
-// under the same key: every POST carries that one key, and Dispatch makes the comment once.
 test("a docked send the server answers at 35 s is one keyed write and shows once, with no Retry at the deadline", async ({
   browser,
 }) => {
@@ -347,7 +327,6 @@ test("a docked send the server answers at 35 s is one keyed write and shows once
     expect(keys.length).toBeGreaterThan(1);
     expect(new Set(keys).size).toBe(1);
     expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
-    // Every attempt that could reach Dispatch has, and Dispatch made the comment once.
     await send.settled();
     expect(
       (await getIssueEvents(issue.key)).filter((event) => event.type === "comment.created")
@@ -357,8 +336,6 @@ test("a docked send the server answers at 35 s is one keyed write and shows once
   }
 });
 
-// A refusal on a closed issue is the server's answer like any other: the composer shows it beside
-// the draft with Retry, since a closed issue takes the comment, and Retry posts it there.
 test("a docked send refused while its issue closes offers Retry, which posts on the closed issue", async ({
   browser,
 }) => {
@@ -368,9 +345,6 @@ test("a docked send refused while its issue closes offers Retry, which posts on 
 
   try {
     const page = await alice.newPage();
-    // The status write below reaches the header over the event feed, whose refetch the page holds
-    // to one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer its own clock fires, and 1 s is
-    // nowhere near the send's 30 s deadline, which stays out through the row.
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" });
@@ -409,8 +383,6 @@ test("a docked send refused while its issue closes offers Retry, which posts on 
   }
 });
 
-// A thread the reader has open stays in the Conversation whoever resolves its comment, so the
-// thread's own reply - its draft, the send it has out and that send's refusal - stays with it.
 test("a thread resolved while its own reply is out stays open with the reply and its refusal", async ({
   browser,
 }) => {
@@ -444,8 +416,6 @@ test("a thread resolved while its own reply is out stays open with the reply and
   }
 });
 
-// Narrowing to a phone unmounts nothing: a thread open inline on a wider screen stays open in the
-// Conversation, and its reply's refusal shows there with the draft.
 test("a thread's own reply out when the viewport narrows to a phone keeps its draft and refusal", async ({
   browser,
 }) => {
@@ -479,14 +449,7 @@ test("a thread's own reply out when the viewport narrows to a phone keeps its dr
 test("E7b and Retry: removing a prefilled mention creates a plain reply, and retries name their target", async ({
   browser,
 }) => {
-  // Two failed sends run end to end here, the seeded mention's and the Retry's, and each waits
-  // out the listener take-over window before it settles failed: half a second under the
-  // harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (e2e/run-server.sh), of the twelve seconds
-  // a deployment runs.
   await setLiveSessions([planner]);
-  // The mention's first delivery has to FAIL for a retry to be offered at all: a same-mode
-  // retry of a delivery that landed is a repeat that is recognised and dropped, so the row no
-  // longer carries a Retry (LEGION-271).
   await setSessionSendStatus("planner", 404);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Reply behavior" });
@@ -529,11 +492,6 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   }
 });
 
-// LEGION-271. A mention retried in its own mode inside the stream's duplicate window is one the
-// stream already held: it stores nothing new, and the publish still reaches the agent's subject.
-// Dispatch records the attempt `sent` with `duplicate`, and the row must say so, since the state
-// alone would read as a fresh delivery. The stand-in listener answers `duplicate` for a repeated
-// key as the listener does, so this renders the real path.
 test("a duplicated mention delivery says the listener already had it, and offers no safe retry", async ({
   browser,
 }) => {
@@ -545,14 +503,6 @@ test("a duplicated mention delivery says the listener already had it, and offers
     delivery: "steer",
     mentions: [{ target: "session:planner" }],
   });
-  // The retry is a duplicate only once the first attempt has reached the listener. The comment
-  // answers when it commits, and its mention is sent after that answer, by the outbox's relay of
-  // the mention's delivery intent (relayCommentIntent, packages/envoy/internal/dispatch/api/relay_intent.go).
-  // A retry made before that send has landed may be sent first, under a key the stand-in does not
-  // hold yet, so it is answered as a fresh delivery, and the first attempt is then settled
-  // superseded and never sent (supersedeCommentDelivery in comment_delivery.go). So the row waits
-  // until Dispatch records the first attempt sent. How long the relay takes is the machine's, not
-  // the row's: the poll has no deadline of its own, and the row's timeout ends it.
   await expect
     .poll(
       async () =>
@@ -562,8 +512,6 @@ test("a duplicated mention delivery says the listener already had it, and offers
       { message: "the mention's first attempt was not recorded sent", timeout: 0 }
     )
     .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
-  // The same mention, the same mode: the stand-in recognises the repeated key exactly as
-  // JetStream would and answers `duplicate`.
   await retryCommentDelivery(comment.id, { delivery: "steer", target: "session:planner" });
 
   const alice = await asUser(browser, "alice");
@@ -574,8 +522,6 @@ test("a duplicated mention delivery says the listener already had it, and offers
     await expect(deliveries).toContainText(
       "Delivered by an earlier attempt, so not delivered again"
     );
-    // The promise belongs to a retry that can still be made safely; this attempt already
-    // reached the listener, so neither the sentence nor the button may appear for it.
     await expect(deliveries).not.toContainText("Retry won't deliver it twice");
     await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
   } finally {
@@ -583,12 +529,6 @@ test("a duplicated mention delivery says the listener already had it, and offers
   }
 });
 
-// INFRA-249. The listener answers its live-session list out of an in-memory cache, so every
-// session working behind a cache that is refilling - the session bucket was recreated, another
-// listener's registrations are still arriving - is missing from that list. Dispatch asks about
-// the mentioned session by id now, which reads the session store through, so the comment is
-// delivered; before, the conversation showed "no live session planner" for a session that had
-// never gone anywhere.
 test("a mention reaches a session the listener's list has dropped while its record stands", async ({
   browser,
 }) => {
@@ -602,8 +542,6 @@ test("a mention reaches a session the listener's list has dropped while its reco
     await page.goto(`/issues/${issue.key}/conversation`);
     const field = page.getByRole("form", { name: "Comment composer" }).getByLabel("Comment");
     await pickReference(field, "/btw @", "Planner");
-    // The composer offered the mention off the listener's list, and the list drops the session
-    // between that read and the send, with the session's own record untouched.
     await setSessionLive("planner", false);
     expect(await issueCommentPayload(page, issue.key)).toEqual({
       body: "[@Planner](dispatch://agent/planner)",
@@ -618,10 +556,6 @@ test("a mention reaches a session the listener's list has dropped while its reco
   }
 });
 
-// The other half of INFRA-249: a session the listener holds no record of has really ended, and
-// that is the one answer a reader may act on, so its wording must not have moved. The words are
-// spelt out here rather than read from NO_LIVE_SESSION for that reason: a change to the constant
-// changes the wording and fails this row.
 test("a mention of a session the listener holds no record of is still refused as no live session", async ({
   browser,
 }) => {
@@ -649,21 +583,7 @@ test("a mention of a session the listener holds no record of is still refused as
   }
 });
 
-// The third answer INFRA-249 made possible: the listener's store read did not answer at all. A
-// 503 is neither a delivery nor an absence, so nothing is settled on it: the relay keeps the
-// intent the write committed pending and tries it again on the outbox's back-off, for up to 24
-// hours from the intent's commit (`api/relay_intent.go:369-381`, over the `envoy listener: `
-// prefix `retryableDeliveryFailure` reads, `api/envoy_resolve.go:271-283`), where the base's
-// sender in the request gave up at the end of its take-over window. So while the bus is silent
-// the attempt reads pending and carries the listener's own reason as what its resolution
-// answered (`resolve_error`, written before the send by `api/relay_intent.go:692-699`), and no
-// frame is sent at all (`api/comment_delivery.go:146-148`: a resolution error sends none). The
-// row must not say "no live session" - those words read as "that agent has ended", and
-// Dispatch's own classifier (comment_delivery.go's prefix test) keys on them to decide a target
-// was never resolved. When the bus answers again the intent is still pending, so the relay's
-// next try delivers the mention, once.
 // SLOW(>=2s): a write whose mention the relay first tries through a silent bus, then delivers on
-// the back-off of the next try, which the row waits for.
 test("a mention of a session the listener could not read stays pending, not refused as no live session, and is delivered when the bus answers", async ({
   browser,
 }) => {
@@ -677,15 +597,11 @@ test("a mention of a session the listener could not read stays pending, not refu
     await page.goto(`/issues/${issue.key}/conversation`);
     const field = page.getByRole("form", { name: "Comment composer" }).getByLabel("Comment");
     await pickReference(field, "/btw @", "Planner");
-    // The session is there as far as anyone knows; it is the read that fails, which the
-    // listener answers 503 with the bus's reason.
     await setSessionRecord("planner", "unreadable");
     expect(await issueCommentPayload(page, issue.key)).toEqual({
       body: "[@Planner](dispatch://agent/planner)",
       delivery: "btw",
     });
-    // The relay has tried and the listener could not answer: the attempt holds that reason as
-    // its resolution's and waits for the next try.
     await expect
       .poll(() => listComments(issue.key), {
         message: "the relay's try through the silent bus was not recorded on the attempt",
@@ -708,8 +624,6 @@ test("a mention of a session the listener could not read stays pending, not refu
     await expect(deliveries).not.toContainText(NO_LIVE_SESSION);
     expect(await getSentMessages()).toEqual([]);
 
-    // The bus answers again, and the intent is still there to send: the relay's next try on its
-    // back-off delivers the mention to the session, once.
     await setSessionRecord("planner", "present");
     await expect
       .poll(() => getSentMessages(), {

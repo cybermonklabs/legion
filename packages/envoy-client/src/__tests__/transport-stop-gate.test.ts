@@ -185,6 +185,7 @@ describe("the stop gate", () => {
     expect(fetched).toEqual(["POST /v1/interests/subscribe", "POST /v1/interests/subscribe"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a call whose first attempt got a 5xx or no answer, and whose retry the gate refuses, rejects with that attempt's own error; one whose first attempt the gate refuses rejects with EnvoyStoppingError", async () => {
     let stopping = false;
     const fetched: string[] = [];

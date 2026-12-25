@@ -1,17 +1,3 @@
-// census lists every call in the non-test code of the packages it loads to a function or method of
-// nats.go (github.com/nats-io/nats.go and its jetstream package), with file:line and the callee, and
-// every method of those packages passed as a value. A method call is a REQ line when the callee
-// sends a request and waits for its reply, and a LOCAL line otherwise (see local). A call to a
-// package-level function, an option, a constructor or Connect, is a FUNC line, which the census
-// does not classify. A method passed as a value is a VALUE line.
-//
-// It leaves out of that list every package of the module whose non-test imports reach the standard
-// library's testing package through packages of the module: one that imports testing in a non-test
-// file, and every package that imports such a package in a non-test file, transitively. It computes
-// that set from the import graph it loads, with no list, and prints each package in it as a SKIP
-// line. A product package that imports testing is left out with every package above it, up to the
-// binaries that build it; the check's run line fails when a binary under cmd/ is left out. When it
-// loads no package, or no non-test file, it prints UNKNOWN and exits 2.
 package main
 
 import (

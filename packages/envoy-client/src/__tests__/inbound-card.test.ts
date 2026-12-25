@@ -167,6 +167,7 @@ describe("readInboundCard", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("reads a Dispatch event's actor and the issue it is on", () => {
     const direct = readInboundCard(dispatchMessage("Hi."));
     expect(direct?.dispatchActor).toEqual({ id: "alice", kind: "user" });

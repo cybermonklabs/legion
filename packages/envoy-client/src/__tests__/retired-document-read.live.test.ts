@@ -5,6 +5,7 @@ import {
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
 } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
   type CreatedIssue,
   dispatchCliLive,
@@ -118,6 +119,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);

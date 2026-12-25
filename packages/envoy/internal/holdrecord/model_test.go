@@ -268,7 +268,7 @@ func (l *nodeList[T]) add(v T) int32 {
 
 func (l *nodeList[T]) at(i int32) *T { return &l.chunks[i/nodeChunk][i%nodeChunk] }
 
-func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []modelViolation, []string) {
+func explore(r modelRules, t modelTable, sc modelScenario, bound int, record func(modelViolation)) (int, []string) {
 	type node struct {
 		s      modelState
 		parent int32
@@ -298,26 +298,26 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	}
 	var opFrom []int
 	var opTo []int32
+	var traceBuf []string
 	trace := func(i int32) []string {
 		n := 0
 		for j := i; j >= 0; j = nodes.at(j).parent {
 			n++
 		}
-		tr := make([]string, n)
+		traceBuf = slices.Grow(traceBuf[:0], n+1)[:n]
 		for j := i; j >= 0; j = nodes.at(j).parent {
 			n--
-			tr[n] = labels[nodes.at(j).label]
+			traceBuf[n] = labels[nodes.at(j).label]
 		}
-		return tr
+		return traceBuf
 	}
 	for _, s := range sc.Init {
 		s = canon(s)
 		reach(s, -1, startLabel(sc, s))
 	}
-	var viol []modelViolation
 	var differ []string
 	add := func(kind string, s modelState, tr []string) {
-		viol = append(viol, modelViolation{sc.Name, kind, classify(r, sc, kind, s, tr), tr})
+		record(modelViolation{sc.Name, kind, classify(r, sc, kind, s, tr), tr})
 	}
 	seenUnsafe := map[modelUnsafe]bool{}
 	t.decided = &modelDecided{byJournal: map[modelJournal]*modelAnswers{}}
@@ -399,7 +399,7 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 			add("liveness", nodes.at(i).s, trace(i))
 		}
 	}
-	return int(n), viol, differ
+	return int(n), differ
 }
 
 type modelRun struct {
@@ -415,22 +415,23 @@ func runModel(r modelRules, bound int, fail, ownRunOnly bool) modelRun {
 	t := tableOf(r)
 	out := modelRun{byWorkflow: map[string]int{}, byClass: map[string]int{}, classIn: map[string]map[string]int{},
 		shortest: map[string]modelViolation{}}
+	record := func(x modelViolation) {
+		out.total++
+		out.byClass[x.Class]++
+		if out.classIn[x.Class] == nil {
+			out.classIn[x.Class] = map[string]int{}
+		}
+		out.classIn[x.Class][x.Workflow]++
+		if s, ok := out.shortest[x.Class]; !ok || len(x.Trace) < len(s.Trace) {
+			x.Trace = slices.Clone(x.Trace)
+			out.shortest[x.Class] = x
+		}
+	}
 	for _, sc := range scenarios(r, fail, ownRunOnly) {
-		n, v, differ := explore(r, t, sc, bound)
+		n, differ := explore(r, t, sc, bound, record)
 		out.states += n
-		out.total += len(v)
 		out.byWorkflow[sc.Name] = n
 		out.differ = append(out.differ, differ...)
-		for _, x := range v {
-			out.byClass[x.Class]++
-			if out.classIn[x.Class] == nil {
-				out.classIn[x.Class] = map[string]int{}
-			}
-			out.classIn[x.Class][x.Workflow]++
-			if s, ok := out.shortest[x.Class]; !ok || len(x.Trace) < len(s.Trace) {
-				out.shortest[x.Class] = x
-			}
-		}
 	}
 	return out
 }
@@ -447,24 +448,6 @@ func (m modelRun) found(want string) int {
 
 var failWalks = make(chan struct{}, 4)
 
-// The model of the hold's workflows, run on this package's journal and table. The frozen bundle's
-// profiles reproduce its counts: v62 finds no counterexample at two crashes and restores per run
-// (31,948 states) and at three (139,812), and every earlier rule set and every rule set with one of
-// v62's fixes removed is a control that finds a counterexample of each class it names, asserted by
-// the class's name, with the bundle's counts. The current rules add WayOut, EveryCommandStoppable,
-// EndIsFinal, BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort and
-// ReleasedNoJournalAbort, and are run with a command that fails for good after its intent (in
-// hub-restore the census, or a prove after a done prove, after which a done prove's disk may be
-// lost) and a row lost in prepare and restored released: they find no counterexample at bound 2 by
-// default, and at bound 3 with HOLDRECORD_MODEL_BOUND3=1, with pinned state counts. Their controls
-// without WayOut, without EveryCommandStoppable, without HubAbortAfterStop, without DiskGoneRestore
-// and without RestoreBack find the stranded hold (classWayOut): the first in every workflow but
-// hub-restore, the second in every workflow that runs no buckets command, the last three in
-// hub-restore. Their controls without ReleasedPrepareAbort and without ReleasedNoJournalAbort each
-// find the hold a row lost in prepare orphans (classOrphan), with its journal and with none. Their
-// control in which a stop records its own run alone (OwnRunOnly) finds hold release moving the row
-// over an earlier run's change (classEveryRun). At every hub-restore state of the current rules the
-// package's Step1, Proven, Epoch, Expected and Moved read the record as the model does.
 func TestTheHoldJournalModel(t *testing.T) {
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
 		prev := debug.SetMemoryLimit(4 << 30)

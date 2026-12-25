@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// legionSettingResponse is what GET and PUT /api/v1/projects/{key}/legion/daemon answer.
 type legionSettingResponse struct {
 	Project   string `json:"project"`
 	StateURL  string `json:"state_url"`
@@ -23,7 +22,6 @@ type legionSettingResponse struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
-// seedLegionProjects creates each project a Legion settings test writes.
 func seedLegionProjects(t *testing.T, handler http.Handler, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
@@ -107,7 +105,6 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-session-bound-token"
-	// A Dispatch sign-in's token, bound to its session, holding the settings scope the DELETE needs.
 	rig.broker.Says(token, consentedToken(caller.jkt, model.ScopePerson+" "+model.ScopeSettings))
 	seedProject(t, rig, brokerTestProject, "Broker")
 	logged := captureLog(t)

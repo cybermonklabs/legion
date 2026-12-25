@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnUnenrollPastItsBoundSaysItsOutcomeIsUnknown drives, through the REAL helper socket, the
-// one case of a slow broker that contract_brokercall_test.go and brokercall_test.go leave out:
-// those drive an enrollment and a revoke the broker answers after 8 s, and an enrollment and a
-// login past their bound, and cmd/cipher's TestMachineLoginPrintsItsCodeAgainstASlowBroker
-// drives a login the broker answers after 12 s, inside the bound.
-//
-// An unenroll-session-key whose DELETE the broker holds past the op's bound (the fake's
-// revokeGate) must reach the client, never as an empty reply, as UNENROLL_OUTCOME_UNKNOWN with
-// settle's cause, once the server's clock reaches the bound and while brokerCall's timer, a second
-// later, has not fired: the broker got the request, so it may have revoked the enrollment. The
-// bound and the timer run on the server's fake clock (newRigOn), which the row moves to the bound
-// alone, so the answer can be no one's but the op's.
 func TestAnUnenrollPastItsBoundSaysItsOutcomeIsUnknown(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")

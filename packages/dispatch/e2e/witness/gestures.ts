@@ -1,10 +1,3 @@
-/** Real input and API producers of the edits in `cases.ts`. A step with several producers tries
- *  them in the table's order on fresh documents and fresh writer contexts, with frames held both
- *  ways, once for each worker and process (`prepareSteps`). Only its own settled tree can qualify
- *  a candidate. The concurrent run then starts from another fresh copy of the seed; a failed
- *  attempt is never its baseline. Each candidate's tree and reason go into every witness record
- *  that takes the qualification, including on an unexercised case. */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { EditorView, ProseMirrorNode } from "@legion/proof-editor/testing";
 
@@ -56,8 +49,6 @@ import {
   pageTree,
 } from "./surfaces";
 
-/** A producer's input, including the writer's tree before it ran, and where a producer that
- *  observes more of its step than the writer's tree puts what it observed. */
 interface Input {
   readonly place: StepPlace;
   readonly step: WitnessStep;
@@ -72,7 +63,6 @@ function pageOf(place: StepPlace): Page {
   return place.page;
 }
 
-/** Narrows a producer's edit to the kind it implements, refusing a miswired case. */
 function editOf<K extends StepEdit["kind"]>(
   step: WitnessStep,
   kind: K
@@ -83,8 +73,6 @@ function editOf<K extends StepEdit["kind"]>(
   return step.edit as Extract<StepEdit, { kind: K }>;
 }
 
-/** Ctrl-click the same text repeatedly: the first click selects its paragraph, and a further
- *  click extends that node selection to its enclosing item, then list (`selectClickedNode`). */
 async function selectNode(page: Page, text: string, clicks: number): Promise<void> {
   const target = documentEditor(page).getByText(text, { exact: true });
   await expect(target).toHaveCount(1);
@@ -93,15 +81,12 @@ async function selectNode(page: Page, text: string, clicks: number): Promise<voi
   }
 }
 
-/** The cell drag used in `header-only-table.e2e.ts`: from each cell's middle, in mouse steps,
- *  through the real table-selection plugin. The selected-cell count proves its target. */
 async function dragAcrossCells(page: Page, texts: readonly string[]): Promise<void> {
   if (texts.length < 2) throw new Error("a cell drag needs at least two cells");
   const middle = async (text: string) => {
     const cell = documentEditor(page).locator("th, td").filter({ hasText: text });
     await expect(cell).toHaveCount(1);
     await expect(cell).toBeVisible();
-    // The assertion above drew this unique cell; a drawn cell has its layout box now.
     const box = await cell.boundingBox();
     if (box === null) throw new Error(`the cell reading ${text} has no box`);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -126,9 +111,6 @@ async function openTableMenu(page: Page, chord: boolean): Promise<Locator> {
   return menu;
 }
 
-/** Removing the empty paragraph by Backspace at the next textblock can fail to remove its
- *  element; the structural check, not the vanished word, decides whether this producer qualified.
- */
 const emptiedParagraphJoin: Gesture = async ({ before, place, step }) => {
   const { text } = editOf(step, "paragraph-removed");
   const page = pageOf(place);
@@ -165,8 +147,6 @@ const deleteRowFromMenu =
     await placeCaret(page, "after", text);
     const menu = await openTableMenu(page, chord);
     if (chord) {
-      // At the header, Add row above is absent. Two upward steps from the first choice wrap to
-      // Delete row, as document-table-edit.e2e.ts drives the same menu ordering.
       await page.keyboard.press("ArrowUp");
       await page.keyboard.press("ArrowUp");
       await expect(menu.getByRole("menuitem", { exact: true, name: "Delete row" })).toHaveAttribute(
@@ -180,15 +160,10 @@ const deleteRowFromMenu =
     await expect(menu).toHaveCount(0);
   };
 
-/** A person's drag of the paragraph's selected text onto the target cell, aimed inside that cell's
- *  paragraph. Chromium's drop there puts the text in a new cell before the target, and table
- *  repair pads the other rows: the step of `dragged-to-new-cell` (`cases.ts`), whose tree
- *  `draggedTableShape` (`step-edits.ts`) checks. */
 const dragText: Gesture = async ({ place, step }) => {
   const { cell, text } = editOf(step, "dragged-to-new-cell");
   const page = pageOf(place);
   await selectTextIn(page, documentEditor(page), text);
-  // selectTextIn just set this DOM selection, so its range's box is present at this read.
   const from = await page.evaluate(() => {
     const selection = window.getSelection();
     if (selection?.rangeCount !== 1) return null;
@@ -198,8 +173,6 @@ const dragText: Gesture = async ({ place, step }) => {
   const target = documentEditor(page).locator("th, td").filter({ hasText: cell });
   await expect(target).toHaveCount(1);
   await expect(target).toBeVisible();
-  // Drop just before the caret after the cell's text, at a point the view itself maps back into
-  // that cell's paragraph, so the drop is aimed inside the cell and no point between cells.
   const to = await page.evaluate((text) => {
     const view = window.__unreadCaretView as unknown as EditorView | undefined;
     if (view === undefined) throw new Error("the writer page holds no document view");
@@ -235,13 +208,10 @@ const dragText: Gesture = async ({ place, step }) => {
   await page.mouse.down();
   await page.mouse.move(from.x + 5, from.y + 5, { steps: 3 });
   await page.mouse.move(to.x, to.y, { steps: 10 });
-  // A second move over the destination lets Chromium dispatch dragover before mouseup/drop.
   await page.mouse.move(to.x, to.y);
   await page.mouse.up();
 };
 
-/** The transaction producers execute against the live view already kept by pageTree, using
- *  that page's own schema and node constructors, never a second editor stack in Node. */
 async function transaction(input: Input): Promise<void> {
   const page = pageOf(input.place);
   await page.evaluate((edit) => {
@@ -276,18 +246,8 @@ async function transaction(input: Input): Promise<void> {
   }, input.step.edit);
 }
 
-/** Deletes the header row holding the step's cell with a transaction of its own, which promotes
- *  no row, on the writer's live view: it puts in the table's place one of the table's type holding
- *  its other rows. A delete of the row alone would not do: ProseMirror fits a delete to the
- *  table's content expression, which asks for a header row first, and so fills one in. Observes
- *  the first row that transaction left and the first row the view holds once it applied the
- *  transaction with every transaction its plugins appended: only table repair
- *  (`tableRepairPlugin`) makes a body row the header there. Throws where the transaction left a
- *  header row first, or the view does not hold the body row promoted. */
 const headerRowDelete: Gesture = async ({ observed, place, step }) => {
   const { text } = editOf(step, "header-row-left-to-repair");
-  // One read is settled: view.dispatch applies the transaction and every transaction its plugins
-  // append, table repair's among them, before it returns, all inside this one evaluate.
   const promotion = await pageOf(place).evaluate((cell) => {
     const view = window.__unreadCaretView as unknown as EditorView | undefined;
     if (view === undefined) throw new Error("the writer page holds no document view");
@@ -342,8 +302,6 @@ const headerRowDelete: Gesture = async ({ observed, place, step }) => {
   observed({ promotion });
 };
 
-/** The API addresses the stored seed's node id. Page frames are held, so no page's pending
- *  gesture can become the target of an agent's block lookup. */
 const apiBlockDelete: Gesture = async ({ before, place, step }) => {
   const { edit } = step;
   if (
@@ -366,8 +324,6 @@ const apiBlockDelete: Gesture = async ({ before, place, step }) => {
   );
 };
 
-/** A Ctrl-click on the table's border may select the table node. Do not send Delete when it
- *  selected a cell or paragraph: the fresh API candidate is then tried instead. */
 async function tableNodeSelectionDelete({ place }: Input): Promise<void> {
   const page = pageOf(place);
   const table = documentEditor(page).locator("table");
@@ -393,7 +349,6 @@ async function dragAcrossHeaderBackspace({ place, step }: Input): Promise<void> 
   await page.keyboard.press("Backspace");
 }
 
-/** Every producer of the case table, exhaustively: a case cannot name an undriven producer. */
 const gestures: Readonly<Record<ProducerName, Gesture>> = {
   "api-anchored-insert": async ({ before, place, step }) => {
     const { after } = editOf(step, "paragraph-inserted");
@@ -514,8 +469,6 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
   "text-drag": dragText,
 };
 
-/** A prepared producer captures the writer's baseline anew every time it runs, including when
- *  the concurrent run follows a qualification trial. */
 function preparedStep(
   step: WitnessStep,
   producer: ProducerName,
@@ -556,8 +509,6 @@ function preparedStep(
   };
 }
 
-/** The step `selected` makes, an API producer's on the API's writer, or, where no producer made it,
- *  a step that throws when run: `fatal` where a trial met an error, otherwise every reason why. */
 function preparedOf(
   step: WitnessStep,
   selected: ProducerName | undefined,
@@ -582,33 +533,20 @@ function preparedOf(
   };
 }
 
-/** What a worker's qualification of one step on one seed and process found: the producer it
- *  selected, or none, with every candidate it tried. A case's alone controls hold the case's own
- *  step objects and seed, so its orders and its controls share one qualification. */
 interface Qualified {
   readonly selected: ProducerName | undefined;
   readonly trials: readonly ProducerTrial[];
 }
 
-/** The key of `witnessCase`'s qualification of a step on `process`: the candidates' trees depend
- *  only on the build, the seed and the process, so cases that share a step object but not a seed
- *  (the list-item cases' `deleteAlpha` and `deleteBravo`, `cases.ts`) qualify it each on its own. */
-export function qualificationKey(
+function qualificationKey(
   witnessCase: Pick<WitnessCase, "seed">,
   process: DispatchProcess
 ): string {
   return `${witnessCase.seed} ${process}`;
 }
 
-/** Each step this worker qualified, by `qualificationKey`. The first row of a worker that needs a
- *  step on its seed and process qualifies it, and the later rows on that worker that need the same
- *  take its result, the row that tried each candidate named in its trial (`madeIn`). A trial that
- *  met an error is kept by no row but its own. */
 const qualified = new Map<WitnessStep, Map<string, Qualified>>();
 
-/** Selects the producer in the same order for a case and its single-writer controls. An exception
- *  is a run error, not permission to fall through: only a settled tree that lacks the intended
- *  edit admits the next candidate. Every candidate gets its own seed and context. */
 export async function prepareSteps(
   { browser, testInfo }: { readonly browser: Browser; readonly testInfo: TestInfo },
   witnessCase: WitnessCase,
@@ -711,8 +649,6 @@ export async function prepareSteps(
     }
     out.push(preparedOf(step, selected, trials, fatal));
   }
-  // A control points at the exact same step object as its case, rather than a copy with a
-  // different producer order. This keeps selection tied to the concurrent case it controls.
   if (witnessCase.control?.id.endsWith("-alone")) {
     const original = witnessCases.find((entry) => entry.id === witnessCase.control?.of);
     if (!original?.steps.includes(witnessCase.steps[0])) {

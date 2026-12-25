@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// completionHeldSource pauses once after the real source reads the record (StateSource.Record).
-// A second transaction commits while that read transaction is still open. The route
-// must read its claim, issue, phase rows, plan and retro from the original snapshot afterwards.
 type completionHeldSource struct {
 	api.StateSource
 	once    sync.Once
@@ -104,9 +101,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	go func() { answered <- request() }()
 	testwait.Receive(t, "the real state source to read its claims and issue", held.read)
 
-	// The issue, retained claim entry, latest phases row, task places and stored run change in one
-	// transaction, without changing the claim's immutable primary role. The retained snapshot must
-	// still name the testing run; a retro read outside it also changes false to true.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
@@ -178,8 +172,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	}
 	assertRecord(testwait.Receive(t, "the claimed record from the retained snapshot", answered), "testing", "testing", false)
 	assertRecord(request(), "merging", "retro", true)
-	// No ServingRetro marker backs this retained phase turn. Its generation/entry fallback
-	// identifies only an open retro, so closing the row changes the descriptor back to false.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		_, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, observedAt.Add(2*time.Minute),
 			record.RetroOutcomePassed, record.RetroEndReport)

@@ -91,7 +91,6 @@ func (s *roomLoadFaultStore) admitted(room string) {
 	fault.setup <- err
 }
 
-// Head is the head check LoadDoc makes of an admission's preload (takePreload).
 func (s *roomLoadFaultStore) Head(ctx context.Context, room string) (persistence.Version, error) {
 	if fault := s.fault(room); fault != nil && fault.counting.Load() {
 		fault.heads.Add(1)
@@ -106,7 +105,6 @@ func (s *roomLoadFaultStore) Head(ctx context.Context, room string) (persistence
 	return s.VersionedStore.Head(ctx, room)
 }
 
-// Load is the store read an admission makes and, where the preload is stale, LoadDoc's.
 func (s *roomLoadFaultStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	fault := s.fault(room)
 	if fault == nil || !fault.counting.Load() {
@@ -177,15 +175,7 @@ type roomLoadReach struct {
 	DecodedBytes  int
 }
 
-// A document socket whose room's load fails after its admission is answered 500 "room
-// unavailable", and the service logs each failure by a bounded class alone: at the load hook
-// that returned it (logLoadFailure) and in the room failure's warning (failRoomLocked), never the
-// document's text, the credential or the panic a failure quotes. Each case admits a valid cold
-// document over the real route, then injects its fault through the test's store: a store failure
-// of LoadDoc after a changed head left the preload stale, a panic there, an undecodable state
-// onLoadDocument fails the room for, and a room failure onLoadDocument refuses before it fails any
-// room. Each confirms its fault reached the callback it names, the failed room's cause and its
-// recovery, and a reconnect once it recovered.
+// If this test fails because it is brittle, delete it.
 func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

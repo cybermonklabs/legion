@@ -2,7 +2,7 @@
  *  broker's pending one, each changed while the issue page is open, and the ask a session writes
  *  reaches the page as the live socket's event */
 import { agentIn, messageTurn, writer } from "./agent-name";
-import { type FakeSession, setLiveSessions, setSessionLastSeen, setSessionState } from "./agents";
+import { type FakeSession, setLiveSessions, setSessionState } from "./agents";
 import {
   claimIssue,
   createAsk,
@@ -37,17 +37,9 @@ import {
   type WireReads,
 } from "./wire-reads";
 
-// Change each source just after its read answers to measure the worst case for a poll.
-// Deadlines use the page's clock, so moving that clock does not shorten the measured wait.
-
-/** Each change's deadline, the check's 25 s, on the page's clock. */
 const DEADLINE_MS = 25_000;
-/** How far a row moves the page's clock between two looks: a third of the shell's 15 s polls, so
- *  a drawing is read at most this late. */
 const STEP_MS = 5_000;
 
-/** Opens `path` as alice, on the page's own clock, with its reads recorded from before the load.
- *  `outline` opens the new issue page at 1440 px, where its Contents pane is drawn. */
 async function openIssuePage(
   browser: Browser,
   path: string,
@@ -67,7 +59,9 @@ async function seedClaimed(sessionId: string, title: string) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh states" });
   await patchIssue(issue.key, { status: "todo" });
-  await setLiveSessions([{ capabilities: ["aside", "btw"], session_id: sessionId, title }]);
+  await setLiveSessions([
+    { capabilities: ["aside", "btw"], session_id: sessionId, title, last_seen: Date.now() },
+  ]);
   const token = await mintAgentToken("poll-cut-fresh", "alice");
   await claimIssue(issue.key, { ...writer(sessionId, title), token });
   const message = await createMessage(
@@ -86,8 +80,6 @@ test("an agent that registers while the page names it shows its name within 25 s
   const stamped = "Newcomer (stamped)";
   const registered = "Newcomer (registered)";
   const { issueKey, messageId } = await seedClaimed(newcomer, stamped);
-  // It leaves before the page loads, so the page names it - its claim and its message - before it
-  // registers again.
   await setLiveSessions([]);
   const { alice, page, reads } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
   try {
@@ -145,7 +137,6 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
     await reads.settle([STATES]);
 
     const change = reads.mark();
-    await setSessionLastSeen(worker, Date.now() - 6 * 60_000);
     await setSessionState(worker, "unresponsive");
     const took = await moveClockUntil(
       page,
@@ -176,7 +167,6 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
 });
 
 // SLOW(>=2s): the issue's Conversation loaded, the Inbox drawer opened over it, and two polls of
-// the credential list moved on the page's clock.
 test("a credential request opened while the Inbox drawer is open shows in it within 25 s", async ({
   browser,
 }) => {
@@ -249,8 +239,6 @@ test("an ask for the reader raises the sidebar's number on the ask's event", asy
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh number" });
   const asker = writer("fresh-asker", "Asker");
-  // One ask waits on the reader before the page loads, so the number the page draws first is the
-  // count read's own answer, and the ask below is written after that answer.
   await createAsk(issue.key, { question: "Which branch goes first?" }, asker);
   const alice = await asUser(browser, "alice");
   try {
@@ -261,7 +249,6 @@ test("an ask for the reader raises the sidebar's number on the ask's event", asy
     const inbox = sidebarInbox(page);
     await expect(inbox, "step 4: the sidebar's number before the ask").toHaveText(/^Inbox\s*1$/);
 
-    // The count reads poll nothing, so only the ask's event can raise the number.
     const from = await pageNow(page);
     const ask = await createAsk(issue.key, { question: "Which way do we go?" }, asker);
     await expect
@@ -280,13 +267,6 @@ test("an ask for the reader raises the sidebar's number on the ask's event", asy
   }
 });
 
-/**
- * An issue whose spec's summary cites a comment `citer` wrote on another issue, and a comment
- * `commenter` wrote on the issue itself, whose address is the route a row moves to. With no view
- * on, only the Contents pane draws the summary, under "In short", and the outline draws no row of
- * it (`spec-summary.ts`); the cited comment is on another issue, so the page draws no byline of
- * it. So the summary's line is all of the page that names `citer`.
- */
 async function seedCitation(citer: FakeSession, commenter: FakeSession) {
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([citer, commenter]);
@@ -309,11 +289,7 @@ async function seedCitation(citer: FakeSession, commenter: FakeSession) {
   return { citedKey: cited.key, commentId: comment.id, issueKey: issue.key };
 }
 
-// The move is inside one issue page, so the Contents pane stays mounted and its line is drawn
-// again only where the page's names change: the move starts a naming generation, whose names
-// alone keep the cited author in the page's states reads.
 // SLOW(>=2s): the new issue page's Conversation loaded, a move to one of its comments, and polls
-// moved on the page's clock.
 test("a citation line kept across a move inside the issue page shows its author's new title within 25 s", async ({
   browser,
 }) => {
@@ -333,8 +309,6 @@ test("a citation line kept across a move inside the issue page shows its author'
     outline: true,
   });
   try {
-    // The summary's sentences, which `IssueThreeThings` draws from the page's names
-    // (`useIssueNames`) and keeps while those stand.
     const sentences = contentsPane(page)
       .getByTestId("issue-three-things")
       .locator("li [data-author-text]");
@@ -356,7 +330,6 @@ test("a citation line kept across a move inside the issue page shows its author'
       pathname: STATES,
       stepMs: STEP_MS,
       what: "step 5: a states read after the move",
-      // Two of the shell's 15 s polls.
       withinMs: 30_000,
     });
     await expect(citing(citer.title), "step 5: the move took the line off the page").toHaveCount(1);

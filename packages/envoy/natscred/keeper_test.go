@@ -12,16 +12,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// statusListeners is how many status listeners nc holds (Conn.StatusChanged). nats.go reports the
-// number nowhere, so it is read from the connection's own map (Conn.statListeners, nats.go
-// v1.55.0), and only after the goroutine that last wrote it has handed over through a channel.
 func statusListeners(t *testing.T, nc *nats.Conn) int {
 	t.Helper()
 	listeners := reflect.ValueOf(nc).Elem().FieldByName("statListeners")
@@ -33,7 +30,6 @@ func statusListeners(t *testing.T, nc *nats.Conn) int {
 	return count
 }
 
-// keepUntilEnded runs keeper.Keep on nc under ctx, and answers a channel closed when it returns.
 func keepUntilEnded(ctx context.Context, keeper natscred.Keeper, nc *nats.Conn) <-chan struct{} {
 	kept := make(chan struct{})
 	go func() {
@@ -43,7 +39,6 @@ func keepUntilEnded(ctx context.Context, keeper natscred.Keeper, nc *nats.Conn) 
 	return kept
 }
 
-// requireEnded fails unless kept closes within two seconds.
 func requireEnded(t *testing.T, kept <-chan struct{}, why string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -55,14 +50,6 @@ func requireEnded(t *testing.T, kept <-chan struct{}, why string) {
 	}
 }
 
-// A keeper ends when its connection closes, whoever closes it and whatever the keeper is doing. A
-// discarded replacement connection is closed with its ClosedCB cleared (internal/bus,
-// ensureConnWithContext), and a service's keeper beside it waited for its token's renewal, most of
-// an hour, before it looked at the connection again. A session's keeper closed in the middle of a
-// renewal call returned only at the next reconnect it would make, which a renewal that lands the
-// presented token never makes. Each row closes the connection and requires the keeper to end
-// within two seconds, its status listener given back. The control is each Keep without
-// untilClosed: the service's sleeps on, and the session's waits for a renewal that never comes.
 func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 	_, url := testnats.Start(t)
 
@@ -90,9 +77,6 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 		presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
 		inRenewal, release := make(chan struct{}), make(chan struct{})
 		testCtx := t.Context()
-		// run is a renewal loop inside its trade when the connection closes: the trade answers
-		// the token the connection presented, and the loop then waits for its next renewal, as
-		// cipherclient.Client.Run does, until its context ends.
 		run := func(ctx context.Context, onToken func(context.Context, *cipherclient.Token) error) error {
 			close(inRenewal)
 			select {
@@ -117,18 +101,13 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 	})
 }
 
-// A keeper that ends for its own reason, its context ended or its renewal loop ended (as
-// cipherclient.Client.Run ends on a refusal no retry cures), gives its connection's status
-// listener back, so no listener outlives it on a connection that stays open. The control is
-// untilClosed's stop without RemoveStatusListener: the listener count stays one above.
 // If this test fails because it is brittle, delete it.
 func TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener(t *testing.T) {
 	_, url := testnats.Start(t)
 	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
 	for _, row := range []struct {
 		name string
-		// end ends the keeper: cancel ends its context, release lets its renewal loop return.
-		end func(cancel context.CancelFunc, release chan struct{})
+		end  func(cancel context.CancelFunc, release chan struct{})
 	}{
 		{"its context ended", func(cancel context.CancelFunc, _ chan struct{}) { cancel() }},
 		{"its renewal loop ended", func(_ context.CancelFunc, release chan struct{}) { close(release) }},

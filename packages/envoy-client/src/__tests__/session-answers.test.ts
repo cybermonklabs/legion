@@ -105,6 +105,7 @@ function sizedItem(id: string, target: number, after = 0): SessionAnswer {
 }
 
 describe("renderSessionAnswers", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints each item's time, person, relation, reference and owner, question, choices and words", () => {
     expect(renderSessionAnswers([answer, comment, direct], { now: NOW }).text).toBe(
       [
@@ -150,6 +151,7 @@ describe("renderSessionAnswers", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an item an agent wrote for its person names the agent beside the person", () => {
     const throughSession = {
       ...answer,
@@ -170,6 +172,7 @@ describe("renderSessionAnswers", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an answer that chose nothing says Selected: none; one that replaced another says so; a long question is cut at 200", () => {
     const question = `${"q".repeat(199)}rest of the question`;
     expect(
@@ -190,6 +193,7 @@ describe("renderSessionAnswers", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a deleted reply prints the deleted line and no words", () => {
     const issue = { issue: { key: "CORE-7", title: "People's answers on every request" } };
     const deletedComment: SessionAnswer = {
@@ -235,6 +239,7 @@ describe("renderSessionAnswers", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a list of 7,998 or 7,999 characters is whole; at 8,000 its one item is left out", () => {
     for (const target of [7_998, 7_999]) {
       const item = sizedItem("fits", target);
@@ -246,6 +251,7 @@ describe("renderSessionAnswers", () => {
     expect(over).toBe(`${SESSION_ANSWERS_MARKER}\n\n${leftOut(1)}`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the left-out line counts in the cap: an item fits only with the line its older items need", () => {
     const older = message("older", hoursAgo(2), "older words");
     const exact = sizedItem("exact", 7_999, 1);
@@ -285,6 +291,7 @@ describe("renderSessionAnswers", () => {
     expect(rendered).toContain("run `dispatch answers` to read every one in full.");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("withoutCommand ends the list with a left-out line that names no command, still under the cap", () => {
     const items = Array.from({ length: 12 }, (_, index) =>
       message(`item-${index}`, hoursAgo(index + 1), `${index}:${"w".repeat(1_000)}`)
@@ -326,6 +333,7 @@ describe("renderSessionAnswers", () => {
     expect(renderSessionAnswers(items, { now: NOW + 2 * 3_600_000 }).text).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a cached list keeps the first line and names its read time and why this read failed on the second", () => {
     const rendered = renderSessionAnswers([direct], {
       now: NOW,
@@ -352,6 +360,7 @@ describe("renderSessionAnswers", () => {
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("the renderer returns actual kind/id identities and none for expired or capped items", () => {
   const old = message("old", hoursAgo(73), "Expired.");
   const sameId = { ...comment, id: direct.id };
@@ -386,6 +395,7 @@ describe("session answers window and word helpers", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("word decoding exposes identities and keeps time-only and invalid-word comparison behavior", () => {
     const [word] = sessionAnswersWords([direct]);
     expect(decodeSessionAnswerWord(word ?? "")).toEqual({
@@ -475,6 +485,7 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(sessionAnswersChanged(["not a key", ...words], words, SINCE)).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the same answer with and without an act are two different keys", () => {
     const throughToken = {
       ...answer,
@@ -489,6 +500,7 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(changed([answer], [throughToken])).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a read's words name every item Dispatch sent inside its window, the ones its list leaves out included", async () => {
     const items = Array.from({ length: 12 }, (_, index) =>
       message(`item-${index}`, hoursAgo(index + 1), `${index}:${"w".repeat(1_000)}`)
@@ -553,6 +565,7 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(sessionAnswersChanged(first.words ?? [], second.words ?? [], second.since)).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a cached list's words name every item Dispatch sent inside its window, and an edit to an item it leaves out changes them", async () => {
     const items = Array.from({ length: 12 }, (_, index) =>
       message(`item-${index}`, hoursAgo(index + 1), `${index}:${"w".repeat(1_000)}`)
@@ -584,6 +597,7 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
 });
 
 describe("renderSessionAnswersList", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints every item of the 72 hours with no cap", () => {
     const items = Array.from({ length: 12 }, (_, index) =>
       message(`item-${index}`, hoursAgo(index + 1), "w".repeat(1_000))
@@ -774,6 +788,7 @@ async function failedRead(
 }
 
 describe("readSessionAnswers", () => {
+  // If this test fails because it is brittle, delete it.
   test("reads the list from this host's 72 hours with max_chars and command outcomes, renders it, and keeps it in answers.json with its Dispatch URL", async () => {
     const root = stateDir();
     const session = newSession();
@@ -864,6 +879,7 @@ describe("readSessionAnswers", () => {
     expect(fromDisk.snapshot).toEqual(cached.snapshot);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with no list ever read, a failed read carries the failure line naming why", async () => {
     const { fetchImpl } = fakeDispatchFetch({
       handler: () => json({ code: "INTERNAL", error: "database is down" }, 500),
@@ -883,6 +899,7 @@ describe("readSessionAnswers", () => {
     expect(read.text).toBe(sessionAnswersFailureLine("INTERNAL: database is down"));
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a 200 whose body is no answers list is a failed read, not a cache and not a throw", async () => {
     const root = stateDir();
     const session = newSession();
@@ -928,6 +945,7 @@ describe("readSessionAnswers", () => {
       );
     });
 
+    // If this test fails because it is brittle, delete it.
     test(`after a non-empty read, a failed read (${kind}) carries the cached list, its header naming why`, async () => {
       let fail = false;
       const { fetchImpl } = fakeDispatchFetch({
@@ -1053,6 +1071,7 @@ describe("readSessionAnswers", () => {
     expect(JSON.stringify(read).toLowerCase()).not.toContain(tail.toLowerCase());
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a cached list carried after Dispatch's no-route 404 never names `dispatch answers`, its left-out line included", async () => {
     const items = Array.from({ length: 12 }, (_, index) =>
       message(`item-${index}`, hoursAgo(index + 1), `${index}:${"w".repeat(1_000)}`)
@@ -1087,6 +1106,7 @@ describe("readSessionAnswers", () => {
     expect(read.text).not.toContain("dispatch answers");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a failed read carries the failure line once every cached item is past 72 hours", async () => {
     let fail = false;
     const { fetchImpl } = fakeDispatchFetch({
@@ -1109,6 +1129,7 @@ describe("readSessionAnswers", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("loads answers.json when memory holds no list, as after a restart", async () => {
     const root = stateDir();
     const session = newSession();
@@ -1175,6 +1196,7 @@ describe("readSessionAnswers", () => {
     expect(carried.readAt).toBe(fromA.readAt);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a request to one Dispatch does not join a read in flight to another", async () => {
     const session = newSession();
     const a = dispatchAt();

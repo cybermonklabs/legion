@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// The rules read answers, by required status check, the integration_id of each App a rule takes it
-// from alone, and whether a merge_queue rule applies: a check no rule pins has no entry, a check
-// two rulesets pin to two Apps has both, ascending, a merge_queue rule counts whatever settings it
-// answers, and a 304 keeps the cached read. A read that keeps only the names, keeps one App of
-// two, takes the queue's presence from its settings, or forgets either on a 304 fails a case.
 func TestWindowRulesReadTheCheckAppsAndTheMergeQueue(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)

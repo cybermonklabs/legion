@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "ctxlock_test",
+    size = "small",  # keep
     srcs = ["ctxlock_test.go"],
     deps = [":ctxlock"],
 )

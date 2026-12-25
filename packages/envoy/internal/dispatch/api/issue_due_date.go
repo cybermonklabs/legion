@@ -7,14 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// parseIssueDueDate decodes a tri-state due_date field on an issue create or PATCH.
-//
-// Absent -> (nil, false, nil): leave the value as it stands.
-// JSON null -> (nil, true, nil): clear the due date.
-// A JSON string parsed with time.DateOnly whose year is at least 1 and that formats back to
-// the exact same string (no trimming) -> (&day, true, nil). Any other value — including "",
-// whitespace around a day, non-canonical dates, year 0000 (which Go parses and Postgres refuses),
-// timestamps, numbers, booleans, objects and arrays — is refused with 400 DUE_DATE_INPUT.
 func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err error) {
 	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var value string

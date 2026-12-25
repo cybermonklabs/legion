@@ -9,7 +9,6 @@ import type { DispatchToolSpec } from "../dispatch-tools";
 import { ISSUE_STATUSES } from "../dispatch-tools-constants";
 import type { SchemaApi, SchemaNode } from "../tool-schema";
 
-// Keep these definitions in the shared catalogue and preserve its declaration order.
 export const issueFieldWrites = ({
   ISSUE_REFERENCE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -131,8 +130,6 @@ export const issueFieldWrites = ({
             "The repository the issue targets, owner/name. When unset, the issue takes the nearest ancestor's in its own project, and an issue with none above it in its own project takes the project's default."
           )
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` of
-        // dispatch_issue_update does.
         due_date: z
           .string()
           .nullable()
@@ -257,10 +254,6 @@ export const issueFieldWrites = ({
             `Labels to add, at most ${MAX_ISSUE_LABELS} of up to ${ISSUE_LABEL_MAX} characters: each is added to the labels the issue holds when the write lands, and every label it holds stays; the issue holds at most ${MAX_ISSUE_LABELS} in all. Not with labels.`
           )
           .optional(),
-        // `.describe()` comes last here, unlike every other field. On the OMP host's Zod facade a
-        // description attached between `.nullable()` and `.optional()` is lost entirely — the
-        // emitted property carries no description key at all — and describing last is the order
-        // that puts it on the field.
         priority: z
           .number({ int: true, min: 0, max: 3 })
           .nullable()
@@ -298,11 +291,6 @@ export const issueFieldWrites = ({
           .string()
           .describe("Route the issue to role:<name> or session:<id>; an empty string clears it.")
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` does. It names
-        // only null as the clear: the CLI's `--parent ''` clears too, because the envoy-client
-        // executor sends JSON null for an empty value (`dispatch-commands/issues.ts`), but the going
-        // catalogue (`GoingCaller.Do`) sends a call's arguments as given, and the server refuses a
-        // blank parent with 400 PARENT_INPUT.
         parent: z
           .string()
           .nullable()
@@ -340,7 +328,6 @@ export const issueFieldWrites = ({
             "The repository the issue targets, owner/name. An empty string clears it, so the issue takes the nearest ancestor's in its own project, or the project's default, again."
           )
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` does.
         due_date: z
           .string()
           .nullable()

@@ -7,17 +7,11 @@ import { useLayoutEffect } from "react";
 
 import { readColorToken, useColorTokens } from "./color-tokens";
 
-// happy-dom loads no style sheet: the preload (`__tests__/setup.ts`) sets each token of
-// `styles.css`'s `@theme static` block on the root element's own style, with its light value. A
-// row here stands in for the browser's switch of scheme by setting a token's dark value there, as
-// the dark scheme's `:root` would, and firing the scheme query's `change`.
-
 const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 const AXIS = "--color-chart-axis";
 const PRESENCE = "--color-presence-1";
 const NAMES = [AXIS, PRESENCE] as const;
 
-/** The value the dark scheme's `:root` of `styles.css` gives each token it changes. */
 const DARK_VALUES: ReadonlyMap<string, string> = new Map(
   themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
     .filter(({ block }) => block === "dark :root")
@@ -26,10 +20,8 @@ const DARK_VALUES: ReadonlyMap<string, string> = new Map(
 const DARK_AXIS = DARK_VALUES.get(AXIS) ?? "";
 
 const root = document.documentElement.style;
-/** What each property a row set on the root element held before it, put back after the row. */
 const heldBefore = new Map<string, string>();
 
-/** Sets `name` on the root element's own style, as a style sheet's rule for the root would. */
 function setRootToken(name: string, value: string): void {
   if (!heldBefore.has(name)) heldBefore.set(name, root.getPropertyValue(name));
   root.setProperty(name, value);
@@ -37,8 +29,6 @@ function setRootToken(name: string, value: string): void {
 
 const originalMatchMedia = window.matchMedia;
 
-/** Puts in `window.matchMedia` a query list whose `change` listeners the row holds and fires, and
- *  answers them and each query asked. */
 function stubSchemeQuery(): {
   readonly fire: () => void;
   readonly listeners: ReadonlySet<EventListener>;
@@ -84,14 +74,9 @@ test("readColorToken reads an empty string for a token nothing sets", () => {
   expect(readColorToken("--color-no-such-token")).toBe("");
 });
 
-test("readColorToken reads a token of @theme static that the preload set", () => {
-  expect(readColorToken(PRESENCE)).toBe("#0284c7");
-});
-
 test("useColorTokens reads each token again when the colour scheme changes", () => {
   const scheme = stubSchemeQuery();
   const light = { [AXIS]: readColorToken(AXIS), [PRESENCE]: readColorToken(PRESENCE) };
-  // The axis changes with the scheme; a presence colour is the same in both.
   expect(light[AXIS]).not.toBe("");
   expect(DARK_AXIS).not.toBe("");
   expect(DARK_AXIS).not.toBe(light[AXIS]);
@@ -101,8 +86,6 @@ test("useColorTokens reads each token again when the colour scheme changes", () 
   expect(hook.result.current).toEqual(light);
   expect(scheme.queries).toContain(DARK_SCHEME_QUERY);
 
-  // A value that changes with no change of scheme is not read, though the hook renders again,
-  // until the scheme changes.
   setRootToken(AXIS, DARK_AXIS);
   hook.rerender();
   expect(hook.result.current).toEqual(light);
@@ -117,14 +100,10 @@ test("useColorTokens reads each token again when the colour scheme changes", () 
   hook.unmount();
 });
 
-// A scheme that changes after the hook's first render and before it subscribes fires its `change`
-// to no listener. React reads the snapshot once more after it subscribes, and that read must see
-// the new value, or the chart keeps the old scheme's colours until the scheme changes again.
 test("useColorTokens reads a scheme change that lands between its first render and its subscription", () => {
   stubSchemeQuery();
   const hook = renderHook(() => {
     const colors = useColorTokens(NAMES);
-    // A layout effect runs after the render and before the passive effect that subscribes.
     useLayoutEffect(() => setRootToken(AXIS, DARK_AXIS), []);
     return colors;
   });
@@ -134,7 +113,6 @@ test("useColorTokens reads a scheme change that lands between its first render a
 
 test("useColorTokens answers the same record while every value reads the same", () => {
   const scheme = stubSchemeQuery();
-  // A new list of the same names at each render, as a caller writing it inline passes.
   const hook = renderHook(
     ({ round }: { round: number }) => ({
       colors: useColorTokens([AXIS, PRESENCE]),

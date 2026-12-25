@@ -23,14 +23,10 @@ type ghRelayQuota struct {
 }
 
 func ghRoutedQuota(environ []string, routed, bundleRoot string, transport *http.Transport) ghRelayQuota {
-	// The relay only observes this HTTPS authority. Ask its proxy selector once so proxy
-	// precedence and NO_PROXY stay identical to the wire route.
 	proxy, _ := transport.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: ghQuotaHost}})
-	// The airlock can replace the outgoing credential and owns those upstream observations.
 	if proxy != nil && proxy.User.Username() == cipheraddr.AirlockProxyUser {
 		return ghRelayQuota{viaAirlock: true}
 	}
-	// A caller-supplied token outranks hosts.yml, even if identical.
 	if envValue(environ, "GH_TOKEN") != "" || envValue(environ, "GITHUB_TOKEN") != "" {
 		return ghRelayQuota{}
 	}
@@ -39,8 +35,6 @@ func ghRoutedQuota(environ []string, routed, bundleRoot string, transport *http.
 		filepath.Dir(filepath.Clean(routed)) != root {
 		return ghRelayQuota{}
 	}
-	// A Secret projection's owner directory is itself a link into the same bundle. A link out
-	// of the bundle is not installation evidence, even if ordinary gh can read the token there.
 	resolvedRoot, rootErr := filepath.EvalSymlinks(root)
 	resolvedDir, dirErr := filepath.EvalSymlinks(routed)
 	if rootErr != nil || dirErr != nil || !strings.HasPrefix(resolvedDir, resolvedRoot+string(filepath.Separator)) {
@@ -131,9 +125,6 @@ func (c *ghCallRecord) writeQuotaReceipt(line ghQuotaReceipt) {
 	}
 }
 
-// tryQuotaLine writes one atomic line without waiting for a full container log pipe to drain.
-// File.Write would wait (with a deadline for the call's count lines); do not wait on the
-// response path. ghOpenPipe opened the descriptor nonblocking.
 func (c *ghCallRecord) tryQuotaLine(data []byte) bool {
 	fd, err := c.logSink().SyscallConn()
 	if err != nil {

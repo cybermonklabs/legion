@@ -9,7 +9,6 @@ export type TimeProps = Omit<ComponentPropsWithRef<"time">, "children" | "dateTi
   readonly focusableWhenNoTooltips?: boolean;
 };
 
-/** The exact date describes the time even before its tooltip opens. */
 export function Time({
   value,
   compact = false,

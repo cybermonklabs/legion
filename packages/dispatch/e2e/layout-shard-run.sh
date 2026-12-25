@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run one Playwright shard and retain its row, blob, and JUnit reports.
 set -euo pipefail
 
 [[ ${1:-} =~ ^--shard=([1-9][0-9]*)/[1-9][0-9]*$ ]] || {
@@ -10,11 +9,12 @@ leg=layout-shard-${BASH_REMATCH[1]}
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel did not set the test outputs directory}
 export DISPATCH_E2E_PG_BIN=${PGBIN:?Bazel did not supply PostgreSQL}
 export DISPATCH_E2E_KEEP_LOGS=1
-# PostgreSQL puts Unix sockets under TMPDIR. Bazel's output path can be longer than a socket name.
 scratch=$(mktemp -d /tmp/dispatch-layout.XXXXXXXX)
 trap 'rm -rf -- "${scratch:?}"' EXIT
 export TMPDIR=$scratch
 export DISPATCH_E2E_LEG_NAME=$leg
+export DISPATCH_E2E_LAYOUT_SHARD=1
+export DISPATCH_E2E_LAYOUT_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?}"
 export DISPATCH_E2E_LEG_ROWS_DIR="$out/rows"
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
@@ -28,7 +28,7 @@ if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
 fi
 start=$SECONDS
 status=0
-env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=4 \
+env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=5 \
   --reporter="$reporters" --output="$out/test-results" "$@" || status=$?
 printf '%s\n' "$((SECONDS - start))" > "$DISPATCH_E2E_LEG_ROWS_DIR/$leg.seconds"
 for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do

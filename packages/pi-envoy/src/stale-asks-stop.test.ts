@@ -162,6 +162,7 @@ function reminder(answers: readonly unknown[]): string {
   return text;
 }
 
+// If this test fails because it is brittle, delete it.
 test("a 25-hour ask continues the stop once, listing its age, and the continuation's start stamps the live session", async () => {
   const session = host("ses-stamp", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
 

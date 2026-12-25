@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// unansweredStart is a release's store whose start answers only once its context ends, with that
-// context's error. The store's own start also runs until its context ends while its write does not
-// commit, and then answers the last run's error (store.StartProjectRelease).
 type unansweredStart struct{ *releaseRecord }
 
 func (unansweredStart) StartProjectRelease(ctx context.Context, _ string, _ func() time.Time, _ time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
@@ -19,12 +16,6 @@ func (unansweredStart) StartProjectRelease(ctx context.Context, _ string, _ func
 	return store.ProjectRelease{}, nil, nil, ctx.Err()
 }
 
-// A start whose record the store does not commit answers the store's
-// error at a deadline of its own, a tenth of the bound and at least projectReleaseStartFloor
-// (projectReleaseStartBound), and not at the end of the request, which the command holds open long
-// past the bound. The mark is clear again, so the daemon starts the project's work as before and
-// the operator's next run gets a whole bound. The negative control is the store called on the
-// request's context, on which the start answers only once the request ends.
 func TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	mark := &projectRelease{}

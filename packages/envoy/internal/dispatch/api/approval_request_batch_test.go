@@ -52,8 +52,6 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 		return sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
 			map[string]any{"actor": sessionActor()}).Code
 	}
-	// atOnce sends each of targets' requests at the same moment and answers their statuses, or
-	// fails when one never answers: its one bound is the test binary's deadline (testwait.Receive).
 	atOnce := func(targets []string) []int {
 		t.Helper()
 		statuses := make([]int, len(targets))
@@ -74,18 +72,11 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 		return statuses
 	}
 
-	// At once, one each on eight documents: every one opens its document's ask.
 	for index, code := range atOnce(documents) {
 		if code != http.StatusCreated {
 			t.Fatalf("request %d on its own document: status=%d, want 201", index, code)
 		}
 	}
-	// At once, sixteen on one document that already has its request open. Each is 200: a request
-	// that names no summary takes the open request's own, so the hand-back switch sees
-	// summary == openSummary on a request waiting on the human (reviews.go, renewApprovalAsk),
-	// which is neither the 409 a different summary would be refused with nor the hand-back that
-	// would answer 201. Nothing in this test replies to the ask or writes a version, so the turn
-	// every one of them reads is the human's.
 	same := make([]string, 16)
 	for index := range same {
 		same[index] = documents[1]
@@ -105,8 +96,6 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 	}
 }
 
-// countedApprovalRequest opens a document's approval request through the handler on a request a
-// roundTrips counts (countedRead, issue_read_batch_test.go).
 func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"actor": sessionActor()})
@@ -218,38 +207,22 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so the count is the request's
-		// own statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// A settlement of the document is database work of its own on the same pool; a delay no
-		// test run reaches keeps it out of the count.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	issue := createInteractionIssue(t, handler, "APPRC", "Count the request", "A spec")
-	// A step-off boot has made the text_trees partition of its display-tree version before it
-	// serves a request (cmd/dispatch's ensureTextTreePartitionAtBoot), so its display-tree stores
-	// find that version in its pool's ensured set and send no catalog read; a step-on process, whose
-	// partition migrate made, sends one at its first store. This server did not boot, so the test
-	// makes the partition on the traced pool, before the count.
 	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
 		t.Fatalf("make the partition of display-tree version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
 	}
 	counter.take()
 
 	response := countedApprovalRequest(t, handler, issue.PrimaryArtifactID)
-	// The display-tree stores run detached on a context of the request's, so a store is in the
-	// count only once it has run, which the scheduler alone would otherwise decide: each is waited
-	// for, and counted, before the count is taken.
 	served.detached.Wait()
 	counted := withoutViewerResolve(t, counter.take())
 	if response.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// A ceiling, not an equality: the round trips are counted through helpers several other
-	// requests share, so an exact count reds this row for a change that sends one round trip
-	// fewer and costs nothing. What the name states is the cost bound, and the enumeration above
-	// says where the twenty-three go.
 	const ceiling = 23
 	if len(counted) > ceiling {
 		t.Fatalf("the approval request made %d round trips, want at most %d:\n%s",
@@ -257,8 +230,6 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	}
 }
 
-// roundTripLines is each counted round trip's first words, numbered, so a failure names what the
-// request sent without printing whole statements.
 func roundTripLines(counted []string) []string {
 	lines := make([]string, len(counted))
 	for index, statement := range counted {

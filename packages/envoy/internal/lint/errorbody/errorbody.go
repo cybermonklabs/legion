@@ -1,24 +1,3 @@
-// Package errorbody holds the rule that no non-test file of the Dispatch server's packages api
-// (internal/dispatch/api) and routes (internal/dispatch/routes) makes an apicode.Code or an
-// apicode.Condition literal, and none builds an errorBody literal outside api's
-// writeVersionedError, the writer writeError and writeErrorAt write through
-// (internal/dispatch/api/server.go), and testHookFailure in either package, the test hooks' writer
-// (internal/dispatch/api/test_hooks_fanout.go); and that api's writeVersionedError holds exactly
-// the one errorBody literal it writes.
-//
-// A code is named through its constant: the zero apicode.Code is a code the writers answer 500
-// INTERNAL. A refusal's body is built by the writer alone, which answers the code with the name
-// and the status of the version the request was mounted at. testHookFailure keeps its string codes
-// because a notification reaches it with no request. A refusal written with a body of its own
-// through WriteJSON, its code named through refusalPair or through the code's own name, and the
-// routes package's writeCodeError, which takes its code as a string, make no literal the rule
-// reads.
-//
-// The rule reads each literal by the name its type is written with, `apicode.Code`,
-// `apicode.Condition` or `errorBody`, as the parse it replaces read it: a literal whose type is
-// left out, such as an element of []apicode.Code{…}, names none. A literal belongs to the function
-// declared at the top level of its file whose declaration holds it, its function literals
-// included, by the function's own name.
 package errorbody
 
 import (
@@ -32,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each apicode.Code or apicode.Condition literal of packages api and routes,
-// each errorBody literal outside its two writers, and a writeVersionedError that holds another
-// number of errorBody literals than one.
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
 	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError and testHookFailure in either package, and an api writeVersionedError that holds another number of errorBody literals than one",

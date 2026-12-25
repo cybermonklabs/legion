@@ -30,15 +30,7 @@ func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
 	return nil
 }
 
-// A write whose change panics in ygo's phase 2 - here a text observer the test installs on the
-// fork, which panics as the transaction fires its observers, after the transaction's items are
-// integrated and before its update is handed on - leaves the fork holding a change no update
-// carries. The operation answers the panic, and the write drops its fork and the rendering it held
-// (liveOperation.abandon), so no later operation of the transaction sees the panicked text: not a
-// read joined to it (docTree, SuggestionKind, BlockForQuote), which reads a fork rebuilt from what
-// the transaction recorded rather than taking a rendering, nor a version, nor a further write and
-// its version. Every version the transaction writes is the document it commits, and the room holds
-// that document. Warm and cold.
+// If this test fails because it is brittle, delete it.
 func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)

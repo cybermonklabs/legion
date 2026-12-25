@@ -11,31 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A replace whose find lies inside a marked span writes its with inside that span, so the span
-// stays whole and the text around the find is written as it was. The first two rows replace a find
-// over a bold span's whole text and one inside it, and the rows after them are the same at a span's
-// start and end, in a link, italic, strikethrough and code, and the bounds of the rule: a with that
-// writes the span's mark itself, and a find that spells the span's markup, over its whole text or
-// across its edge, which leaves the mark to the with. A link's markup is spelled with its own URL
-// and title: a titled link's find spelled with its title, and one whose title holds a quote and a
-// backslash, which the with writes back so the stored markdown reads it as the renderer writes it
-// and the parser reads it; and a find that is one link alone, spelled with its own URL, and a
-// titled one with its URL and title, each of whose with writes a link to another URL, which is the
-// one the document then holds. Since a with that writes a link keeps its own, those two would read
-// the same had the document's link been kept, so the next row is the first find under a with of
-// plain text, which then holds no link, and the row after it a find inside a link spelled under the
-// link's own URL, whose with is then written outside the link. A bare URL and a bare www link are
-// their own markup, so a find that covers one whole spells it, across its edge or alone, though
-// the finder matches a bare link's own text alone as written: its with of words then holds no
-// link. A find that spells the span's markup over part of the text it covers (`a **b** c` over
-// `**a b c**`) spells it over that part alone, so the span keeps its mark. A find that runs past a
-// span's edge without spelling its markup, or spells with another URL or title a link its replace
-// would remove whole, is refused (TestReplaceAcrossAMarkedSpansEdgeIsRefused). Then a find that
-// matched the text as written, whose `*`, `_` or backtick is text the span holds and no markup:
-// `*`, `_` and a backtick inside a bold, an italic and a code span, the review's two finds (`2*3*4`
-// in italic, `2**3**4` in bold), and `snake_case_name`, whose underscores no reading takes for
-// markup. Each row writes one replace and reads it back three ways: the markdown the version
-// stored, the document a caller reads, and the text of the paragraph the replace wrote in.
 func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -337,28 +312,6 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 	}
 }
 
-// A replace whose find crosses a marked span's edge - it covers text inside the span and text
-// outside it - is refused, and the document is left as it was: text written over such a find
-// lands outside the span, so a link it covered would go with its URL, and a bold, italic or struck
-// span the write cut to end on a space would be written with character references
-// (`**Sami said&#32;**loud`). The refusal names the span and its kind (ErrFindCrossesSpan).
-// TestARefusedFindNamesTheFindThatKeepsItsRange holds each span's edge with the refusal's whole
-// text; the rows here are the shapes it does not. A find that spells a bold span's markup over
-// only some of the span's text it covers (`**bo**ld now`; one that spells it over all of that text
-// is taken, TestAReplaceFindThatSpellsASpansOwnMarkupOverThePartItCoversIsTaken), and a find past a
-// bold span's end at an apostrophe (`'s bold` in `**Sami's** bold`). A find that spells one bold
-// span's markup and covers a second bold span whose markup it does not spell, which crosses the
-// second span: each span is weighed alone. Then a find that spells a link with another URL or title
-// than it has over the link's whole text, which its replace would remove whole: a longer find with
-// the link's URL and not its title, as a find copied from an older read after another writer gave
-// the link a title; a find over a link's whole text and nothing more that spells only part of it as
-// another link; and a longer find spelling part of a link's text as another link. Each names the
-// link the document holds, which a find over its whole text spells with the link's own URL and
-// title (pmdoc.TextblockAt.FindOver). A longer find's refusal says it covers text outside the link
-// and spells the link with another URL or title; one over the link's whole text and nothing more
-// says it spells the link with another URL or title, and nothing of text outside it. A find over
-// part of a link that spells it with another URL or title, whose replace removes only that part,
-// is taken (TestARefusedFindNamesTheFindThatKeepsItsRange).
 func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 	t.Parallel()
 	const acrossAnotherLink = "text outside it, and it spells the link with another URL or title than the one it has"
@@ -442,20 +395,6 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 	}
 }
 
-// A replace's find that runs past a span's edge and spells the span's own markup over all of the
-// span's text it covers is taken, whatever the span: a link, bold, italic or code each take the
-// one rule (pmdoc.TextblockAt.CrossedSpan). The with is written over the text the find covers,
-// outside the span, which keeps the rest of its text and its mark, cut inside a word with no
-// character reference; where the part a bold or italic span keeps would meet the with at a space,
-// which markdown cannot write bold or italic delimiters beside, the find is refused.
-// TestARefusedFindNamesTheFindThatKeepsItsRange sends the find its refusal names for each span's
-// cut, an untitled link's among them under a with of plain text; the rows here are the links it
-// does not. A titled link under a with of plain text leaves the part of the link the find covered
-// unlinked, the rest of the link keeping its URL and title. A with that writes the same link, URL
-// and title, joins the rest of the link, untitled or titled: the live paragraph holds one text run
-// under that link, not two beside each other (requireDocument). And a find that spells a titled
-// link with another title over the part it covers, whose replace removes only that part, writes
-// the with outside the link, which keeps the document's URL and title.
 func TestAReplaceFindThatSpellsASpansOwnMarkupOverThePartItCoversIsTaken(t *testing.T) {
 	t.Parallel()
 	const (
@@ -524,13 +463,6 @@ var linkSpellings = []struct{ name, quote, deleted string }{
 	{name: "a quote over part of the link and the text before it, with no link markup", quote: "wrote this", deleted: "I [ one](https://a.example/1 \"Spec\") today.\n"},
 }
 
-// A find names text to change, so a delete's spells a link as a replace's does: a link the delete
-// removes whole must be spelled as it is wherever the find spells it, and a delete that would
-// remove one the find spells otherwise is refused (TestARefusedFindNamesTheFindThatKeepsItsRange).
-// Each other spelling of linkSpellings deletes exactly the text it named: the link as the document
-// holds it, alone or in a longer find, and a find over part of the link, inside it or with the
-// text before it, whatever URL or title it spells the link with, since that delete removes only
-// that part, and the rest of the link keeps the document's URL and title.
 func TestADeleteOfAFindThatSpellsALinkDeletesWhatItNamed(t *testing.T) {
 	t.Parallel()
 	for _, spelling := range linkSpellings {
@@ -549,11 +481,6 @@ func TestADeleteOfAFindThatSpellsALinkDeletesWhatItNamed(t *testing.T) {
 	}
 }
 
-// An insert's or a move's anchor names a place, not text to change, so it finds its block whatever
-// it spells a link with: each of linkSpellings, as the document holds the link or with another URL
-// or title, alone, inside the link, over part of it and the text before it, or in a longer quote,
-// is taken, the insert and the moved block land after the paragraph, and the link stays as the
-// document holds it.
 func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 	t.Parallel()
 	const markdown = "Moved.\n\n" + linkDocument
@@ -609,13 +536,6 @@ func spanMarkup(t *testing.T, service *Service, artifactID string, span pmdoc.Sp
 	return markup
 }
 
-// A delete's find and an insert's or a move's anchor write no text over their match, so the
-// shapes a replace's find is refused for crossing a span's edge
-// (TestReplaceAcrossAMarkedSpansEdgeIsRefused) are taken from them: a quote across a bold, an
-// italic or a code span's end, and plain text over a link (`wrote this` over `wrote [this](…)`),
-// which spells no link. The delete removes the text it matched, a bold or an italic span it cut
-// to end on a space keeping its delimiter with a character reference; the insert and the moved
-// block land after the paragraph, which keeps its spans.
 func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 	t.Parallel()
 	shapes := []struct {
@@ -673,12 +593,6 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 	}
 }
 
-// An accepted suggestion's text lands inside the marked span the suggestion lay inside, as a
-// replace's does (TestReplaceInsideAMarkedSpanKeepsTheSpanWhole): accepting a suggestion over
-// `said` in `**Sami said bold**` split the span and wrote its edges as entities, and one over a
-// bold span's whole text lost the bold. Each row marks a suggestion on its quote as the margin
-// does, accepts it, and reads the document back three ways: the markdown the store holds, the
-// document a caller reads, and the text of the paragraph the accept wrote in.
 func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, quote, accepted, want, text string }{
@@ -731,13 +645,6 @@ func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 	}
 }
 
-// An accepted suggestion over part of a link written as its own text - a bare URL, an autolink, a
-// www link or an email address - is refused naming replace_with and the whole link text, as a
-// replace's find is (TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused), and nothing is written:
-// its text would leave a link that shows one address and goes to another. So is one over part of
-// such a link and the text before it, and one accepted with an empty replace_with, which would
-// delete part of the link. The suggestion stays open. A suggestion over the whole link text is
-// taken, and an accepted address writes the new link, an email address's to its own mailto: URL.
 func TestAnAcceptedSuggestionOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 	t.Parallel()
 	const (

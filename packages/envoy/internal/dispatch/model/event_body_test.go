@@ -17,8 +17,6 @@ func units(t *testing.T, text string) int {
 	return len(utf16.Encode([]rune(text)))
 }
 
-// textRun is a run of a text as packages/contracts/fixtures/dispatch-event-body.json writes one:
-// repeat, written times over. A text is its runs, one after another.
 type textRun struct {
 	Repeat string `json:"repeat"`
 	Times  int    `json:"times"`
@@ -32,8 +30,6 @@ func joinRuns(runs []textRun) string {
 	return text.String()
 }
 
-// headRuns is the runs of the first n bytes of the text runs write. The cut falls on a character
-// boundary, as every cut EventBody makes does.
 func headRuns(runs []textRun, n int) []textRun {
 	head := []textRun{}
 	for _, run := range runs {
@@ -54,9 +50,6 @@ func headRuns(runs []textRun, n int) []textRun {
 	return head
 }
 
-// eventBodyCases is every body the tests of this file cut, by the name the fixture gives it, in
-// the fixture's order: the fixture holds each with EventBody's answer for it, so the contracts'
-// copy of the cut (dispatchEventBody in packages/contracts/src/agent-stream.ts) is held to it.
 var eventBodyCases = []struct {
 	name string
 	body []textRun
@@ -85,7 +78,6 @@ var eventBodyCases = []struct {
 	{"a blank line at the very start", []textRun{{"\n\n", 1}, {"z", contracts.DispatchEventBodyMax + 10}}},
 }
 
-// eventBodyInput is the body of eventBodyCases named name.
 func eventBodyInput(t *testing.T, name string) string {
 	t.Helper()
 	for _, c := range eventBodyCases {
@@ -97,8 +89,6 @@ func eventBodyInput(t *testing.T, name string) string {
 	return ""
 }
 
-// A body of at most contracts.DispatchEventBodyMax UTF-16 units rides an event whole, and says so
-// by answering false: nothing of it is missing, and no reader has to go back to the server.
 func TestEventBodyCarriesABodyAtTheBoundWhole(t *testing.T) {
 	for _, name := range []string{
 		"empty", "one line", "at the bound", "wide at the bound", "a surrogate pair at the bound",
@@ -117,8 +107,6 @@ func TestEventBodyCarriesABodyAtTheBoundWhole(t *testing.T) {
 	}
 }
 
-// A longer body is cut at the last blank line inside the bound, so the event carries whole
-// paragraphs: three 15,000-unit paragraphs leave the first two.
 func TestEventBodyCutsAtTheLastBlankLineInsideTheBound(t *testing.T) {
 	const paragraph = 15_000
 	first, second := strings.Repeat("a", paragraph), strings.Repeat("b", paragraph)
@@ -133,8 +121,6 @@ func TestEventBodyCutsAtTheLastBlankLineInsideTheBound(t *testing.T) {
 	}
 }
 
-// With no blank line inside the bound the cut falls at the last line break, and with neither at
-// the last character boundary. Every cut leaves at most the bound.
 func TestEventBodyCutsAtALineBreakThenAtACharacter(t *testing.T) {
 	line := strings.Repeat("a", 12_000) + "\n"
 	lines := eventBodyInput(t, "four lines")
@@ -152,9 +138,6 @@ func TestEventBodyCutsAtALineBreakThenAtACharacter(t *testing.T) {
 	}
 }
 
-// A character whose UTF-16 form is a surrogate pair is carried whole or not at all: a cut that
-// fell between its two units would make a body no JSON string can hold. The character astride
-// the bound is dropped, so the cut body is one unit short of it.
 func TestEventBodyNeverCutsInsideASurrogatePair(t *testing.T) {
 	body := eventBodyInput(t, "a surrogate pair astride the bound")
 	carried, truncated := EventBody(body)
@@ -172,8 +155,6 @@ func TestEventBodyNeverCutsInsideASurrogatePair(t *testing.T) {
 	}
 }
 
-// Every cut body is at most the bound, whatever the shape of the text: the one promise the
-// outbox's envelope size rests on.
 func TestEveryCutBodyIsWithinTheBound(t *testing.T) {
 	for _, name := range []string{
 		"paragraphs", "one long line", "wide characters", "blank line first", "no text at all",
@@ -194,8 +175,6 @@ func TestEveryCutBodyIsWithinTheBound(t *testing.T) {
 	}
 }
 
-// A blank line at the very start names no text to carry, so the cut falls through to the rules
-// after it rather than leaving an event with an empty body.
 func TestEventBodyNeverCutsToNothing(t *testing.T) {
 	body := eventBodyInput(t, "a blank line at the very start")
 	carried, truncated := EventBody(body)
@@ -205,11 +184,8 @@ func TestEventBodyNeverCutsToNothing(t *testing.T) {
 	}
 }
 
-// eventBodyFixturePath is the file the contracts' Bun test reads, from this package's directory.
 var eventBodyFixturePath = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-event-body.json")
 
-// eventBodyFixture is the fixture's whole shape: each body of eventBodyCases, and EventBody's
-// answer for it, the carried body as the runs of the body's head it is and whether it was cut.
 type eventBodyFixture struct {
 	About string                 `json:"about"`
 	Cases []eventBodyFixtureCase `json:"cases"`
@@ -222,9 +198,6 @@ type eventBodyFixtureCase struct {
 	Cut     bool      `json:"cut"`
 }
 
-// TestEventBodyFixtureIsWhatEventBodyAnswers holds packages/contracts/fixtures/dispatch-event-body.json
-// to the bytes eventBodyCases and EventBody's answers write. `UPDATE_GOLDEN=1 go test
-// ./internal/dispatch/model/ -run TestEventBodyFixtureIsWhatEventBodyAnswers` writes the file again.
 func TestEventBodyFixtureIsWhatEventBodyAnswers(t *testing.T) {
 	fixture := eventBodyFixture{
 		About: "Each body packages/envoy/internal/dispatch/model/event_body_test.go cuts, and model.EventBody's answer for it, as runs of text; " +

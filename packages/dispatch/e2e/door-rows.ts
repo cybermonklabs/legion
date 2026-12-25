@@ -1,4 +1,3 @@
-/** The expected prefix is exact; the autosaved tail is either absent or complete and ordered. */
 export function doorRowsFault(
   rows: readonly string[],
   expected: readonly string[],

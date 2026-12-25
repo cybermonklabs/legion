@@ -164,12 +164,13 @@
 // # Checking edits before merge
 //
 // The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
-// ./internal/pgmigrate/cmd/edited-migrations with --base <commit>. [CheckEdits] compares the base
-// and head files of each version in both stores. It refuses a removed version or a changed file
-// whose replaces lines do not begin with the base's lines in order followed by the base file's own
-// name and checksum. This includes a comment edit or its revert: a database may already have
-// applied the edited text. The built command exits 2 if it could not check; go run reports that
-// as exit 1.
+// ./internal/pgmigrate/cmd/edited-migrations with --base-state, the change-base repository that
+// holds each store's files at the base commit (bazel/change_base.bzl). [CheckEdits] compares the
+// base and head files of each version in each store. It refuses a removed version or a changed
+// file whose replaces lines do not begin with the base's lines in order followed by the base
+// file's own name and checksum. This includes a comment edit or its revert: a database may already
+// have applied the edited text. The built command exits 2 if it could not check; go run reports
+// that as exit 1.
 //
 // Dispatch's store is held to the statement rule there ([StatementRule]): a head file that
 // changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted
@@ -185,20 +186,14 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
-// parent of the commit the run tests. In the merge queue it is the merge base of the group's head
-// with main, not the head of the entry ahead, so the comparison covers every entry included
-// between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
-// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
-// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
-// base with main.
+// Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
+// request's merge base or the previous main tip on a push.
 //
-// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
-// not existing edits or .down.sql files. It selects the transaction mode from the
-// first-line marker and refuses control characters in added file names before invoking
-// Squawk. The repository's .squawk.toml owns the rules and disabled-rule reasons.
+// not existing edits or .down.sql files. The first line selects the transaction mode
+// or marks a baseline dump to skip. The script refuses control characters in added
+// file names before invoking Squawk. The repository's .squawk.toml owns the lint rules.
 //
 // # Limits of identity checking and the versions command
 //
@@ -294,10 +289,12 @@
 // a different set of older snapshots.
 //
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
-// eligible existing table that the migration may lock against autovacuum. The runner orders
-// the tables, including partitions, and takes each lock under [FirstLockTimeout], then restores
-// [LockTimeout]. [FirstLockTables] covers DDL targets (including REFERENCES), the tables of
-// dropped or altered indexes, and the tables referenced by foreign keys of a dropped table.
+// eligible existing table that the migration may lock against autovacuum. It locks the tables
+// in sorted name order and normally includes their descendants. A table touched only by
+// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
+// The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
+// [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
+// indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
@@ -346,11 +343,16 @@
 //
 // [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
 // bounding each statement, not the whole migration or boot. A migration can override
-// it with SET LOCAL statement_timeout. [PinSession] leaves the session's statement_timeout
-// unchanged, and so does [ExecNonTransactional] for a concurrent drop. For a concurrent build,
-// [ExecNonTransactional] sets the session's statement_timeout to 0 and, on a server that has it,
-// transaction_timeout to 0 (indexBuildSettings in lock.go), restoring the earlier values on return.
-// transaction_timeout alone is optional because PostgreSQL 16 has no such setting.
+// it with SET LOCAL statement_timeout, or declare its own bound on a line of its own before its
+// first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
+// which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
+// session's statement_timeout unchanged. For a concurrent drop, [ExecNonTransactional] sets the
+// session's statement_timeout to the migration's declared bound, or [IndexBuildStatementTimeout]
+// where it declares none. For a concurrent build, it sets the session's statement_timeout to 0
+// and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
+// [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
+// earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
+// such setting.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].

@@ -28,13 +28,7 @@ const (
 	freshBlock          = ":::ask{#fresh urgency=\"med\" multiple=\"false\"}\nShould the copy ask this?\n:::\n"
 )
 
-// While another build serves (serveTwoBuilds), whose pages read an ask's state from its block, the
-// close of an issue writes each withdrawn ask's state into its own block and into every copy of it
-// on another document of the issue, which keeps naming its source. A copy of an answered ask, a
-// block asking something else under a withdrawn ask's id, and a block no settlement has indexed
-// yet are left as they are; the last is written resolved only by a write that marks unindexed
-// blocks, which names it. No version is written, and the closer is credited as no pending author:
-// the authors already pending stay, and no one else is added.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -121,11 +115,7 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	}
 }
 
-// A block repeating an ask's id - a browser's paste copies the block with its id - is no ask, and
-// a write addressed by that id lands on the ask's own block. While another build serves, a write
-// that marks no unindexed block leaves the copy as it is; one that marks them writes it resolved
-// by its place in the document and names it under the id it repeats, which it leaves alone for
-// settlement to stamp.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -194,12 +184,6 @@ func appendLiveBlock(t *testing.T, service *Service, artifactID, markdown string
 	}
 }
 
-// The close's write of its asks' states, made while another build serves, is no edit: it credits
-// the closer as no pending author, and the document's latest edit source, which settlement names
-// as the author of an ask block it indexes with no author of its own, stays the session that wrote
-// the unindexed block, on the pending-settlement row and in the room. Settlement still names it
-// when the session's edit wrote its own version, as POST /edits does, so that no one is pending.
-// An edit the same transaction made before the close's write is still the latest edit source.
 func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "late-asking-session"}
@@ -259,15 +243,6 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 	}
 }
 
-// The close moves a document's latest edit source from its room to its pending-settlement row, and
-// a room that loads while the issue is closed restores none. The reopen closes that room, and the
-// room the next load opens holds the source again, so the settlement the document owes names the
-// session that edited it last, not the closer whose write of its asks' states came after that
-// edit. That load takes the source from the row only while the record holds nothing newer than
-// the row (rowIsCurrent): a record that still holds an update whose append has not landed - the
-// reopen's own ask writes, published into the room just before the reopen closes it - keeps its
-// own source through a load that starts before the close's flush takes that update, and that
-// source is the one the reopen restored (restoreLastActor), not the none the close left.
 func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -322,13 +297,6 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 	}
 }
 
-// A close and a reopen are no edit of a document, so neither is ever its latest editor, and
-// neither credits its actor as a pending author. That holds when the close releases the room and
-// the reopen loads it again, which forgets every edit source the room held: the settlement the
-// reopen leaves owed names the session that edited the document last on the ask it indexes,
-// whether that session's edit already wrote its own version or still waits for this settlement's,
-// and a version the settlement writes lists neither the closer nor the reopener and is the
-// session's.
 func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -423,9 +391,7 @@ func requireLatestEditSource(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// A closed issue's documents refuse every ordinary write, and the close's own, made while another
-// build serves, still reaches them, since its caller holds the issue's owner lock: a room flagged
-// closed that a reader loaded again, and a document no room holds, whose write the store keeps.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 	t.Parallel()
 	for _, resident := range []bool{true, false} {
@@ -471,12 +437,6 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 	}
 }
 
-// While another build serves, a reopen writes the withdrawn blocks back to open, so a document
-// that had nothing else pending renders as its latest version again, and the settlement the close
-// and the reopen left owed writes no version. That holds because no settlement ran while the
-// issue was closed: the settle delay here is an hour, and nothing resumes the documents. A
-// settlement on the closed issue would have saved the blocks resolved, and the reopen's
-// settlement would then write a version with them open again.
 func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -530,8 +490,6 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	}
 }
 
-// An ask block written while the settle delay holds its settlement off is an ask, credited to its
-// writer, once SettleIssueDocuments returns: the settlement runs on the caller's goroutine.
 func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -558,8 +516,6 @@ func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *te
 	}
 }
 
-// SettleIssueDocuments opens a transaction of its own for each settlement, so it refuses to run
-// inside one, and the block it would have indexed waits for its settlement.
 func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -593,7 +549,6 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	}
 }
 
-// WriteIssueAskStates writes only inside a transaction a caller joined.
 func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

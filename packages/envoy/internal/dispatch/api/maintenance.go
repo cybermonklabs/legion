@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,21 +21,18 @@ import (
 // keeps these statements off any tight loop in production.
 const MaintenanceSweepInterval = time.Minute
 
-// maintenanceLease names the lease one pass of this sweep runs under. The name is the one the
-// suggestion outcome sweep carried this work under before it moved here, and it stays so: during
-// a rolling deploy the earlier build's pass, which swept the keys and the owed deliveries inside
-// its own suggestion pass, and this build's timer still exclude each other on that work, which a
-// new name would not.
 const maintenanceLease = "suggestion-outcomes"
 
-// RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
+// RunMaintenanceSweep attempts to install the embeddings write-count triggers once per pass
+// until they are in place. It removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
-// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback
-// skips that step. It stops when ctx is done.
+// with their opened hits (sweepSearchRecords), folds write counts older than two hours and drops
+// expired counts (store.SweepEmbeddingsWriteCounts), and settles owed delivery attempts nothing
+// can send any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil
+// callback skips only delivery settlement. It stops when ctx is done.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate
@@ -57,8 +54,6 @@ func RunMaintenanceSweep(
 	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries)
 }
 
-// runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
-// moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	settleDeliveries func(context.Context) error,
@@ -68,13 +63,8 @@ func runMaintenanceSweepOn(
 	})
 }
 
-// maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
-// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil.
-// Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
-// rather than running the loop on an interval shortened to bring a tick sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
+	installWriteCountsTriggers(ctx, pool)
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
@@ -104,6 +94,9 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
+	}
+	if _, _, err := store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit); err != nil {
+		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
 	if settleDeliveries == nil {
 		return

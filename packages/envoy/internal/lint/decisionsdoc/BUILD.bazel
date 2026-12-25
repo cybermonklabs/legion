@@ -4,7 +4,10 @@ go_library(
     name = "decisionsdoc",
     srcs = ["decisionsdoc.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/decisionsdoc",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",

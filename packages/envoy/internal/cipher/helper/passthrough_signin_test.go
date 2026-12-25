@@ -31,10 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// signedInPerson is the person signedInBox signs in on the box.
 const signedInPerson = "ada@example.com"
 
-// boxMachine is this machine's own identity, the actor token of a person's trade on it.
 type boxMachine struct{}
 
 func (boxMachine) Token(context.Context) (string, string, error) {
@@ -43,10 +41,6 @@ func (boxMachine) Token(context.Context) (string, string, error) {
 
 func (boxMachine) Describe() string { return "this machine" }
 
-// signedInBox is the sign-in `agent-secrets login` leaves on a box: signedInPerson's device
-// grant at an issuer, kept with a box key of its own, read through the REAL
-// cipherclient.SignInAuthority that agent-secrets-helper serves its sessions with
-// (cmd/cipher-helper, signInAuthority). Its trades go to tokenURL.
 func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	t.Helper()
 	const clientID = "example-device-client"
@@ -136,33 +130,6 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	}
 }
 
-// TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading: A10 says the helper
-// answers every request it accepted within the time its client waits, and adds that no lock the
-// helper holds for its own work outlives a caller's bound.
-//
-// A box a person has signed in on enrols every call under that person's authority
-// (Broker.signingAuthority), and cipherclient.SignInAuthority.Current holds its lock across the
-// trade that renews that authority. A registered session's enrollLoop makes that trade on the
-// serve loop's context, which has no deadline. An enroll-session-key that arrives while the trade
-// is in flight waits for the lock only while its own context lives (ctxlock), so the wait ends at
-// the bound (Server.brokerCall) before the op has sent the broker anything, and the op answers
-// what it knows: ENROLL_FAILED, timed out waiting for the person's sign-in. The row asserts that
-// code and that text, which brokerCall's timer (ENROLL_OUTCOME_UNKNOWN) never gives, and that the
-// fake received no enroll while the op waited. That count shows the failure is known, since the
-// broker made nothing, and that the wait that ended was Current's and not Refused's, whose error
-// carries the same text after a refused enroll.
-//
-// The trade waits at a gate the row opens once it has read its answer, so the trade lasts as long
-// as the row needs and no longer. The bound and brokerCall's timer run on the server's fake clock
-// (newRigOn): the row moves it to the bound and never to the timer, so the answer can be no one's
-// but the op's.
-//
-// The named revert: put a sync.Mutex back as SignInAuthority.mu, as it was before ctxlock. The
-// op then waits out the trade with no context and never answers while the trade is held, and the
-// row fails at the shared wait's bound on its reply; under the real clock brokerCall's timer would
-// answer it ENROLL_OUTCOME_UNKNOWN at the bound plus 1 s, as
-// TestAnOpHeldOnALockAnswersUnknownAtTheBoundAndSendsNothingAfter reads, though the broker made
-// nothing.
 func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testing.T) {
 	t.Parallel()
 	var trades atomic.Int64

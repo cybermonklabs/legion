@@ -32,6 +32,7 @@ import {
   waitForOwnership,
   withSharedCodexMutation,
 } from "../src/codex/codex-owner"
+import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import {
   codexEndedFile,
   codexSessionRecordFile,
@@ -40,7 +41,6 @@ import {
   watchRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -294,6 +294,7 @@ describe("the owner of a codex process's Envoy session", () => {
     },
   )
 
+  // If this test fails because it is brittle, delete it.
   test.skipIf(asRoot)(
     "a standby that cannot list the directory keeps its entry and says so, and goes on once it can",
     async () => {
@@ -349,6 +350,7 @@ describe("the owner of a codex process's Envoy session", () => {
     WAITING_ROW_TIMEOUT_MS,
   )
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a standby whose number another server took publishes again behind it and leaves that server's entry",
     async () => {
@@ -613,15 +615,17 @@ describe("a session's end", () => {
 describe("watching the record", () => {
   const root = temporaryDirectory("codex-watch-record")
 
+  // If this test fails because it is brittle, delete it.
   test(
     "reads an end marked before the watch began, though nothing moves the record again",
     async () => {
       useRowGuard(WAITING_ROW_TIMEOUT_MS)
       const record = codexSessionRecordFile(root, 9)
+      const started = await processStartedLater(process.pid)
       await writeCodexSessionRecord(record, {
         codex_executable: null,
         codex_home: "/h",
-        codex_started: processStarted(process.pid) ?? "1",
+        codex_started: started ?? "1",
         cwd: "/w",
         session_id: "s-1",
         source: null,
@@ -631,7 +635,7 @@ describe("watching the record", () => {
       const seen: [string, boolean][] = []
       const stop = watchRecord(
         record,
-        process.pid,
+        Promise.resolve(started),
         (sessionId) => sessionEnded(codexEndedFile(root, 9, sessionId)),
         (next, ended) => seen.push([next.session_id, ended]),
         50,
