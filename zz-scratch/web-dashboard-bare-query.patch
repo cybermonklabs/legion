@@ -1,0 +1,20 @@
+diff --git a/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx b/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx
+--- a/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx
++++ b/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx
+@@ -5,6 +5,7 @@
+ import {
+   handoffsQuery,
+   issueCoverageQuery,
++  issueQuery,
+   issueResultsQuery,
+   whoAmIQuery,
+ } from "../../api/queries";
+@@ -44,7 +45,7 @@
+ }
+ 
+ export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
+-  const issue = useIssueRead(issueKey, EVENT_FRESH);
++  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+   const legion = useQuery(legionIssueQuery(issueKey)).data;
+   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
+   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });

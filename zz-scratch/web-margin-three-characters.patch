@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx b/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx
+--- a/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx
++++ b/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx
+@@ -40,7 +40,7 @@
+       {inMargin ? <span className="whitespace-pre">{label} </span> : null}
+       <span
+         aria-hidden={count === null ? true : undefined}
+-        className={`inline-block tabular-nums ${inMargin ? "min-w-[7ch]" : "min-w-[5ch] text-center"}`}
++        className={`inline-block tabular-nums ${inMargin ? "min-w-[3ch]" : "min-w-[5ch] text-center"}`}
+         data-referenced-by-count-box=""
+       >
+         {count === null ? "\u00A0" : inMargin ? `(${count})` : count}

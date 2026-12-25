@@ -4,7 +4,13 @@
 
 import type { BrowserContext, Page } from "@playwright/test";
 
-import { createComment, createIssue, createProject, getIssueStoredCount } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  deleteComment,
+  getIssueStoredCount,
+} from "./api";
 import type { IssuePageKind } from "./awaited-saves";
 import {
   COUNT_CONTROL,
@@ -73,9 +79,6 @@ interface OpenPage {
   readonly width: number;
 }
 
-/** Makes `uncited`, held uncounted and with no reference alice may see, and opens it on both pages
- *  at both widths. Its number then arrives as 0 and grows to 1. Between any two of these states, a
- *  page's count control and count box may move or change size by 1 px at most. */
 async function expectControlHeld(browser: Browser, uncited: string, citing: string): Promise<void> {
   await holdBacklinkIssues([uncited]);
   const issue = await createIssue({ project: "DRAW", title: "Cited later" }, { login: "bob" });
@@ -127,12 +130,29 @@ async function expectControlHeld(browser: Browser, uncited: string, citing: stri
     await expectDrawn({ new: "(0)", today: "0" });
     await createComment(citing, { body: `Cites dispatch://${uncited}.` });
     await expectDrawn({ new: "(1)", today: "1" });
+    await createComment(citing, {
+      body: Array.from(
+        { length: 98 },
+        (_, index) => `Citation ${index + 1} of dispatch://${uncited}.`
+      ).join("\n\n"),
+    });
+    await expect
+      .poll(() => queryQNull(uncited), {
+        message: `${uncited}'s citations must reach the digit boundary`,
+        timeout: 30_000,
+      })
+      .toBe(99);
+    await expectDrawn({ new: "(99)", today: "99" });
+    const boundary = await createComment(citing, { body: `Cites dispatch://${uncited} again.` });
+    await expectDrawn({ new: "(100)", today: "100" });
+    await deleteComment(boundary.id);
+    await expectDrawn({ new: "(99)", today: "99" });
   } finally {
     for (const context of contexts) await context.close();
   }
 }
 
-// SLOW(>=2s): three issues written, three counts awaited, and eight cold loads.
+// SLOW(>=2s): three issues, digit-boundary citations, stored counts, and eight cold loads.
 test("the new page's first drawing never shows a live number", async ({ browser }) => {
   test.setTimeout(120_000);
   await createProject({ key: "DRAW", name: "First drawing" });

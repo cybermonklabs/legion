@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -12,7 +12,7 @@ import { liveSocketFor } from "../api/live-socket";
 import { issuePageQuery, issueQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import { refreshQueries } from "../api/query-refresh";
-import type { ArchitectureTree, IssueDetails } from "../api/types";
+import type { ArchitectureTree, Artifact, DispatchEvent, IssueDetails } from "../api/types";
 import { AuthGate } from "../app";
 import { ThreadBody } from "../features/inbox/ThreadBody";
 import { answeredLooks, cachedLook, cacheOf, shownOn } from "../features/issue/issue-field-looks";
@@ -21,15 +21,17 @@ import { useIssueComponents } from "../features/issue/useIssueComponents";
 import { comment, issue as fixture, specArtifact } from "../features/margin/margin-fixture";
 import { useRecordRecents } from "../features/search/recents";
 import { replyRow } from "../features/threads/replies-fixture";
+import { answerIssuePageReads } from "./issue-page-reads";
 import { installFakeLiveSockets } from "./live-socket-harness";
 import { answerRequests } from "./network";
 import { answerIssuePatches } from "./send-answers";
+import "../features/dashboard/DashboardTab";
 import "../features/issue/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 
-describe("IssueCacheReaderWriterInventory", () => {
-  test("classified readers send their required form and read their required cache entry", async () => {
+describe("issue read forms and cache writes", () => {
+  test("page readers and recents use the page's form while unrelated readers use the shared entry", async () => {
     const calls: { key: string; form: string | undefined }[] = [];
     const getIssue = spyOn(api, "getIssue").mockImplementation(async (key, options) => {
       calls.push({ form: options?.referenced_by_count, key });
@@ -501,61 +503,139 @@ describe("IssueCacheReaderWriterInventory", () => {
     }
   });
 
-  test("an issue's page, and the shell around it, send every read of that issue in the page's form", async () => {
+  test("both pages keep their read form while loading and drawing Dashboard and saved-version activity", async () => {
     const issueReads: URL[] = [];
+    const savedDocument: Artifact = {
+      ...specArtifact,
+      id: "artifact-2",
+      name: "reading-notes.md",
+      primary: false,
+      ref_key: `${fixture.key}/reading-notes`,
+      slug: "reading-notes",
+    };
+    const saved: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-09-09T01:00:00Z",
+      id: 2,
+      issue_key: fixture.key,
+      notify: false,
+      payload: {
+        artifact_id: savedDocument.id,
+        name: savedDocument.name,
+        version: {
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-09-09T01:00:00Z",
+          named: false,
+          number: 2,
+          summary: null,
+        },
+      },
+      seq: 2,
+      type: "artifact.version",
+    };
+    let answer = Promise.withResolvers<void>();
     answerRequests(
       http.get("/auth/whoami", () =>
         Response.json({ event_head: "0", kind: "user", login: "alice" })
       ),
-      http.get("/api/v1/issues/:key", ({ request }) => {
+      http.get("/api/v1/issues/:key", async ({ request }) => {
         issueReads.push(new URL(request.url));
-        return new Promise<never>(() => undefined);
+        await answer.promise;
+        return Response.json({ ...fixture, artifact_count: 2, last_seq: 2 });
       }),
+      http.get("/api/v1/me/state", () => Response.json({})),
+      http.get("/api/v1/me/replies", () =>
+        Response.json({ limit: 50, offset: 0, rows: [], total: 0 })
+      ),
+      http.get("/api/v1/issues/:key/events", () => Response.json([saved])),
+      http.get("/api/v1/issues/:key/asks", () => Response.json([])),
+      http.get("/api/v1/issues/:key/comments", () => Response.json([])),
+      http.get("/api/v1/issues/:key/messages", () => Response.json([])),
+      http.get("/api/v1/issues/:key/handoffs", () => Response.json([])),
+      http.get("/api/v1/issues/:key/steps", () =>
+        Response.json({ issue: fixture.key, tasks: [] })
+      ),
+      http.get("/api/v1/issues/:key/results", () =>
+        Response.json({ checks: [], issue: fixture.key, verification_artifact_id: "" })
+      ),
       http.get("/api/*", () =>
         Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 })
       )
     );
+    answerIssuePageReads((id) => (id === specArtifact.id ? specArtifact : undefined));
+    answerRequests(
+      http.get("/api/v1/issues/:key/artifacts", () => Response.json([savedDocument]))
+    );
     const sockets = installFakeLiveSockets();
     try {
-      for (const { address, form, margin } of [
+      for (const { form, margin, search } of [
         {
-          address: `/issues/${fixture.key}`,
           form: "stored_or_live",
           margin: () => screen.findByRole("complementary", { name: /^Review / }),
+          search: "",
         },
         {
-          address: `/issues/${fixture.key}?issue_page=new`,
           form: "stored",
           margin: () => screen.findByTestId("desktop-margin-shell"),
+          search: "?issue_page=new",
         },
       ]) {
-        issueReads.splice(0);
-        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        const view = render(
-          createElement(
-            MemoryRouter,
-            { initialEntries: [address] },
-            createElement(QueryClientProvider, { client }, createElement(AuthGate))
-          )
-        );
-        try {
-          await screen.findByText("Loading issue…");
-          await margin();
-          await waitFor(() => {
-            const started = client.isFetching({ queryKey: ["issue", fixture.key] });
-            expect(started, `${address} started no read of its issue`).toBeGreaterThan(0);
-            expect(issueReads.length).toBeGreaterThanOrEqual(started);
-          });
-          expect(
-            issueReads
-              .filter((url) => url.searchParams.get("referenced_by_count") !== form)
-              .map((url) => `${url.pathname}${url.search}`),
-            `${address} read its issue in another form than ${form}`
-          ).toEqual([]);
-        } finally {
-          view.unmount();
-          liveSocketFor(client).close();
-          client.clear();
+        for (const surface of ["dashboard", "activity"] as const) {
+          const address = `/issues/${fixture.key}/${surface}${search}`;
+          issueReads.splice(0);
+          answer = Promise.withResolvers<void>();
+          const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+          const view = render(
+            createElement(
+              MemoryRouter,
+              { initialEntries: [address] },
+              createElement(QueryClientProvider, { client }, createElement(AuthGate))
+            )
+          );
+          const expectPageForm = () => {
+            expect(
+              issueReads
+                .filter((url) => url.searchParams.get("referenced_by_count") !== form)
+                .map((url) => `${url.pathname}${url.search}`),
+              `${address} read its issue in another form than ${form}`
+            ).toEqual([]);
+            expect(client.getQueryData(["issue", fixture.key])).toBeUndefined();
+          };
+          try {
+            await screen.findByText("Loading issue…");
+            await margin();
+            await waitFor(() => {
+              const started = client.isFetching({ queryKey: ["issue", fixture.key] });
+              expect(started, `${address} started no read of its issue`).toBeGreaterThan(0);
+              expect(issueReads.length).toBeGreaterThanOrEqual(started);
+            });
+            expectPageForm();
+            await act(async () => answer.resolve());
+            if (surface === "dashboard") {
+              expect((await screen.findByTestId("dashboard-waiting-count")).textContent).toBe(
+                "0"
+              );
+              await screen.findByRole("region", { name: "Progress" });
+            } else {
+              const activity = await screen.findByRole("region", {
+                name: form === "stored" ? "History" : "Activity",
+              });
+              const link = await within(activity).findByRole("link", { name: savedDocument.name });
+              expect(link.getAttribute("href")).toBe(
+                `/issues/${fixture.key}/artifacts/reading-notes?v=2`
+              );
+            }
+            if (form === "stored") await screen.findByTestId("issue-state-actions");
+            await waitFor(() =>
+              expect(client.isFetching({ queryKey: ["issue", fixture.key] })).toBe(0)
+            );
+            expectPageForm();
+          } finally {
+            view.unmount();
+            answer.resolve();
+            liveSocketFor(client).close();
+            client.clear();
+          }
         }
       }
     } finally {
