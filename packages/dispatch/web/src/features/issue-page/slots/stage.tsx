@@ -11,8 +11,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
-
-import { useDrawing } from "../drawing";
 import { primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
 import {
@@ -24,6 +22,7 @@ import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
+import { useDrawing } from "../drawing";
 import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";

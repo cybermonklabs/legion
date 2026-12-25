@@ -1,8 +1,6 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
-import { useDrawing } from "../drawing";
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
@@ -20,6 +18,7 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
+import { useDrawing } from "../drawing";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";

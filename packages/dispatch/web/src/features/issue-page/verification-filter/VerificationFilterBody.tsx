@@ -40,6 +40,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
+import { useAddressActed, useAddressLanding } from "../address-landing";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
@@ -67,7 +68,6 @@ import {
 } from "../page-words";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { useAddressActed, useAddressLanding } from "../address-landing";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type CheckReading,

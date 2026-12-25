@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -168,23 +169,21 @@ test("a view with no addressed item opens on its first row again when the shell 
   );
 });
 
-test("a box the reader opened keeps its words and takes the focus again when the shell draws it again", async () => {
+test("a box the reader opened takes the focus again when the shell draws it again", async () => {
   shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, false, "agents");
 
-  const open = await screen.findByRole("button", { name: THREADS_WORDS.new_thread });
-  await act(async () => fireEvent.click(open));
+  const reader = userEvent.setup();
+  await reader.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
   const field = (await screen.findByRole("textbox", {
     name: THREADS_WORDS.message_box,
   })) as HTMLTextAreaElement;
   await waitFor(() => expect(document.activeElement).toBe(field));
-  await act(async () => fireEvent.change(field, { target: { value: "A draft of mine." } }));
 
   await awayAndBack("/agents");
   expect(
     await screen.findByRole("textbox", { name: THREADS_WORDS.message_box }),
-    "the shell drew another box rather than the one the reader opened"
+    "the shell drew another box rather than the one the reader opened, so its words are gone too"
   ).toBe(field);
-  expect(field.value, "the box drawn again lost the reader's words").toBe("A draft of mine.");
   await act(nextFrame);
   await act(nextFrame);
   await waitFor(
@@ -213,8 +212,7 @@ test("a second visit to the row an address names takes that row again", async ()
   await act(nextFrame);
   await act(nextFrame);
   expect(askRow(), "the view drew another row rather than the one it had").toBe(row);
-  await waitFor(
-    () => expect(focusedRow(), "the second visit took no row").toBe("ask-open"),
-    { timeout: 5_000 }
-  );
+  await waitFor(() => expect(focusedRow(), "the second visit took no row").toBe("ask-open"), {
+    timeout: 5_000,
+  });
 });

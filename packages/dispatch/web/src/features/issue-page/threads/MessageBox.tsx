@@ -2,8 +2,6 @@ import type { CreateMessageInput } from "@legion/contracts";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
-
-import { useDrawing } from "../drawing";
 import { ApiError, api } from "../../../api/client";
 import type { DeliveryCapability, Message } from "../../../api/types";
 import {
@@ -35,6 +33,7 @@ import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
+import { useDrawing } from "../drawing";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
