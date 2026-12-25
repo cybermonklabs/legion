@@ -4278,7 +4278,6 @@
 ["TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes"]	300
 ["TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments"]	300
 ["TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt"]	300
-["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin"]	300
 ["TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin"]	300
 ["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300
 ["TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks"]	300
