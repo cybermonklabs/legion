@@ -50,24 +50,28 @@ func (f *timelineFixture) payload(value any) map[string]any {
 	return payload
 }
 
+//nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 	store, before := stoppedTimelineCheckStore(t)
 	checkResultIsItsRecordingIssuesOwn(t, store)
 	checkTimelineRefreshCompletions(t, store, before, 2)
 }
 
+//nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestAResultRecordedOnAPrivateIssueReachesNoPublicView(t *testing.T) {
 	store, before := stoppedTimelineCheckStore(t)
 	resultRecordedOnAPrivateIssueReachesNoPublicView(t, store)
 	checkTimelineRefreshCompletions(t, store, before, 1)
 }
 
+//nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
 	store, before := stoppedTimelineCheckStore(t)
 	visitLinksTheNextComparableCheck(t, store)
 	checkTimelineRefreshCompletions(t, store, before, 1)
 }
 
+//nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
 	store, before := stoppedTimelineCheckStore(t)
 	checkResultsKeepTheRowIssueFactsKeeps(t, store)
