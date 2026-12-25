@@ -6615,11 +6615,11 @@ server-code fix, with the version flags of the check their commit carries.`)
 	afterHourCollection := fs.Duration("after-hour-collection", 0, "the dry run's time of a measured step's collection, from its servers' stop to item 2's start, which campaign-plan adds before each such run's step 3 beside -after-hour-bound and -after-hour-restart (required but with -dry-run)")
 	afterHourRestart := fs.Duration("after-hour-restart", 0, "the dry run's time of item 2's restart, from its scale-up to the first ready pod, which campaign-plan adds with them (required but with -dry-run)")
 	depthConstants := map[string]string{}
-	fs.Func("depth-constant", "a depth or other input of the check as NAME=PKG.NAME: NAME <kind>_l, _d, _one or _x of issue, ask, message, document and comment, or <kind>_t (the filter count bound), _cap (the capped scan's cap) or _r (the filter pass's row bound) of document and comment, and PKG.NAME the server build's constant that sets it (PKG a directory under packages/envoy/internal/dispatch/), read by meaning-bounds -constant at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 26 with a check)", func(v string) error {
+	fs.Func("depth-constant", "a depth or other input of the check as NAME=REF: NAME <kind>_l, _d, _one or _x (L and D across every project, the one-project depth and the exact-read bound) of issue, ask, message, document and comment, or <kind>_t (the filter count bound), _cap (the capped scan's cap) or _r (the filter pass's row bound) of document and comment, and REF where the server build sets it, as meaning-bounds -constant reads it: store.MeaningGraphKinds[KEY].FIELD, a field of the kind whose Key is KEY, such as store.MeaningGraphKinds[issue].L (L, D, OneProjectDepth or ExactBound), or PKG.NAME, a constant (PKG a directory under packages/envoy/internal/dispatch/); read at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 26 with a check)", func(v string) error {
 		name, constant, ok := strings.Cut(v, "=")
 		pkg, constName, dotted := strings.Cut(constant, ".")
 		if !ok || !dotted || pkg == "" || constName == "" || !slices.Contains(campaignCheckNames(), name) {
-			return fmt.Errorf("%q is not NAME=PKG.NAME, NAME one of %s", v, strings.Join(campaignCheckNames(), ", "))
+			return fmt.Errorf("%q is not NAME=REF, NAME one of %s", v, strings.Join(campaignCheckNames(), ", "))
 		}
 		depthConstants[name] = constant
 		return nil

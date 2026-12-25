@@ -85,6 +85,13 @@ body: |-
   The dry run runs its first commands with no replay, and shapes-result.md posts each swap's record;
   a dry run where no host ran the first commands fails, naming each host's refusal, and no recall
   result of a dry run's copy, whose checks gate nothing, keeps its host from them.
+  `loadgen meaning-bounds` reads each kind's exact-read bound from the `ExactBound` of its entry in
+  the store's `MeaningGraphKinds` at the server commit, large at it or above it as the comparison
+  the store's residency read calls reads the kind exactly below it or up to it, and refuses an entry
+  with no Key or no whole-number bound, a kind listed twice, a comparison of another form and a
+  store with no such list. `campaign -depth-constant NAME=REF` takes a field of a kind's entry,
+  such as `store.MeaningGraphKinds[issue].L`, beside a `PKG.NAME` constant, and meaning-bounds'
+  record names each value's file and symbol.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

@@ -14,9 +14,159 @@ import (
 )
 
 const (
+	meaningBoundsKindsFile     = "packages/envoy/internal/dispatch/store/meaning_graph_kinds.go"
 	meaningBoundsResidencyFile = "packages/envoy/internal/dispatch/store/meaning_vectors_residency.go"
 	meaningConstantsDispatch   = "packages/envoy/internal/dispatch/"
 )
+
+// meaningGraphKindsSource is the store's kinds file as the server commit 541b57b2 declares it, and
+// meaningResidencySource the residency read there with the comparison it calls, so the tests read
+// the shapes a build holds.
+const meaningGraphKindsSource = `package store
+
+// MeaningGraphKind is one of the HNSW graphs that each project's partition of meaning_vectors
+// holds. The issue, ask and message graphs are partial on their kind over the stored prefix; a
+// partial build is not a safe concurrent build, which these minutes-long builds accept. The
+// document and comment graphs index a bits column that is null on every other kind and on a row
+// marked text_repeat, so they need no predicate and their hours-long builds stay safe.
+type MeaningGraphKind struct {
+	Key string
+	// VectorKind is meaning_vectors.kind of the rows the graph holds.
+	VectorKind string
+	// NodeKinds are the node kinds of the refs registry whose rows the graph holds, the blocks a
+	// window covers among them, since a page names those through the registry.
+	NodeKinds []string
+	Column    string
+	OpClass   string
+	// Predicate is the build's where clause, "" for a graph with none.
+	Predicate string
+	// ExactBound is the slice size in copies up to which a slice is read exactly.
+	ExactBound int
+	// BytesPerRow is the build memory a row takes, measured at m 16 and ef_construction 64.
+	BytesPerRow int
+	// L is how many rows each walk hands up, and D how many the merge of every walk keeps, in a
+	// search of more than one project.
+	L, D int
+	// OneProjectDepth is L, D and hnsw.ef_search in a search of one project.
+	OneProjectDepth int
+	// LeavesOut lists the graphstore visibilities whose rows the graph never holds. A visibility
+	// that splits a project's readers and that the store admits for one of NodeKinds must be here,
+	// with the column that marks it in meaning_vectors, or a reader could reach rows it may not read
+	// through the graph.
+	LeavesOut []string
+}
+
+// MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, message,
+// document, comment.
+var MeaningGraphKinds = []MeaningGraphKind{
+	{
+		Key: "issue", VectorKind: "issue", NodeKinds: []string{"issue"},
+		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'issue'",
+		ExactBound: 5100, BytesPerRow: 2769, L: 150, D: 400, OneProjectDepth: 400,
+	},
+	{
+		Key: "ask", VectorKind: "ask_part", NodeKinds: []string{"ask", "ask_block"},
+		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'ask_part'",
+		ExactBound: 6590, BytesPerRow: 2769, L: 150, D: 400, OneProjectDepth: 400,
+	},
+	{
+		Key: "message", VectorKind: "message_block", NodeKinds: []string{"message", "message_block"},
+		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'message_block'",
+		ExactBound: 11669, BytesPerRow: 2769, L: 200, D: 400, OneProjectDepth: 1000,
+	},
+	{
+		Key: "document", VectorKind: "document_block", NodeKinds: []string{"artifact", "block"},
+		Column: "document_bits", OpClass: "bit_hamming_ops",
+		ExactBound: 10000, BytesPerRow: 845, L: 1000, D: 3000, OneProjectDepth: 1700,
+	},
+	{
+		Key: "comment", VectorKind: "comment_block", NodeKinds: []string{"comment", "comment_block"},
+		Column: "comment_bits", OpClass: "bit_hamming_ops",
+		ExactBound: 10000, BytesPerRow: 845, L: 3000, D: 3000, OneProjectDepth: 3000,
+	},
+}
+
+// MeaningGraphKindOf answers the graph kind whose Key is key.
+func MeaningGraphKindOf(key string) (MeaningGraphKind, bool) {
+	for _, kind := range MeaningGraphKinds {
+		if kind.Key == key {
+			return kind, true
+		}
+	}
+	return MeaningGraphKind{}, false
+}
+
+// MeaningGraphName names the graph of kind key on a partition of meaning_vectors, such as
+// meaning_vectors_p_infra_issue_hnsw. A project key holds no underscore, so no graph's name is
+// another partition's name with a suffix.
+func MeaningGraphName(partition, key string) string {
+	return partition + "_" + key + "_hnsw"
+}
+`
+
+const meaningResidencySource = `package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ReadMeaningReach answers, read on q, how a meaning arm of each of kinds reaches each of projects
+// (every project where projects is nil), by kind key and project, with each slice's copies
+// (meaningReachSQL): exactly where the slice is small enough for its kind (meaningSliceExact),
+// walked where it is larger and its graph is recorded warm, cold where its graph is built and not
+// recorded, and missing where it has none. Each kind's ExactBound is its bound, so a caller that
+// lowers one passes a copy. A search reads it in its own transaction, so the graphs it walks are
+// the ones its snapshot's catalog names. The answer holds every project and kind asked for.
+func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds []MeaningGraphKind) (map[string]map[string]MeaningReach, error) {
+	keys, vectorKinds, bounds := make([]string, len(kinds)), make([]string, len(kinds)), make([]int64, len(kinds))
+	byKey := make(map[string]MeaningGraphKind, len(kinds))
+	reach := make(map[string]map[string]MeaningReach, len(kinds))
+	for i, kind := range kinds {
+		keys[i], vectorKinds[i], bounds[i] = kind.Key, kind.VectorKind, int64(kind.ExactBound)
+		byKey[kind.Key] = kind
+		reach[kind.Key] = map[string]MeaningReach{}
+	}
+	rows, err := q.Query(ctx, meaningReachSQL, projects, keys, vectorKinds, bounds)
+	if err != nil {
+		return nil, fmt.Errorf("read how the meaning arms reach their projects: %w", err)
+	}
+	var project, key string
+	var copies int64
+	var built, warm bool
+	_, err = pgx.ForEachRow(rows, []any{&project, &key, &copies, &built, &warm}, func() error {
+		state := MeaningReachMissing
+		switch {
+		case meaningSliceExact(byKey[key], copies):
+			state = MeaningReachExact
+		case warm:
+			state = MeaningReachWalked
+		case built:
+			state = MeaningReachCold
+		}
+		reach[key][project] = MeaningReach{State: state, Copies: copies}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read how the meaning arms reach their projects: %w", err)
+	}
+	return reach, nil
+}
+
+// meaningSliceExact is whether a slice of copies of kind is read exactly. A prefix kind's bound is
+// its crossover, below which an exact read is the faster; a bit kind's is the most copies an exact
+// read stays within its budget at.
+func meaningSliceExact(kind MeaningGraphKind, copies int64) bool {
+	if kind.Predicate != "" {
+		return copies < int64(kind.ExactBound)
+	}
+	return copies <= int64(kind.ExactBound)
+}
+`
 
 func meaningBoundsGit(t *testing.T) (dir string, git func(args ...string) string, write func(path, src string)) {
 	t.Helper()
@@ -53,55 +203,43 @@ func meaningBoundsGit(t *testing.T) (dir string, git func(args ...string) string
 	return dir, git, write
 }
 
-func meaningBoundsRepo(t *testing.T) (dir, withConstant, without, perKind string) {
+// meaningEdited is src with each pair of edits, an old text and its new one, replaced in turn, the
+// first of each old text alone.
+func meaningEdited(t *testing.T, src string, edits ...string) string {
+	t.Helper()
+	for i := 0; i+1 < len(edits); i += 2 {
+		if !strings.Contains(src, edits[i]) {
+			t.Fatalf("the source holds no %q to replace", edits[i])
+		}
+		src = strings.Replace(src, edits[i], edits[i+1], 1)
+	}
+	return src
+}
+
+// meaningStoreRepo answers a repository and a commit function that commits the store's kinds file
+// and residency file as given and answers the commit.
+func meaningStoreRepo(t *testing.T) (dir string, commit func(kinds, residency string) string) {
 	t.Helper()
 	dir, git, write := meaningBoundsGit(t)
-	write(meaningBoundsResidencyFile, `package store
-
-// meaningVectorRowsBatch is how many windows one statement reads.
-const meaningVectorRowsBatch = 2000
-
-// MeaningVectorExactWindows = 1 is no value of it; the constant below is.
-const (
-	MeaningVectorGraphSuffix  = "_hnsw"
-	MeaningVectorExactWindows = 10000
-)
-`)
-	git("add", "-A")
-	git("commit", "-q", "-m", "the one constant")
-	withConstant = git("rev-parse", "HEAD")
-	write(meaningBoundsResidencyFile, `package store
-
-const meaningVectorRowsBatch = 2000
-`)
-	git("commit", "-q", "-am", "no bound")
-	without = git("rev-parse", "HEAD")
-	write(meaningBoundsResidencyFile, `package store
-
-const MeaningVectorExactWindows = 10000
-
-func MeaningVectorExactBound(kind string) int64 {
-	if kind == "issue" {
-		return 5100
+	return dir, func(kinds, residency string) string {
+		t.Helper()
+		write(meaningBoundsKindsFile, kinds)
+		write(meaningBoundsResidencyFile, residency)
+		git("add", "-A")
+		git("commit", "-q", "--allow-empty", "-m", "store")
+		return git("rev-parse", "HEAD")
 	}
-	return MeaningVectorExactWindows
-}
-`)
-	git("commit", "-q", "-am", "per kind")
-	perKind = git("rev-parse", "HEAD")
-	return dir, withConstant, without, perKind
 }
 
 func meaningConstantsRepo(t *testing.T) (dir, commit string) {
 	t.Helper()
 	dir, git, write := meaningBoundsGit(t)
 	store, api := meaningConstantsDispatch+"store/", meaningConstantsDispatch+"api/"
-	write(meaningBoundsResidencyFile, `package store
-
+	write(meaningBoundsKindsFile, meaningGraphKindsSource)
+	write(meaningBoundsResidencyFile, meaningResidencySource+`
 // MeaningVectorWalkLimit = 5 is no value of it; the declaration below is.
 const (
-	MeaningVectorExactWindows = 10000
-	MeaningVectorWalkLimit    = 3000
+	MeaningVectorWalkLimit = 3000
 )
 `)
 	write(store+"walk.go", `package store
@@ -179,34 +317,60 @@ func meaningBoundsOutput(t *testing.T, args ...string) (string, error) {
 	return string(out), runErr
 }
 
-const meaningBoundsOneConstantFlags = "-bound ask_part>10000 -bound comment_block>10000 -bound document_block>10000 -bound issue>10000 -bound message_block>10000"
+// meaningRefused fails t unless out is empty and err names every one of want.
+func meaningRefused(t *testing.T, what, out string, err error, want ...string) {
+	t.Helper()
+	named := err != nil
+	for _, w := range want {
+		named = named && strings.Contains(err.Error(), w)
+	}
+	if !named || out != "" {
+		t.Errorf("%s: meaning-bounds printed %q and ended with %v, want a refusal naming %q and nothing printed", what, out, err, want)
+	}
+}
 
-// TestMeaningBoundsReadsTheOneConstantForEveryKind: a build whose store holds the one constant has
-// that bound for every kind, large above it, as its parsed source declares it, not as any text that
-// names it; the first line is the -bound flag graph-walkable reads back to the same bounds, and the
-// record after it names the commit as git resolves it, the file and the symbol.
-func TestMeaningBoundsReadsTheOneConstantForEveryKind(t *testing.T) {
-	dir, withConstant, _, _ := meaningBoundsRepo(t)
-	out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", withConstant[:12])
+const meaningBoundsKindsFlags = "-bound ask_part>=6590 -bound comment_block>10000 -bound document_block>10000 -bound issue>=5100 -bound message_block>=11669"
+
+// TestMeaningBoundsReadsEachKindsBound: each kind's bound is the ExactBound its entry of the
+// store's MeaningGraphKinds sets, as its parsed source declares it, not as a comment that names it,
+// under the entry's VectorKind: large at the bound for a kind of a Predicate, which the residency
+// read's comparison reads exactly below it, and above it for a kind of none, read exactly up to it.
+// The first line is the -bound flag graph-walkable reads back to the same bounds, and the record
+// after it names the commit as git resolves it, the comparison's file and function, and each
+// kind's Key, file and symbol.
+func TestMeaningBoundsReadsEachKindsBound(t *testing.T) {
+	dir, commit := meaningStoreRepo(t)
+	kinds := meaningEdited(t, meaningGraphKindsSource, "\t{\n\t\tKey: \"issue\"", "\t// ExactBound: 1 is no value of it; the entry below is.\n\t{\n\t\tKey: \"issue\"")
+	sha := commit(kinds, meaningResidencySource)
+	out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", sha[:12])
 	if err != nil {
 		t.Fatalf("meaning-bounds: %v", err)
 	}
 	flags, record, _ := strings.Cut(out, "\n")
-	if flags != meaningBoundsOneConstantFlags {
-		t.Errorf("the first line is %q, want %q", flags, meaningBoundsOneConstantFlags)
+	if flags != meaningBoundsKindsFlags {
+		t.Errorf("the first line is %q, want %q", flags, meaningBoundsKindsFlags)
 	}
 	var r meaningBoundsRecord
 	if err := json.Unmarshal([]byte(record), &r); err != nil {
 		t.Fatalf("the lines after the first are no JSON record: %v: %s", err, record)
 	}
-	want := meaningBoundSource{Bound: 10000, LargeWhen: ">", File: meaningBoundsResidencyFile, Symbol: "MeaningVectorExactWindows"}
-	if r.Commit != withConstant || r.Form != "one-constant" || len(r.Bounds) != 5 {
-		t.Errorf("the record is %+v, want commit %s, the one-constant form and the five kinds", r, withConstant)
+	if r.Commit != sha || r.Comparison != (meaningSource{File: meaningBoundsResidencyFile, Symbol: "meaningSliceExact"}) {
+		t.Errorf("the record is %+v, want commit %s and the comparison meaningSliceExact of %s", r, sha, meaningBoundsResidencyFile)
 	}
-	for _, kind := range meaningVectorKinds {
-		if r.Bounds[kind] != want {
-			t.Errorf("the record's %s is %+v, want %+v", kind, r.Bounds[kind], want)
+	want := map[string]meaningBoundSource{
+		"issue":          {Key: "issue", Bound: 5100, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[issue].ExactBound"},
+		"ask_part":       {Key: "ask", Bound: 6590, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[ask].ExactBound"},
+		"message_block":  {Key: "message", Bound: 11669, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[message].ExactBound"},
+		"document_block": {Key: "document", Bound: 10000, LargeWhen: ">", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[document].ExactBound"},
+		"comment_block":  {Key: "comment", Bound: 10000, LargeWhen: ">", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[comment].ExactBound"},
+	}
+	for kind, w := range want {
+		if r.Bounds[kind] != w {
+			t.Errorf("the record's %s is %+v, want %+v", kind, r.Bounds[kind], w)
 		}
+	}
+	if len(r.Bounds) != len(want) {
+		t.Errorf("the record holds the bounds %v, want the five kinds'", r.Bounds)
 	}
 	parsed := meaningBoundsFlag{}
 	fs := flag.NewFlagSet("graph-walkable", flag.ContinueOnError)
@@ -224,21 +388,132 @@ func TestMeaningBoundsReadsTheOneConstantForEveryKind(t *testing.T) {
 	}
 }
 
-// TestMeaningBoundsRefusesABuildWithNoBound: a commit whose store holds no form of the bound, one
-// whose store holds a function of the kind beside the constant, which the one constant would
-// misread, and a commit the repository does not hold, are refused by name, and nothing is printed.
-func TestMeaningBoundsRefusesABuildWithNoBound(t *testing.T) {
-	dir, _, without, perKind := meaningBoundsRepo(t)
-	for _, tc := range []struct{ commit, want string }{
-		{without, "MeaningVectorExactWindows"},
-		{without, meaningBoundsResidencyFile},
-		{perKind, "MeaningVectorExactBound"},
-		{"0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef01234567"},
+// TestMeaningBoundsReadsTheComparisonTheResidencyReadCalls: the side of each kind's bound that is
+// large is read from the comparison ReadMeaningReach calls, not assumed: one comparison for every
+// kind gives every kind its side, and a branch on whether a field of the kind is "" is read either
+// way round.
+func TestMeaningBoundsReadsTheComparisonTheResidencyReadCalls(t *testing.T) {
+	dir, commit := meaningStoreRepo(t)
+	const branch = "\tif kind.Predicate != \"\" {\n\t\treturn copies < int64(kind.ExactBound)\n\t}\n\treturn copies <= int64(kind.ExactBound)\n"
+	for _, tc := range []struct {
+		what  string
+		edits []string
+		want  string
+	}{
+		{"exact up to the bound for every kind", []string{branch, "\treturn copies <= int64(kind.ExactBound)\n"},
+			"-bound ask_part>6590 -bound comment_block>10000 -bound document_block>10000 -bound issue>5100 -bound message_block>11669"},
+		{"exact below the bound for every kind", []string{branch, "\treturn copies < int64(kind.ExactBound)\n"},
+			"-bound ask_part>=6590 -bound comment_block>=10000 -bound document_block>=10000 -bound issue>=5100 -bound message_block>=11669"},
+		{"the branch on a field that is \"\"", []string{branch, "\tif kind.Predicate == \"\" {\n\t\treturn copies <= int64(kind.ExactBound)\n\t}\n\treturn copies < int64(kind.ExactBound)\n"},
+			meaningBoundsKindsFlags},
+	} {
+		out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", commit(meaningGraphKindsSource, meaningEdited(t, meaningResidencySource, tc.edits...)))
+		if flags, _, _ := strings.Cut(out, "\n"); err != nil || flags != tc.want {
+			t.Errorf("%s: meaning-bounds printed %q and ended with %v, want the first line %q", tc.what, flags, err, tc.want)
+		}
+	}
+}
+
+// TestMeaningBoundsRefusesAKindItCannotRead: a MeaningGraphKinds whose entries meaning-bounds
+// cannot read each as one kind's bound is refused, naming what it found, and nothing is printed: a
+// list of no literal, an entry of no literal or one that sets a field by no name, an entry with no
+// Key or a Key of no string literal, an entry with no ExactBound or one of no whole-number literal
+// of 0 or more, a VectorKind meaning_vectors does not hold, a kind listed twice by its Key or by
+// its VectorKind, and a Predicate of no string literal where the comparison branches on it.
+func TestMeaningBoundsRefusesAKindItCannotRead(t *testing.T) {
+	dir, commit := meaningStoreRepo(t)
+	for _, tc := range []struct {
+		what  string
+		edits []string
+		want  []string
+	}{
+		{"a list of no literal", []string{"[]MeaningGraphKind{\n\t{", "meaningGraphKindsOf([]MeaningGraphKind{\n\t{", "\t},\n}\n\n// MeaningGraphKindOf", "\t},\n})\n\n// MeaningGraphKindOf"},
+			[]string{"MeaningGraphKinds", "meaningGraphKindsOf("}},
+		{"an entry of no literal", []string{"\t{\n\t\tKey: \"ask\", VectorKind: \"ask_part\", NodeKinds: []string{\"ask\", \"ask_block\"},\n\t\tColumn: \"embedding_prefix\", OpClass: \"halfvec_cosine_ops\", Predicate: \"kind = 'ask_part'\",\n\t\tExactBound: 6590, BytesPerRow: 2769, L: 150, D: 400, OneProjectDepth: 400,\n\t},", "\taskGraphKind,"},
+			[]string{"entry 2", "askGraphKind"}},
+		{"an entry that sets a field by no name", []string{"Key: \"ask\", VectorKind: \"ask_part\",", "\"ask\", VectorKind: \"ask_part\","},
+			[]string{"entry 2", `"ask"`}},
+		{"an entry with no Key", []string{"Key: \"ask\", ", ""}, []string{"entry 2", "Key"}},
+		{"a Key of no string literal", []string{"Key: \"issue\"", "Key: issueKey"}, []string{"entry 1", "issueKey"}},
+		{"an entry with no ExactBound", []string{"ExactBound: 6590, ", ""}, []string{"MeaningGraphKinds[ask]", "ExactBound"}},
+		{"an ExactBound of a name", []string{"ExactBound: 5100", "ExactBound: issueBound"}, []string{"MeaningGraphKinds[issue]", "issueBound"}},
+		{"an ExactBound below 0", []string{"ExactBound: 5100", "ExactBound: -5100"}, []string{"MeaningGraphKinds[issue]", "-5100"}},
+		{"an ExactBound of no whole number", []string{"ExactBound: 11669", "ExactBound: 11669.5"}, []string{"MeaningGraphKinds[message]", "11669.5"}},
+		{"a VectorKind meaning_vectors does not hold", []string{"VectorKind: \"comment_block\"", "VectorKind: \"comment_window\""}, []string{"MeaningGraphKinds[comment]", "comment_window"}},
+		{"a kind listed twice", []string{"Key: \"ask\"", "Key: \"issue\""}, []string{"issue", "entries 1 and 2"}},
+		{"a VectorKind listed twice", []string{"VectorKind: \"ask_part\"", "VectorKind: \"issue\""}, []string{"MeaningGraphKinds[issue]", "MeaningGraphKinds[ask]", "VectorKind issue"}},
+		{"a Predicate of no string literal", []string{"Predicate: \"kind = 'message_block'\"", "Predicate: messagePredicate"}, []string{"MeaningGraphKinds[message]", "messagePredicate"}},
+	} {
+		sha := commit(meaningEdited(t, meaningGraphKindsSource, tc.edits...), meaningResidencySource)
+		out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", sha)
+		meaningRefused(t, tc.what, out, err, append(tc.want, meaningBoundsKindsFile)...)
+	}
+}
+
+// TestMeaningBoundsRefusesAComparisonItCannotRead: a residency file whose read meaning-bounds
+// cannot read as one comparison of a slice's copies with its kind's ExactBound is refused, naming
+// what it found, and nothing is printed: no ReadMeaningReach, a ReadMeaningReach that calls no
+// meaningSliceExact, no meaningSliceExact, one that compares another field or compares the other
+// way, one that branches on no field being "", and one of another shape.
+func TestMeaningBoundsRefusesAComparisonItCannotRead(t *testing.T) {
+	dir, commit := meaningStoreRepo(t)
+	for _, tc := range []struct {
+		what  string
+		edits []string
+		want  []string
+	}{
+		{"no residency read", []string{"func ReadMeaningReach(", "func ReadMeaningReaches("}, []string{"ReadMeaningReach"}},
+		{"a residency read that calls no comparison", []string{"case meaningSliceExact(byKey[key], copies):", "case copies < int64(byKey[key].ExactBound):"},
+			[]string{"ReadMeaningReach", "meaningSliceExact"}},
+		{"no comparison", []string{"func meaningSliceExact(", "func meaningSliceExactly("}, []string{"meaningSliceExact"}},
+		{"a comparison of another field", []string{"return copies <= int64(kind.ExactBound)", "return copies <= int64(kind.BytesPerRow)"},
+			[]string{"meaningSliceExact", "copies <= int64(kind.BytesPerRow)"}},
+		{"a comparison the other way", []string{"return copies < int64(kind.ExactBound)", "return copies > int64(kind.ExactBound)"},
+			[]string{"meaningSliceExact", "copies > int64(kind.ExactBound)"}},
+		{"a branch on no field being \"\"", []string{"if kind.Predicate != \"\" {", "if kind.L > 150 {"}, []string{"meaningSliceExact", "kind.L > 150"}},
+		{"a comparison of another shape", []string{"\tif kind.Predicate != \"\" {", "\tif copies == 0 {\n\t\treturn true\n\t}\n\tif kind.Predicate != \"\" {"},
+			[]string{"meaningSliceExact", "3 statements"}},
+	} {
+		sha := commit(meaningGraphKindsSource, meaningEdited(t, meaningResidencySource, tc.edits...))
+		out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", sha)
+		meaningRefused(t, tc.what, out, err, append(tc.want, meaningBoundsResidencyFile)...)
+	}
+}
+
+// TestMeaningBoundsRefusesABuildWithNoKinds: a commit whose store lists no meaning graph kinds is
+// refused by name, and nothing is printed: a store whose residency file declares one constant
+// bound of every kind and holds no kinds file, a kinds file that declares no MeaningGraphKinds or
+// one that lists no kind, a kinds file with no residency file beside it, and a commit the
+// repository does not hold.
+func TestMeaningBoundsRefusesABuildWithNoKinds(t *testing.T) {
+	dir, git, write := meaningBoundsGit(t)
+	commit := func(msg string) string {
+		git("add", "-A")
+		git("commit", "-q", "-m", msg)
+		return git("rev-parse", "HEAD")
+	}
+	write(meaningBoundsResidencyFile, "package store\n\nconst MeaningVectorExactWindows = 10000\n")
+	oneConstant := commit("one constant")
+	write(meaningBoundsKindsFile, "package store\n\ntype MeaningGraphKind struct {\n\tKey string\n}\n")
+	write(meaningBoundsResidencyFile, meaningResidencySource)
+	noList := commit("no list")
+	write(meaningBoundsKindsFile, "package store\n\nvar MeaningGraphKinds = []MeaningGraphKind{}\n")
+	empty := commit("an empty list")
+	write(meaningBoundsKindsFile, meaningGraphKindsSource)
+	git("rm", "-q", meaningBoundsResidencyFile)
+	noResidency := commit("no residency")
+	for _, tc := range []struct {
+		what, commit string
+		want         []string
+	}{
+		{"the one constant", oneConstant, []string{meaningBoundsKindsFile, oneConstant}},
+		{"no MeaningGraphKinds", noList, []string{meaningBoundsKindsFile, "MeaningGraphKinds"}},
+		{"an empty list", empty, []string{meaningBoundsKindsFile, "MeaningGraphKinds", "no kind"}},
+		{"no residency file", noResidency, []string{meaningBoundsResidencyFile, noResidency}},
+		{"a commit the repository does not hold", "0123456789abcdef0123456789abcdef01234567", []string{"0123456789abcdef0123456789abcdef01234567"}},
 	} {
 		out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", tc.commit)
-		if err == nil || !strings.Contains(err.Error(), tc.want) || out != "" {
-			t.Errorf("meaning-bounds of %s printed %q and ended with %v, want a refusal naming %s and nothing printed", tc.commit, out, err, tc.want)
-		}
+		meaningRefused(t, tc.what, out, err, tc.want...)
 	}
 }
 
@@ -254,6 +529,11 @@ func TestMeaningBoundsRefusesBadFlags(t *testing.T) {
 		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "MeaningVectorWalkLimit"}, "MeaningVectorWalkLimit"},
 		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "../store.MeaningVectorWalkLimit"}, "../store.MeaningVectorWalkLimit"},
 		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "store.1x"}, "store.1x"},
+		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "store.MeaningGraphKinds[issue]"}, "store.MeaningGraphKinds[issue]"},
+		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "store.MeaningGraphKinds[].L"}, "store.MeaningGraphKinds[].L"},
+		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "store.MeaningGraphKinds[issue]].L"}, "store.MeaningGraphKinds[issue]].L"},
+		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "store.MeaningGraphKinds[issue].1x"}, "store.MeaningGraphKinds[issue].1x"},
+		{[]string{"-repo", t.TempDir(), "-commit", "HEAD", "-constant", "api.MeaningGraphKinds[issue].L"}, "api.MeaningGraphKinds[issue].L"},
 	} {
 		if out, err := meaningBoundsOutput(t, tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) || out != "" {
 			t.Errorf("meaning-bounds %v printed %q and ended with %v, want a refusal naming %s", tc.args, out, err, tc.want)
@@ -266,6 +546,31 @@ type meaningConstantRecord struct {
 	Decl   string `json:"decl"`
 	File   string `json:"file"`
 	Symbol string `json:"symbol"`
+}
+
+// meaningConstantsOutput runs meaning-bounds with each of refs as -constant and answers the record's
+// constants, failing t unless its first line is the bounds as without -constant.
+func meaningConstantsOutput(t *testing.T, dir, commit string, refs ...string) map[string]meaningConstantRecord {
+	t.Helper()
+	args := []string{"-repo", dir, "-commit", commit}
+	for _, ref := range refs {
+		args = append(args, "-constant", ref)
+	}
+	out, err := meaningBoundsOutput(t, args...)
+	if err != nil {
+		t.Fatalf("meaning-bounds: %v", err)
+	}
+	flags, record, _ := strings.Cut(out, "\n")
+	if flags != meaningBoundsKindsFlags {
+		t.Errorf("the first line is %q, want %q", flags, meaningBoundsKindsFlags)
+	}
+	var r struct {
+		Constants map[string]meaningConstantRecord `json:"constants"`
+	}
+	if err := json.Unmarshal([]byte(record), &r); err != nil {
+		t.Fatalf("the lines after the first are no JSON record: %v: %s", err, record)
+	}
+	return r.Constants
 }
 
 // TestMeaningBoundsRecordsEachNamedConstant: each -constant PKG.NAME, given more than once, is read
@@ -286,31 +591,67 @@ func TestMeaningBoundsRecordsEachNamedConstant(t *testing.T) {
 		{"an unexported name", "api.searchBM25RescoreDepth", meaningConstantRecord{20, "const", api + "search.go", "searchBM25RescoreDepth"}},
 		{"a variable only a test assigns", "api.meaningVectorWalkDepth", meaningConstantRecord{3000, "var", api + "search.go", "meaningVectorWalkDepth"}},
 	}
-	args := []string{"-repo", dir, "-commit", commit}
+	var refs []string
 	for _, tc := range cases {
-		args = append(args, "-constant", tc.constant)
+		refs = append(refs, tc.constant)
 	}
-	out, err := meaningBoundsOutput(t, args...)
-	if err != nil {
-		t.Fatalf("meaning-bounds: %v", err)
-	}
-	flags, record, _ := strings.Cut(out, "\n")
-	if flags != meaningBoundsOneConstantFlags {
-		t.Errorf("the first line is %q, want %q", flags, meaningBoundsOneConstantFlags)
-	}
-	var r struct {
-		Constants map[string]meaningConstantRecord `json:"constants"`
-	}
-	if err := json.Unmarshal([]byte(record), &r); err != nil {
-		t.Fatalf("the lines after the first are no JSON record: %v: %s", err, record)
-	}
+	constants := meaningConstantsOutput(t, dir, commit, refs...)
 	for _, tc := range cases {
-		if got, ok := r.Constants[tc.constant]; !ok || got != tc.want {
+		if got, ok := constants[tc.constant]; !ok || got != tc.want {
 			t.Errorf("%s: the record holds %s as %+v (present: %t), want %+v", tc.what, tc.constant, got, ok, tc.want)
 		}
 	}
-	if len(r.Constants) != len(cases) {
-		t.Errorf("the record holds the constants %v, want the %d named", r.Constants, len(cases))
+	if len(constants) != len(cases) {
+		t.Errorf("the record holds the constants %v, want the %d named", constants, len(cases))
+	}
+}
+
+// TestMeaningBoundsRecordsEachKindsField: each -constant store.MeaningGraphKinds[KEY].FIELD is the
+// whole-number literal that the entry whose Key is KEY sets FIELD to, recorded by the name given
+// with the kinds file and the entry's field as its symbol, beside a PKG.NAME constant.
+func TestMeaningBoundsRecordsEachKindsField(t *testing.T) {
+	dir, commit := meaningConstantsRepo(t)
+	field := func(value int64, symbol string) meaningConstantRecord {
+		return meaningConstantRecord{value, "field", meaningBoundsKindsFile, symbol}
+	}
+	want := map[string]meaningConstantRecord{
+		"store.MeaningGraphKinds[issue].L":                  field(150, "MeaningGraphKinds[issue].L"),
+		"store.MeaningGraphKinds[message].L":                field(200, "MeaningGraphKinds[message].L"),
+		"store.MeaningGraphKinds[document].D":               field(3000, "MeaningGraphKinds[document].D"),
+		"store.MeaningGraphKinds[document].OneProjectDepth": field(1700, "MeaningGraphKinds[document].OneProjectDepth"),
+		"store.MeaningGraphKinds[ask].ExactBound":           field(6590, "MeaningGraphKinds[ask].ExactBound"),
+		"store.MeaningVectorWalkLimit":                      {3000, "const", meaningBoundsResidencyFile, "MeaningVectorWalkLimit"},
+	}
+	var refs []string
+	for ref := range want {
+		refs = append(refs, ref)
+	}
+	constants := meaningConstantsOutput(t, dir, commit, refs...)
+	for ref, w := range want {
+		if got, ok := constants[ref]; !ok || got != w {
+			t.Errorf("the record holds %s as %+v (present: %t), want %+v", ref, got, ok, w)
+		}
+	}
+	if len(constants) != len(want) {
+		t.Errorf("the record holds the constants %v, want the %d named", constants, len(want))
+	}
+}
+
+// TestMeaningBoundsRefusesAKindsFieldItCannotRead: a -constant store.MeaningGraphKinds[KEY].FIELD
+// is refused, naming what could not be read, and nothing is printed, where no entry's Key is KEY,
+// the entry sets no FIELD, or sets it to no whole-number literal.
+func TestMeaningBoundsRefusesAKindsFieldItCannotRead(t *testing.T) {
+	dir, commit := meaningConstantsRepo(t)
+	for _, tc := range []struct {
+		what, ref string
+		want      []string
+	}{
+		{"a kind the list does not hold", "store.MeaningGraphKinds[project].L", []string{"MeaningGraphKinds", "project"}},
+		{"a field the entry does not set", "store.MeaningGraphKinds[document].Predicate", []string{"MeaningGraphKinds[document]", "Predicate"}},
+		{"a field of no whole number", "store.MeaningGraphKinds[issue].Column", []string{"MeaningGraphKinds[issue]", "Column", `"embedding_prefix"`}},
+	} {
+		out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", commit, "-constant", "store.MeaningGraphKinds[issue].L", "-constant", tc.ref)
+		meaningRefused(t, tc.what, out, err, append(tc.want, tc.ref)...)
 	}
 }
 
@@ -341,12 +682,6 @@ func TestMeaningBoundsRefusesAConstantItCannotRead(t *testing.T) {
 		{"a package the commit does not hold", "nowhere.Depth", []string{meaningConstantsDispatch + "nowhere"}},
 	} {
 		out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", commit, "-constant", "store.MeaningVectorWalkLimit", "-constant", tc.constant)
-		named := err != nil
-		for _, want := range tc.want {
-			named = named && strings.Contains(err.Error(), want)
-		}
-		if !named || out != "" {
-			t.Errorf("%s: meaning-bounds -constant %s printed %q and ended with %v, want a refusal naming %v and nothing printed", tc.what, tc.constant, out, err, tc.want)
-		}
+		meaningRefused(t, tc.what, out, err, tc.want...)
 	}
 }
