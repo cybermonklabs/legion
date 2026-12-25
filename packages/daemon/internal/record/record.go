@@ -70,6 +70,7 @@ type Issue struct {
 	ObservedStepRole      claim.Role
 	ClaimLeft             *ClaimLeft
 	MergeReadWaits        bool
+	StoppedBy             string
 }
 
 type IssueState string

@@ -292,6 +292,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "MergeReadWaits", Column: ColumnWithheld,
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
+	{Field: "StoppedBy", Column: ColumnWithheld,
+		Reason: "the key of the issue whose stop, a person's backlog, icebox or triage or the removal of its legion label, left this open issue beneath it, until a person's or the controller's move of this issue's own status: it keeps the issue out of its tree's return and out of a done root's hand-over, and a reader sees the issue at done with the Dispatch status it kept"},
 }
 
 var AssignmentRecordFields = []RecordFieldDecision{
