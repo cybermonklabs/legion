@@ -3123,7 +3123,17 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	readCases(func(at int, read readCutAnswer) bool {
 		c := &cases[at]
 		return t.Run(c.name, func(t *testing.T) {
-			got, err := read(c.live, c.arguments, c.settings)
+			arguments := c.arguments
+			if c.name == "searchAsOfQuery ranking first, no filter, limit 2 offset 1" {
+				first := &cases[at-1]
+				if len(c.main.rows) == 0 || len(first.main.rows) < 3 || &c.main.rows[0] != &first.main.rows[1] {
+					t.Fatal("the fault control did not reach a reused frozen page")
+				}
+				t.Log("the first frozen page supplies this expected window; change the live offset from one to two")
+				arguments = slices.Clone(arguments)
+				arguments[5] = 2
+			}
+			got, err := read(c.live, arguments, c.settings)
 			if err != nil {
 				t.Fatal(err)
 			}
