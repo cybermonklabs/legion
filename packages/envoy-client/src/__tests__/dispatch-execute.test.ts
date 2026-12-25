@@ -1,3 +1,4 @@
+import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -5911,7 +5912,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note/
+        /status done requires a nonblank reason\. Dispatch posts it as a message before closing/
       );
     }
   });
@@ -13925,7 +13926,7 @@ describe("executeDispatchTool", () => {
         args: { project: "CORE" },
         ...shared,
       })
-    ).rejects.toThrow("with project, artifact names the document");
+    ).rejects.toThrow("For a document not attached to an issue, use project and artifact");
     await expect(
       executeDispatchTool({
         tool: "dispatch_doc_read",
@@ -14515,7 +14516,7 @@ describe("executeDispatchTool", () => {
     [
       "both path and content",
       { issue: "DSP-42", name: "spec.md", path: "spec.md", content: "# Spec\n" },
-      "Give at most one of path and content.",
+      "Use at most one of path and content.",
     ],
     [
       "neither path nor content under a name that is not a Markdown name",
@@ -14565,7 +14566,7 @@ describe("executeDispatchTool", () => {
         }) as unknown as typeof fetch,
       })
     ).rejects.toThrow(
-      `${JSON.stringify(name)} is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.`
+      `${JSON.stringify(name)} is not a Markdown name. Upload the file under the same name with --path <file>`
     );
     expect(requests).toEqual([]);
   });
@@ -14905,13 +14906,7 @@ describe("executeDispatchTool", () => {
     expect(failure.problems).toEqual([
       'Dispatch stores this text under another spelling: line 1 reads the word "*" at character 1, where Dispatch stores the word "-".' +
         " Send the text Dispatch stores, which is between the two marker lines below." +
-        " To keep the text as you wrote it, send it as a file with path (--path <file>), which" +
-        " stores the file as its bytes, unchanged, under a name whose extension is not .md or" +
-        " .markdown, whatever the path, and under a name with no extension when the path, as the" +
-        " command resolves it, does not end in .md or .markdown (a name whose extension is .md or" +
-        " .markdown makes the upload Markdown whatever its path; a name's trailing extensions of" +
-        " the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as" +
-        " no extension)." +
+        ` To keep the text as you wrote it, send it as a file with ${PATH_KEEPS_BYTES}.` +
         "\n--- the text Dispatch stores ---\n- one\n" +
         "--- end of the text Dispatch stores ---",
     ]);
@@ -21685,7 +21680,7 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
     });
 
   await expect(refused({ message: correctedMessage, history: true })).rejects.toThrow(
-    "message stands alone and names a whole conversation, which keeps no history of its own"
+    "For history, use ref to name one comment or issue message."
   );
   await expect(refused({ ref: "dispatch://DSP-42", history: true })).rejects.toThrow(
     "--history lists the bodies an edit of one comment or issue message replaced"
