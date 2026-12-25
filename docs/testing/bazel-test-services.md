@@ -63,7 +63,7 @@ On Linux the fixture builder reserves its TCP ports until it exits, using the sh
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
-The restorer pauses default-volume merges only through the active-part row count. Merges can compact physical rows without losing logical data; the restorer resumes them before publishing readiness.
+The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots. Merges can compact physical rows without losing logical data. The restorer resumes merges before publishing readiness.
 The restore uses ClickHouse's own refresh pause while loading tables and leaves the running service's startup pause off. Tests that reset the database can then create enabled refresh views. A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
 After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
