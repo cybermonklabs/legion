@@ -11,8 +11,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/yuin/goldmark/ast"
 
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/stacktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -292,16 +294,40 @@ func nestedCallouts(depth int) string {
 	return markdown.String()
 }
 
+const (
+	quoteGrowthStep  = 16
+	quoteGrowthSlack = 3
+)
+
 func TestParseRefusesAMebibyteOfQuotesInBoundedTime(t *testing.T) {
 	t.Parallel()
-	started := time.Now()
-	_, err := Parse(strings.Repeat(">", 1<<20))
-	if !errors.Is(err, ErrSchema) {
-		t.Fatalf("1 MiB of `>`: %v, want ErrSchema", err)
+	const full = 1 << 20
+	small := full / quoteGrowthStep
+	for _, size := range []int{small, full} {
+		if _, err := Parse(strings.Repeat(">", size)); !errors.Is(err, ErrSchema) {
+			t.Fatalf("%d bytes of `>`: %v, want ErrSchema", size, err)
+		}
 	}
-	if elapsed := time.Since(started); elapsed > 10*time.Second {
-		t.Fatalf("refusing 1 MiB of `>` took %s, want under 10 s", elapsed)
+	refusal := func(size int) func() func() {
+		markdown := strings.Repeat(">", size)
+		return cputest.Again(func() { _, _ = Parse(markdown) })
 	}
+	type reading struct {
+		growth        float64
+		smalls, large time.Duration
+	}
+	measured := make(chan reading, 1)
+	go func() {
+		growth, smalls, large := cputest.Growth(3, quoteGrowthStep, refusal(small), refusal(full))
+		measured <- reading{growth, smalls, large}
+	}()
+	got := testwait.Receive(t, "the CPU time of refusing `>` at two sizes", measured)
+	verdict := fmt.Sprintf("refusing %d bytes of `>` took %s of CPU and %d refusals of %d bytes took %s: the work grew %.2f times for %d times the bytes",
+		full, got.large, quoteGrowthStep, small, got.smalls, got.growth, quoteGrowthStep)
+	if got.growth > quoteGrowthStep*quoteGrowthSlack {
+		t.Fatalf("%s; a refusal whose work grows with its input grows at most %d times", verdict, quoteGrowthStep*quoteGrowthSlack)
+	}
+	t.Log(verdict)
 }
 
 func TestNestedEmphasisAndStrongAreReadAtTheBoundAndRefusedOnePastIt(t *testing.T) {
