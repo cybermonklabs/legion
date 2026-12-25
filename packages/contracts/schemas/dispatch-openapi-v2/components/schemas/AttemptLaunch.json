@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "placement": {
+      "$ref": "#/components/schemas/Placement"
+    },
+    "retired": {
+      "type": "boolean"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "retired"
+  ],
+  "type": "object"
+}

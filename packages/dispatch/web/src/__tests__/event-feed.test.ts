@@ -2442,6 +2442,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
