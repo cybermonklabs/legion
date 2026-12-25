@@ -2,23 +2,23 @@ package main
 
 import (
 	"context"
-	"os"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
-	serverURL := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
-	if serverURL == "" {
-		testdb.SkipOutsideCI(t, "%s is not set", storetest.DatabaseURLEnv)
+	serverURL, set, err := testdb.TrimmedServer()
+	if !set {
+		testdb.SkipOutsideCI(t, "%s is not set", testdb.ServerVariable())
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, serverURL))
@@ -33,7 +33,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	}
 	admin.Close(context.Background())
 	if !superuser {
-		testdb.SkipOutsideCI(t, "%s login %q is not a superuser: pg_textsearch is not trusted, so creating it in a template0 database needs a superuser", storetest.DatabaseURLEnv, login)
+		testdb.SkipOutsideCI(t, "%s login %q is not a superuser: pg_textsearch is not trusted, so creating it in a template0 database needs a superuser", testdb.ServerVariable(), login)
 	}
 
 	databaseURL := testdb.DatabaseOn(t, serverURL, "template0", "dispatch_textsearch_boot")

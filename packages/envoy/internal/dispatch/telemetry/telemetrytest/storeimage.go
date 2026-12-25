@@ -17,22 +17,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const (
-	dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-	postgresImageEnv       = "LEGION_TEST_PG_IMAGE"
-)
+const postgresImageEnv = "LEGION_TEST_PG_IMAGE"
 
 func DispatchDatabaseURL(t testing.TB) string {
 	t.Helper()
-	server := os.Getenv(dispatchDatabaseURLEnv)
-	if server == "" {
+	server, set, err := testdb.Server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set {
 		started := startContainers(t, helper.StartArgs{Kind: helper.KindPostgres, PostgresImage: os.Getenv(postgresImageEnv)}, "Dispatch's Postgres")
 		t.Cleanup(func() { stopContainers(t, started.ID, "Dispatch's Postgres") })
 		server = started.PostgresURL
 	}
 	parsed, err := url.Parse(server)
 	if err != nil {
-		t.Fatalf("the Postgres server's URL (%s, or the image helper's) does not parse", dispatchDatabaseURLEnv)
+		t.Fatal("the image helper's Postgres URL does not parse")
 	}
 	parsed.Path = "/postgres"
 	return testdb.WithConnectDeadline(t, testdb.DatabaseOn(t, parsed.String(), "", "eventstore"))

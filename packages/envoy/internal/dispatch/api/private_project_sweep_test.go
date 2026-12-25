@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments", "messages", "results"}
@@ -226,7 +226,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		}
 		byKind[kind] = append(byKind[kind], route)
 	}
-	storetest.SkipWithoutDatabase(t)
+	testdb.SkipWithoutServer(t)
 	var refused, routes atomic.Int64
 	t.Run("each kind", func(t *testing.T) {
 		for _, kind := range sweepKinds {

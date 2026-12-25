@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -88,12 +87,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			t.Skipf("control %s plants no fault in this test", control)
 		}
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
-	}
+	testdb.SkipWithoutServer(t)
 	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
 	noWorkflowRun := []runtimeCIRun{{Name: "go-checks", Conclusion: "success", NoWorkflowRun: true}}
 	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true, EventCI: true,

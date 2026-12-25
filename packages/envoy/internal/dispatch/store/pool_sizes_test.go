@@ -83,17 +83,13 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 			t.Errorf("Open with WithPoolBudget(%d): %v, want the refusal naming store.MinBudget", bad, err)
 		}
 	}
-	testURL := testDatabaseURL(t)
+	testURL := testdb.SkipWithoutServer(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
-	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
-	// so it is given the one pgx connects to, which such a pair names over the path.
 	connConfig, err := pgx.ParseConfig(testURL)
 	if err != nil {
-		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
@@ -196,24 +192,18 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	testURL := testDatabaseURL(t)
+	testURL := testdb.SkipWithoutServer(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
-	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
-	// so it is given the one pgx connects to, which such a pair names over the path.
 	connConfig, err := pgx.ParseConfig(testURL)
 	if err != nil {
-		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	ctx := testwait.Context(t)
 
-	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
-	// pool and copied separate pools.
 	plain, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open with default options: %v", err)
@@ -233,8 +223,6 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	// Configured idle time alone preserves production pool sizes and sets HealthCheckPeriod=idle/5
-	// across the shared pool and every copied separate pool.
 	const idle15s = 15 * time.Second
 	wantPeriod15s := 3 * time.Second
 	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
@@ -295,15 +283,12 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
-	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
 	budget := MinBudget()
 	const shortIdle = 100 * time.Millisecond
 	wantScaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This store must retire to zero even when the input DSN asks to retain idle connections.
 	retirementURL := testdb.DatabaseURL(*parsed, connConfig.Database,
 		"pool_max_conn_idle_time=7m", "pool_health_check_period=13s", "pool_min_conns=0", "pool_min_idle_conns=0")
 	both, err := Open(ctx, retirementURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))

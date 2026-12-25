@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -180,7 +180,7 @@ func jsonText(t *testing.T, v any) string {
 func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	t.Parallel()
 	cases := readSharedCases(t)
-	storetest.SkipWithoutDatabase(t)
+	testdb.SkipWithoutServer(t)
 	counted := make([]eventCalls, len(cases))
 	t.Run("case", func(t *testing.T) {
 		for i, tc := range cases {

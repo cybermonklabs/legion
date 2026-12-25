@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -204,7 +204,7 @@ func dispatchDatabase(t *testing.T) string {
 	t.Helper()
 	var database *store.Store
 	var databaseURL string
-	if os.Getenv(storetest.DatabaseURLEnv) != "" {
+	if _, set, _ := testdb.Server(); set {
 		database = storetest.Open(t)
 		databaseURL = database.Pool.Config().ConnString()
 	} else {

@@ -16,6 +16,7 @@ go_test(
         "agent_secrets_env_reads_test.go",
         "container_runtime_test.go",
         "environment_reads_test.go",
+        "test_server_reads_test.go",
     ],
     args = [
         "-test.skip",
@@ -26,6 +27,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/testgo",
     ],
 )

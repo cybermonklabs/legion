@@ -27,7 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -49,16 +49,12 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 			t.Fatalf("could not run: standalone readers require %s: %v", name, err)
 		}
 	}
-	databaseVariable := storetest.DatabaseURLEnv
-	if name := os.Getenv(storetest.DatabaseURLFromEnv); name != "" && os.Getenv(name) != "" {
-		databaseVariable = name
-	}
-	if os.Getenv(databaseVariable) == "" {
+	if _, set, _ := testdb.Server(); !set {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
-			t.Fatalf("could not run: set %s or LEGION_TEST_PG_DSN to a disposable test Postgres server", storetest.DatabaseURLEnv)
+			t.Fatalf("could not run: set %s or LEGION_TEST_PG_DSN to a disposable test Postgres server", testdb.DatabaseURLEnv)
 		}
-		t.Setenv(storetest.DatabaseURLEnv, dsn)
+		t.Setenv(testdb.DatabaseURLEnv, dsn)
 	}
 	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
 		t.Fatal("could not run: unset ENVOY_TEST_GO_OVERLAY so the server is built from the checkout being named")

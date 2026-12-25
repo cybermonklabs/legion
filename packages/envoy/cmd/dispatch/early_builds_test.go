@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const checkoutBuildsEnv = "DISPATCH_CHECKOUT_BUILDS"
@@ -32,7 +32,7 @@ func declaredCheckoutBuild(t testing.TB, name string) (string, bool) {
 }
 
 func startDispatchEarlyBuilds() func() {
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+	if _, set, _ := testdb.Server(); !set {
 		return func() {}
 	}
 	waitKeys := func() {}

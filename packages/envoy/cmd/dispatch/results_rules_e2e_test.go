@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -92,8 +93,8 @@ func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
 
 func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *rulesServer {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
+	if _, set, _ := testdb.Server(); !set {
+		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", testdb.DatabaseURLEnv)
 	}
 	bun, cli := e2eDispatchCLI(t)
 	github := newRulesGitHub(t)

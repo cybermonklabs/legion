@@ -16,8 +16,7 @@ func TestMain(m *testing.M) {
 
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
-	from := os.Getenv(storetest.DatabaseURLFromEnv)
-	if (from == "" || os.Getenv(from) == "") && os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", storetest.DatabaseURLEnv, storetest.DatabaseURLFromEnv)
+	if _, set, _ := testdb.Server(); !set {
+		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", testdb.DatabaseURLEnv, testdb.DatabaseURLFromEnv)
 	}
 }

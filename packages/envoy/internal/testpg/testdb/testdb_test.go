@@ -16,6 +16,7 @@ const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/pos
 type fatalRecorder struct {
 	testing.TB
 	messages []string
+	skipped  string
 }
 
 func (r *fatalRecorder) Helper() {}
@@ -27,6 +28,16 @@ func (r *fatalRecorder) Fatal(args ...any) {
 
 func (r *fatalRecorder) Fatalf(format string, args ...any) {
 	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+	runtime.Goexit()
+}
+
+func (r *fatalRecorder) Skip(args ...any) {
+	r.skipped = fmt.Sprint(args...)
+	runtime.Goexit()
+}
+
+func (r *fatalRecorder) Skipf(format string, args ...any) {
+	r.skipped = fmt.Sprintf(format, args...)
 	runtime.Goexit()
 }
 

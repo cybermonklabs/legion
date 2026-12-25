@@ -63,11 +63,18 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	return slotsTaken.slots, slotsTaken.err
 }
 
-func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
+func MainSlots(adminURL string, serverErr error, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	if list := flag.Lookup("test.list"); adminURL == "" || list != nil && list.Value.String() != "" {
+	if list := flag.Lookup("test.list"); list != nil && list.Value.String() != "" {
+		return Slots{Processes: processes}, true
+	}
+	if serverErr != nil {
+		fmt.Fprintln(os.Stderr, "testdb:", serverErr)
+		return Slots{}, false
+	}
+	if adminURL == "" {
 		return Slots{Processes: processes}, true
 	}
 	slots, err := TakeSlots(adminURL, processes, fewest)

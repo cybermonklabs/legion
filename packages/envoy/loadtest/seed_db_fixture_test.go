@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,9 +23,12 @@ import (
 
 func seedTestDB(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
-	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if server == "" {
-		t.Fatal("the loadtest_seed_db_test Bazel PostgreSQL service did not supply DISPATCH_TEST_DATABASE_URL")
+	server, set, err := testdb.Server()
+	if !set {
+		t.Fatalf("the loadtest_seed_db_test Bazel PostgreSQL service did not supply %s", testdb.DatabaseURLEnv)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	dsn := testdb.DatabaseOn(t, server, "", "loadtest_seed")
 	return seedTestPool(t, dsn), dsn

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -221,12 +221,7 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 			t.Skipf("control %s plants its fault in a case TestMergeBotStagingRuntimeRecoveryOnTheNextPoll runs alone (%v): run that test with it", *mergeBotRuntimeControl, runtimeNextPollCases)
 		}
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
-	}
+	testdb.SkipWithoutServer(t)
 	for _, sub := range []struct {
 		name string
 		run  func(*testing.T)
@@ -661,12 +656,7 @@ func TestMergeBotStagingRuntimeRecoveryOnTheNextPoll(t *testing.T) {
 	if *mergeBotRuntimeControl != "" && !runtimeNextPollControl(t) {
 		t.Skipf("control %s plants no fault in the cases this test runs (%v)", *mergeBotRuntimeControl, runtimeNextPollCases)
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
-	}
+	testdb.SkipWithoutServer(t)
 	for _, name := range runtimeNextPollCases {
 		if runtimeSelect(t, "recovery", name) {
 			t.Run(name, func(t *testing.T) { runtimeRecoveryCase(t, name) })

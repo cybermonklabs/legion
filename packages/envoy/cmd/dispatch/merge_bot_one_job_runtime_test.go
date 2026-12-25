@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestMergeBotOneJobLandRead(t *testing.T) {
@@ -120,12 +119,10 @@ func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
 
 func requireGroupProofDatabase(t *testing.T) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if *mergeBotRuntimeControl != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process merge group proof")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process merge group proof")
+	if _, set, _ := testdb.Server(); !set && *mergeBotRuntimeControl != "" {
+		t.Fatalf("%s must be set for whole-process merge group proof", testdb.DatabaseURLEnv)
 	}
+	testdb.SkipWithoutServer(t)
 }
 
 func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {

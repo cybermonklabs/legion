@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"slices"
 	"testing"
 
@@ -17,10 +16,7 @@ import (
 
 func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if server == "" {
-		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run the Postgres store rows")
-	}
+	server := testdb.SkipWithoutServer(t)
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, testdb.DatabaseOn(t, server, "", "consumernames"))
 	if err != nil {

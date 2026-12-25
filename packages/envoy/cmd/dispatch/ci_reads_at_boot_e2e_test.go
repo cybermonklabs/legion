@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -31,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	topologyapply "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -79,8 +79,8 @@ func bootReadsTestSettings() map[string]string {
 }
 
 func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", storetest.DatabaseURLEnv)
+	if _, set, _ := testdb.Server(); !set {
+		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", testdb.DatabaseURLEnv)
 	}
 	t.Parallel()
 	for _, row := range []struct {

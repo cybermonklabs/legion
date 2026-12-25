@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testdb",
     srcs = [
+        "server.go",
         "skip.go",
         "slots.go",
         "teardown.go",
@@ -24,6 +25,7 @@ go_test(
     name = "testdb_test",
     size = "small",  # keep
     srcs = [
+        "server_test.go",
         "slots_test.go",
         "testdb_test.go",
     ],

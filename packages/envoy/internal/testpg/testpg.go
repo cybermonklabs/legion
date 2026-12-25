@@ -39,22 +39,16 @@ func image(t testing.TB) string {
 	return ref
 }
 
-const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-
 func URL(t testing.TB) string {
 	t.Helper()
-	if server := os.Getenv(databaseURLEnv); server != "" {
-		return databaseOn(t, server)
+	raw, set, err := testdb.Server()
+	if !set {
+		return containerURL(t)
 	}
-	return containerURL(t)
-}
-
-func databaseOn(t testing.TB, raw string) string {
-	t.Helper()
-	server, err := url.Parse(raw)
 	if err != nil {
-		t.Fatalf("%s does not parse", databaseURLEnv)
+		t.Fatal(err)
 	}
+	server, _ := url.Parse(raw)
 	server.Path = "/postgres"
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }

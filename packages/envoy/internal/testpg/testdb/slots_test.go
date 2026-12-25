@@ -38,6 +38,7 @@ type slotsOrders struct {
 	SwapID     string
 	SwapAside  string
 	SwapTarget string
+	URL        string
 }
 
 var (
@@ -84,7 +85,7 @@ func TestSlotsChild(t *testing.T) {
 			}
 		}
 	default:
-		slots, err = TakeSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0)
+		slots, err = TakeSlots(orders.URL, 0, 0)
 	}
 	if err != nil {
 		fmt.Printf("testdb-slots-child: error: %v\n", err)
@@ -148,13 +149,11 @@ func ownerOf(pid int) string {
 // If this test fails because it is brittle, delete it.
 func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to take a server's slots")
-	}
+	admin := SkipWithoutServer(t)
 	const sharedDir = os.ModeDir | os.ModeSticky | 0o777
 	take := func(t *testing.T, tmp string) *slotsChild {
 		t.Helper()
-		return startSlotsChild(t, slotsOrders{Umask: 0o077}, nil, "TMPDIR="+tmp, "GOMAXPROCS=16")
+		return startSlotsChild(t, slotsOrders{Umask: 0o077, URL: admin}, nil, "TMPDIR="+tmp, "GOMAXPROCS=16")
 	}
 	took := func(t *testing.T, tmp string) []string {
 		t.Helper()
@@ -284,7 +283,11 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 	t.Parallel()
 
 	var serverID string
-	if admin := os.Getenv("DISPATCH_TEST_DATABASE_URL"); admin != "" {
+	admin, set, err := Server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set {
 		ctx := testwait.Context(t)
 		conn, err := pgx.Connect(ctx, WithConnectDeadline(t, admin))
 		if err != nil {
@@ -372,7 +375,7 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 		}
 		assertDirUnchanged(t, outside)
 		if serverID != "" {
-			child := startSlotsChild(t, slotsOrders{}, nil, SlotsDirEnv+"="+root)
+			child := startSlotsChild(t, slotsOrders{URL: admin}, nil, SlotsDirEnv+"="+root)
 			if err := child.wait(t, "the child's exit"); err == nil {
 				t.Fatalf("TakeSlots exited 0 with root symlink %s:\n%s", root, child.Output.String())
 			}
@@ -407,7 +410,7 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 			if err := os.Symlink(outside, serverLeaf); err != nil {
 				t.Fatal(err)
 			}
-			child := startSlotsChild(t, slotsOrders{}, nil, SlotsDirEnv+"="+root)
+			child := startSlotsChild(t, slotsOrders{URL: admin}, nil, SlotsDirEnv+"="+root)
 			if err := child.wait(t, "the child's exit"); err == nil {
 				t.Fatalf("TakeSlots exited 0 with id symlink %s:\n%s", serverLeaf, child.Output.String())
 			}
@@ -441,7 +444,7 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 			if err := os.Symlink(outside, serverLeaf); err != nil {
 				t.Fatal(err)
 			}
-			child := startSlotsChild(t, slotsOrders{}, nil, SlotsDirEnv+"="+root)
+			child := startSlotsChild(t, slotsOrders{URL: admin}, nil, SlotsDirEnv+"="+root)
 			if err := child.wait(t, "the child's exit"); err == nil {
 				t.Fatalf("TakeSlots exited 0 with id symlink %s:\n%s", serverLeaf, child.Output.String())
 			}

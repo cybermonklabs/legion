@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,9 +23,12 @@ import (
 
 func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 	t.Parallel()
-	serverURL := os.Getenv(storetest.DatabaseURLEnv)
-	if serverURL == "" {
-		t.Fatalf("%s must name the declared Postgres service", storetest.DatabaseURLEnv)
+	serverURL, set, err := testdb.Server()
+	if !set {
+		t.Fatalf("%s must name the declared Postgres service", testdb.DatabaseURLEnv)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	rel := os.Getenv("DISPATCH_TEST_POSTGRES")
 	root := os.Getenv("TEST_SRCDIR")

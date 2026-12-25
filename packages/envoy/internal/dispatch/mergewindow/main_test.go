@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", storetest.DatabaseURLEnv)
+	if _, set, _ := testdb.Server(); !set {
+		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", testdb.DatabaseURLEnv)
 	}
 }

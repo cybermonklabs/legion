@@ -9,7 +9,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
+	server, _, err := testdb.Server()
+	if _, ok := testdb.MainSlots(server, err, 0, 0); !ok {
 		os.Exit(1)
 	}
 	os.Exit(testwait.Run(m))

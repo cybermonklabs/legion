@@ -32,8 +32,8 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestLegionObservationsProcess(t *testing.T) {
 	t.Parallel()
-	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
-		t.Fatalf("%s is required; this process scenario must not skip its database proof", storetest.DatabaseURLEnv)
+	if _, set, _ := testdb.Server(); !set {
+		t.Fatalf("%s is required; this process scenario must not skip its database proof", testdb.DatabaseURLEnv)
 	}
 	proof := newObservationHistoryProof(t)
 	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")

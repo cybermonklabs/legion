@@ -104,7 +104,7 @@ func TestARefusalStampLogsNoDeliveryChange(t *testing.T) {
 func localeDatabase(t *testing.T, options string) (*Store, string) {
 	t.Helper()
 	ctx := context.Background()
-	server, err := url.Parse(testDatabaseURL(t))
+	server, err := url.Parse(testdb.SkipWithoutServer(t))
 	if err != nil {
 		t.Fatalf("parse the test database URL: %v", errors.Unwrap(err))
 	}

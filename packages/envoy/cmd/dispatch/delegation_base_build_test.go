@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,10 +33,11 @@ func TestDelegationOlderBuildsRefuseIssuedToken(t *testing.T) {
 	if os.Getenv("BASELINE_SHA") != delegationBaseCommit {
 		t.Fatalf("BASELINE_SHA must name the exact old executable source %s", delegationBaseCommit)
 	}
-	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "DISPATCH_TEST_DATABASE_URL"} {
-		if os.Getenv(name) == "" {
-			t.Fatalf("%s is required: an unrun old-executable proof must not skip", name)
-		}
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
+		t.Fatal("BROKER_TEST_DATABASE_URL is required: an unrun old-executable proof must not skip")
+	}
+	if _, set, _ := testdb.Server(); !set {
+		t.Fatalf("%s is required: an unrun old-executable proof must not skip", testdb.DatabaseURLEnv)
 	}
 	evidence := newDelegationBaseEvidence(t)
 	f := ciphertest.NewDelegationRig(t)
