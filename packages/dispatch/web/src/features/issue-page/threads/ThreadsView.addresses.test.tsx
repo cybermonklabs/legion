@@ -8,8 +8,9 @@ import { http } from "msw";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import type { Handoff, HandoffSummary } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
+import { ANSWER_LINES, DASHBOARD_WORDS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -69,11 +70,11 @@ function answerLookups(): Lookups {
   return sent;
 }
 
-function drawAt(path: string, { lookups = false } = {}) {
+function drawAt(path: string, { issueTab = false, lookups = false } = {}) {
   const window = stubWindow(1440);
   answerThreads();
   const sent = lookups ? answerLookups() : undefined;
-  const drawn = drawThreads(path);
+  const drawn = drawThreads(path, { issueTab });
   return {
     ...drawn,
     sent,
@@ -314,6 +315,89 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       expect(drawn.sent).toEqual({ asks: 0, comments: 0, messages: 0 });
     } finally {
       drawn.done();
+    }
+  });
+});
+
+describe("handoffs on the issue tab", () => {
+  const SECOND = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5c";
+  const handoffs = [
+    [SECOND, 2, "Second pass", "2026-11-27T09:05:00Z"] as const,
+    [NOBODY, 1, "First pass", "2026-11-27T09:00:00Z"] as const,
+  ].map(
+    ([id, version, summary, at]): Handoff => ({
+      author: { id: "fedcba9876543210", kind: "session", origin: { session_title: "Implementer" } },
+      body: JSON.stringify({ schemaVersion: 1, summary }),
+      created_at: at,
+      id,
+      issue_key: KEY,
+      phase: "implement",
+      version,
+    })
+  );
+
+  function answerHandoffs() {
+    return [
+      spyOn(api, "listHandoffs").mockResolvedValue(
+        handoffs.map(({ body: _body, ...summary }): HandoffSummary => summary)
+      ),
+      spyOn(api, "getHandoff").mockImplementation(async (id) => {
+        const found = handoffs.find((one) => one.id === id);
+        if (found === undefined) throw new Error(`no handoff ${id}`);
+        return found;
+      }),
+    ];
+  }
+
+  test("the Handoffs list names each version, and a version pressed opens its fields in the main column at the list's address until Escape", async () => {
+    const spies = answerHandoffs();
+    const drawn = drawAt(threadsAt(), { issueTab: true });
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      await user.click(screen.getByText(THREADS_WORDS.handoffs, { exact: true }));
+      const first = await screen.findByRole("link", {
+        name: `implement ${THREADS_WORDS.handoff_version} 1`,
+      });
+      expect(
+        screen.getByRole("link", { name: `implement ${THREADS_WORDS.handoff_version} 2` })
+      ).toBeTruthy();
+      expect(first).toHaveAttribute("href", `${threadsAt()}?handoff=${NOBODY}`);
+      await user.click(first);
+      await waitFor(() =>
+        expect(
+          main()?.querySelector(`[data-thread-handoff="${NOBODY}"] [data-handoff-field="summary"]`),
+          "the main column draws no summary of the version pressed"
+        ).toHaveTextContent("First pass")
+      );
+      expect(drawn.address()).toBe(threadsAt());
+      expect(drawn.search(), "the handoff opened at another address").toBe(`?handoff=${NOBODY}`);
+      expect(rows().length, "the list left with the handoff open").toBe(20);
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(main()?.querySelector("[data-thread-handoff]"), "Escape left the handoff open").toBe(
+          null
+        )
+      );
+      expect(main()).toHaveTextContent(EMPTY_STATE_LINES.threads_none_open);
+      expect(drawn.search(), "Escape left the handoff's address").toBe("");
+    } finally {
+      drawn.done();
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("off the issue tab the view draws no Handoffs list and opens no handoff at its address", async () => {
+    const spies = answerHandoffs();
+    const drawn = drawAt(`${threadsAt()}?handoff=${NOBODY}`);
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      expect(screen.queryByText(THREADS_WORDS.handoffs, { exact: true })).toBeNull();
+      expect(main()?.querySelector("[data-thread-handoff]")).toBeNull();
+      expect(spies[0], "the view read the handoffs off the issue tab").not.toHaveBeenCalled();
+    } finally {
+      drawn.done();
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });
