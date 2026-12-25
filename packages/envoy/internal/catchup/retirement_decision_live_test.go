@@ -27,8 +27,8 @@ import (
 
 // The head subject holds no record, and the first record of the source held is past the commit's
 // position: the retirement's own record left by age, so the head goes in that pass, which counts no
-// fault. An hour before, that record is still held and dates the retirement, by the server's time
-// alone: a replica whose own clock stands an hour ahead keeps the head as long.
+// fault. An hour before, that record is still held and dates the retirement without a read of the
+// source's positions, by the server's time alone: a replica whose clock is an hour ahead keeps it too.
 func TestTheRetirementDecisionDatesARetiredHead43a(t *testing.T) {
 	for _, ahead := range []time.Duration{0, time.Hour} {
 		t.Run(fmt.Sprintf("the replica's clock ahead by %s", ahead), func(t *testing.T) {
@@ -40,7 +40,17 @@ func TestTheRetirementDecisionDatesARetiredHead43a(t *testing.T) {
 			s.retireLanded(c)
 			s.at(1)
 			s.sync()
+			sourceReads := 0
+			defer s.answers(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				if read.Stream == bus.Stream && read.Subject == native.ContextPrefix+">" && read.Seq != 0 {
+					sourceReads++
+				}
+				return leader()
+			})()
 			s.keeps(71, 71.5)
+			if sourceReads != 0 {
+				t.Fatalf("the passes read %d source positions while the retirement's own record dates it, want none", sourceReads)
+			}
 			s.at(72.4)
 			s.holdsNoRecord(c)
 			s.goes(c, 72.5)

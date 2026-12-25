@@ -1153,7 +1153,7 @@ func (p *collectionPass) collectOn(ctx context.Context, conn *bus.Client, a *col
 		}
 		dropHead := due && !headNeeded && a.young == 0 && kept == 0
 		keys := uint64(len(chosen))
-		if due {
+		if dropHead {
 			keys++
 		}
 		recorded := h

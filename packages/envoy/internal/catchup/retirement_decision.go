@@ -212,6 +212,19 @@ func (r retirementReads) replacedBy(record sourcedRecord) bool {
 	return known && order > 0 && !r.history.storedLate(record)
 }
 
+// ownRecord is the retirement's own record in r.records, ignoring any late store of an earlier
+// notifications epoch, or nil where none is held.
+func (r retirementReads) ownRecord() *sourcedRecord {
+	commit := commitOf(r.change, r.headRevision)
+	for i := range r.records {
+		record := &r.records[i]
+		if record.head != nil && !r.history.storedLate(*record) && commitOf(record.head.Change.Identity, record.revision) == commit && contextstate.OwnRecord(record.head, record.revision) {
+			return record
+		}
+	}
+	return nil
+}
+
 func (r retirementReads) passedHead() bool {
 	current, _ := r.history.bucket.Restore()
 	return r.history.source >= current.Epoch && r.progress >= r.headRevision
@@ -259,6 +272,10 @@ func decideRetirement(r retirementReads, deleteAge time.Duration) retirementDeci
 		return !started.IsZero() && old(started)
 	}
 
+	if own := r.ownRecord(); own != nil {
+		decided.due = old(own.at)
+		return decided
+	}
 	var others []sourcedRecord
 	for _, record := range r.records {
 		if record.head == nil || h.storedLate(record) {
@@ -266,9 +283,6 @@ func decideRetirement(r retirementReads, deleteAge time.Duration) retirementDeci
 		}
 		if commitOf(record.head.Change.Identity, record.revision) != commit {
 			others = append(others, record)
-		} else if contextstate.OwnRecord(record.head, record.revision) {
-			decided.due = old(record.at)
-			return decided
 		}
 	}
 	replaced, earlier := false, false
@@ -446,6 +460,9 @@ func (s *Service) readSource(ctx context.Context, conn *bus.Client, r *retiremen
 	h := r.history
 	for _, record := range records {
 		r.records = append(r.records, h.sourced(record))
+	}
+	if r.ownRecord() != nil {
+		return nil
 	}
 	commit := commitOf(r.change, r.headRevision)
 	var err error
