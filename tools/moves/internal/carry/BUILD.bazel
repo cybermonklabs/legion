@@ -86,3 +86,27 @@ go_test_part(
         "jj",
     ],
 )
+
+# keep
+go_test_part(
+    name = "carry_worst_deal_test",
+    of = "carry_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestCarryJJConflictsWhereGitDoes",
+            "TestCarryLeavesModeChangesInConflict",
+            "TestCarryRefusesOccupiedDestination",
+            "TestCarryRefusesPrivateOrTestMethod",
+            "TestCarrySplitWholePatchRecovery",
+            "TestTransformedBaseCarryRename",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "go_stdlib",
+        "jj",
+    ],
+)
