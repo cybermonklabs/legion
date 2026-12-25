@@ -8,8 +8,7 @@ package api
 // `linger_hours`, which legion.yaml no longer sets (the daemon warns on the key and reads nothing
 // from it). `lingerUntil` was optional, so a caller below this entry reads its absence as a tree
 // that does not linger; it is served `linger_hours` 72, the setting's old default, in the settings
-// (withLingerHours), which no reader acts on. The entry ends the typing of `linger_hours` below its
-// own number (endedSettings).
+// (withLingerHours), which no reader acts on.
 //
 // treeNoLingerContract is this entry's id.
 const treeNoLingerContract = 20261225120029
@@ -17,7 +16,6 @@ const treeNoLingerContract = 20261225120029
 func init() {
 	registerEntry(contractEntry{
 		id: treeNoLingerContract, slug: "tree-no-linger",
-		standIns:      []standIn{{contract: treeNoLingerContract, state: withLingerHours}},
-		endedSettings: []string{"linger_hours"},
+		standIns: []standIn{{contract: treeNoLingerContract, state: withLingerHours}},
 	})
 }
