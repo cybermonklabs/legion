@@ -135,7 +135,9 @@ _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 # Each controller-p0 case copies only what its run reads or lists, not the whole rig's data: the
 # copy, its git index and the rig's tree keys each cost time in proportion to the files. A directory
 # a program lists keeps every file directly in it, since a listing can decide what a test checks.
-# controller-p0-inputs.test.ts fails by name on a file or listed directory a case's data lacks.
+# controller-p0-inputs.test.ts fails by name on a file a case reaches that its data lacks, and on a
+# listed directory that is absent: of a listed directory it checks only that it is present, since
+# the glob that holds it here takes its files by construction.
 _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + glob(
     [
         "agents/*",

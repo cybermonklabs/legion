@@ -103,9 +103,7 @@ rpc_wake_turn_ended() {
     | $wake != null and any($frames[]; .got.type == "agent_end" and .ms >= $wake.ms)' "$R/rpc-events.jsonl" >/dev/null
 }
 
-# rpc_start_controller <start file> <deadline, epoch ms>: the rig stands in for the daemon's shim,
-# which writes the daemon's start to the controller's stdin as it answers claims/ready; the rig
-# writes it once the kept tick's card is held as well, so the card is read in a turn of its own.
+# The start waits for the kept card's hold as well, so the card is read in a turn of its own.
 rpc_start_controller() {
   local now left id
   until rpc_card_held; do
@@ -326,9 +324,7 @@ for var in "\${vars[@]}"; do export "\$var"; done
       t=\$EPOCHREALTIME s=\${t%.*} u=\${t#*.}
       case \$frame in '{'*) ;; *) frame=\$(jq -Rn --arg f "\$frame" '\$f') ;; esac
       printf '{"at":"%(%Y-%m-%dT%H:%M:%S)T.%sZ","ms":%s,"got":%s}\n' "\$s" "\$u" "\$s\${u:0:3}" "\$frame"
-      # Once its line is in the file, a turn's end, the session's settling or the kept card's hold
-      # wakes the rig's look at the run (rpc_rest, rpc_start_controller), and an answer the wait for
-      # it (rpc_answer); the output's end, at Oh My Pi's exit, wakes both.
+      # Each wake follows its line's write, so the reader it wakes finds the line in the file.
       case \$frame in
       *'"type":"agent_end"'* | *'"type":"session_settled"'*) printf . >&3 ;;
       *'"type":"message_end"'*'"handOver":"startup"'*) printf . >&3 ;;

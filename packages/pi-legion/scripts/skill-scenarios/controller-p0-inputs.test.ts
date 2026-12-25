@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Input, labelInputs } from "./controller-p0-inputs";
 
@@ -17,7 +27,8 @@ const BUN_LISTS =
   "a Bun process of the case: bun test, its resolver or the test's own code, which a trace cannot tell apart";
 
 // Directories a program of the case lists. A listing can decide what a test checks with no file
-// read, so the case's data keeps every file directly in each.
+// read, so each is in the data by a per-directory glob, which takes its files by construction; the
+// guard checks only that each is present.
 const LISTED: readonly string[] = [
   "bazel/bun",
   "packages/cipher-client",
@@ -222,4 +233,32 @@ test("a planted removal of the runner's preload from the runfiles fails by its n
       (input) => input.path
     )
   ).toEqual([planted]);
+});
+
+test("an unresolved import of any workspace package the repository declares is missing by its name", () => {
+  const probe = mkdtempSync(path.join(tmpdir(), "controller-p0-inputs-"));
+  try {
+    copyFileSync(path.join(root, "bun.lock"), path.join(probe, "bun.lock"));
+    // An empty node_modules keeps Bun from installing what the probe imports.
+    mkdirSync(path.join(probe, "node_modules"));
+    const workspaceImports = [
+      "@sjawhar/pi-envoy",
+      "@sjawhar/pi-legion/extensions/legion",
+      "@legion/contracts",
+      "pmdoc-fixtures",
+    ];
+    writeFileSync(
+      path.join(probe, "probe.ts"),
+      [...workspaceImports, "no-such-install-package"]
+        .map((specifier) => `import "${specifier}";\n`)
+        .join("")
+    );
+    expect(
+      labelInputs(probe, ["probe.ts"], {})
+        .missing.map((input) => `${input.path} (${input.how} by ${input.by})`)
+        .sort()
+    ).toEqual(workspaceImports.map((specifier) => `${specifier} (import by probe.ts)`).sort());
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
 });

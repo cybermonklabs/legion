@@ -57,11 +57,6 @@
 #                                                  case on the plain stand-in through this same path.
 #                                                  It stores smoke.json under smoke/, never a
 #                                                  normal row, and fails on a missing launch stage.
-#                                                  It builds each label's text tests, and runs
-#                                                  them once only for a scenario whose runs read
-#                                                  the label's world or plan texts
-#                                                  (scored-scenarios.ts worldTexts,
-#                                                  build_label_texts).
 #
 #   rig.sh restore-stored <scenario>               each run of the scenario whose row an earlier
 #                                                  pod of the Job stored (RT_STORE): the pack its
@@ -471,13 +466,9 @@
 #   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
-#   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory holding pi-envoy.tgz and pi-legion.tgz,
-#                                 this checkout's two plugins as lib/pack-plugin.sh packs them:
-#                                 `profile` of this checkout installs them in place of a pack
-#                                 (cmd_profile, install-plugin-profile.sh --tarball)
-#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packs for the current
-#                                 checkout when its prebuilt is missing or its tree changed;
-#                                 historical checkouts still build their own code
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
+#                                 prebuilt is missing or its tree changed; historical checkouts
+#                                 still build their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -592,12 +583,7 @@
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig stands in for the daemon's shim: once the claim
-# is ready and the kept tick's card is held, it sends the launch answer's start, the daemon's own
-# words (rpc_start_controller). The start turn ends, the card wake (ENVOY_CARD_WAKE_RECORD_FILE)
-# records {"woke":1} and opens the tick's turn, and the run settles when that turn's agent_end has
-# neither willContinue nor awaitingAsyncWork set and RPC confirms the session is idle. A controller
-# sends no activity report.
+# controller's role topic before launch. A controller sends no activity report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
 # different bearer or a nonempty cookie as other. The proxy records neither credential value.
 # Only this scenario puts an agent-secrets stand-in on PATH. Before launch it checks the final pane
@@ -1557,9 +1543,7 @@ announced() {
   exec "$@" >"$fifo" 2>&1
 }
 
-# start_listening <name> <limit> <what> <pattern> <command>...: start_process, then wait for the
-# command's output to print a line matching the pattern. The rig reads that output through a fifo,
-# so the line itself wakes it, writes each line to the process's log, and hands the rest to cat.
+# The output goes through a fifo so that the line itself wakes the wait, not a poll.
 start_listening() {
   local name=$1 limit=$2 what=$3 pattern=$4 log fifo out line status end
   shift 4
@@ -2704,9 +2688,12 @@ controller_launch() {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
+  # A scored run over a label tree older than the start in TestRigLaunch's answer launches as it
+  # did before: no start, and pi-envoy holds the kept card to its startup cap.
+  jq -e 'has("start")' "$R/texts/launch-answer.json" >/dev/null || return 0
   echo "ENVOY_CARD_WAKE_RECORD_FILE=$R/card-wake.jsonl" >>"$R/pane.env"
-  jq -ej '.start' "$R/texts/launch-answer.json" >"$R/start.txt" ||
-    fail "the label's launch answer $R/texts/launch-answer.json holds no start, the daemon's start message for its controller"
+  jq -j '.start' "$R/texts/launch-answer.json" >"$R/start.txt"
+  rpc_controller_start=$R/start.txt
 }
 
 pod_standins() {
@@ -2813,7 +2800,7 @@ controller_plugin_inventory() {
 
 controller_session() {
   local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
-  local rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl
+  local rpc_controller_start='' rpc_card_wakes=$R/card-wake.jsonl
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"

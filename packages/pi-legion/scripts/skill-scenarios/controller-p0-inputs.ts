@@ -1,14 +1,12 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
-/** One repository path a label reaches, and how: the file that names it and the kind of reference. */
 export interface Input {
   readonly path: string;
   readonly by: string;
   readonly how: "root" | "import" | "named" | "declared";
 }
 
-/** What labelInputs found: each input once, and the inputs the checkout lacks. */
 export interface Inputs {
   readonly found: readonly Input[];
   readonly missing: readonly Input[];
@@ -17,12 +15,9 @@ export interface Inputs {
 const MODULE = /\.(?:[cm]?[jt]sx?)$/;
 const SHELL = /\.(?:sh|bash)$/;
 const BUILTIN = /^(?:node:|bun:|bun$)/;
-// A path the checkout must hold: a relative or absolute specifier, or a workspace package's. Any
-// other package is the install's, which no label's data declares.
-const REPOSITORY_IMPORT = /^(?:\.{1,2}\/|\/|@legion\/)/;
-// A shell word naming a path from the script's own directory or the checkout's root (the rig binds
-// root, co and checkout to the checkout it runs in). A word that runs on into a variable is
-// computed: a declared read stands for it.
+const LOCAL_IMPORT = /^(?:\.{1,2}\/|\/)/;
+// The rig binds root, co and checkout to the checkout it runs in. A word that runs on into a
+// variable is computed, so a declared read stands for it.
 const SHELL_PATH =
   /(?:\$\{?(here|root|co|checkout)\}?|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}|\$\(dirname "\$\{BASH_SOURCE(?:\[0\])?\}"\))\/([A-Za-z0-9_.@+/-]*[A-Za-z0-9_@+-])(?![A-Za-z0-9_.@+/${-])/g;
 const LITERALS = String.raw`((?:\s*,\s*(?:"[^"$\x60]*"|'[^'$\x60]*'))*)`;
@@ -46,16 +41,24 @@ function literals(list: string): string[] {
   return [...list.matchAll(/"([^"]*)"|'([^']*)'/g)].map((part) => part[1] ?? part[2] ?? "");
 }
 
-/**
- * The repository files a label reaches from roots, as paths from root. A module's static imports
- * are walked; so is each module that a reached shell script names by a literal path from its own
- * directory or the root, and each script that a reached module or script names. A module names a
- * path from import.meta.dir, or from a name bound to a literal path from it. Any other named file
- * must only exist: a module may hand a path to another program. The declared reads, each with the
- * program that reads it, stand for computed paths; a declared module is walked as a root. A
- * repository import that does not resolve, a computed import() and a named or declared path the
- * checkout lacks are missing.
- */
+// bun.lock names every workspace package, and each case's copy holds it where it can lack a
+// workspace's own manifest; the frozen install keeps it equal to the manifests.
+function workspacePackages(root: string): Set<string> {
+  const lock = Bun.JSONC.parse(readFileSync(path.join(root, "bun.lock"), "utf8")) as {
+    workspaces: Record<string, { name: string }>;
+  };
+  return new Set(
+    Object.entries(lock.workspaces)
+      .filter(([directory]) => directory !== "")
+      .map(([, { name }]) => name)
+  );
+}
+
+function packageName(specifier: string): string {
+  const parts = specifier.split("/");
+  return (specifier.startsWith("@") ? parts.slice(0, 2) : parts.slice(0, 1)).join("/");
+}
+
 export function labelInputs(
   root: string,
   roots: readonly string[],
@@ -75,6 +78,7 @@ export function labelInputs(
     ? (JSON.parse(readFileSync(manifest, "utf8")).workspaces ?? [])
     : [];
   workspaces.sort((a, b) => b.length - a.length);
+  const packages = workspacePackages(root);
   const reach = (relative: string, by: string, how: Input["how"]) => {
     const normal = path.normalize(relative);
     if (normal !== "." && !normal.startsWith("..") && !seen.has(normal))
@@ -117,7 +121,8 @@ export function labelInputs(
         try {
           resolved = realpathSync(Bun.resolveSync(specifier, path.dirname(absolute)));
         } catch {
-          if (REPOSITORY_IMPORT.test(specifier))
+          // A package no workspace declares is the install's, which no label's data declares.
+          if (LOCAL_IMPORT.test(specifier) || packages.has(packageName(specifier)))
             missing.push({ path: specifier, by: input.path, how: "import" });
           continue;
         }

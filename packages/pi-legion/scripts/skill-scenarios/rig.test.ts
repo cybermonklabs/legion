@@ -2170,7 +2170,7 @@ describe("owner_launch", () => {
   });
 });
 
-test("controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane", () => {
+function controllerLaunch(start: string | undefined) {
   const R = freshDir("controller-launch");
   const co = freshDir("controller-label");
   const work = freshDir("controller-work");
@@ -2183,10 +2183,11 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   );
   const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
   mkdirSync(path.dirname(entry), { recursive: true });
+  const startField = start === undefined ? "" : `, start: ${JSON.stringify(start)}`;
   writeFileSync(
     entry,
     '#!/usr/bin/env bash\n[ "$1" = launch ] || exit 1\nrm -f -- "$3"\n' +
-      `jq '{systemPromptFile: "/rig/controller.md", env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: [], start: "Start as the label daemon says."}' "$2" >"$3"\n`,
+      `jq '{systemPromptFile: "/rig/controller.md", env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: []${startField}}' "$2" >"$3"\n`,
     { mode: 0o755 }
   );
   mkdirSync(path.join(work, "profile/home"), { recursive: true });
@@ -2212,18 +2213,26 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
         "launch_env"
       ),
       "R=$1 co=$2 work=$3 P=$3/profile services_env=$4 here=$5 pg_url=postgres://127.0.0.1:1/postgres profile=skills",
-      "evidence=$6",
+      "evidence=$6 rpc_controller_start=''",
       'base_env "$R/bin" "$R/tmp"',
       'controller_launch "$R/fixture.json" http://127.0.0.1:3',
+      'printf "start sent from: %s\\n" "$rpc_controller_start"',
     ].join("\n"),
     [R, co, work, services, scenarios, evidence],
     { USER: "rig" }
+  );
+  const read = (file: string) => readFileSync(path.join(R, file), "utf8");
+  return { R, work, token, fixture, files, result, read };
+}
+
+test("controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane", () => {
+  const { R, work, token, fixture, files, result, read } = controllerLaunch(
+    "Start as the label daemon says."
   );
   expect({ code: result.code, stderr: result.stderr.replaceAll(token, "<token>") }).toEqual({
     code: 0,
     stderr: "",
   });
-  const read = (file: string) => readFileSync(path.join(R, file), "utf8");
   const request = JSON.parse(read(files[0]));
   expect(request).toMatchObject({
     project: fixture.project,
@@ -2247,6 +2256,18 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   expect(read("pane.env")).not.toContain("DISPATCH_TOKEN_BROKER=");
   expect(read("pane.env")).toContain(`ENVOY_CARD_WAKE_RECORD_FILE=${R}/card-wake.jsonl\n`);
   expect(read("start.txt")).toBe("Start as the label daemon says.");
+  expect(result.stdout).toBe(`start sent from: ${R}/start.txt\n`);
+});
+
+test("controller-p0 T31: a launch answer with no start, from a label tree older than the controller's start, launches with no start sent", () => {
+  const { R, token, result, read } = controllerLaunch(undefined);
+  expect({
+    code: result.code,
+    stderr: result.stderr.replaceAll(token, "<token>"),
+    stdout: result.stdout,
+    start: existsSync(path.join(R, "start.txt")),
+  }).toEqual({ code: 0, stderr: "", stdout: "start sent from: \n", start: false });
+  expect(read("pane.env")).not.toContain("ENVOY_CARD_WAKE_RECORD_FILE=");
 });
 
 describe("role_pane", () => {

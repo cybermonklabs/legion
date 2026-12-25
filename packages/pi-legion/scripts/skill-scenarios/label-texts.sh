@@ -79,8 +79,6 @@ tree_key() {
   echo "$commit-${digest:0:12}"
 }
 
-# label_key is tree_key, except that under RIG_TEXTS_REQUIRE_PREBUILT the rig has keyed the prebuilt
-# checkout's tree once for its process (RIG_TEXTS_TREE_KEY), and that key is taken for it.
 label_key() {
   if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ] && [ -n "${RIG_TEXTS_TREE_KEY:-}" ] &&
     [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
