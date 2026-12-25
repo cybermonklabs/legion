@@ -94,7 +94,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `flock` is advisory, so a program of the same user that does not take the lock could write into the directory while the action runs.
   The script runs `python3` and `flock` from `PATH` (`/usr/bin:/bin`), which are not declared inputs: changing them does not change the action's key, and a machine without them fails the action.
   It keeps only the Go entries that a second build used (from a moved `GOROOT`, with another `CC` path and `CGO_CFLAGS`, as a test builds); go sets a used entry's modification time only once that time is an hour old, so the action makes the first build's entries two hours old and keeps those the second build touched.
-  It keeps Zig's `b/`, `h/` and `o/`, and not the per-source ZIR (`z/`), which no runtime library lookup reads.
+  It keeps Zig's `b/`, `h/` and `o/`, and not the per-source ZIR (`z/`).
   In each manifest entry without the metadata-only flag it zeroes the inode and modification time (the size stays), and it fails on a manifest it cannot parse, so the same key gives the same bytes in any exec root or output base; Zig hashes a file again when its stat differs from the entry's, and keeps the entry when the digest matches.
   The wrapper copies the Zig seed, links dereferenced and with `--reflink=auto`, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names, and makes the copy writable: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
 

@@ -253,10 +253,11 @@ func seedcacheHelper(environ []string) bool {
 func (e *extraction) standardExports(ctx context.Context) map[string]string {
 	environ := os.Environ()
 	cacheProg := seedcacheHelper(environ)
-	exports, failed := e.listStandardExports(ctx, standardExportsEnv(environ, cacheProg))
-	if cacheProg && (e.standardUnavailable || failed || !exportsOnDisk(exports)) {
-		exports, _ = e.listStandardExports(ctx, standardExportsEnv(environ, false))
+	exports, failed, unavailable := e.listStandardExports(ctx, standardExportsEnv(environ, cacheProg))
+	if cacheProg && (unavailable || failed || !exportsOnDisk(exports)) {
+		exports, _, unavailable = e.listStandardExports(ctx, standardExportsEnv(environ, false))
 	}
+	e.standardUnavailable = unavailable
 	return exports
 }
 
@@ -285,19 +286,18 @@ func decodeStandardExports(out []byte) (exports map[string]string, failed bool, 
 	}
 }
 
-func (e *extraction) listStandardExports(ctx context.Context, env []string) (map[string]string, bool) {
-	e.standardUnavailable = false
+// listStandardExports returns the standard packages this extraction names with their export
+// files, whether any of them reported an error, and whether the listing could not run at all.
+func (e *extraction) listStandardExports(ctx context.Context, env []string) (exports map[string]string, failed, unavailable bool) {
 	rootCmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	rootCmd.Env = env
 	rawRoot, err := rootCmd.Output()
 	if err != nil {
-		e.standardUnavailable = true
-		return nil, false
+		return nil, false, true
 	}
 	root := strings.TrimSpace(string(rawRoot))
 	if !filepath.IsAbs(root) {
-		e.standardUnavailable = true
-		return nil, false
+		return nil, false, true
 	}
 	var pkgs []string
 	for p := range e.names {
@@ -313,22 +313,20 @@ func (e *extraction) listStandardExports(ctx context.Context, env []string) (map
 		}
 	}
 	if len(pkgs) == 0 {
-		return nil, false
+		return nil, false, false
 	}
 	slices.Sort(pkgs)
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e", "-export", "-json", "--"}, pkgs...)...)
 	cmd.Dir, cmd.Env = root, env
 	out, err := cmd.Output()
 	if err != nil {
-		e.standardUnavailable = true
-		return nil, false
+		return nil, false, true
 	}
-	exports, failed, err := decodeStandardExports(out)
+	exports, failed, err = decodeStandardExports(out)
 	if err != nil {
-		e.standardUnavailable = true
-		return nil, false
+		return nil, false, true
 	}
-	return exports, failed
+	return exports, failed, false
 }
 
 func (e *extraction) typeConfig(ctx context.Context, standard types.Importer) types.Config {
