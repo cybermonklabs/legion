@@ -328,6 +328,24 @@
   "notes": "Edit as G13: the first run also holds PUT /api/v1/me/threads/{id}/read, whose {id} is of no kind. hC/G13: markThreads' read mark of the ownerless thread answers 403 THREAD_FORBIDDEN, want 204; the only failure."
  },
  {
+  "id": "k14b",
+  "check": "c-guard",
+  "control": "14. Let the guard refuse the read mark: its row answers 403, and (1) fails. (k14b: the guard also refuses the /api/v2 read-mark routes, GET and PATCH /api/v2/me/marks/{kind}/{id}, so the row's v2 half is shown; verdict cross-check.)",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestEveryCommentRouteRefusesAnOwnerlessComment$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tif route.IDs == nil || route.IDs.Kind != \"comment\" {\n\t\treturn handler\n\t}\n\treturn func(w http.ResponseWriter, r *http.Request) {\n\t\tif s.browserOnABearerRoute(route, r) {\n\t\t\thandler(w, r)\n\t\t\treturn\n\t\t}\n\t\tr, _, _, err := s.requestViewerOf(r)",
+    "new": "\tif (route.IDs == nil || route.IDs.Kind != \"comment\") && route.Pattern != \"/api/v2/me/marks/{kind}/{id}\" {\n\t\treturn handler\n\t}\n\treturn func(w http.ResponseWriter, r *http.Request) {\n\t\tif s.browserOnABearerRoute(route, r) {\n\t\t\thandler(w, r)\n\t\t\treturn\n\t\t}\n\t\tr, _, _, err := s.requestViewerOf(r)"
+   }
+  ],
+  "expect": [
+   "GET /api/v2/me/marks/thread/{id} of the ownerless thread",
+   "PATCH /api/v2/me/marks/thread/{id} of the ownerless thread"
+  ]
+ },
+ {
   "id": "k15",
   "check": "c-guard",
   "control": "15. Put the refusal back inside the sight gate: with the private project, those rows answer the route's not-found answer, and (1) fails.",
