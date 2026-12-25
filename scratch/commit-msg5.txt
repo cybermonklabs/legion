@@ -1,0 +1,12 @@
+A passed task's settled pull request ends no hold, as G1On10082's witness showed (INFRA-6532)
+
+G1On10082's kernel witness of 2026-12-19 (infra-6532-g1-entry, scratch-endhold.lean): on f38f8114, pullRequestEvent ran endHold on a PASSED task. A plan that attests; task a at its last implementation step, passed, not on main, its implementer's row holding a1; its own pull request's event closed, not lingering. `standing` reads a passed task at its implementation step as implementing, and the guard before the switch reads only a task on main, so the hold's end ran: a stayed passed while its implementer's start was owed and an occupant added (or, its agent busy, a passed task waited for its agent). Guarantee 1's Occupants and Carried fail there.
+
+LEGION's rulings of 2026-12-18 16:29Z, 17:48Z and 20:12Z end a HELD completion, and a passed task holds none, so the copy now ends no hold of one: its settled pull request changes nothing more.
+
+- Step.lean: pullRequestEvent's settled case is guarded by `!stepsPassed t` beside `!s.lingers`, with the reason.
+- PullRequestRules.outcome: the settled case reads `s.lingers = false ∧ stepsPassed T = false`, the proof restated.
+- HeldCompletion.HoldEndsRule: the passed case is in the statement, not a premise (the answer is the pull request recorded and nothing more), so the rule still decides every merge or close of a held task; hold_ends_rule proves it. NextMoveAfterEnd takes `stepsPassed T = false`, since a passed task's hold no longer ends and it has no next move to claim.
+- Faults/PassedHoldEnd: G1's witness planted (f38f8114's answer, the refusal) and refuted by hold_ends_rule and pull_request_event_rule; facts reads what Guarantee 1 refuses there (the task stays passed with its implementer's start owed); controls show the copy records the pull request and owes nothing there, and that a running task's held completion still ends as before.
+
+The Go has the same hole, at held.go:43-53 of origin/infra-3570/cof-held-end aefbb198: the settled case guarded by !s.Lingers alone. The fix (one line, `!stepsPassed(t)`) and a red-first test are in local/passed-hold-end-for-go.patch for #10082's owner; red on aefbb198, green with it.

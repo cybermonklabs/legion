@@ -1,0 +1,422 @@
+diff --git a/packages/daemon/internal/core/lean/Cores/Workflow/Attest.lean b/packages/daemon/internal/core/lean/Cores/Workflow/Attest.lean
+index 8a951ce33adfd..3a999434dea4a 100644
+--- a/packages/daemon/internal/core/lean/Cores/Workflow/Attest.lean
++++ b/packages/daemon/internal/core/lean/Cores/Workflow/Attest.lean
+@@ -421,30 +421,21 @@ their work is on main through the merged task's head, so R7's refusal applies as
+ def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
+   onMainByOwnPullRequest t && returnsTask t row r
+ 
+-/-- The current report `r` is the completion of `t`'s implementation while `t`'s pull request, as the state holds it,
+-lets no implementation move (`letsImplementationMove`: open, or merged other than into another issue's branch): it is
+-missing, closed, or merged into another issue's branch. Taken, it would move nothing and tell no one, so it is refused,
+-and the refusal is the implementer's next move (LEGION's progress decision of 2026-12-17 23:07Z, on its 22:48Z ruling
+-that a refusal is the agent's next move, INFRA-3570; the completion route already refuses it as
+-HANDOFF_NO_PULL_REQUEST, `api/handoff.go:1000-1005`). -/
+-def implementsWithNoPullRequest (s : State) (t : Task) : Bool :=
+-  standing t == Implementing && !letsImplementationMove s.pullRequest
+-
+-/-- The words of `implementsWithNoPullRequest`'s refusal of `task`'s completion, the pull request `pr` as the state
+-holds it. -/
+-def noPullRequestWords (task : String) (pr : PullRequest) : String :=
+-  if pr.state == "" then
+-    s!"no pull request of task {task}'s branch is recorded, so this completion cannot move the task; nothing was recorded. Open the pull request and complete again."
+-  else
+-    s!"pull request {pr.repo}#{pr.number} of task {task} is {pr.state}{if pr.mergedIntoIssueBase then " into another issue's branch" else ""}, so this completion cannot move the task; nothing was recorded. " ++
+-      "Open a pull request of the task's branch to its base and complete again."
++/-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
++it, is closed without merging (LEGION 2026-12-18 09:36Z). -/
++def implementsOnClosedPullRequest (s : State) (t : Task) : Bool :=
++  standing t == Implementing && s.pullRequest.state == PullRequestClosed
++
++def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
++  s!"pull request {pr.repo}#{pr.number} of task {task} is closed without merging, so this completion cannot move the task; nothing was recorded. " ++
++    "Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
+ 
+ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
+     List Attestation × String × String := Id.run do
+   if current && ownOnMainFailure t row r then
+     return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
+-  if current && implementsWithNoPullRequest s t then
+-    return ([], "HANDOFF_NO_PULL_REQUEST", noPullRequestWords t.id s.pullRequest)
++  if current && implementsOnClosedPullRequest s t then
++    return ([], "HANDOFF_NO_PULL_REQUEST", closedPullRequestWords t.id s.pullRequest)
+   if !current || !s.attests || !isStepPlace t t.«at» then
+     if r.failedTasks.length > 0 then
+       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
+diff --git a/packages/daemon/internal/core/workflow/attest.go b/packages/daemon/internal/core/workflow/attest.go
+index a6ffe559c8a8f..cfc1a326e8745 100644
+--- a/packages/daemon/internal/core/workflow/attest.go
++++ b/packages/daemon/internal/core/workflow/attest.go
+@@ -239,15 +239,17 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
+ 	return onMainByOwnPullRequest(t) && returnsTask(t, row, r)
+ }
+ 
+-// implementsWithNoPullRequest says whether the current report is the completion of t's
+-// implementation while the state's pull request lets no implementation move (letsImplementationMove:
+-// open, or merged other than into another issue's branch): it is missing, closed, or merged into
+-// another issue's branch. Taken, it would move nothing and tell no one, so it is refused, and the
+-// refusal is the implementer's next move (LEGION's progress decision of 2026-12-17 23:07Z, on its
+-// 22:48Z ruling that a refusal is the agent's next move, INFRA-3570; the completion route already
+-// refuses it as HANDOFF_NO_PULL_REQUEST, api/handoff.go).
+-func implementsWithNoPullRequest(s State, t Task) bool {
+-	return standing(t) == Implementing && !letsImplementationMove(s.PullRequest)
++// implementsOnClosedPullRequest says whether the current report is the completion of t's
++// implementation while t's own pull request, as the state holds it, is closed without merging
++// (PullRequestClosed: a merged pull request's state is merged). Such a completion is refused, with
++// its reason, and the issue stays in implementing (LEGION's ruling of 2026-12-18 09:36Z on its
++// progress decision of 2026-12-17 23:07Z, INFRA-3570; the completion route refuses it as
++// HANDOFF_NO_PULL_REQUEST too). A completion with no pull request known yet, or one merged into
++// another issue's branch, is not refused: it is taken and held, as on main, where the implementer's
++// row records it, t stays in implementing, and the pull request event that brings a pull request to
++// the commit it reports moves t on (report, pullRequestEvent).
++func implementsOnClosedPullRequest(s State, t Task) bool {
++	return standing(t) == Implementing && s.PullRequest.State == PullRequestClosed
+ }
+ 
+ // implementationInputs is each task that implements whose work t reads: t's needs, through each
+@@ -560,14 +562,14 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
+ // attestationOf judges the inputs a report r of t attests (rules 14b and 14c): the evidence its
+ // taking keeps, and the code and words of its refusal, "" where none. Before every other clause, a
+ // current report that would send back a task whose own pull request merged to main is refused
+-// (ownOnMainFailure), and so is a current completion of an implementation that no pull request lets
+-// move (implementsWithNoPullRequest).
++// (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
++// closed without merging (implementsOnClosedPullRequest).
+ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
+ 	if current && ownOnMainFailure(t, row, r) {
+ 		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
+ 	}
+-	if current && implementsWithNoPullRequest(s, t) {
+-		return nil, "HANDOFF_NO_PULL_REQUEST", noPullRequestWords(t.ID, s.PullRequest)
++	if current && implementsOnClosedPullRequest(s, t) {
++		return nil, "HANDOFF_NO_PULL_REQUEST", closedPullRequestWords(t.ID, s.PullRequest)
+ 	}
+ 	if !current || !s.Attests || !isStepPlace(t, t.At) {
+ 		if len(r.FailedTasks) > 0 {
+diff --git a/packages/daemon/internal/core/workflow/doc.go b/packages/daemon/internal/core/workflow/doc.go
+index afb18e01ebffd..da05db7befd60 100644
+--- a/packages/daemon/internal/core/workflow/doc.go
++++ b/packages/daemon/internal/core/workflow/doc.go
+@@ -512,10 +512,11 @@
+ //     back (at testing or step a fail verdict; at reviewing a row that requested changes), whether or
+ //     not Attests and whatever inputs it names: no step changes a task whose own pull request merged
+ //     to main except to close it (LEGION 2026-12-17 22:52Z); and HANDOFF_NO_PULL_REQUEST where T
+-//     stands at implementing and PullRequest lets no implementation move (missing, closed, or merged
+-//     into another issue's branch): taken, the completion would move nothing and tell no one, so the
+-//     refusal is the implementer's next move (LEGION 2026-12-17 23:07Z), as the completion route
+-//     refuses it before the fact.
++//     stands at implementing and its own pull request is closed without merging (PullRequest's State
++//     closed), with that reason, the issue staying in implementing, as the completion route refuses
++//     it before the fact (LEGION 2026-12-18 09:36Z). A completion with no pull request known yet, or
++//     one merged into another issue's branch, is taken and held (rule 17) until a pull request at
++//     the commit it reports moves T on.
+ //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
+ //     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
+ //     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
+diff --git a/packages/daemon/internal/core/workflow/held.go b/packages/daemon/internal/core/workflow/held.go
+index c4d6401b61114..1e74024c6987f 100644
+--- a/packages/daemon/internal/core/workflow/held.go
++++ b/packages/daemon/internal/core/workflow/held.go
+@@ -3,10 +3,10 @@ package workflow
+ import "github.com/sjawhar/legion/daemon/internal/core"
+ 
+ // pullRequestEvent resumes an implementation its completion left held: the completion was taken
+-// while the record's pull request stood open at another head than its commit (a completion while no
+-// pull request lets an implementation move is refused, attestationOf), so only a pull request that
+-// reaches the completion's commit moves the task on, and each one that comes to stand open at another
+-// head is told to the owner.
++// while the record held no pull request it moves on (none, one merged into another issue's branch,
++// or one open at another head than its commit; a completion on a pull request closed without merging
++// is refused, attestationOf), so only a pull request that reaches the completion's commit moves the
++// task on, and each one that comes to stand open at another head is told to the owner.
+ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+ 	if !p.Own {
+ 		return s, nil
+diff --git a/packages/daemon/internal/core/workflow/leancopy/step_lean_test.go b/packages/daemon/internal/core/workflow/leancopy/step_lean_test.go
+index 891cfa340fcd2..24336e9ce8803 100644
+--- a/packages/daemon/internal/core/workflow/leancopy/step_lean_test.go
++++ b/packages/daemon/internal/core/workflow/leancopy/step_lean_test.go
+@@ -2947,6 +2947,12 @@ func stepCases() []stepCase {
+ 		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: heldPull(head), Own: true, Tells: true})
+ 	}
+ 
++	noPull := caseAt(2, false)
++	noPull.PullRequest = workflow.PullRequest{}
++	closedPull := caseAt(2, false)
++	closedPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: genRepo, Number: 42}
++	implemented := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
++
+ 	testingOpen := caseAt(3, false)
+ 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+ 	busy := caseAt(3, false)
+@@ -3180,6 +3186,42 @@ func stepCases() []stepCase {
+ 				}
+ 			},
+ 		},
++		{
++			// LEGION 2026-12-18 09:36Z, the copy's HeldCompletion.Cases.held_then_applied: the implementer's
++			// completion with no pull request known yet is held, not refused, and the pull request's webhook at
++			// its commit moves it on.
++			name:   "held_completion_no_pull_request",
++			start:  noPull,
++			events: []workflow.Event{workflow.NewReport(200, implemented), pullAt(300, "h2")},
++			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
++				wantKinds(t, "the completion with no pull request known yet", effects[0])
++				wantKinds(t, "the pull request at the completion's commit", effects[1], workflow.EffectOweTask, workflow.EffectOpen,
++					workflow.EffectNotice, workflow.EffectEndStep)
++				if states[0].Tasks[0].At != 2 || states[0].MovedAt != 200 || len(states[0].Rows) != 2 || states[0].Rows[1].Commit != "h2" ||
++					states[1].Tasks[0].At != 3 {
++					t.Fatalf("the completion left a at %d, moved at %d, with rows %+v, and the pull request left a at %d; want 2, 200, the implementer's row at h2, and 3",
++						states[0].Tasks[0].At, states[0].MovedAt, states[0].Rows, states[1].Tasks[0].At)
++				}
++			},
++		},
++		{
++			// LEGION 2026-12-18 09:36Z, the copy's HeldCompletion.Cases.closed_refused: the implementer's completion
++			// on a pull request closed without merging is refused with that reason and records nothing.
++			name:   "closed_pull_request_refused",
++			start:  closedPull,
++			events: []workflow.Event{workflow.NewReport(200, implemented)},
++			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
++				wantKinds(t, "the completion on a closed pull request", effects[0], workflow.EffectRefuse)
++				want := closedPull
++				want.LastEffect = 1
++				words := "pull request " + genRepo + "#42 of task a is closed without merging, so this completion cannot move the task; nothing was recorded. " +
++					"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
++				if r := effects[0][0].Refuse; r.Status != 409 || r.Code != "HANDOFF_NO_PULL_REQUEST" || r.Words != words || !reflect.DeepEqual(states[0], want) {
++					t.Fatalf("the completion was answered %+v and left %+v; want 409 HANDOFF_NO_PULL_REQUEST %q and the state as it was but for LastEffect 1",
++						r, states[0], words)
++				}
++			},
++		},
+ 		{
+ 			name:   "tree_open_child_holds_start",
+ 			start:  testingOpen,
+diff --git a/packages/daemon/internal/core/workflow/merged_stands_table_test.go b/packages/daemon/internal/core/workflow/merged_stands_table_test.go
+index d8328db4277a4..7edf484b9f9e9 100644
+--- a/packages/daemon/internal/core/workflow/merged_stands_table_test.go
++++ b/packages/daemon/internal/core/workflow/merged_stands_table_test.go
+@@ -460,21 +460,19 @@ func TestMergedStandsTable(t *testing.T) {
+ 				"task b: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
+ 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
+ 				"evidence b<-c fail", "effect late_review to=ib task=b", "effect report_step"}},
+-		// Site (i), LEGION 23:07Z, Go only: an implementer's completion while its pull request is closed, or
+-		// none is recorded, is refused and records nothing.
++		// Site (i), LEGION 2026-12-18 09:36Z, Go only: an implementer's completion while its own pull request
++		// is closed without merging is refused, with its reason, and records nothing; one with no pull request
++		// recorded is taken and held, moving nothing.
+ 		{name: "site_i_go_only_closed_pull_request",
+ 			start: msImplementer(msOwnPull(PullRequestClosed, "m", "m1"), PullRequestClosed),
+ 			event: NewReport(200, msImplementerReport()),
+ 			want: []string{"task m: at=1 state=running wait= pass=0 pull=closed joinAttempt=0",
+ 				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
+-			also: msRefusedUnchanged("pull request o/r#12 of task m is closed, so this completion cannot move the task; nothing was recorded. " +
+-				"Open a pull request of the task's branch to its base and complete again.")},
+-		{name: "site_i_go_only_missing_pull_request", start: msImplementer(PullRequest{}, ""),
++			also: msRefusedUnchanged("pull request o/r#12 of task m is closed without merging, so this completion cannot move the task; nothing was recorded. " +
++				"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again.")},
++		{name: "site_i_go_only_missing_pull_request_held", start: msImplementer(PullRequest{}, ""),
+ 			event: NewReport(200, msImplementerReport()),
+-			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",
+-				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
+-			also: msRefusedUnchanged("no pull request of task m's branch is recorded, so this completion cannot move the task; nothing was recorded. " +
+-				"Open the pull request and complete again.")},
++			want:  []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0"}},
+ 		{name: "site_i_go_only_control_open", start: msImplementer(msOwnPull(PullRequestOpen, "m", "m1"), PullRequestOpen),
+ 			event: NewReport(200, msImplementerReport()),
+ 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
+diff --git a/packages/daemon/internal/core/workflow/step_held_test.go b/packages/daemon/internal/core/workflow/step_held_test.go
+index 712b6e0ab3a19..97f57236dab9c 100644
+--- a/packages/daemon/internal/core/workflow/step_held_test.go
++++ b/packages/daemon/internal/core/workflow/step_held_test.go
+@@ -190,15 +190,17 @@ func heldSequences() []sequence {
+ 			},
+ 		},
+ 		{
+-			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
+-			// so the refusal is the implementer's next move.
+-			name:    "the implementer's completion on a pull request merged into another issue's branch is refused and records nothing",
+-			control: "MergedIntoIssueBase is not read, so a merge into another issue's branch moves the implementation on; or the completion is taken and moves nothing",
++			// LEGION 2026-12-18 09:36Z (INFRA-3570): only a pull request closed without merging refuses the
++			// completion; one merged into another issue's branch holds it, as no pull request does.
++			name:    "the implementer's completion on a pull request merged into another issue's branch is recorded and moves nothing",
++			control: "MergedIntoIssueBase is not read, so a merge into another issue's branch moves the implementation on; or the completion is refused",
+ 			start:   atPullRequest(heldAt("h2"), stacked),
+ 			steps: []step{
+-				{NewReport(200, implementerReport()), with(atPullRequest(heldAt("h2"), stacked), func(s *State) { s.LastEffect = 1 }),
+-					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "pull request acme/widgets#42 of task a is merged into another issue's branch, "+
+-						"so this completion cannot move the task; nothing was recorded. Open a pull request of the task's branch to its base and complete again.")}},
++				{NewReport(200, implementerReport()), with(atPullRequest(heldAt("h2"), stacked), func(s *State) {
++					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
++					s.Rows = append(s.Rows, implementerRow(200))
++					s.MovedAt = 200
++				}), nil},
+ 			},
+ 		},
+ 	}
+diff --git a/packages/daemon/internal/core/workflow/step_test.go b/packages/daemon/internal/core/workflow/step_test.go
+index 7813c1143d04a..0bfecbdc66ab2 100644
+--- a/packages/daemon/internal/core/workflow/step_test.go
++++ b/packages/daemon/internal/core/workflow/step_test.go
+@@ -1566,15 +1566,31 @@ func sequences() []sequence {
+ 			},
+ 		},
+ 		{
+-			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
+-			// so the refusal is the implementer's next move.
+-			name:    "the implementer's completion with no pull request recorded is refused and records nothing",
+-			control: "the implementer's completion moves on with no pull request recorded; or it is taken and moves nothing",
++			// LEGION 2026-12-18 09:36Z (INFRA-3570): a completion with no pull request known yet is held as on
++			// main, and waits for a pull request at its own head.
++			name:    "the implementer's completion with no pull request recorded is held: recorded, and moves nothing",
++			control: "the implementer's completion moves on with no pull request recorded; or it is refused",
+ 			start:   atImplementing(PullRequest{}),
+ 			steps: []step{
+-				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) { s.LastEffect = 1 }),
+-					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "no pull request of task a's branch is recorded, so this completion cannot move the task; "+
+-						"nothing was recorded. Open the pull request and complete again.")}},
++				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) {
++					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
++					s.Rows = append(s.Rows, implementerRow(200))
++					s.MovedAt = 200
++				}), nil},
++			},
++		},
++		{
++			// LEGION 2026-12-18 09:36Z (INFRA-3570): only a completion whose own pull request is closed without
++			// merging is refused, with its reason, and the issue stays in implementing.
++			name:    "the implementer's completion on a pull request closed without merging is refused and records nothing",
++			control: "the completion on a closed pull request is taken and held; or its refusal does not say the pull request closed without merging",
++			start:   atImplementing(PullRequest{State: PullRequestClosed, Repo: "acme/widgets", Number: 42}),
++			steps: []step{
++				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{State: PullRequestClosed, Repo: "acme/widgets", Number: 42}),
++					func(s *State) { s.LastEffect = 1 }),
++					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "pull request acme/widgets#42 of task a is closed without merging, so this completion cannot move the task; "+
++						"nothing was recorded. Your architect was told of the close and decides this issue's phase. "+
++						"Open a pull request of the task's branch to its base and complete again.")}},
+ 			},
+ 		},
+ 		{
+diff --git a/packages/daemon/internal/core/workflow/words_attest.go b/packages/daemon/internal/core/workflow/words_attest.go
+index 61e419f23a7ef..362144566f768 100644
+--- a/packages/daemon/internal/core/workflow/words_attest.go
++++ b/packages/daemon/internal/core/workflow/words_attest.go
+@@ -52,18 +52,12 @@ func linkedUndecidedWords(pull, head, task string) string {
+ 		"Review task %s's own pull request: approve it, or request changes there and name the tasks that fail.", pull, head, task, task, task)
+ }
+ 
+-// noPullRequestWords is the words of implementsWithNoPullRequest's refusal of task's completion, pr
+-// the pull request as the state holds it.
+-func noPullRequestWords(task string, pr PullRequest) string {
+-	if pr.State == "" {
+-		return fmt.Sprintf("no pull request of task %s's branch is recorded, so this completion cannot move the task; nothing was recorded. Open the pull request and complete again.", task)
+-	}
+-	into := ""
+-	if pr.MergedIntoIssueBase {
+-		into = " into another issue's branch"
+-	}
+-	return fmt.Sprintf("pull request %s of task %s is %s%s, so this completion cannot move the task; nothing was recorded. "+
+-		"Open a pull request of the task's branch to its base and complete again.", prName(pr.Repo, pr.Number), task, pr.State, into)
++// closedPullRequestWords is the words of implementsOnClosedPullRequest's refusal of task's
++// completion, pr the closed pull request as the state holds it: the route's words, with the reason.
++func closedPullRequestWords(task string, pr PullRequest) string {
++	return fmt.Sprintf("pull request %s of task %s is closed without merging, so this completion cannot move the task; nothing was recorded. "+
++		"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again.",
++		prName(pr.Repo, pr.Number), task)
+ }
+ 
+ func inputHeadWords(input, issue, verdict, head, source, task string) string {
+diff --git a/packages/daemon/internal/corerun/workflowcore/runner_contract_test.go b/packages/daemon/internal/corerun/workflowcore/runner_contract_test.go
+index 73fefc47af594..fd6f06d0e6823 100644
+--- a/packages/daemon/internal/corerun/workflowcore/runner_contract_test.go
++++ b/packages/daemon/internal/corerun/workflowcore/runner_contract_test.go
+@@ -235,8 +235,8 @@ func refusedForATime(r *rig, report workflow.Report, f *runnerFault) error {
+ // obligation as advanced, n after the report that opened it. The store refuses its commit once,
+ // which keeps the obligation, its kept effect and its queued start, spends no key and queues
+ // nothing; the retry r later applies the report once and ends the obligation, and the report again
+-// is answered as that apply. The task's pull request stands open, since an implementer's completion
+-// that no pull request lets move is refused (HANDOFF_NO_PULL_REQUEST). f.change is the runner's.
++// is answered as that apply. The task's pull request stands open at the report's commit, so the
++// report moves the task on. f.change is the runner's.
+ func refusedReport(r *rig, report workflow.Report, f *runnerFault) error {
+ 	id, at := opened(r, report)
+ 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
+diff --git a/packages/daemon/internal/corerun/workflowcore/scope_test.go b/packages/daemon/internal/corerun/workflowcore/scope_test.go
+index 97eda44034cf6..335088bdb987c 100644
+--- a/packages/daemon/internal/corerun/workflowcore/scope_test.go
++++ b/packages/daemon/internal/corerun/workflowcore/scope_test.go
+@@ -27,8 +27,7 @@ func (r *rig) openRunClaim(role string) string {
+ // A report that names no task is read on the task of its claim's run as the engine's completion
+ // reads it, the run's entry 0 among them, and that run, holding no entry, fences no entry the
+ // report names (intake.EntryFence): the implementer's completion is taken. Its task's pull request
+-// stands open, since an implementer's completion that no pull request lets move is refused
+-// (HANDOFF_NO_PULL_REQUEST).
++// stands open at the report's commit.
+ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
+ 	t.Parallel()
+ 	r := newRig(t, phase.Implementing, nil)
+@@ -50,8 +49,7 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
+ // An issue with no plan rows is its one task "" on today's line (the engine's noPlanScope), so
+ // its implementer's completion is read on that task and taken. GitHub's pull request of the
+ // completion could not be read and the record's stands open at another head, so the completion is
+-// held where it is (a run with no plan rows starts no step), not refused as one no pull request
+-// lets move (HANDOFF_NO_PULL_REQUEST).
++// held where it is (a run with no plan rows starts no step).
+ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
+ 	t.Parallel()
+ 	r := newRig(t, phase.Implementing, nil)
+diff --git a/packages/daemon/internal/corerun/workflowcore/workflowcore_test.go b/packages/daemon/internal/corerun/workflowcore/workflowcore_test.go
+index 858f8c7111f6a..01f3b7fdb2508 100644
+--- a/packages/daemon/internal/corerun/workflowcore/workflowcore_test.go
++++ b/packages/daemon/internal/corerun/workflowcore/workflowcore_test.go
+@@ -272,8 +272,7 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
+ 
+ // A report of the owed step taken before its task's delivery closes the task's wait as advanced,
+ // and the close settles the owed task the runner kept. The task's pull request stands open at the
+-// report's commit, since an implementer's completion that no pull request lets move is refused
+-// (HANDOFF_NO_PULL_REQUEST), so the task moves on and its tester's start is the one owed after it.
++// report's commit, so the task moves on and its tester's start is the one owed after it.
+ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
+ 	t.Parallel()
+ 	r, report := planned(t)
+diff --git a/packages/daemon/internal/workflow/handoff_test.go b/packages/daemon/internal/workflow/handoff_test.go
+index ea32b4a84b2b1..bf0a2672eceec 100644
+--- a/packages/daemon/internal/workflow/handoff_test.go
++++ b/packages/daemon/internal/workflow/handoff_test.go
+@@ -367,8 +367,9 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
+ }
+ 
+ // The implementer's completion never moves its issue on a pull request closed without merging: it
+-// is no pull request a tester can test, and the completion records the handoff and leaves the
+-// issue where it is, with no worker started and the status unchanged.
++// is no pull request a tester can test, so the completion is refused HANDOFF_NO_PULL_REQUEST with
++// that reason, records nothing, and leaves the issue where it is, with no worker started and the
++// status unchanged.
+ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInImplementing(t *testing.T) {
+ 	t.Parallel()
+ 	pool := migratedPool(t)
+@@ -380,17 +381,18 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
+ 	if err != nil {
+ 		t.Fatalf("ApplyFact handoff: %v", err)
+ 	}
+-	if result.Refusal != nil {
+-		t.Fatalf("handoff refused: %+v", *result.Refusal)
++	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NO_PULL_REQUEST" ||
++		!strings.Contains(result.Refusal.Message, "sjawhar/legion#42") || !strings.Contains(result.Refusal.Message, "is closed without merging") {
++		t.Fatalf("handoff answered %+v, want 409 HANDOFF_NO_PULL_REQUEST naming sjawhar/legion#42 closed without merging", result.Refusal)
+ 	}
+ 	assertPhase(t, pool, phase.Implementing)
+ 	assertOutboxKinds(t, pool, []string{})
+-	var commit string
+-	if err := pool.QueryRow(ctx, "select handoff_commit from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&commit); err != nil {
++	var recorded int
++	if err := pool.QueryRow(ctx, "select count(*) from phases where issue = 'LEGION-208' and role = 'implementer' and handoff_commit <> ''").Scan(&recorded); err != nil {
+ 		t.Fatalf("read the implementer's handoff: %v", err)
+ 	}
+-	if commit != "handoff-0" {
+-		t.Fatalf("implementer handoff commit = %q, want handoff-0 recorded", commit)
++	if recorded != 0 {
++		t.Fatalf("implementer rows with a handoff commit = %d, want none: the refusal records nothing", recorded)
+ 	}
+ }
+ 

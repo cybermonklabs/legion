@@ -1,0 +1,11 @@
+A completion is held only while its pull request can still change, as LEGION ruled at 15:40Z (INFRA-6532)
+
+LEGION's ruling of 2026-12-18 15:40Z on INFRA-3570: a pull request already merged, into any branch, is treated like a closed one. The completion applies if its commit is the merged head; otherwise it is refused with words naming the merged head, and the issue stays in implementing. 1bf2e43c read the 09:36Z ruling literally and held a completion on a pull request merged into another issue's branch, at any head, forever.
+
+- Attest.lean: implementsOnSettledPullRequest (closed, or merged at another head than the report's commit) replaces implementsOnClosedPullRequest; mergedAtAnotherHeadWords names the merged head.
+- Held.lean, Step.lean: appliesImplementation (lets an implementation move, or merged into any branch) is the move of report's implementing case and of pullRequestEvent at the row's commit.
+- AttestRules: Settled, and attestCode's clause restated to it. Proofs: Passing (both forms), PassingStep and StillAttest read appliesImplementation, each proof restated. PullRequestRules: Applies, outcome restated. The fault copies of report and pullRequestEvent and the Acceptance partition follow.
+- HeldCompletion: SettledRefusalRule, HeldRule, AppliesAtOwnHead and SettledRefusedRule restated; merged_head_passing; table cases merged at its own head (applies, into the base or another issue's branch, and a held completion at a merge into another issue's branch) and merged at another head (refused, words name the head).
+- Faults/MergedHeld: 1bf2e43c's hold at another head than the merged one, planted and refuted by settled_refused_rule, valid_report_advances and attestationOf_rule, with its control.
+
+Statements restated, each stronger or equal: attestCode's clause, SettledRefusalRule (the iff now also pins the merged case), SettledRefusedRule (refuses the merged case too), Passing/PassingStep (a merged head now passes), StillAttest and HeldRule (a merged pull request no longer counts as held, since it now applies or is refused), PullRequestEventRule (a merge at the row's commit now moves).
