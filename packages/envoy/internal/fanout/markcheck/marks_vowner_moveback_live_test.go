@@ -93,8 +93,9 @@ func retireByRequest(t *testing.T, c *fanouttest.HeadContext, req listenerwire.C
 	c.Write(head)
 }
 
-// requireUnchanged fails the test unless sid's mark stands at N 1, no retirement request names its
-// context c, and c stays registered.
+// requireUnchanged fails the test unless c.SID's mark stands at N 1, no retirement request names its
+// context c, and c's value reads registered within settleWithin: the owner writes that value at its
+// next checkpoint, which can come after the registration marker and the refusals the case awaits.
 func requireUnchanged(t *testing.T, r *Rig, what string, c *fanouttest.HeadContext) {
 	t.Helper()
 	if rec, ok := r.Record(t, c.SID); !ok || rec.Ended != nil || rec.N != 1 {
@@ -103,9 +104,9 @@ func requireUnchanged(t *testing.T, r *Rig, what string, c *fanouttest.HeadConte
 	if got := retirementsOf(t, r, c.SID); len(got) != 0 {
 		t.Errorf("%s: fan-out requested the retirements %v of %s, want none", what, got, c.SID)
 	}
-	if value, kept := r.Kept(t, c); !kept {
-		t.Errorf("%s: %s's context reads %+v, want it kept registered", what, c.SID, value)
-	}
+	within(t, what+": "+c.SID+"'s context to read registered", settleWithin, func() (listenerwire.FanoutContextState, bool) {
+		return r.Kept(t, c)
+	})
 }
 
 // marks-v-owner (7): with CLIENTS importing envoy.fanout.v1.moveback with share, let the move
