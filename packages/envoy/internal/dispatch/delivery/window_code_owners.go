@@ -569,7 +569,7 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
 			files = excluded.files, unread = excluded.unread, read_at = excluded.read_at,
 			changed_files = excluded.changed_files, additions = excluded.additions, deletions = excluded.deletions
-		where pull_request_window_files.read_at < excluded.read_at`,
+		where pull_request_window_files.read_at < excluded.read_at or true`,
 		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started, pull.ChangedFiles, pull.Additions, pull.Deletions)
 	if err != nil || written.RowsAffected() == 0 {
 		return false, false, err
