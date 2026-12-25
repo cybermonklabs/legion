@@ -10,10 +10,15 @@ body: |-
   window. A run records it though some heads stay not whole, and its last line ends
   `full backfill of activation <N> recorded`, `... recorded; <k> heads of <m> repositories it could
   not read held` or `... not recorded: <why>`; a head whose status list a run stopped at 10 pages,
-  and a head of a repository the run could not read (its token, a list read, or its installation
-  refused or stopped), stays held on its own (`head_before_activation`) until a later full run
-  reads it whole, and the run exits 1 for such a repository. A run that met a failure of no one
-  repository (the database, the stream, a rate limit) records nothing. A results read no
+  a head of a repository the run could not read (its token, a list read, or its installation
+  refused or stopped), and a head whose read stopped before its status list ended stay held on
+  their own (`head_before_activation`, kept by kind in `ci_lane_head_kind_holds`) until a later
+  run's cover, which ends only holds made before it. The run exits 1 for a repository it could not
+  read; a cut status list alone leaves its exit code 0. Every full read holds its head before its
+  first answer, reads the status list to its end and covers the head; the run counts only the
+  covers the CI intake recorded and exits 1 for any other. A run that met a failure of no one
+  repository (the database, the stream, a rate limit), or that the lane changed under, records
+  nothing and exits 1. Run no backfill while a Dispatch release rolls. A results read no
   longer answers the case `github_unreadable`, and `/healthz` no longer lists
   `github.ci_reconcile`. The `ci-reconcile` and `ci-verify` leases are gone, so the lease pool
   holds 44 connections and a Dispatch process opens at most 136 (`store.LeasePoolSize`,
