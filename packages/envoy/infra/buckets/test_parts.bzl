@@ -51,6 +51,7 @@ _HOLD_PARTS = {
 
 # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
 _HOLD_TAGS = [
+    "exclusive",
     "external",
     "no-sandbox",
     "requires-network",

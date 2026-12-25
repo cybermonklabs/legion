@@ -575,7 +575,7 @@ type cutDialer struct {
 	// logf records each cut, the test's own log.
 	logf func(format string, args ...any)
 	// onCut, when set, runs as each connection is cut, with the cuts left.
-	onCut func(left int64)
+	onCut func(left int32)
 }
 
 func (d *cutDialer) Dial(network, address string) (net.Conn, error) {
@@ -719,7 +719,7 @@ func TestHoldARestoreCutTwiceStopsNamingBothRuns(t *testing.T) {
 	h := newCutRestore(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	whole := shortLeftoverWatch(t)
-	h.cut.onCut = func(left int64) {
+	h.cut.onCut = func(left int32) {
 		if left == 0 {
 			leftoverWait = whole
 		}
