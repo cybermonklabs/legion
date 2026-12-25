@@ -341,6 +341,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   left join lateral (
     select search_text(substr(txt.text, source_start.window_start, %[9]d)) as text,
            source_start.window_start
+    offset 0
   ) src on true
 %[8]s
 %[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
