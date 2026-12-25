@@ -870,10 +870,15 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 const mergeBranchInputs = " Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
 const keepFirstInput = " Read each ref once. Use the same first input commit for `--from` and the merge."
 
+const (
+	openPullRequestIf   = " If "
+	openPullRequestOpen = " has no open pull request, open one with `gh pr create --head "
+	openPullRequestBase = "` in this working copy. Its base is the repository's default branch; where the task text names another base, add `--base <that branch>`."
+)
+
 func openPullRequestFrom(branch string) string {
 	at := shellprefix.Word(branch)
-	return " If " + at + " has no open pull request, open one with `gh pr create --head " + at + "` in this working copy." +
-		" Its base is the repository's default branch; where the task text names another base, add `--base <that branch>`."
+	return openPullRequestIf + at + openPullRequestOpen + at + openPullRequestBase
 }
 
 func startsFrom(needs []string, inputs, refs map[string]string) string {

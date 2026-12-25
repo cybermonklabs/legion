@@ -1959,7 +1959,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 
 var errBootRecordUnread = errors.New("the repository this issue's record holds cannot be read, so whether the issue has left the pod's repository is unknown")
 
-var errBootPlanUnread = errors.New("the plan's role of a start that waits on this issue's pod, or of a claim of the issue, cannot be read, so whether that start or claim waits on the pod is unknown")
+var errBootPlanUnread = errors.New("for a start that waits on this issue's pod, or a claim of the issue, the daemon could not read the plan's role or whether its step prepares its task's branch, so whether that start or claim waits on the pod is unknown")
 
 func (s *supervision) sweepEnded(issue, round string) bool {
 	s.podUpdateEndedMu.Lock()
@@ -2647,7 +2647,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	claims := podClaims(group)
 	plans := s.readPodPlanRoles(ctx, issue, waiting, claims)
 	if err := plans.err(); err != nil && ctx.Err() == nil {
-		s.log.Warn("supervise: read the plan's role of a start that waits on this issue's pod or of a claim on it; this sweep reads no reason that role decides, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",
+		s.log.Warn("supervise: could not read, for a start that waits on this issue's pod or a claim on that pod, the plan's role or whether its step prepares its task's branch; this sweep reads no reason that role decides, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",
 			"issue", issue, "error", err)
 	}
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)

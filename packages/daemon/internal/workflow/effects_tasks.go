@@ -148,7 +148,8 @@ var savedBranchInputs = regexp.MustCompile(
 		"(?:" + regexp.QuoteMeta(keepFirstInput) + ")?" +
 		"(?:" + regexp.QuoteMeta(mergeBranchInputs) +
 		"| Ask the architect for the missing input commits for tasks [^\\r\\n]+? before you prepare this branch\\." +
-		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?")
+		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?" +
+		"(?:" + regexp.QuoteMeta(openPullRequestIf) + "[^\\s`]+" + regexp.QuoteMeta(openPullRequestOpen) + "[^\\s`]+" + regexp.QuoteMeta(openPullRequestBase) + ")?")
 
 var legacyBranchInputs = regexp.MustCompile(
 	"^ This task starts from (?:the work of task |the joined work of tasks )[^.\\r\\n]+\\." +

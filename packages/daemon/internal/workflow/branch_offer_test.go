@@ -112,6 +112,28 @@ func TestThePreparingFirstStepStillGetsTheJoinOfferWithABoundPullRequest(t *test
 	holds(t, "returning tester", resumed, "Merge each listed commit the branch does not contain")
 }
 
+func TestASavedPreparingBriefTurnsReadOnlyWhenThePlanGainsAnImplementer(t *testing.T) {
+	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	planOf := func(steps string) *record.StoredPlan {
+		stored := wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": steps},
+			textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+		stored.Version.Source = record.PlanSourceOwner
+		stored.Tasks[0].State = record.TaskPassed
+		stored.Tasks[1].State, stored.Tasks[1].Place = record.TaskRunning, stepPlace(1)
+		stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+		return stored
+	}
+	saved := branchOfferText(t, issue, planOf("tester reviewer"), stepPlace(1))
+	holds(t, "the preparing tester's saved brief", saved, "`gh pr create --head legion/LEGION-208.b`")
+
+	queued, err := UpgradeSavedBranchPreparation(issue, planOf("tester implementer reviewer"), "b", stepPlace(1), record.PullRequestSnapshot{Known: true}, nil, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds(t, "the tester once the plan has an implementer", queued, "read-only inspection")
+	lacks(t, "the tester once the plan has an implementer", queued, "legion working-copy", "gh pr create")
+}
+
 func TestOnANextChangeOnlyTheFirstStepOfAMergingTaskWithNoImplementerIsMarkedToPrepare(t *testing.T) {
 	issue := record.Issue{Key: joinTextKey, Generation: 1, NextChange: 1, DefaultBranch: "main", Repo: "acme/widgets",
 		NextChangeStart: record.Merge{Number: 7, Head: "merged-head", Base: "main"}}
