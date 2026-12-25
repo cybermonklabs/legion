@@ -1,0 +1,480 @@
+diff --git a/packages/envoy/cmd/cipher-helper/BUILD.bazel b/packages/envoy/cmd/cipher-helper/BUILD.bazel
+index 8b6a6bc1..322f48e5 100644
+--- a/packages/envoy/cmd/cipher-helper/BUILD.bazel
++++ b/packages/envoy/cmd/cipher-helper/BUILD.bazel
+@@ -49,11 +49,6 @@ go_test(
+         "version_test.go",
+     ],
+     embed = [":cipher-helper_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/cmdtest",
+     ] + select({
+diff --git a/packages/envoy/cmd/cipher/BUILD.bazel b/packages/envoy/cmd/cipher/BUILD.bazel
+index 18ddf311..8475e8cd 100644
+--- a/packages/envoy/cmd/cipher/BUILD.bazel
++++ b/packages/envoy/cmd/cipher/BUILD.bazel
+@@ -380,11 +380,6 @@ go_test(
+         "//packages/envoy/internal/cipher/api:all_files",  # keep
+     ],
+     embed = [":cipher_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/cipheraddr",
+         "//packages/envoy/internal/buildversion",
+@@ -544,11 +539,7 @@ go_test_part(
+         anchored(ALONE),
+         "-test.parallel=1",
+     ],
+-    tags = [
+-        "exclusive",
+-        "no-sandbox",
+-        "requires-network",
+-    ],
++    tags = ["exclusive"],
+ )
+ 
+ # keep
+diff --git a/packages/envoy/cmd/cipherd/BUILD.bazel b/packages/envoy/cmd/cipherd/BUILD.bazel
+index c1428ee5..72b49aae 100644
+--- a/packages/envoy/cmd/cipherd/BUILD.bazel
++++ b/packages/envoy/cmd/cipherd/BUILD.bazel
+@@ -165,11 +165,6 @@ go_test(
+         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
+     ],
+     embed = [":cipherd_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     # The database skip counter's harness compiles this package's tests (go_srcs of
+     # //packages/envoy/scripts:database_skips_go_srcs).
+     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+diff --git a/packages/envoy/cmd/dev-proxy-stands/BUILD.bazel b/packages/envoy/cmd/dev-proxy-stands/BUILD.bazel
+index e7307a6e..b8129eef 100644
+--- a/packages/envoy/cmd/dev-proxy-stands/BUILD.bazel
++++ b/packages/envoy/cmd/dev-proxy-stands/BUILD.bazel
+@@ -41,11 +41,6 @@ go_test(
+         "main_test.go",
+     ],
+     embed = [":dev-proxy-stands_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+         "//packages/envoy/internal/cipher/secrets",
+diff --git a/packages/envoy/cmd/dispatch/BUILD.bazel b/packages/envoy/cmd/dispatch/BUILD.bazel
+index ce8a1386..e3dbce3f 100644
+--- a/packages/envoy/cmd/dispatch/BUILD.bazel
++++ b/packages/envoy/cmd/dispatch/BUILD.bazel
+@@ -329,11 +329,6 @@ go_test(
+         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+     ],
+     embed = [":dispatch_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/githubrate",
+         "//packages/envoy/going",
+@@ -445,11 +440,7 @@ go_test_part(
+         anchored(ALONE),
+         "-test.parallel=1",
+     ],
+-    tags = [
+-        "exclusive",
+-        "no-sandbox",
+-        "requires-network",
+-    ],
++    tags = ["exclusive"],
+ )
+ 
+ # Files the tests of other packages read, each named in the data of that test.
+diff --git a/packages/envoy/cmd/listener/BUILD.bazel b/packages/envoy/cmd/listener/BUILD.bazel
+index 6204212b..6bac82ff 100644
+--- a/packages/envoy/cmd/listener/BUILD.bazel
++++ b/packages/envoy/cmd/listener/BUILD.bazel
+@@ -430,11 +430,6 @@ go_test(
+         "//packages/envoy:tree",  # keep
+     ],
+     embed = [":listener_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     # forced-order.sh's run of this package compiles its tests (go_srcs of
+     # //packages/envoy/scripts:forced_order_go_srcs).
+     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+diff --git a/packages/envoy/cmd/spec-check/BUILD.bazel b/packages/envoy/cmd/spec-check/BUILD.bazel
+index 83da16ba..b645ba0e 100644
+--- a/packages/envoy/cmd/spec-check/BUILD.bazel
++++ b/packages/envoy/cmd/spec-check/BUILD.bazel
+@@ -105,11 +105,6 @@ go_test(
+         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
+     ],
+     embed = [":spec-check_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/cmdtest",
+         "//packages/envoy/internal/dispatch/architecture/notes",
+diff --git a/packages/envoy/infra/cmd/envoy-infra/BUILD.bazel b/packages/envoy/infra/cmd/envoy-infra/BUILD.bazel
+index ca1c813a..72cb2be5 100644
+--- a/packages/envoy/infra/cmd/envoy-infra/BUILD.bazel
++++ b/packages/envoy/infra/cmd/envoy-infra/BUILD.bazel
+@@ -22,11 +22,6 @@ go_test(
+     name = "envoy-infra_test",
+     srcs = ["main_test.go"],
+     embed = [":envoy-infra_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/infra/core",
+         "//packages/envoy/infra/routes",
+diff --git a/packages/envoy/infra/gcp/BUILD.bazel b/packages/envoy/infra/gcp/BUILD.bazel
+index 8c9cc757..36053308 100644
+--- a/packages/envoy/infra/gcp/BUILD.bazel
++++ b/packages/envoy/infra/gcp/BUILD.bazel
+@@ -151,11 +151,6 @@ go_test(
+         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+     ],
+     embed = [":gcp"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/infra/core",
+         "//packages/envoy/infra/internal/natschart",
+diff --git a/packages/envoy/infra/host/heldportwrapper/BUILD.bazel b/packages/envoy/infra/host/heldportwrapper/BUILD.bazel
+index ad358a0d..5f01c1c7 100644
+--- a/packages/envoy/infra/host/heldportwrapper/BUILD.bazel
++++ b/packages/envoy/infra/host/heldportwrapper/BUILD.bazel
+@@ -36,11 +36,6 @@ go_test(
+         "//packages/envoy:listener_go_srcs",  # keep
+     ],
+     embed = [":heldportwrapper_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/infra/internal/pulumitest",
+         "//packages/envoy/internal/cmdtest",
+diff --git a/packages/envoy/internal/bus/BUILD.bazel b/packages/envoy/internal/bus/BUILD.bazel
+index 64ecec05..1411b351 100644
+--- a/packages/envoy/internal/bus/BUILD.bazel
++++ b/packages/envoy/internal/bus/BUILD.bazel
+@@ -227,11 +227,6 @@ go_test(
+     ],
+     data = glob(["testdata/**"]),
+     embed = [":bus"],
+-    # Under --config=natslive its live tests start NATS containers through testcontainers.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/bus/bustest",
+         "//packages/envoy/internal/cipher/config",
+diff --git a/packages/envoy/internal/cipher/identity/boot/BUILD.bazel b/packages/envoy/internal/cipher/identity/boot/BUILD.bazel
+index fc1aaae9..6d32b4e1 100644
+--- a/packages/envoy/internal/cipher/identity/boot/BUILD.bazel
++++ b/packages/envoy/internal/cipher/identity/boot/BUILD.bazel
+@@ -38,12 +38,6 @@ go_test(
+         "//packages/envoy:tree",  # keep
+     ],
+     embed = [":boot"],
+-    # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
+-    # runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/cipher/config",
+         "//packages/envoy/internal/cipher/enroll",
+diff --git a/packages/envoy/internal/cipher/natscallout/BUILD.bazel b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
+index 288bfe02..f10c2f14 100644
+--- a/packages/envoy/internal/cipher/natscallout/BUILD.bazel
++++ b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
+@@ -76,11 +76,6 @@ go_test(
+         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
+     ],
+     embed = [":natscallout"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/testnats",
+     ] + select({
+@@ -571,9 +566,5 @@ go_test_part(
+         "-test.run",
+         anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
+     ],
+-    tags = [
+-        "exclusive",
+-        "no-sandbox",
+-        "requires-network",
+-    ],
++    tags = ["exclusive"],
+ )
+diff --git a/packages/envoy/internal/cipher/store/storetest/BUILD.bazel b/packages/envoy/internal/cipher/store/storetest/BUILD.bazel
+index 831b0551..ab9ddd58 100644
+--- a/packages/envoy/internal/cipher/store/storetest/BUILD.bazel
++++ b/packages/envoy/internal/cipher/store/storetest/BUILD.bazel
+@@ -38,11 +38,6 @@ go_test(
+         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+     ],
+     embed = [":storetest"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/cipher/store",
+         "//packages/envoy/internal/testpg/testdb",
+diff --git a/packages/envoy/internal/cipherclient/BUILD.bazel b/packages/envoy/internal/cipherclient/BUILD.bazel
+index 5e90cac6..7be76a00 100644
+--- a/packages/envoy/internal/cipherclient/BUILD.bazel
++++ b/packages/envoy/internal/cipherclient/BUILD.bazel
+@@ -79,11 +79,6 @@ go_test(
+     ],
+     data = glob(["testdata/**"]),
+     embed = [":cipherclient"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/cipheraddr",
+         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+diff --git a/packages/envoy/internal/cmdtest/BUILD.bazel b/packages/envoy/internal/cmdtest/BUILD.bazel
+index 1de07b4a..313728c9 100644
+--- a/packages/envoy/internal/cmdtest/BUILD.bazel
++++ b/packages/envoy/internal/cmdtest/BUILD.bazel
+@@ -61,11 +61,6 @@ go_test(
+     ],
+     data = glob(["testdata/**"]),
+     embed = [":cmdtest"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/fixtureenv",
+         "//packages/envoy/internal/testwait",
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index 06392b5d..55ee8d2d 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -1731,11 +1731,6 @@ go_test(
+         "testdata/listing-main-8d354c25-unpaged.sql",
+         "testdata/priorities-read-corpus.sql",
+     ],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     # The database skip counter's harness compiles this package's tests (go_srcs of
+     # //packages/envoy/scripts:database_skips_go_srcs).
+     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+@@ -1927,11 +1922,7 @@ go_test_part(
+         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
+     ],
+     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+-    tags = [
+-        "exclusive",
+-        "no-sandbox",
+-        "requires-network",
+-    ],
++    tags = ["exclusive"],
+ )
+ 
+ # The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
+@@ -1996,11 +1987,7 @@ go_test_part(
+         ]),
+         "-test.v",
+     ],
+-    tags = [
+-        "exclusive",
+-        "no-sandbox",
+-        "requires-network",
+-    ],
++    tags = ["exclusive"],
+ )
+ 
+ # The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
+diff --git a/packages/envoy/internal/dispatch/graphcensus/BUILD.bazel b/packages/envoy/internal/dispatch/graphcensus/BUILD.bazel
+index b75f50bc..4f8af97f 100644
+--- a/packages/envoy/internal/dispatch/graphcensus/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/graphcensus/BUILD.bazel
+@@ -108,11 +108,6 @@ go_test(
+         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+     ],
+     embed = [":graphcensus"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/bus",
+         "//packages/envoy/internal/clock/clocktest",
+diff --git a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+index 004338c6..82bbf40a 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+@@ -243,11 +243,6 @@ go_test(
+     data = glob(["testdata/**"]),
+     embed = [":pmdoc"],
+     embedsrcs = ["schema/editor-node-names.json"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/alonetest",
+         "//packages/envoy/internal/cputest",
+diff --git a/packages/envoy/internal/dispatch/specform/BUILD.bazel b/packages/envoy/internal/dispatch/specform/BUILD.bazel
+index a96f2992..6a6b8211 100644
+--- a/packages/envoy/internal/dispatch/specform/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/specform/BUILD.bazel
+@@ -49,11 +49,6 @@ go_test(
+     ],
+     data = glob(["testdata/**"]),
+     embed = [":specform"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/dispatch/pmdoc",
+         "//packages/envoy/internal/dispatch/text",
+diff --git a/packages/envoy/internal/dispatch/specgraph/BUILD.bazel b/packages/envoy/internal/dispatch/specgraph/BUILD.bazel
+index 0b3a1287..1e853caf 100644
+--- a/packages/envoy/internal/dispatch/specgraph/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/specgraph/BUILD.bazel
+@@ -97,11 +97,6 @@ go_test(
+         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
+     ],
+     embed = [":specgraph"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/cputest",
+         "//packages/envoy/internal/dispatch/architecture/notes",
+diff --git a/packages/envoy/internal/pgmigrate/BUILD.bazel b/packages/envoy/internal/pgmigrate/BUILD.bazel
+index 3154f4bc..f40102e2 100644
+--- a/packages/envoy/internal/pgmigrate/BUILD.bazel
++++ b/packages/envoy/internal/pgmigrate/BUILD.bazel
+@@ -63,11 +63,6 @@ go_test(
+         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+     ],  # keep
+     embed = [":pgmigrate"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/clock",
+         "//packages/envoy/internal/clock/clocktest",
+diff --git a/packages/envoy/internal/testnats/BUILD.bazel b/packages/envoy/internal/testnats/BUILD.bazel
+index 445aafb6..4a45bec1 100644
+--- a/packages/envoy/internal/testnats/BUILD.bazel
++++ b/packages/envoy/internal/testnats/BUILD.bazel
+@@ -177,11 +177,6 @@ go_test(
+     ],
+     data = glob(["testdata/**"]),
+     embed = [":testnats"],
+-    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/testwait",
+         "@com_github_docker_docker//api/types/container",
+diff --git a/packages/envoy/loadtest/BUILD.bazel b/packages/envoy/loadtest/BUILD.bazel
+index 7510f3b9..a5d9e41c 100644
+--- a/packages/envoy/loadtest/BUILD.bazel
++++ b/packages/envoy/loadtest/BUILD.bazel
+@@ -232,11 +232,6 @@ go_test(
+         ":commands_go_srcs",  # keep
+     ],
+     embed = [":loadtest_lib"],
+-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         "//packages/envoy/internal/bus",
+         "//packages/envoy/internal/clock/clocktest",
+@@ -278,11 +273,7 @@ go_test_part(
+         anchored(ALONE),
+         "-test.parallel=1",
+     ],
+-    tags = [
+-        "exclusive",
+-        "no-sandbox",
+-        "requires-network",
+-    ],
++    tags = ["exclusive"],
+ )
+ 
+ # The command oidcmint_test.go builds with the host go (cmd/listener, through
+diff --git a/packages/envoy/natsgrant/BUILD.bazel b/packages/envoy/natsgrant/BUILD.bazel
+index 5370b66a..903e2b9b 100644
+--- a/packages/envoy/natsgrant/BUILD.bazel
++++ b/packages/envoy/natsgrant/BUILD.bazel
+@@ -35,11 +35,6 @@ go_test(
+     data = glob(["testdata/**"]) + [
+         "//packages/contracts:fixtures/session-grant.json",  # keep
+     ],
+-    # Under --config=natslive its live tests start NATS containers through testcontainers.
+-    tags = [
+-        "no-sandbox",
+-        "requires-network",
+-    ],  # keep
+     deps = [
+         ":natsgrant",
+         "//packages/envoy/internal/bus",
+diff --git a/README.md b/README.md
+old mode 100644
+new mode 100755
