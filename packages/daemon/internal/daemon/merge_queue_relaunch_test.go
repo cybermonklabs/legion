@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -101,7 +97,6 @@ const (
 	mergerEnqueueRepo    = "acme/widgets"
 	mergerEnqueueNumber  = 42
 	mergerEnqueueHead    = "a4c81d2e51fb6e90ba47625c3184df93d7c26961"
-	mergerEnqueueNode    = "PR_kwDOB9aQD84AAGcb"
 	mergerEnqueueSession = "ses-merger-enqueue"
 	mergerEnqueueWaitFor = "the required pr-template check on the pull request head"
 )
@@ -160,93 +155,10 @@ func mergerEnqueueOwed(t *testing.T, r *leftRig, token claim.Token, secret strin
 	return answer
 }
 
-type mergerEnqueueRequest struct {
-	Query     string            `json:"query"`
-	Variables map[string]string `json:"variables"`
-}
-
-type mergerEnqueueGitHub struct {
-	server      *httptest.Server
-	checkPassed atomic.Bool
-}
-
-func newMergerEnqueueGitHub(t *testing.T, checkPassed bool) *mergerEnqueueGitHub {
-	t.Helper()
-	g := &mergerEnqueueGitHub{}
-	g.checkPassed.Store(checkPassed)
-	g.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
-			githubtest.Unexpected(t, w, r)
-			return
-		}
-		var req mergerEnqueueRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Variables["id"] != mergerEnqueueNode || req.Variables["head"] != mergerEnqueueHead {
-			http.Error(w, "enqueue must name the pull request and its expected head", http.StatusBadRequest)
-			return
-		}
-		if !g.checkPassed.Load() {
-			_, _ = fmt.Fprint(w, `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","path":["enqueuePullRequest"],"message":"Required status check \"pr-template\" is in progress"}]}`)
-			return
-		}
-		_, _ = fmt.Fprint(w, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_42"}}}}`)
-	}})
-	return g
-}
-
-func (g *mergerEnqueueGitHub) enqueue(t *testing.T) (entry string, refusals []string) {
-	t.Helper()
-	payload, err := json.Marshal(mergerEnqueueRequest{
-		Query:     `mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id}}}`,
-		Variables: map[string]string{"id": mergerEnqueueNode, "head": mergerEnqueueHead},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, g.server.URL+"/graphql", bytes.NewReader(payload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := g.server.Client().Do(req)
-	if err != nil {
-		t.Fatalf("enqueue at GitHub: %v", err)
-	}
-	defer res.Body.Close()
-	var result struct {
-		Data struct {
-			Enqueue struct {
-				Entry struct{ ID string } `json:"mergeQueueEntry"`
-			} `json:"enqueuePullRequest"`
-		}
-		Errors []struct{ Message string }
-	}
-	if err := json.NewDecoder(res.Body).Decode(&result); res.StatusCode != http.StatusOK || err != nil {
-		t.Fatalf("the GitHub enqueue response = HTTP %d (%v), want a GraphQL response", res.StatusCode, err)
-	}
-	for _, refusal := range result.Errors {
-		refusals = append(refusals, refusal.Message)
-	}
-	return result.Data.Enqueue.Entry.ID, refusals
-}
-
 func TestARefusedEnqueueLetsTheReleasedMergerWakeAtItsWait(t *testing.T) {
 	t.Parallel()
 	r, token, secret := newMergeQueueMerger(t)
 	recordMergerEnqueueHandoff(t, r, token, secret)
-	github := newMergerEnqueueGitHub(t, false)
-	entry, refusals := github.enqueue(t)
-	if entry != "" || len(refusals) != 1 || !strings.Contains(refusals[0], "pr-template") {
-		t.Fatalf("the enqueue returned entry %q and errors %q, want a required-check refusal before a queue entry exists", entry, refusals)
-	}
-	var pull *record.PullRequest
-	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pull, err = r.records.PullRequestByNumber(ctx, tx, mergerEnqueueRepo, mergerEnqueueNumber)
-		return err
-	}); err != nil || pull == nil || pull.State != record.PullRequestOpen || pull.HeadSHA != mergerEnqueueHead {
-		t.Fatalf("the refused enqueue left pull request #%d recorded as %+v (%v), want it open at the handed-off head", mergerEnqueueNumber, pull, err)
-	}
-
 	wakeAt := r.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	declared := r.call(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: token, SessionID: mergerEnqueueSession,
 		Secret: secret, WaitingOn: mergerEnqueueWaitFor, WakeAt: wakeAt.Format(time.RFC3339)}, "")
@@ -308,21 +220,26 @@ func TestARefusedEnqueueLetsTheReleasedMergerWakeAtItsWait(t *testing.T) {
 	if !delivered {
 		t.Fatalf("the resumed merger was not told to check the condition it waited on for wait %s", answer.Wait.ID)
 	}
-	github.checkPassed.Store(true)
-	if entry, refusals := github.enqueue(t); entry == "" || len(refusals) != 0 {
-		t.Fatalf("the merger's retry after the required check passed returned entry %q and errors %q, want a queue entry", entry, refusals)
-	}
 }
 
 func TestAnAcceptedEnqueueCompletesTheRecordedMergerHandoffWhenGitHubMerges(t *testing.T) {
 	t.Parallel()
 	const mergeCommit = "8da5eedf915943640df8919a2415d2cdd1d8011b"
 	r, token, secret := newMergeQueueMerger(t)
-	entry, refusals := newMergerEnqueueGitHub(t, true).enqueue(t)
-	if entry == "" || len(refusals) != 0 {
-		t.Fatalf("the enqueue returned entry %q and errors %q, want an accepted queue entry", entry, refusals)
-	}
 	recordMergerEnqueueHandoff(t, r, token, secret)
+
+	declared := r.call(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
+		ClaimToken: token, SessionID: mergerEnqueueSession, Secret: secret,
+		WaitingOn: "the queued pull request", WakeAt: r.clock.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+	}, "")
+	var wait api.WaitResponse
+	if err := json.Unmarshal(declared.Body.Bytes(), &wait); declared.Code != http.StatusOK || err != nil || wait.Wait == nil || wait.Wait.ID == "" {
+		t.Fatalf("declare wait on the queued head = HTTP %d %s (%v), want 200 with a wait", declared.Code, declared.Body, err)
+	}
+	standing := mergeRunOf(t, r.pool, r.records, leftRoot, token)
+	if standing.Wait == nil || standing.Wait.ID != wait.Wait.ID || standing.Wait.EndedAt != nil {
+		t.Fatalf("the merge run before the merge holds wait %+v, want wait %s to stand", standing.Wait, wait.Wait.ID)
+	}
 
 	applyFact(t, r.pool, "github", "accepted-queue-merge", intake.PullRequestMerged{Repo: mergerEnqueueRepo, Number: mergerEnqueueNumber,
 		HeadSHA: mergerEnqueueHead, MergeSHA: mergeCommit, Base: "main", MergedAt: r.clock.Now().UTC()}, r.runner.handlers...)
@@ -331,6 +248,18 @@ func TestAnAcceptedEnqueueCompletesTheRecordedMergerHandoffWhenGitHubMerges(t *t
 		merged.Merge.Head != mergerEnqueueHead || merged.Merge.SHA != mergeCommit {
 		t.Fatalf("after the GitHub merge the issue = %s with merge %+v, want verifying at %s for pull request #%d at %s",
 			merged.Phase, merged.Merge, mergeCommit, mergerEnqueueNumber, mergerEnqueueHead)
+	}
+	var ended record.Run
+	var found bool
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		ended, found, err = r.records.RunOfWait(ctx, tx, leftRoot, wait.Wait.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("read wait %s after the merge: %v", wait.Wait.ID, err)
+	}
+	if !found || ended.Ref != standing.Ref || ended.Wait == nil || ended.Wait.EndedAt == nil {
+		t.Fatalf("after the merge found %t, run %v, wait %+v, want wait %s ended on run %v", found, ended.Ref, ended.Wait, wait.Wait.ID, standing.Ref)
 	}
 	if answer := mergerEnqueueOwed(t, r, token, secret); answer.Owes || answer.Wait != nil {
 		t.Fatalf("the merger's owed answer after the merge = %+v, want no handoff or wait owed", answer)
