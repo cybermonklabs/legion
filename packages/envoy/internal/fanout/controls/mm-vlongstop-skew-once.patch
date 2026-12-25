@@ -1,0 +1,17 @@
+Control mm-vlongstop-skew-once of marks-v-long-stop (thirteenth): a failed read after a
+nothing-owed answer takes its server time less one ClockSkewBound instead of two, so the frontier
+falls after the next source's stored time.
+It must fail TestEndsFrontierTable's twice-the-bound row, then TestMarksVLongStop13:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestEndsFrontierTable$' ./internal/fanout/marks/
+
+--- a/packages/envoy/internal/fanout/marks/frontier.go
++++ b/packages/envoy/internal/fanout/marks/frontier.go
+@@ -134,7 +134,7 @@
+ 		}
+ 	case NothingOwedAnswer:
+ 		if r.Identity == hold && !r.ServerTime.IsZero() {
+-			return r.ServerTime.Add(-skew), true
++			return r.ServerTime.Add(-skew / 2), true
+ 		}
+ 	}
+ 	return time.Time{}, false

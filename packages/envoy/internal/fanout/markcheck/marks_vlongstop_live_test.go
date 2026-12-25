@@ -3,6 +3,9 @@
 package markcheck
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,13 +16,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/marks"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -29,23 +36,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// longStop are marks-v-long-stop's settings at the build's scale: keep, K, catch-up's keep of a
-// retired context's head, at ENVOY_NOTIFICATIONS' shortened age, as R7's 72 hours equal the
-// stream's; and threshold, T, envoy_marks_fanout_lag's shortened threshold, at 5/11 of K, so that
-// K > 2T: 5 minutes beside a keep of 11 at the record settings.
 type longStop struct{ keep, threshold time.Duration }
 
 func longStopOf(s fanouttest.MarkSettings) longStop {
 	return longStop{keep: s.NotificationsAge, threshold: s.NotificationsAge * 5 / 11}
 }
 
-// catchupArgs are catchupmain's flags of the collection's ages: Delete at K; Refresh at K/2, below
-// it as R7's 48 hours are below its 72, since the collection keeps a context's head while any key
-// of it is younger than Refresh; a pass every K/10, within a pass hour and a skip window of K/10,
-// so that catch-up collects a head within the run; and the delete markers' Nats-TTL at K, as R7's
-// 72 hours equal its Delete.
 func (l longStop) catchupArgs() []string {
 	pass := (l.keep / 10).String()
 	return []string{
@@ -58,8 +57,6 @@ func (l longStop) catchupArgs() []string {
 	}
 }
 
-// firing is FiringAt of envoy_marks_fanout_lag at the threshold T, its other parameters as the rules
-// file holds them, over samples at each of at, failing the test where promtool cannot judge it.
 func (l longStop) firing(t *testing.T, samples []Sample, at ...time.Time) []bool {
 	t.Helper()
 	fired, err := FiringAt(LagRuleAt(vcopyRule(t, LagRule), l.threshold), samples, at)
@@ -69,8 +66,6 @@ func (l longStop) firing(t *testing.T, samples []Sample, at ...time.Time) []bool
 	return fired
 }
 
-// requireFiring fails the test unless envoy_marks_fanout_lag, judged over samples, fires at each
-// time of want's keys exactly where want says.
 func (l longStop) requireFiring(t *testing.T, what string, samples []Sample, want map[time.Time]bool) {
 	t.Helper()
 	at := slices.SortedFunc(maps.Keys(want), time.Time.Compare)
@@ -98,8 +93,6 @@ func allowMarkerTTLs(t *testing.T, r *Rig) {
 	}
 }
 
-// headCollected reports whether c's head key in envoy_context_records holds no value, read at the
-// leader of the bucket's stream: catch-up's collection has deleted it.
 func headCollected(t *testing.T, r *Rig, c *fanouttest.HeadContext) bool {
 	t.Helper()
 	key, err := native.ContextHeadKey(c.SID, c.Ctx)
@@ -117,7 +110,6 @@ func headCollected(t *testing.T, r *Rig, c *fanouttest.HeadContext) bool {
 	return op == "DEL" || op == "PURGE"
 }
 
-// awaitCollected waits until catch-up's collection has deleted the head key of each of contexts.
 func awaitCollected(t *testing.T, r *Rig, what string, contexts []*fanouttest.HeadContext) {
 	t.Helper()
 	testwait.Until(t, what, func() ([]string, bool) {
@@ -131,8 +123,6 @@ func awaitCollected(t *testing.T, r *Rig, what string, contexts []*fanouttest.He
 	})
 }
 
-// retireOwn retires each of contexts by the session's own retirement and answers the latest stored
-// time of their sourced heads in ENVOY_NOTIFICATIONS.
 func retireOwn(t *testing.T, r *Rig, contexts []*fanouttest.HeadContext) time.Time {
 	t.Helper()
 	var latest time.Time
@@ -142,8 +132,6 @@ func retireOwn(t *testing.T, r *Rig, contexts []*fanouttest.HeadContext) time.Ti
 	return latest
 }
 
-// requireStandsThrough fails the test where sid's record reads anything but its mark standing at N
-// n at any read within d.
 func requireStandsThrough(t *testing.T, r *Rig, what, sid string, n uint64, d time.Duration) {
 	t.Helper()
 	crcRequireNever(t, d, what, func() (string, bool) {
@@ -152,18 +140,10 @@ func requireStandsThrough(t *testing.T, r *Rig, what, sid string, n uint64, d ti
 	})
 }
 
-// standsFor is how long a case reads a mark that must stand after fan-out's start: many times what
-// fan-out's start takes to derive the ends it owes.
 const standsFor = 10 * time.Second
 
-// lagSeries are the series a long-stop case scrapes: the two lag gauges and the partition count
-// envoy_marks_fanout_lag reads, the unhandled copy's age that envoy_marks_copy_unhandled_hour reads,
-// and the standing marks' count.
 var lagSeries = []string{turnon.PartitionLagSeries, service.EndsLagSeries, service.PartitionsConfiguredSeries, service.CopyUnhandledAgeSeries, listenerwire.FanoutStandingMarksSeries}
 
-// lagScraper scrapes the fan-out replica it watches each LagScrapeEvery through its scrape target
-// (FanoutTarget), as the deployment's Prometheus scrapes it, keeping each sample of lagSeries; while
-// it watches none it keeps none, as a stopped fan-out exports nothing.
 type lagScraper struct {
 	mu      sync.Mutex
 	target  *FanoutTarget
@@ -171,7 +151,6 @@ type lagScraper struct {
 	failed  error
 }
 
-// startLagScraper scrapes until the test ends, watching no replica yet.
 func startLagScraper(t *testing.T) *lagScraper {
 	t.Helper()
 	s := &lagScraper{}
@@ -201,7 +180,6 @@ func startLagScraper(t *testing.T) *lagScraper {
 	return s
 }
 
-// Watch has the scraper read f's scrape target from now on; nil for none.
 func (s *lagScraper) Watch(t *testing.T, f *Fanout) {
 	var target *FanoutTarget
 	if f != nil {
@@ -245,14 +223,12 @@ func (s *lagScraper) scrape() {
 	}
 }
 
-// Samples are the samples scraped so far, in the order scraped.
 func (s *lagScraper) Samples() []Sample {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.samples)
 }
 
-// seriesLabels are a sample's series name and its labels, as the exposition text spells them.
 func seriesLabels(t *testing.T, series string) (string, map[string]string) {
 	t.Helper()
 	name, rest, _ := strings.Cut(series, "{")
@@ -271,14 +247,8 @@ func seriesLabels(t *testing.T, series string) (string, map[string]string) {
 	return name, labels
 }
 
-// partitionForm is a partition label's one form: the partition's number in base 10, with no sign
-// and no leading zero.
 var partitionForm = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
 
-// requireLagLabels fails the test unless each partition's two lag gauges, as samples hold them,
-// carry partition in the same form, its number in base 10 with no sign and no leading zero, each a
-// partition of the rig's partitions, and envoy_marks_partitions_configured reads partitions
-// throughout.
 func requireLagLabels(t *testing.T, samples []Sample, partitions uint32) {
 	t.Helper()
 	seen := map[string]map[string]bool{turnon.PartitionLagSeries: {}, service.EndsLagSeries: {}}
@@ -306,8 +276,6 @@ func requireLagLabels(t *testing.T, samples []Sample, partitions uint32) {
 	}
 }
 
-// lastReport is the last scrape before before that reported partition's lag on ends, and the
-// higher of its two lag gauges then, in seconds.
 func lastReport(t *testing.T, samples []Sample, partition uint32, before time.Time) (time.Time, time.Duration) {
 	t.Helper()
 	token := listenerwire.PartitionToken(partition)
@@ -329,8 +297,6 @@ func lastReport(t *testing.T, samples []Sample, partition uint32, before time.Ti
 	return at, time.Duration(lag * float64(time.Second))
 }
 
-// requireNoUnhandledHour fails the test where envoy_marks_copy_unhandled_age_seconds, as samples
-// hold it, passed envoy_marks_copy_unhandled_hour's shortened hour, above which that rule fires.
 func requireNoUnhandledHour(t *testing.T, r *Rig, what string, samples []Sample) {
 	t.Helper()
 	alert := unhandledHour(t, r.Settings)
@@ -342,8 +308,6 @@ func requireNoUnhandledHour(t *testing.T, r *Rig, what string, samples []Sample)
 	}
 }
 
-// awaitStandingCount waits until envoy_fanout_standing_marks, as the scraper reads it from f, counts
-// n marks, and f's standing marks name sid.
 func awaitStandingCount(t *testing.T, s *lagScraper, f *Fanout, sid string, n float64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to count %g standing marks, %s's among them", listenerwire.FanoutStandingMarksSeries, n, sid), func() (string, bool) {
@@ -363,28 +327,13 @@ func awaitStandingCount(t *testing.T, s *lagScraper, f *Fanout, sid string, n fl
 	})
 }
 
-// longStopRole is the role A holds in marks-v-long-stop's first run.
 const longStopRole = "implementer"
 
-// marks-v-long-stop, first run: mark two sessions, A and B, each holding a role, and stop fan-out.
-// While fan-out is stopped, let A retire its own contexts; let the keep pass and catch-up collect
-// A's heads; then let B retire its own contexts, and send a role message for A's role within the
-// stream's retention. Start fan-out before B's retirement is older than the keep. Pass:
-// envoy_marks_fanout_lag fires after its set time and before the keep passes, also while fan-out is
-// stopped and exports no series; at fan-out's start B's end (c) applies and is answered ended on
-// its owner's lane; A's mark still stands; envoy_marks_copy_unhandled_hour does not fire for A,
-// whose retired contexts take no copies; an operator's end of A's mark by its .op key then takes
-// effect and is answered ended. Throughout, each partition's two lag gauges carry partition in the
-// same form, and envoy_marks_partitions_configured reads the rig's partition count. Left out: A's
-// role claim and the role service's hour alert while A's role message waits (INFRA-8538 with
-// INFRA-7055's mark change).
 func TestMarksVLongStop1(t *testing.T) {
 	t.Parallel()
 	longStopFirst(t, true)
 }
 
-// marks-v-long-stop, the first run's variant: as the first run, with A holding no role and no role
-// message sent. Pass: A's mark stands and envoy_fanout_standing_marks counts it.
 func TestMarksVLongStop1NoRole(t *testing.T) {
 	t.Parallel()
 	longStopFirst(t, false)
@@ -471,28 +420,18 @@ func longStopFirst(t *testing.T, role bool) {
 	l.requireFiring(t, "while fan-out stood stopped and exported no series", samples, map[time.Time]bool{before: false, after: true, late: true})
 }
 
-// heldRun is a run of marks-v-long-stop's second to ninth variants: session A, marked on the rig's
-// one partition with two contexts, retires its own contexts while fan-out is stopped from S, and a
-// hold on ends stands from fan-out's start, between S + K - T and S + K, past the keep, so catch-up
-// collects A's heads while it stands.
 type heldRun struct {
-	r        *Rig
-	l        longStop
-	scraper  *lagScraper
-	contexts []*fanouttest.HeadContext
-	// f is the replica that runs now, of the holders made so far.
-	f       *Fanout
-	holders int
-	// stopped is S, retired the stored time of A's retirement, and started fan-out's first start
-	// after S.
+	r                         *Rig
+	l                         longStop
+	scraper                   *lagScraper
+	contexts                  []*fanouttest.HeadContext
+	f                         *Fanout
+	holders                   int
 	stopped, retired, started time.Time
 }
 
-// heldSession is session A of the second to ninth variants.
 const heldSession = "ses_longstop_held"
 
-// startHeldRun starts the rig of o with fan-out, the scraper watching it, and catch-up at the
-// long-stop ages, and marks A, applied, with the checkpoint past its mark's source.
 func startHeldRun(t *testing.T, o RigOptions) *heldRun {
 	t.Helper()
 	r := StartRig(t, o)
@@ -508,13 +447,11 @@ func startHeldRun(t *testing.T, o RigOptions) *heldRun {
 	return h
 }
 
-// holder names the next replica the run starts.
 func (h *heldRun) holder() string {
 	h.holders++
 	return "fanout-" + strconv.Itoa(h.holders)
 }
 
-// start runs a replica of opts on member 0, the scraper watching it from its start.
 func (h *heldRun) start(t *testing.T, opts service.Options, prepare ...func(*testnats.Proxy)) *Fanout {
 	t.Helper()
 	f := h.r.StartFanout(t, 0, opts, prepare...)
@@ -522,7 +459,6 @@ func (h *heldRun) start(t *testing.T, opts service.Options, prepare ...func(*tes
 	return f
 }
 
-// stop stops fan-out at S, and A retires its own contexts.
 func (h *heldRun) stop(t *testing.T) {
 	t.Helper()
 	h.scraper.Watch(t, nil)
@@ -531,8 +467,6 @@ func (h *heldRun) stop(t *testing.T) {
 	h.retired = retireOwn(t, h.r, h.contexts)
 }
 
-// startLate starts fan-out at S + K - T plus a fifth of T, between S + K - T and S + K, as a
-// replica of opts.
 func (h *heldRun) startLate(t *testing.T, opts service.Options, prepare ...func(*testnats.Proxy)) {
 	t.Helper()
 	at := h.stopped.Add(h.l.keep - h.l.threshold + h.l.threshold/5)
@@ -544,7 +478,6 @@ func (h *heldRun) startLate(t *testing.T, opts service.Options, prepare ...func(
 	}
 }
 
-// restart stops the replica that runs and starts one of opts in its place.
 func (h *heldRun) restart(t *testing.T, opts service.Options, prepare ...func(*testnats.Proxy)) {
 	t.Helper()
 	h.scraper.Watch(t, nil)
@@ -552,7 +485,6 @@ func (h *heldRun) restart(t *testing.T, opts service.Options, prepare ...func(*t
 	h.f = h.start(t, opts, prepare...)
 }
 
-// awaitCollected waits until catch-up has collected A's heads.
 func (h *heldRun) awaitCollected(t *testing.T) {
 	t.Helper()
 	awaitCollected(t, h.r, "catch-up to collect A's heads once the keep passed", h.contexts)
@@ -561,7 +493,6 @@ func (h *heldRun) awaitCollected(t *testing.T) {
 	}
 }
 
-// awaitGate waits until the running replica's marks gate answers as on says: On or held.
 func (h *heldRun) awaitGate(t *testing.T, what string, on bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (scan.GateAnswer, bool) {
@@ -571,12 +502,6 @@ func (h *heldRun) awaitGate(t *testing.T, what string, on bool) {
 	})
 }
 
-// requireHeldPass asserts the pass the second to ninth variants share, judged over the run's
-// samples once the holds ended at ended: envoy_marks_fanout_lag is firing at each judge step from
-// fan-out's start, which is more than T after S, until the holds end, before S + K among them, while
-// INFRA-8633's lag gauge reads 0 from its first report of 0 after the start, with no gap across each
-// restart and event between; each partition's two lag gauges carry partition in one form; and A's
-// mark stands after the holds end.
 func (h *heldRun) requireHeldPass(t *testing.T, ended time.Time) {
 	t.Helper()
 	if h.started.Sub(h.stopped) <= h.l.threshold {
@@ -602,8 +527,6 @@ func (h *heldRun) requireHeldPass(t *testing.T, ended time.Time) {
 	}
 }
 
-// requireGaugeZero fails the test unless INFRA-8633's lag gauge, as samples hold it, reads 0 at some
-// scrape after from and at each later scrape before to, and answers the first such scrape.
 func requireGaugeZero(t *testing.T, samples []Sample, from, to time.Time) time.Time {
 	t.Helper()
 	var zero time.Time
@@ -625,12 +548,6 @@ func requireGaugeZero(t *testing.T, samples []Sample, from, to time.Time) time.T
 	return zero
 }
 
-// marks-v-long-stop, second variant: stop fan-out at a time S, let A retire its own contexts, fill
-// envoy_session_marks and give it a new identity, so that fan-out, started between S + K - T and
-// S + K, starts into a reconcile gate that holds ends; while the gate holds, give
-// envoy_session_marks a new identity once more, and restart fan-out once, after the alert has fired;
-// let catch-up collect A's heads before room is freed. Pass: the second to ninth variants' shared
-// pass (requireHeldPass), firing also after the restart and after the second new identity.
 func TestMarksVLongStop2(t *testing.T) {
 	t.Parallel()
 	h := startHeldRun(t, RigOptions{MarksMaxBytes: 64 << 10})
@@ -650,9 +567,6 @@ func TestMarksVLongStop2(t *testing.T) {
 	h.requireHeldPass(t, time.Now())
 }
 
-// marks-v-long-stop, third variant: as the second but with no gate: A's mark.<sid> does not decode,
-// so fan-out starts holding A's session (markheld.<sid>); its record is repaired once catch-up has
-// collected A's heads. Pass: the shared pass, firing also after the restart.
 func TestMarksVLongStop3(t *testing.T) {
 	t.Parallel()
 	h := startHeldRun(t, RigOptions{})
@@ -668,8 +582,6 @@ func TestMarksVLongStop3(t *testing.T) {
 	h.requireHeldPass(t, time.Now())
 }
 
-// undecodable puts in place of A's record bytes no reader decodes, as the operator, and answers
-// the record it stood at.
 func (h *heldRun) undecodable(t *testing.T) []byte {
 	t.Helper()
 	record, ok := vcopyRawKey(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession)
@@ -680,12 +592,1180 @@ func (h *heldRun) undecodable(t *testing.T) []byte {
 	return record
 }
 
-// awaitMarkheld waits until envoy_fanout holds markheld.<sid> of A, or with held false holds it no
-// more.
 func (h *heldRun) awaitMarkheld(t *testing.T, held bool) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("markheld.%s held %t", heldSession, held), func() (bool, bool) {
 		_, ok := vcopyRawKey(t, h.r, native.FanoutBucket, native.MarkHeldKeyPrefix+heldSession)
 		return ok, ok == held
 	})
+}
+
+func checkpointRecord(t *testing.T, r *Rig, partition uint32) (listenerwire.FanoutCheckpoint, bool) {
+	t.Helper()
+	msg, ok := r.FanoutAt(t, listenerwire.CheckpointKey(partition))
+	if !ok {
+		return listenerwire.FanoutCheckpoint{}, false
+	}
+	return decoded(t, "partition "+listenerwire.PartitionToken(partition)+"'s checkpoint", msg, listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint]), true
+}
+
+func awaitFrontier(t *testing.T, r *Rig, what string, partition uint32) time.Time {
+	t.Helper()
+	return testwait.Until(t, what, func() (time.Time, bool) {
+		c, ok := checkpointRecord(t, r, partition)
+		return c.EndsFrontierAt, ok && !c.EndsFrontierAt.IsZero()
+	})
+}
+
+func checkpointWrites(t *testing.T, kw *KeyWatch, partition uint32) []struct {
+	At         time.Time
+	Checkpoint listenerwire.FanoutCheckpoint
+} {
+	t.Helper()
+	var out []struct {
+		At         time.Time
+		Checkpoint listenerwire.FanoutCheckpoint
+	}
+	key := native.FanoutBucket + "/" + listenerwire.CheckpointKey(partition)
+	for _, w := range kw.Seen() {
+		if w.Key != key || w.Header.Get("KV-Operation") != "" {
+			continue
+		}
+		c, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](w.Data)
+		if err != nil {
+			t.Fatalf("decode the checkpoint written at %s: %v", w.At.Format(time.RFC3339Nano), err)
+		}
+		out = append(out, struct {
+			At         time.Time
+			Checkpoint listenerwire.FanoutCheckpoint
+		}{w.At, c})
+	}
+	return out
+}
+
+type settleGate struct {
+	reached, released, settled chan struct{}
+	reach, release, settle     sync.Once
+}
+
+func newSettleGate(t *testing.T) *settleGate {
+	g := &settleGate{reached: make(chan struct{}), released: make(chan struct{}), settled: make(chan struct{})}
+	t.Cleanup(g.Release)
+	return g
+}
+
+func (g *settleGate) Release() { g.release.Do(func() { close(g.released) }) }
+
+func (g *settleGate) options(opts service.Options) service.Options {
+	opts.LagReadHooks.BeforeReconcileSession = func(sid string) {
+		if sid == heldSession {
+			g.reach.Do(func() { close(g.reached) })
+			<-g.released
+		}
+	}
+	opts.LagReadHooks.ReconcileSettled = func(sid string) {
+		if sid == heldSession {
+			g.settle.Do(func() { close(g.settled) })
+		}
+	}
+	return opts
+}
+
+func (h *heldRun) crashRestart(t *testing.T, opts service.Options, release func()) {
+	t.Helper()
+	h.scraper.Watch(t, nil)
+	h.f.Crash(t, release)
+	h.f = h.start(t, opts)
+}
+
+func TestMarksVLongStop4(t *testing.T) {
+	t.Parallel()
+	h := startHeldRun(t, RigOptions{})
+	h.stop(t)
+	first := newSettleGate(t)
+	defer first.Release()
+	h.startLate(t, first.options(h.r.FanoutOptions(h.holder())))
+	testwait.Receive(t, "the start's reconcile to hold A's session before it settles it", first.reached)
+	second := newSettleGate(t)
+	defer second.Release()
+	h.crashRestart(t, second.options(h.r.FanoutOptions(h.holder())), first.Release)
+	testwait.Receive(t, "the restarted replica's reconcile to hold A's session before it settles it", second.reached)
+	h.awaitCollected(t)
+	ended := time.Now()
+	second.Release()
+	testwait.Receive(t, "the reconcile to settle A's session", second.settled)
+	h.requireHeldPass(t, ended)
+}
+
+func TestMarksVLongStop5(t *testing.T) {
+	t.Parallel()
+	h := startHeldRun(t, RigOptions{})
+	h.stop(t)
+	snap := fanouttest.SnapshotBucket(t, h.r.Ops, native.MarksBucket)
+	h.undecodable(t)
+	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.awaitMarkheld(t, true)
+	shut := h.f.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
+	defer shut.Release()
+	identity := h.r.StreamIdentity(t, "KV_"+native.MarksBucket) + "-gate"
+	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
+	h.awaitGate(t, "the gate under envoy_session_marks' new identity to hold ends", false)
+	fanouttest.RestoreMarks(t, h.r.Ops, snap, fanouttest.RestoreMarksOptions{MarksAlone: true})
+	h.awaitMarkheld(t, false)
+	h.awaitGate(t, "the gate to hold ends still once A's own hold ended", false)
+	h.awaitCollected(t)
+	ended := time.Now()
+	shut.Release()
+	h.r.AwaitMarksOn(t, h.f)
+	h.requireHeldPass(t, ended)
+}
+
+func TestMarksVLongStop7(t *testing.T) {
+	t.Parallel()
+	h := startHeldRun(t, RigOptions{MarksMaxBytes: 64 << 10})
+	h.stop(t)
+	filler := h.r.FillMarks(t)
+	identity := h.r.StreamIdentity(t, "KV_"+native.MarksBucket) + "-2"
+	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
+	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.awaitGate(t, "the start's reconcile gate to hold ends under envoy_session_marks' new identity", false)
+	fanoutIdentity := h.r.StreamIdentity(t, "KV_"+native.FanoutBucket) + "-empty"
+	fanouttest.RecreateBucket(t, h.r.Ops, native.FanoutBucket, h.r.partitions, fanoutIdentity, "long-stop-empty-"+fanoutIdentity)
+	if since := time.Since(h.stopped); since >= h.l.keep {
+		t.Fatalf("envoy_fanout's empty start came %s after S, not before S + K", since)
+	}
+	h.restart(t, h.r.FanoutOptions(h.holder()))
+	h.awaitGate(t, "the restarted replica's gate to hold ends after the empty start", false)
+	h.awaitCollected(t)
+	ended := time.Now()
+	h.r.FreeMarks(t, filler)
+	h.r.AwaitMarksOn(t, h.f)
+	h.requireHeldPass(t, ended)
+}
+
+func TestMarksVLongStop8(t *testing.T) {
+	t.Parallel()
+	const sessionC = "ses_longstop_c"
+	h := startHeldRun(t, RigOptions{})
+	c := h.r.Context(sessionC, 1, 1)
+	registerContexts(t, h.r, c)
+	_, p := h.r.MarkApplied(t, sessionC, 1, 1)
+	h.r.AwaitCheckpointPast(t, 0, p)
+	h.stop(t)
+	record := h.undecodable(t)
+	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.awaitMarkheld(t, true)
+	h.restart(t, h.r.FanoutOptions(h.holder()))
+	h.awaitMarkheld(t, true)
+	h.awaitCollected(t)
+	ended := time.Now()
+	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
+	h.awaitMarkheld(t, false)
+	released := time.Now()
+	h.requireHeldPass(t, ended)
+	seq, err := h.r.Senders.Daemon(testnats.Context(t), sessionC, []byte(`{"test":"a source once A's hold ended"}`))
+	if err != nil {
+		t.Fatalf("store a source of %s: %v", sessionC, err)
+	}
+	h.r.AwaitCheckpointPast(t, 0, seq)
+	testwait.Until(t, "a commit with no hold standing to leave the frontier out", func() (listenerwire.FanoutCheckpoint, bool) {
+		cp, ok := checkpointRecord(t, h.r, 0)
+		return cp, ok && cp.SourceSeq >= seq && cp.EndsFrontierAt.IsZero()
+	})
+	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+sessionC, vcopyUndecodable)
+	h.r.Mark(t, sessionC, 1, 2)
+	testwait.Until(t, "C's hold to begin", func() (bool, bool) {
+		_, ok := vcopyRawKey(t, h.r, native.FanoutBucket, native.MarkHeldKeyPrefix+sessionC)
+		return ok, ok
+	})
+	heldFrom := time.Now()
+	frontier := awaitFrontier(t, h.r, "the checkpoint record to carry a frontier again from C's hold on", 0)
+	if frontier.Before(released) {
+		t.Errorf("C's hold set the frontier %s, before A's hold ended at %s", frontier.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano))
+	}
+	testwait.Span(t, standsFor, "C stays held")
+	for _, s := range h.scraper.Samples() {
+		name, labels := seriesLabels(t, s.Series)
+		if name != service.EndsLagSeries || labels["partition"] != "0" || s.At.Before(heldFrom.Add(2*LagScrapeEvery)) {
+			continue
+		}
+		want := s.At.Sub(frontier).Seconds()
+		if s.Value <= 0 || s.Value < want-2 || s.Value > want+2 {
+			t.Errorf("while C is held the lag on ends reads %g at %s, want above 0 and counted from the frontier %s, about %.1f", s.Value, s.At.Format(time.RFC3339Nano), frontier.Format(time.RFC3339Nano), want)
+			return
+		}
+	}
+}
+
+func longStopNinth(t *testing.T, restarts int) {
+	t.Helper()
+	h := startHeldRun(t, RigOptions{})
+	h.stop(t)
+	record := h.undecodable(t)
+	var sources []uint64
+	for i := range 3 * 16 {
+		seq, err := h.r.Senders.Daemon(testnats.Context(t), "ses_longstop_mail", []byte(`{"test":"many `+strconv.Itoa(i)+`"}`))
+		if err != nil {
+			t.Fatalf("store message %d: %v", i, err)
+		}
+		sources = append(sources, seq)
+	}
+	retirement := lastRetirementSource(t, h)
+	writes := &KeyWatch{}
+	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0))
+	listing := newVcopyHold(t)
+	defer listing.Release()
+	listed := func(opts service.Options) service.Options {
+		opts.LagReadHooks.BeforeMarkcopyListing = listing.wait
+		return opts
+	}
+	h.startLate(t, listed(h.r.FanoutOptions(h.holder())))
+	listing.await(t, "the start's reconcile to be held before its markcopy.* listing returns")
+	h.r.AwaitCheckpointPast(t, 0, max(retirement, sources[len(sources)-1]))
+	for range restarts {
+		previous := listing
+		listing = newVcopyHold(t)
+		defer listing.Release()
+		h.crashRestart(t, listed(h.r.FanoutOptions(h.holder())), previous.Release)
+		listing.await(t, "the restarted replica's reconcile to be held before its listing returns")
+		h.r.AwaitCheckpointPast(t, 0, retirement)
+	}
+	listing.Release()
+	h.awaitMarkheld(t, true)
+	h.awaitCollected(t)
+	ended := time.Now()
+	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
+	h.awaitMarkheld(t, false)
+	h.requireHeldPass(t, ended)
+	stored := sourceStoredAt(t, h.r, retirement)
+	var frontier time.Time
+	for _, w := range checkpointWrites(t, writes, 0) {
+		if !w.At.Before(ended) {
+			break
+		}
+		switch {
+		case w.Checkpoint.EndsFrontierAt.IsZero():
+			t.Errorf("the commit at %s, through %d, carries no frontier while a hold stood", w.At.Format(time.RFC3339Nano), w.Checkpoint.SourceSeq)
+			return
+		case frontier.IsZero():
+			frontier = w.Checkpoint.EndsFrontierAt
+			if frontier.After(stored) {
+				t.Errorf("the first activation set the frontier %s, after A's retirement source %d stored at %s", frontier.Format(time.RFC3339Nano), retirement, stored.Format(time.RFC3339Nano))
+			}
+		case !w.Checkpoint.EndsFrontierAt.Equal(frontier):
+			t.Errorf("the commit at %s carries the frontier %s, want the first activation's %s kept", w.At.Format(time.RFC3339Nano), w.Checkpoint.EndsFrontierAt.Format(time.RFC3339Nano), frontier.Format(time.RFC3339Nano))
+			return
+		}
+	}
+	if frontier.IsZero() {
+		t.Fatal("no checkpoint commit came while the hold stood")
+	}
+}
+
+func lastRetirementSource(t *testing.T, h *heldRun) uint64 {
+	t.Helper()
+	var last uint64
+	for _, c := range h.contexts {
+		last = max(last, c.Landed())
+	}
+	return last
+}
+
+func TestMarksVLongStop9(t *testing.T) {
+	t.Parallel()
+	longStopNinth(t, 0)
+}
+
+func TestMarksVLongStop9Restarts(t *testing.T) {
+	t.Parallel()
+	longStopNinth(t, 2)
+}
+
+func TestMarksVLongStop12(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	scraper := startLagScraper(t)
+	writes := fanouttest.NewMarkHooks()
+	f := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Writes: writes}))
+	r.AwaitMarksOn(t, f)
+	scraper.Watch(t, f)
+	contexts := []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
+	registerContexts(t, r, contexts...)
+	r.MarkApplied(t, heldSession, 1, 1)
+	hold := writes.HoldRecordWrite(heldSession)
+	defer hold.Release()
+	_, p := r.Mark(t, heldSession, 1, 2)
+	testwait.Receive(t, "the new mark's record write to be held", hold.Held())
+	marked := sourceStoredAt(t, r, p)
+	var last uint64
+	for i := range 16 + 4 {
+		seq, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_mail", []byte(`{"test":"past the batch bound `+strconv.Itoa(i)+`"}`))
+		if err != nil {
+			t.Fatalf("store message %d: %v", i, err)
+		}
+		last = seq
+	}
+	r.AwaitCheckpointPast(t, 0, last)
+	bound := time.Now()
+	retired := retireOwn(t, r, contexts)
+	frontier := awaitFrontier(t, r, "the commit past the batch bound to carry the frontier of the held write", 0)
+	if frontier.After(marked) {
+		t.Errorf("the held write's frontier is %s, after the new mark's source stored at %s", frontier.Format(time.RFC3339Nano), marked.Format(time.RFC3339Nano))
+	}
+	firesBy := frontier.Add(l.threshold + 2*judgeStep)
+	testwait.Span(t, time.Until(firesBy.Add(LagScrapeEvery)), "the lag on ends to pass T while the write is held")
+	if since := time.Since(retired); since >= l.keep {
+		t.Fatalf("the write is released %s after A's retirement, not before it is older than K", since)
+	}
+	samples := scraper.Samples()
+	l.requireFiring(t, "while the new mark's write is held", samples, map[time.Time]bool{firesBy: true})
+	if !firesBy.Before(bound.Add(l.keep)) {
+		t.Errorf("the alert is judged firing at %s, not before S + K, %s", firesBy.Format(time.RFC3339Nano), bound.Add(l.keep).Format(time.RFC3339Nano))
+	}
+	for _, s := range samples {
+		name, labels := seriesLabels(t, s.Series)
+		if name != service.EndsLagSeries || labels["partition"] != "0" || s.At.Before(bound.Add(2*LagScrapeEvery)) {
+			continue
+		}
+		if from := s.At.Sub(marked).Seconds(); s.Value < from-2 {
+			t.Errorf("past the batch bound the lag on ends reads %g at %s, want it counted from at or before the new mark's source, at least %.1f", s.Value, s.At.Format(time.RFC3339Nano), from)
+			return
+		}
+	}
+	requireLagLabels(t, samples, 1)
+	hold.Release()
+	requireEnded(t, "A's own retirement once the write's outcome settles", endAnswered(t, r, "once the write settles", heldSession, "", native.MarkEndCaseC, 2), native.MarkEndCaseC, 2)
+	endedAt(t, r, "A's own retirement once the write's outcome settles", heldSession, native.MarkEndCaseC, 2)
+}
+
+func TestMarksVLongStop14(t *testing.T) {
+	t.Parallel()
+	r, f := startOwnerRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	scraper := startLagScraper(t)
+	scraper.Watch(t, f)
+	c := r.Context(heldSession, 1, 1)
+	registerContexts(t, r, c)
+	r.MarkApplied(t, heldSession, 1, 1)
+	_, release := fanouttest.UndecodedAuthorityHead(t, r.Ops, f.Proxy, heldSession, fanouttest.Unanswered, vrAuthority(2, false, Project, "P6"))
+	t.Cleanup(release)
+	retireOwn(t, r, []*fanouttest.HeadContext{c})
+	frontier := awaitFrontier(t, r, "the wait of A's end (c) on the held read to carry the frontier", 0)
+	firesBy := frontier.Add(l.threshold + 2*judgeStep)
+	testwait.Span(t, time.Until(firesBy.Add(LagScrapeEvery)), "the lag on ends to pass T while the read is held")
+	requireStands(t, r, "while the read is held", heldSession, 1)
+	l.requireFiring(t, "while the authority read is held", scraper.Samples(), map[time.Time]bool{firesBy: true})
+	release()
+	requireEnded(t, "A's own retirement once the read names another binding", endAnswered(t, r, "once the read answers", heldSession, "", native.MarkEndCaseC, 1), native.MarkEndCaseC, 1)
+	testwait.Until(t, "the frontier to clear once end (c) applied", func() (listenerwire.FanoutCheckpoint, bool) {
+		cp, ok := checkpointRecord(t, r, 0)
+		return cp, ok && cp.EndsFrontierAt.IsZero()
+	})
+	requireLagLabels(t, scraper.Samples(), 1)
+}
+
+type longStopTurns struct {
+	calls chan func(context.Context, *scan.Partition)
+}
+
+func newLongStopTurns() *longStopTurns {
+	return &longStopTurns{calls: make(chan func(context.Context, *scan.Partition))}
+}
+
+func (c *longStopTurns) turn(ctx context.Context, partition uint32, p *scan.Partition) {
+	if partition != 0 {
+		return
+	}
+	for {
+		select {
+		case call := <-c.calls:
+			call(ctx, p)
+		default:
+			return
+		}
+	}
+}
+
+func (c *longStopTurns) call(t *testing.T, f func(context.Context, *scan.Partition)) {
+	t.Helper()
+	done := make(chan struct{})
+	select {
+	case c.calls <- func(ctx context.Context, p *scan.Partition) {
+		defer close(done)
+		f(ctx, p)
+	}:
+	case <-testwait.Context(t).Done():
+		t.Fatal("no turn of partition 0 took the test call")
+	}
+	testwait.Receive(t, "partition 0 to finish the test call", done)
+}
+
+func restoreNotificationsAt(t *testing.T, r *Rig, snapshot testnats.StreamSnapshot) listenerwire.RecoveryLink {
+	t.Helper()
+	ctx := testnats.Context(t)
+	js := r.Ops.JetStream(bus.Stream)
+	if err := js.DeleteStream(ctx, bus.Stream); err != nil {
+		t.Fatalf("delete the notification stream before its restore: %v", err)
+	}
+	if err := testnats.RestoreStream(ctx, r.Ops.Conn(bus.Stream), bus.Stream, snapshot); err != nil {
+		t.Fatalf("restore the notification stream: %v", err)
+	}
+	legacy, err := r.Ops.Conn(bus.Stream).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the restored notification stream: %v", err)
+	}
+	testnats.AwaitStreamCopies(t, legacy, bus.Stream, 3)
+	identity := r.StreamIdentity(t, bus.Stream) + "-restored"
+	link := fanouttest.ReidentifyNotifications(t, r.Ops, identity, "long-stop-"+identity)
+	for partition := range r.partitions {
+		if _, err := js.CreateConsumer(ctx, bus.Stream, scan.ConsumerConfig(partition)); err != nil {
+			t.Fatalf("restore partition %d's notification durable: %v", partition, err)
+		}
+	}
+	config := topology.CatchupRetirementsFixedSettings().Config
+	if _, err := legacy.AddConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("restore catch-up's retirement durable: %v", err)
+	}
+	return link
+}
+
+func TestRestoreNotificationsAtReusesTheKeptSequence(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	first, err := r.Senders.Daemon(testnats.Context(t), "ses_restore_first", []byte(`{"before":"snapshot"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := testnats.SnapshotStream(testnats.Context(t), r.Ops.Conn(bus.Stream), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discarded, err := r.Senders.Daemon(testnats.Context(t), "ses_restore_second", []byte(`{"after":"snapshot"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := restoreNotificationsAt(t, r, snapshot)
+	reused, err := r.Senders.Daemon(testnats.Context(t), "ses_restore_third", []byte(`{"new":"source"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if discarded != first+1 || reused != discarded {
+		t.Fatalf("snapshot through %d, discarded %d, restored write %d: want the discarded sequence reused", first, discarded, reused)
+	}
+	got, err := r.Ops.Leader(bus.Stream).MessageAt(testnats.Context(t), bus.Stream, reused)
+	if err != nil || string(got.Data) != `{"new":"source"}` {
+		t.Fatalf("reused sequence %d holds %q (%v), want the new source", reused, got.Data, err)
+	}
+	status, err := r.Ops.Leader(bus.Stream).StreamStatus(testnats.Context(t), bus.Stream, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupRecoveryRecord]([]byte(status.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+link.To]))
+	if err != nil || record.StreamID != link.To || record.PreviousStreamID != link.From || record.RestoredThrough != first {
+		t.Fatalf("the recovery record is %+v (%v), want the new identity %s from %s through %d", record, err, link.To, link.From, first)
+	}
+}
+
+func TestMarksVLongStop13(t *testing.T) {
+	t.Parallel()
+	h := startHeldRun(t, RigOptions{})
+	h.f.Stop(t)
+	h.scraper.Watch(t, nil)
+	turns := newLongStopTurns()
+	var inject atomic.Bool
+	var faults fanouttest.StoredTimeFaults
+	var injected time.Time
+	opts := h.r.FanoutOptions(h.holder())
+	opts.HoldHooks.Turn = turns.turn
+	opts.LagReadHooks.BeforeStoredTime = faults.Hook(opts.Settings.Holder)
+	opts.LagReadHooks.BeforeOwedInfo = func(ctx context.Context, _ uint32) (*bus.StreamStatus, error) {
+		if !inject.Swap(false) {
+			return nil, nil
+		}
+		status, err := h.r.Ops.Leader(bus.Stream).StreamStatus(ctx, bus.Stream, "")
+		if err != nil {
+			return nil, err
+		}
+		injected = status.ServerTime.Add(3 * contracts.ClockSkewBound / 2)
+		status.ServerTime = injected
+		return &status, nil
+	}
+	h.f = h.start(t, opts)
+	h.r.AwaitMarksOn(t, h.f)
+	var stored time.Time
+	testwait.Until(t, "a nothing-owed answer before the new source and A's hold", func() (scan.OwedRead, bool) {
+		var read scan.OwedRead
+		var readErr error
+		turns.call(t, func(ctx context.Context, p *scan.Partition) {
+			inject.Store(true)
+			read, readErr = p.ReadOwedNow(ctx)
+			if readErr != nil || read.Outcome != scan.OwedNothing {
+				return
+			}
+			fanouttest.FailStoredTimeReads(t, &faults, opts.Settings.Holder)
+			seq, err := h.r.Senders.Daemon(ctx, "ses_longstop_skew", []byte(`{"test":"after the nothing-owed answer"}`))
+			if err != nil {
+				t.Errorf("publish the source after the nothing-owed answer: %v", err)
+				return
+			}
+			stored = sourceStoredAt(t, h.r, seq)
+			h.undecodable(t)
+			h.r.Mark(t, heldSession, 1, 1)
+		})
+		return read, readErr == nil && read.Outcome == scan.OwedNothing
+	})
+	if ahead := injected.Sub(stored); ahead <= contracts.ClockSkewBound || ahead >= 2*contracts.ClockSkewBound {
+		t.Fatalf("the answer's server time leads the source by %s, want more than one bound and less than two", ahead)
+	}
+	h.awaitMarkheld(t, true)
+	frontier := awaitFrontier(t, h.r, "the failed read to use the last nothing-owed answer", 0)
+	if frontier.After(stored) {
+		t.Errorf("the frontier %s is after the next source's stored time %s", frontier, stored)
+	}
+	if want := injected.Add(-2 * contracts.ClockSkewBound); !frontier.Equal(want) {
+		t.Errorf("the frontier is %s, want the last answer's server time less twice the bound, %s", frontier, want)
+	}
+	fires := stored.Add(h.l.threshold + 2*judgeStep)
+	testwait.Span(t, time.Until(fires.Add(LagScrapeEvery)), "the next source's lag to pass T while the reads fail")
+	h.l.requireFiring(t, "once the next source's lag passes T", h.scraper.Samples(), map[time.Time]bool{fires: true})
+	requireLagLabels(t, h.scraper.Samples(), 1)
+}
+
+func TestMarksVLongStop6(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	h := &heldRun{r: r, l: l, scraper: startLagScraper(t)}
+	allowMarkerTTLs(t, r)
+	r.StartCatchup(t, l.catchupArgs()...)
+
+	writes := fanouttest.NewMarkHooks()
+	var armPause atomic.Bool
+	paused, resumeA := make(chan struct{}), make(chan struct{})
+	var pauseOnce, resumeOnce sync.Once
+	releaseA := func() { resumeOnce.Do(func() { close(resumeA) }) }
+	defer releaseA()
+	optsA := r.HookedFanoutOptions(h.holder(), CopyHooks{
+		Writes: writes,
+		Hold: scan.HoldHooks{
+			Turn: func(_ context.Context, partition uint32, _ *scan.Partition) {
+				if partition == 0 && armPause.Load() {
+					pauseOnce.Do(func() { close(paused) })
+					<-resumeA
+				}
+			},
+		},
+	})
+	a := r.StartFanout(t, 0, optsA)
+	r.AwaitMarksOn(t, a)
+	h.scraper.Watch(t, a)
+	h.contexts = []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
+	registerContexts(t, r, h.contexts...)
+	holdCreate := writes.HoldRecordWrite(heldSession)
+	defer holdCreate.Release()
+	_, p := r.Mark(t, heldSession, 1, 1)
+	testwait.Receive(t, "the deposed owner's create of A to be held after its copy", holdCreate.Held())
+	for i := range vcopyPastBound {
+		if _, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_6_filler", []byte(`{"test":"past bound `+strconv.Itoa(i)+`"}`)); err != nil {
+			t.Fatalf("store filler %d: %v", i, err)
+		}
+	}
+	r.AwaitCheckpointPast(t, 0, p)
+
+	h.scraper.Watch(t, nil)
+	armPause.Store(true)
+	testwait.Receive(t, "the deposed owner's partition loop to pause", paused)
+	refuseLive := a.Proxy.RefuseRequests("$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(0), "")
+	defer refuseLive.Release()
+	testwait.Until(t, "the deposed owner's liveness key to age out", func() (bool, bool) {
+		_, ok := vcopyRawKey(t, r, topology.FanoutLivenessBucket, store.LivenessKey(0))
+		return ok, !ok
+	})
+	h.stopped = time.Now()
+	h.retired = retireOwn(t, r, h.contexts)
+
+	awaitPendingWrittenBack := func(what string) {
+		t.Helper()
+		testwait.Until(t, what, func() (marks.Pending, bool) {
+			owner := h.f.Owner(0)
+			if owner == nil {
+				return nil, false
+			}
+			pending := owner.MarkPending(heldSession)
+			_, ok := pending.(marks.PendingWrittenBack)
+			return pending, ok
+		})
+		if _, ok := vcopyRawKey(t, r, native.FanoutBucket, native.MarkHeldKeyPrefix+heldSession); ok {
+			t.Fatalf("%s: markheld.%s stands, want A held pending instead", what, heldSession)
+		}
+	}
+
+	h.startLate(t, r.FanoutOptions(h.holder()))
+	awaitPendingWrittenBack("the takeover's reconcile to leave A's view pending")
+	h.restart(t, r.FanoutOptions(h.holder()))
+	awaitPendingWrittenBack("the restarted replica to keep A's view pending")
+	frontier := awaitFrontier(t, r, "the running owner to carry the ends frontier", 0)
+
+	cpWatch := &KeyWatch{}
+	r.WatchKeys(t, cpWatch, native.FanoutBucket, listenerwire.CheckpointKey(0))
+	depCommits := a.Proxy.RecordPublishes("$KV." + topology.FanoutStateBucket + "." + listenerwire.CheckpointKey(0))
+
+	holdCreate.Release()
+	releaseA()
+	testwait.Until(t, "the deposed owner's create of A to land", func() (native.MarkRecord, bool) {
+		rec, ok := r.Record(t, heldSession)
+		return rec, ok && rec.N == 1
+	})
+	testwait.Until(t, "the deposed owner to try a checkpoint commit without a frontier", func() (int, bool) {
+		n := len(depCommits.Publishes())
+		return n, n > 0
+	})
+	testwait.Until(t, "the owner-key condition to stop the deposed owner", func() ([]uint32, bool) {
+		if cp, ok := checkpointRecord(t, r, 0); ok && cp.EndsFrontierAt.IsZero() {
+			t.Fatalf("the deposed owner's commit cleared the frontier: checkpoint is %+v", cp)
+		}
+		owned := a.Owned()
+		return owned, len(owned) == 0
+	})
+	for _, w := range checkpointWrites(t, cpWatch, 0) {
+		if w.Checkpoint.EndsFrontierAt.IsZero() {
+			t.Fatalf("a checkpoint commit at %s cleared the frontier while A stayed pending: %+v", w.At.Format(time.RFC3339Nano), w.Checkpoint)
+		}
+	}
+	if cp, ok := checkpointRecord(t, r, 0); !ok || !cp.EndsFrontierAt.Equal(frontier) {
+		t.Fatalf("after the deposed owner's loop ran, checkpoint is %+v (found %t), want frontier %s kept", cp, ok, frontier.Format(time.RFC3339Nano))
+	}
+
+	h.awaitCollected(t)
+	ended := time.Now()
+	id, _ := r.Mark(t, heldSession, 1, 1)
+	if answer := r.AwaitAnswer(t, heldSession, id); answer.Applied == nil {
+		t.Fatalf("the owner's retry of A's mark is answered %+v, want applied", answer.MarkAnswer)
+	}
+	testwait.Until(t, "A's pending view to settle once the owner retried N 1", func() (marks.Pending, bool) {
+		owner := h.f.Owner(0)
+		if owner == nil {
+			return nil, false
+		}
+		pending := owner.MarkPending(heldSession)
+		_, settled := pending.(marks.NotPending)
+		return pending, settled
+	})
+	h.requireHeldPass(t, ended)
+}
+
+// The checkpoint write stands in for INFRA-8633's part (8); the session hold itself uses HoldSession.
+func plantLowestHeld(t *testing.T, r *Rig, seq uint64) {
+	t.Helper()
+	cp, ok := checkpointRecord(t, r, 0)
+	if !ok {
+		t.Fatal("partition 0 has no committed checkpoint to name a held source in")
+	}
+	cp.LowestHeldStreamID = r.StreamIdentity(t, bus.Stream)
+	cp.LowestHeldSeq = &seq
+	value, err := listenerwire.EncodeFanout(cp)
+	if err != nil {
+		t.Fatalf("encode the checkpoint naming the held source %d: %v", seq, err)
+	}
+	vcopyPut(t, r, native.FanoutBucket, listenerwire.CheckpointKey(0), value)
+}
+
+func setupHeldD(t *testing.T, r *Rig, turns *longStopTurns) (*fanouttest.HeadContext, uint64, time.Time) {
+	t.Helper()
+	const sessionD = "ses_longstop_d"
+	dCtx := r.Context(sessionD, 1, 1)
+	registerContexts(t, r, dCtx)
+	var heldSeq uint64
+	turns.call(t, func(ctx context.Context, p *scan.Partition) {
+		var err error
+		heldSeq, err = r.Senders.Daemon(ctx, sessionD, []byte(`{"test":"D held source"}`))
+		if err != nil {
+			t.Errorf("publish D's held source: %v", err)
+			return
+		}
+		p.HoldSession(sessionD, protocol.HoldUnavailable, dCtx.Ctx, protocol.Position{StreamID: p.Identity(), Seq: heldSeq}, time.Now())
+	})
+	heldAt := sourceStoredAt(t, r, heldSeq)
+	afterSeq, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_after_d", []byte(`{"test":"after D held source"}`))
+	if err != nil {
+		t.Fatalf("publish a source after D's held source: %v", err)
+	}
+	r.AwaitCheckpointPast(t, 0, afterSeq)
+	return dCtx, heldSeq, heldAt
+}
+
+func TestMarksVLongStop10(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	h := &heldRun{r: r, l: l, scraper: startLagScraper(t)}
+	turns1 := newLongStopTurns()
+	opts1 := r.FanoutOptions(h.holder())
+	opts1.HoldHooks.Turn = turns1.turn
+	h.f = h.start(t, opts1)
+	r.AwaitMarksOn(t, h.f)
+	h.contexts = []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
+	registerContexts(t, r, h.contexts...)
+	_, p := r.MarkApplied(t, heldSession, 1, 1)
+	r.AwaitCheckpointPast(t, 0, p)
+	dCtx, heldSeq, heldAt := setupHeldD(t, r, turns1)
+
+	h.stop(t)
+	if since := h.stopped.Sub(heldAt); since >= l.threshold/2 {
+		t.Fatalf("D's hold began %s before S, want within T/2 (%s)", since, l.threshold/2)
+	}
+	record := h.undecodable(t)
+	plantLowestHeld(t, r, heldSeq)
+
+	turns2 := newLongStopTurns()
+	opts2 := r.FanoutOptions(h.holder())
+	opts2.HoldHooks.Turn = turns2.turn
+	startAt := h.stopped.Add(l.keep - l.threshold)
+	testwait.Span(t, time.Until(startAt), "fan-out stays stopped until S + K - T")
+	h.f = h.start(t, opts2)
+	h.started = time.Now()
+	h.awaitMarkheld(t, true)
+	frontier := awaitFrontier(t, r, "A's hold to set the ends frontier from D's held source", 0)
+	if frontier.After(heldAt) {
+		t.Fatalf("the frontier is %s, after D's held source stored at %s", frontier.Format(time.RFC3339Nano), heldAt.Format(time.RFC3339Nano))
+	}
+	firesBy := laterOf(h.started.Add(2*LagScrapeEvery), heldAt.Add(l.threshold+2*judgeStep))
+	testwait.Span(t, time.Until(firesBy.Add(LagScrapeEvery)), "the alert to fire before D's hold ends")
+	if since := time.Since(heldAt); since >= l.keep {
+		t.Fatalf("D's hold ends %s after D's source, not before K (%s)", since, l.keep)
+	}
+	turns2.call(t, func(_ context.Context, p *scan.Partition) {
+		p.EndHoldCause(dCtx.SID, protocol.HoldUnavailable, dCtx.Ctx)
+	})
+	afterRelease, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_after_release", []byte(`{"test":"after D released"}`))
+	if err != nil {
+		t.Fatalf("publish a source after D's release: %v", err)
+	}
+	r.AwaitCheckpointPast(t, 0, afterRelease)
+	releasedAt := time.Now()
+	testwait.Span(t, standsFor, "A stays held after D's source is released")
+	ended := time.Now()
+	if cp, ok := checkpointRecord(t, r, 0); !ok || !cp.EndsFrontierAt.Equal(frontier) {
+		t.Fatalf("after D's release, checkpoint is %+v (found %t), want frontier %s kept", cp, ok, frontier.Format(time.RFC3339Nano))
+	}
+	samples := h.scraper.Samples()
+	for _, s := range samples {
+		name, labels := seriesLabels(t, s.Series)
+		if name != service.EndsLagSeries || labels["partition"] != "0" || s.At.Before(releasedAt) || !s.At.Before(ended) {
+			continue
+		}
+		want := s.At.Sub(frontier).Seconds()
+		if s.Value < want-2 || s.Value > want+2 {
+			t.Errorf("after D's release the lag on ends reads %g at %s, want it counted from %s (~%.1f)", s.Value, s.At.Format(time.RFC3339Nano), frontier.Format(time.RFC3339Nano), want)
+			break
+		}
+	}
+	l.requireFiring(t, "before and after D's source is released while A stays held", samples, map[time.Time]bool{
+		firesBy:                    true,
+		ended.Add(-LagScrapeEvery): true,
+	})
+	requireLagLabels(t, samples, 1)
+	vcopyPut(t, r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
+	h.awaitMarkheld(t, false)
+}
+
+func TestMarksVLongStop10ReadsFail(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	h := &heldRun{r: r, l: l, scraper: startLagScraper(t)}
+	turns1 := newLongStopTurns()
+	opts1 := r.FanoutOptions(h.holder())
+	opts1.HoldHooks.Turn = turns1.turn
+	h.f = h.start(t, opts1)
+	r.AwaitMarksOn(t, h.f)
+	h.contexts = []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
+	registerContexts(t, r, h.contexts...)
+	_, p := r.MarkApplied(t, heldSession, 1, 1)
+	r.AwaitCheckpointPast(t, 0, p)
+	_, heldSeq, heldAt := setupHeldD(t, r, turns1)
+
+	h.scraper.Watch(t, nil)
+	h.f.Stop(t)
+	plantLowestHeld(t, r, heldSeq)
+
+	holder := h.holder()
+	var faults fanouttest.StoredTimeFaults
+	var reads atomic.Int32
+	opts2 := r.FanoutOptions(holder)
+	answer := fanouttest.FailStoredTimeReads(t, &faults, holder)
+	failHook := faults.Hook(holder)
+	opts2.LagReadHooks.BeforeStoredTime = func(ctx context.Context, partition uint32, seq uint64) error {
+		if reads.Add(1) == 1 {
+			return nil
+		}
+		return failHook(ctx, partition, seq)
+	}
+	h.f = h.start(t, opts2)
+	r.AwaitMarksOn(t, h.f)
+	testwait.Until(t, "the activation's hold to end with no frontier carried", func() (listenerwire.FanoutCheckpoint, bool) {
+		cp, ok := checkpointRecord(t, r, 0)
+		return cp, ok && cp.EndsFrontierAt.IsZero()
+	})
+	if read, ok := h.f.Owner(0).LastOwedRead(); !ok || read.Answered != scan.OwedSource || read.Seq != heldSeq {
+		t.Fatalf("the new owner's last answered read is %+v (answered %t), want D's held source %d", read, ok, heldSeq)
+	}
+	record := h.undecodable(t)
+	r.Mark(t, heldSession, 1, 1)
+	h.awaitMarkheld(t, true)
+	frontier := awaitFrontier(t, r, "A's hold under failed reads to take the acquisition read's held source time", 0)
+	if !frontier.Equal(heldAt) {
+		t.Fatalf("the frontier is %s, want D's held source stored time %s", frontier.Format(time.RFC3339Nano), heldAt.Format(time.RFC3339Nano))
+	}
+	firesBy := heldAt.Add(l.threshold + 2*judgeStep)
+	testwait.Span(t, time.Until(firesBy.Add(LagScrapeEvery)), "the alert to fire while stored-time reads fail")
+	samples := h.scraper.Samples()
+	l.requireFiring(t, "while stored-time reads fail after the takeover", samples, map[time.Time]bool{firesBy: true})
+	requireLagLabels(t, samples, 1)
+	answer()
+	vcopyPut(t, r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
+	h.awaitMarkheld(t, false)
+}
+
+func TestMarksVLongStop10ReadsFailFromTakeover(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	h := &heldRun{r: r, l: l, scraper: startLagScraper(t)}
+	turns1 := newLongStopTurns()
+	opts1 := r.FanoutOptions(h.holder())
+	opts1.HoldHooks.Turn = turns1.turn
+	h.f = h.start(t, opts1)
+	r.AwaitMarksOn(t, h.f)
+	h.contexts = []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
+	registerContexts(t, r, h.contexts...)
+	_, p := r.MarkApplied(t, heldSession, 1, 1)
+	r.AwaitCheckpointPast(t, 0, p)
+	dCtx, heldSeq, heldAt := setupHeldD(t, r, turns1)
+
+	h.scraper.Watch(t, nil)
+	h.f.Stop(t)
+	record := h.undecodable(t)
+	plantLowestHeld(t, r, heldSeq)
+
+	holder := h.holder()
+	var faults fanouttest.StoredTimeFaults
+	answer := fanouttest.FailStoredTimeReads(t, &faults, holder)
+	turns2 := newLongStopTurns()
+	opts2 := r.FanoutOptions(holder)
+	opts2.HoldHooks.Turn = turns2.turn
+	opts2.LagReadHooks.BeforeStoredTime = faults.Hook(holder)
+	h.f = h.start(t, opts2)
+	h.awaitMarkheld(t, true)
+	frontier := awaitFrontier(t, r, "A's hold with no answered read to set EarliestFrontierAt", 0)
+	if !frontier.Equal(marks.EarliestFrontierAt) {
+		t.Fatalf("while reads fail from the takeover on, frontier is %s, want EarliestFrontierAt %s", frontier, marks.EarliestFrontierAt)
+	}
+	turns2.call(t, func(_ context.Context, p *scan.Partition) {
+		p.EndHoldCause(dCtx.SID, protocol.HoldUnavailable, dCtx.Ctx)
+	})
+	afterRelease, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_10_4_after", []byte(`{"test":"nothing owed"}`))
+	if err != nil {
+		t.Fatalf("publish a source after D's release: %v", err)
+	}
+	r.AwaitCheckpointPast(t, 0, afterRelease)
+	testwait.Span(t, time.Until(heldAt.Add(l.threshold+2*judgeStep)), "D's source to be older than T before reads answer")
+	whileFailing := time.Now()
+	if since := whileFailing.Sub(heldAt); since >= l.keep {
+		t.Fatalf("reads answer %s after D's source, not before K (%s)", since, l.keep)
+	}
+	answer()
+	moved := testwait.Until(t, "the frontier to move once from EarliestFrontierAt to D's held source time", func() (time.Time, bool) {
+		cp, ok := checkpointRecord(t, r, 0)
+		return cp.EndsFrontierAt, ok && !cp.EndsFrontierAt.IsZero() && !cp.EndsFrontierAt.Equal(marks.EarliestFrontierAt)
+	})
+	if !moved.Equal(heldAt) {
+		t.Fatalf("once reads answered, the frontier moved to %s, want D's held source stored time %s", moved.Format(time.RFC3339Nano), heldAt.Format(time.RFC3339Nano))
+	}
+	testwait.Span(t, 5*time.Second, "the alert to stay firing after the move")
+	afterMove := time.Now()
+	samples := h.scraper.Samples()
+	l.requireFiring(t, "while reads failed and after the frontier moved to D's source", samples, map[time.Time]bool{
+		whileFailing:                   true,
+		afterMove.Add(-LagScrapeEvery): true,
+	})
+	requireLagLabels(t, samples, 1)
+	vcopyPut(t, r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
+	h.awaitMarkheld(t, false)
+}
+
+func TestMarksVLongStop10NewIdentity(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	h := &heldRun{r: r, l: l, scraper: startLagScraper(t)}
+	turns1 := newLongStopTurns()
+	opts1 := r.FanoutOptions(h.holder())
+	opts1.HoldHooks.Turn = turns1.turn
+	h.f = h.start(t, opts1)
+	r.AwaitMarksOn(t, h.f)
+	h.contexts = []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
+	registerContexts(t, r, h.contexts...)
+	_, p := r.MarkApplied(t, heldSession, 1, 1)
+	r.AwaitCheckpointPast(t, 0, p)
+
+	snap, err := testnats.SnapshotStream(testnats.Context(t), r.Ops.Conn(bus.Stream), bus.Stream)
+	if err != nil {
+		t.Fatalf("snapshot %s before D's source: %v", bus.Stream, err)
+	}
+	dCtx, heldSeq, _ := setupHeldD(t, r, turns1)
+
+	h.scraper.Watch(t, nil)
+	h.f.Stop(t)
+	record := h.undecodable(t)
+	plantLowestHeld(t, r, heldSeq)
+
+	holder := h.holder()
+	var faults fanouttest.StoredTimeFaults
+	answer := fanouttest.FailStoredTimeReads(t, &faults, holder)
+	turns2 := newLongStopTurns()
+	opts2 := r.FanoutOptions(holder)
+	opts2.AuthorityPassEvery = 10 * time.Minute
+	opts2.FenceRefreshEvery = 10 * time.Minute
+	opts2.HoldHooks.Turn = turns2.turn
+	opts2.LagReadHooks.BeforeStoredTime = faults.Hook(holder)
+	h.f = h.start(t, opts2)
+	h.awaitMarkheld(t, true)
+	ownerBefore := h.f.Owner(0)
+	frontier := awaitFrontier(t, r, "A's hold with no answered read to set EarliestFrontierAt", 0)
+	if !frontier.Equal(marks.EarliestFrontierAt) {
+		t.Fatalf("while reads fail, frontier is %s, want EarliestFrontierAt", frontier)
+	}
+	turns2.call(t, func(_ context.Context, p *scan.Partition) {
+		p.EndHoldCause(dCtx.SID, protocol.HoldUnavailable, dCtx.Ctx)
+	})
+	link := restoreNotificationsAt(t, r, snap)
+	const replacement = `{"test":"replacement source at kept sequence"}`
+	for seq := uint64(0); seq < heldSeq; {
+		seq, err = r.Senders.Daemon(testnats.Context(t), "ses_longstop_10_5_new", []byte(replacement))
+		if err != nil {
+			t.Fatalf("publish replacement source into restored %s: %v", bus.Stream, err)
+		}
+	}
+	reused, err := r.Ops.Leader(bus.Stream).MessageAt(testnats.Context(t), bus.Stream, heldSeq)
+	if err != nil || string(reused.Data) != replacement {
+		t.Fatalf("restored sequence %d holds %q (%v), want the replacement source %q", heldSeq, reused.Data, err, replacement)
+	}
+	answer()
+	testwait.Until(t, "an owed read to answer under ENVOY_NOTIFICATIONS' new identity", func() (scan.OwedRead, bool) {
+		owner := h.f.Owner(0)
+		if owner == nil {
+			return scan.OwedRead{}, false
+		}
+		if owner != ownerBefore {
+			t.Fatalf("partition 0 re-activated across the restore, dropping the kept move before the read answered")
+		}
+		read, ok := owner.LastOwedRead()
+		return read, ok && (read.StreamID == link.To || read.NothingOwedStreamID == link.To)
+	})
+	testwait.Span(t, 5*time.Second, "the frontier to stay at EarliestFrontierAt after the new identity's read")
+	ended := time.Now()
+	if cp, ok := checkpointRecord(t, r, 0); !ok || !cp.EndsFrontierAt.Equal(marks.EarliestFrontierAt) {
+		t.Fatalf("after ENVOY_NOTIFICATIONS changed identity, checkpoint is %+v (found %t), want EarliestFrontierAt kept", cp, ok)
+	}
+	samples := h.scraper.Samples()
+	l.requireFiring(t, "while the frontier stays at EarliestFrontierAt under the new identity", samples, map[time.Time]bool{
+		ended.Add(-LagScrapeEvery): true,
+	})
+	requireLagLabels(t, samples, 1)
+	vcopyPut(t, r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
+	h.awaitMarkheld(t, false)
+}
+
+func TestMarksVLongStop10RestartBeforeMove(t *testing.T) {
+	t.Parallel()
+	r := StartRig(t, RigOptions{})
+	l := longStopOf(r.Settings)
+	h := &heldRun{r: r, l: l, scraper: startLagScraper(t)}
+	turns1 := newLongStopTurns()
+	opts1 := r.FanoutOptions(h.holder())
+	opts1.HoldHooks.Turn = turns1.turn
+	h.f = h.start(t, opts1)
+	r.AwaitMarksOn(t, h.f)
+	h.contexts = []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
+	registerContexts(t, r, h.contexts...)
+	_, p := r.MarkApplied(t, heldSession, 1, 1)
+	r.AwaitCheckpointPast(t, 0, p)
+	_, heldSeq, _ := setupHeldD(t, r, turns1)
+
+	h.scraper.Watch(t, nil)
+	h.f.Stop(t)
+	record := h.undecodable(t)
+	plantLowestHeld(t, r, heldSeq)
+
+	holder := h.holder()
+	var faults fanouttest.StoredTimeFaults
+	fanouttest.FailStoredTimeReads(t, &faults, holder)
+	opts2 := r.FanoutOptions(holder)
+	opts2.LagReadHooks.BeforeStoredTime = faults.Hook(holder)
+	h.f = h.start(t, opts2)
+	h.awaitMarkheld(t, true)
+	before := awaitFrontier(t, r, "a checkpoint commit to carry EarliestFrontierAt before the restart", 0)
+	if !before.Equal(marks.EarliestFrontierAt) {
+		t.Fatalf("before the restart, checkpoint carries %s, want EarliestFrontierAt", before)
+	}
+	firingFrom := time.Now().Add(2 * LagScrapeEvery)
+	testwait.Span(t, time.Until(firingFrom.Add(LagScrapeEvery)), "scrapes before the restart")
+
+	h.restart(t, r.FanoutOptions(h.holder()))
+	h.awaitMarkheld(t, true)
+	seq, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_10_6_after", []byte(`{"test":"after restart"}`))
+	if err != nil {
+		t.Fatalf("publish a source after the restart: %v", err)
+	}
+	r.AwaitCheckpointPast(t, 0, seq)
+	testwait.Span(t, standsFor, "A stays held after the restart")
+	ended := time.Now()
+	if cp, ok := checkpointRecord(t, r, 0); !ok || !cp.EndsFrontierAt.Equal(marks.EarliestFrontierAt) {
+		t.Fatalf("after the restart, checkpoint carries %+v (found %t), want EarliestFrontierAt kept", cp, ok)
+	}
+	samples := h.scraper.Samples()
+	var at []time.Time
+	for when := firingFrom.Truncate(judgeStep).Add(judgeStep); when.Before(ended); when = when.Add(judgeStep) {
+		at = append(at, when)
+	}
+	fired := l.firing(t, samples, at...)
+	for i, when := range at {
+		if !fired[i] {
+			t.Errorf("%s is quiet at %s across the restart while EarliestFrontierAt stood", LagRule, when.Format(time.RFC3339Nano))
+			break
+		}
+	}
+	requireLagLabels(t, samples, 1)
+	vcopyPut(t, r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
+	h.awaitMarkheld(t, false)
+}
+
+func checkpointStoredBytes(t *testing.T, r *Rig, partition uint32) int64 {
+	t.Helper()
+	stream := "KV_" + topology.FanoutStateBucket
+	subject := "$KV." + topology.FanoutStateBucket + "." + listenerwire.CheckpointKey(partition)
+	request, err := json.Marshal(map[string]string{"last_by_subj": subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := r.Ops.Conn(stream).Request("$JS.API.STREAM.MSG.GET."+stream, request, 5*time.Second)
+	if err != nil {
+		t.Fatalf("read partition %d's checkpoint message: %v", partition, err)
+	}
+	var answer struct {
+		Message struct {
+			Hdrs, Data string
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		t.Fatalf("decode partition %d's checkpoint message: %v", partition, err)
+	}
+	hdrs, err := base64.StdEncoding.DecodeString(answer.Message.Hdrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.StdEncoding.DecodeString(answer.Message.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int64(topology.StoredRecordBytes(len(subject), len(hdrs), len(data)))
+}
+
+func measureCheckpointSlack(t *testing.T, r *Rig) int64 {
+	t.Helper()
+	for slack := int64(16); slack <= 512; slack += 8 {
+		base := checkpointStoredBytes(t, r, 0)
+		raise := fanouttest.FillFanoutTo(t, r.Ops, base+slack)
+		seq, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_11_probe", []byte(`{"test":"room probe"}`))
+		if err != nil {
+			t.Fatalf("store room probe source: %v", err)
+		}
+		landed := false
+		for deadline := time.Now().Add(2*store.CheckpointEvery + 500*time.Millisecond); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if r.Checkpoint(t, 0) >= seq {
+				landed = true
+				break
+			}
+		}
+		raise()
+		r.AwaitCheckpointPast(t, 0, seq)
+		if landed {
+			return slack
+		}
+	}
+	t.Fatal("no checkpoint commit without ends_frontier_at landed with up to 512 bytes of slack")
+	return 0
+}
+
+func TestMarksVLongStop11(t *testing.T) {
+	t.Parallel()
+	h := startHeldRun(t, RigOptions{MarksMaxBytes: 64 << 10})
+	slack := measureCheckpointSlack(t, h.r)
+	h.stop(t)
+	filler := h.r.FillMarks(t)
+	identity := h.r.StreamIdentity(t, "KV_"+native.MarksBucket) + "-2"
+	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
+	writes := &KeyWatch{}
+	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0))
+	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	h.awaitGate(t, "the start's reconcile gate to hold ends under envoy_session_marks' new identity", false)
+	frontier := awaitFrontier(t, h.r, "the start under the gate to commit the ends frontier", 0)
+	rawAt, err := json.Marshal(frontier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fieldBytes := int64(len(`,"ends_frontier_at":`) + len(rawAt))
+	if fieldBytes <= 24 {
+		t.Fatalf("the ends_frontier_at field is only %d bytes, too small to separate commits", fieldBytes)
+	}
+	withField := checkpointStoredBytes(t, h.r, 0)
+	room := withField - fieldBytes + slack + 8
+	if room >= withField+slack-8 {
+		t.Fatalf("computed room %d does not lie below a commit with ends_frontier_at (%d + %d)", room, withField, slack)
+	}
+	raiseFanout := fanouttest.FillFanoutTo(t, h.r.Ops, room)
+	defer raiseFanout()
+
+	var firstFull, lastFull uint64
+	for i := range 3 {
+		seq, err := h.r.Senders.Daemon(testnats.Context(t), "ses_longstop_11_unfollowed", []byte(`{"test":"unfollowed `+strconv.Itoa(i)+`"}`))
+		if err != nil {
+			t.Fatalf("publish unfollowed source %d: %v", i, err)
+		}
+		if firstFull == 0 {
+			firstFull = seq
+		}
+		lastFull = seq
+	}
+	testwait.Span(t, 3*store.CheckpointEvery, "checkpoint attempts while envoy_fanout is full")
+	if got := h.r.Checkpoint(t, 0); got >= firstFull {
+		t.Fatalf("while envoy_fanout was full, partition 0's checkpoint reached %d, passing unfollowed source %d", got, firstFull)
+	}
+	h.restart(t, h.r.FanoutOptions(h.holder()))
+	h.awaitGate(t, "the restarted replica's gate to hold ends while envoy_fanout stays full", false)
+	testwait.Span(t, 3*store.CheckpointEvery, "checkpoint attempts after restart while envoy_fanout stays full")
+	if got := h.r.Checkpoint(t, 0); got >= firstFull {
+		t.Fatalf("after restart while envoy_fanout stayed full, partition 0's checkpoint reached %d, passing %d", got, firstFull)
+	}
+	raiseFanout()
+	h.r.AwaitCheckpointPast(t, 0, lastFull)
+	if cp, ok := checkpointRecord(t, h.r, 0); !ok || !cp.EndsFrontierAt.Equal(frontier) {
+		t.Fatalf("once room was freed, checkpoint is %+v (found %t), want frontier %s kept", cp, ok, frontier.Format(time.RFC3339Nano))
+	}
+	h.awaitCollected(t)
+	ended := time.Now()
+	for _, w := range checkpointWrites(t, writes, 0) {
+		if !w.At.Before(ended) {
+			break
+		}
+		if !w.Checkpoint.EndsFrontierAt.Equal(frontier) {
+			t.Errorf("the checkpoint committed at %s while the hold lasted carries %s, want %s", w.At.Format(time.RFC3339Nano), w.Checkpoint.EndsFrontierAt.Format(time.RFC3339Nano), frontier.Format(time.RFC3339Nano))
+			break
+		}
+	}
+	h.r.FreeMarks(t, filler)
+	h.r.AwaitMarksOn(t, h.f)
+	h.requireHeldPass(t, ended)
 }

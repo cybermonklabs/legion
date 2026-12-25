@@ -1,0 +1,17 @@
+Control mm-vlongstop-no-authority-hold of marks-v-long-stop (fourteenth): an end (c) waiting on a
+live head's unanswered authority read counts no hold on ends, so the lag on ends reads 0 while A's
+end (c) waits.
+It must fail TestTheFrontierFollowsTheHoldPredicate's unanswered-authority row, then TestMarksVLongStop14:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestTheFrontierFollowsTheHoldPredicate$/^a_live_loss-mark_head_whose_authority_read_is_withheld_beside_own-retired_heads$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_frontier.go
++++ b/packages/envoy/internal/fanout/scan/marks_frontier.go
+@@ -67,7 +67,7 @@
+ 		return false
+ 	}
+ 	r, f := &l.restore, &l.frontier
+-	if !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated || f.stateHeld || len(f.endCWaits) > 0 {
++	if !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated || f.stateHeld {
+ 		return true
+ 	}
+ 	for _, v := range f.pending {
