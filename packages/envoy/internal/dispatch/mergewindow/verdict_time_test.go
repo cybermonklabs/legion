@@ -28,6 +28,8 @@ type pacedWorker struct {
 	mu      sync.Mutex
 	numbers map[string]int
 	pace    time.Duration
+	pushed  string
+	peers   map[string]struct{}
 }
 
 func newPacedWorker(t *testing.T) (*pacedWorker, *conflicts.Client) {
@@ -44,10 +46,31 @@ func (w *pacedWorker) head(head string, number int) {
 	w.numbers[head] = number
 }
 
-func (w *pacedWorker) paced(pace time.Duration) {
+func (w *pacedWorker) pacePush(head string, number int, pace time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.pace = pace
+	w.numbers[head] = number
+	w.pace, w.pushed, w.peers = pace, head, make(map[string]struct{})
+}
+
+func (w *pacedWorker) answeredPeers(heads []string, beforePush string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	count := 0
+	for _, head := range heads {
+		if _, answered := w.peers[head]; head != beforePush && answered {
+			count++
+		}
+	}
+	return count
+}
+
+func verdictTimeAnswer(q conflicts.Question, head, protected int) conflicts.Answer {
+	a := conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}
+	if head != 0 && protected != 0 && head%conflictEvery == protected%conflictEvery {
+		a.Verdict, a.Files = conflicts.VerdictConflict, []string{"s.txt"}
+	}
+	return a
 }
 
 func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
@@ -71,15 +94,9 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.mu.Lock()
 	pace := w.pace
-	out := conflicts.Response{Answers: make([]conflicts.Answer, 0, len(req.Questions))}
-	for _, q := range req.Questions {
-		verdict, files := conflicts.VerdictClean, []string{}
-		head, knownHead := w.numbers[q.Head]
-		protected, knownProtected := w.numbers[q.Protected]
-		if knownHead && knownProtected && head%conflictEvery == protected%conflictEvery {
-			verdict, files = conflicts.VerdictConflict, []string{"s.txt"}
-		}
-		out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion})
+	out := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
+	for i, q := range req.Questions {
+		out.Answers[i] = verdictTimeAnswer(q, w.numbers[q.Head], w.numbers[q.Protected])
 	}
 	w.mu.Unlock()
 	timer := time.NewTimer(pace * time.Duration(len(req.Questions)))
@@ -88,6 +105,18 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 	case <-timer.C:
 	case <-r.Context().Done():
 		return
+	}
+	if pace > 0 {
+		w.mu.Lock()
+		for _, q := range req.Questions {
+			switch w.pushed {
+			case q.Head:
+				w.peers[q.Protected] = struct{}{}
+			case q.Protected:
+				w.peers[q.Head] = struct{}{}
+			}
+		}
+		w.mu.Unlock()
 	}
 	_ = json.NewEncoder(rw).Encode(out)
 }
@@ -98,10 +127,11 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		open        = 700
 		bound       = 30 * time.Second
 		perQuestion = 50 * time.Millisecond
+		wantHolders = "50,100,150,200,250,300"
 	)
 	r := newVerdictRig(t)
 	worker, client := newPacedWorker(t)
-	r.h.Evaluator.Worker, r.h.Evaluator.Clock, r.h.Evaluator.OnEvaluation = client, nil, nil
+	r.h.Evaluator.Worker, r.h.Evaluator.Clock = client, nil
 	r.h.Exec(`insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'alice') on conflict do nothing`)
 	r.h.Exec(`insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		select 'ACME-' || n, 'ACME', n, 'ACME-' || n, 'todo', 2, '{"kind":"system","id":"merge-window-test"}', lpad(n::text, 4, '0')
@@ -109,8 +139,15 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from generate_series(1, $1::int) n`, open)
 	began := time.Now()
+	heads := make([]string, open+1)
+	answers := make(mergewindow.Answers, open*(open-1)/2)
 	for n := 1; n <= open; n++ {
 		head := fmt.Sprintf("%040x", n)
+		heads[n] = head
+		for p := 1; p < n; p++ {
+			q := conflicts.Question{Head: head, Protected: heads[p]}
+			answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, p)
+		}
 		worker.head(head, n)
 		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
 		r.h.Settle(n, head)
@@ -120,32 +157,56 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		})
 	}
 	r.h.Reconcile()
+	mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 
+	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
+		begin
+			if exists (select 1 from newly_decided n join previously_decided p using (id)
+				where p.decided_at is null and n.decided_at is not null) then
+				perform pg_notify('verdict_time_decided', '');
+			end if;
+			return null;
+		end;
+		$$;
+		create trigger verdict_time_notify_decided after update on merge_window_events
+		referencing old table as previously_decided new table as newly_decided
+		for each statement execute function verdict_time_notify_decided()`)
+
+	firstDecision := make(chan struct{})
+	signalFirstDecision := sync.OnceFunc(func() { close(firstDecision) })
+	r.h.Evaluator.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) {
+		signalFirstDecision()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
+	journalChanged := hub.Wake("verdict_time_decided")
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 	hubDone, runDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
-	testcleanup.Add(t, func() { cancel(); <-runDone; <-hubDone })
+	testcleanup.Add(t, func() { cancel(); <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
 	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.Store.Pool, wake) }()
-	testwait.Until(t, "the window's first decision of every open pull request", func() (int, bool) {
-		var decided int
-		if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_decisions where repo = $1`, mergewindowtest.Repo).Scan(&decided); err != nil {
-			t.Fatal(err)
-		}
-		return decided, decided == open
-	})
+	testcleanup.Add(t, func() { cancel(); <-runDone })
+	testwait.Receive(t, "the window's first evaluation", firstDecision)
+	var decided int
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_decisions where repo = $1`, mergewindowtest.Repo).Scan(&decided); err != nil {
+		t.Fatal(err)
+	}
+	if decided != open {
+		t.Fatalf("the first pass recorded %d pull request decisions, want %d", decided, open)
+	}
+	if head, verdict, holders := decisionOf(t, r, 350); head != heads[350] || verdict != "held" || holders != wantHolders {
+		t.Fatalf("first decision for #350 is %s at %s held by %s; want held at %s by %s", verdict, head, holders, heads[350], wantHolders)
+	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
-	worker.paced(perQuestion)
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
-	worker.head(pushed, 350)
+	worker.pacePush(pushed, 350, perQuestion)
 	pushedAt := time.Now().UTC()
 	r.h.Push(350, pushed)
 	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
@@ -154,9 +215,12 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	}, nil, ""); err != nil {
 		t.Fatalf("journal the push of #350: %v", err)
 	}
-	requireDecidedWithin(t, r, "the push of #350", since, bound)
-	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != "50,100,150,200,250,300" {
-		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want it held at %s by #50 to #300", verdict, head, holders, pushed)
+	requireDecidedWithin(t, r, journalChanged, "the push of #350", "push", pushed, since, bound)
+	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
+		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
+	}
+	if peers := worker.answeredPeers(heads[1:], heads[350]); peers != open-1 {
+		t.Fatalf("the paced worker answered for the pushed head of #350 against %d other pull requests, want %d", peers, open-1)
 	}
 
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
@@ -164,8 +228,8 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	}
 	since = journalLastID(t, r)
 	r.results.fail("ACME-1")
-	appendIssueEvent(t, r, "ACME-1", "result.recorded")
-	requireDecidedWithin(t, r, "the failed result of #1's issue", since, bound)
+	resultEvent := appendIssueEvent(t, r, "ACME-1", "result.recorded")
+	requireDecidedWithin(t, r, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
@@ -180,16 +244,16 @@ func journalLastID(t *testing.T, r *verdictRig) int64 {
 	return id
 }
 
-func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64, bound time.Duration) {
+func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan struct{}, what, kind, sourceID string, since int64, bound time.Duration) {
 	t.Helper()
 	type row struct {
 		id              int64
 		number          int
-		kind            string
+		kind, sourceID  string
 		event, decision *time.Time
 	}
-	read := func() []row {
-		rows, err := r.h.Store.Pool.Query(t.Context(), `select id, number, kind, event_at, decided_at from merge_window_events
+	journal := testwait.UntilChanged(t, "a pass to decide each journal row of "+what, func() ([]row, bool, <-chan struct{}) {
+		rows, err := r.h.Store.Pool.Query(t.Context(), `select id, number, kind, source_id, event_at, decided_at from merge_window_events
 			where repo = $1 and id > $2 order by id`, mergewindowtest.Repo, since)
 		if err != nil {
 			t.Fatal(err)
@@ -198,7 +262,7 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64,
 		var read []row
 		for rows.Next() {
 			var x row
-			if err := rows.Scan(&x.id, &x.number, &x.kind, &x.event, &x.decision); err != nil {
+			if err := rows.Scan(&x.id, &x.number, &x.kind, &x.sourceID, &x.event, &x.decision); err != nil {
 				t.Fatal(err)
 			}
 			read = append(read, x)
@@ -206,16 +270,14 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64,
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		return read
-	}
-	journal := testwait.Until(t, "a pass to decide each journal row of "+what, func() ([]row, bool) {
-		journal := read()
-		for _, x := range journal {
+		found := false
+		for _, x := range read {
 			if x.decision == nil {
-				return journal, false
+				return read, false, journalChanged
 			}
+			found = found || x.kind == kind && x.sourceID == sourceID
 		}
-		return journal, len(journal) > 0
+		return read, found, journalChanged
 	})
 	for _, x := range journal {
 		took := x.decision.Sub(*x.event)

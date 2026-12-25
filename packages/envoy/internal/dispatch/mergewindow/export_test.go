@@ -69,6 +69,10 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 	return answers
 }
 
+func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
+	e.memo(repo, base).answers = answers
+}
+
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.
 func Budget(e *Evaluator, repo string) (int, bool) {
 	e.mu.Lock()
