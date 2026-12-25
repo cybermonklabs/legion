@@ -160,8 +160,10 @@ When the saved prompt can be sent without rejudging a review, the migration also
 An unentered terminal place gets no wait on the children:
 the candidate starts it once, at the same task, generation and place, while the real child is still open.
 The check fails if the child is already closed when the place starts, since that start would show nothing about a wait.
-The isolated project pause stays in force through the migration, the migration's way back run by `psql -X -v ON_ERROR_STOP=1` and the integrated predecessor's boot.
-Reapplication keeps one pending delivery and the candidate delivers it after resume.
+The isolated project pause stays in force through rollback and the integrated predecessor's boot.
+The proof runs the applicable ways back in reverse application order with `psql -X -v ON_ERROR_STOP=1`.
+Migrations with no way back stay recorded. The predecessor's boot does not change the migration set.
+Reapplication restores the candidate's migration set and keeps one pending delivery. The candidate delivers it after resume.
 Separately, the early paused copy runs the ordered ways back and boots the released `legion-v28.13.1` executable while its original controller pause stays active.
 That is the `legion` of the release's `legion-linux-amd64.tar.gz`, whose sha256 `e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c` and `legion version` the driver checks, and whose running process it reads from `/proc`.
 It runs `legion config check` and `legion start` on the tmux runtime that release ships, beside the archived v28.13.1 Dispatch, and reads its `/healthz` and `/legion/v1/state`.

@@ -3,8 +3,10 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,37 +29,36 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 		held[version] = true
 	}
 	pool := proof.st.Pool()
-	rows, err := pool.Query(t.Context(), `select version from schema_version order by applied_at desc, version desc`)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dsn := proof.cfg.PostgresDSN
+	before := v87RecordedVersions(t, dsn)
 	var selected []int
-	for rows.Next() {
-		var version int
-		if err := rows.Scan(&version); err != nil {
-			rows.Close()
-			t.Fatal(err)
-		}
+	for _, version := range before {
 		if !held[version] {
 			selected = append(selected, version)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+	if !slices.Contains(selected, pins.Migration) {
+		t.Fatalf("obsolete-holds way back selected %v without migration %d", selected, pins.Migration)
 	}
-	rows.Close()
-	if len(selected) != 1 || selected[0] != pins.Migration {
-		t.Fatalf("obsolete-holds way back selected %v, want only migration %d", selected, pins.Migration)
+	var reversed, retained []int
+	for _, version := range selected {
+		block, err := migrations.WayBack(version)
+		if errors.Is(err, migrations.ErrNoWayBack) && version != pins.Migration {
+			retained = append(retained, version)
+			continue
+		}
+		if err != nil || strings.TrimSpace(block) == "" {
+			t.Fatalf("obsolete-holds way back cannot read migration %d's published block: %v", version, err)
+		}
+		v87PSQL(t, dsn, strconv.Itoa(version)+".way-back.sql", strings.ReplaceAll(block, "<PROJECT>", f.Project))
+		reversed = append(reversed, version)
 	}
-	block, err := migrations.WayBack(pins.Migration)
-	if err != nil || strings.TrimSpace(block) == "" {
-		t.Fatalf("obsolete-holds way back does not have its migration's published block: %v", err)
+	wantEarlier := slices.DeleteFunc(slices.Clone(before), func(version int) bool {
+		return slices.Contains(reversed, version)
+	})
+	if actual := v87RecordedVersions(t, dsn); !slices.Equal(actual, wantEarlier) {
+		t.Fatalf("obsolete-holds way back recorded %v after reversing %v, want %v", actual, reversed, wantEarlier)
 	}
-	sql := filepath.Join(t.TempDir(), "way-back.sql")
-	if err := os.WriteFile(sql, []byte(strings.ReplaceAll(block, "<PROJECT>", f.Project)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	composedPostgresTool(t, "psql", proof.cfg.PostgresDSN, "-X", "-v", "ON_ERROR_STOP=1", "-f", sql)
 	currentBinary, currentDir, currentDist := board.binary, board.dir, board.webDist
 	root := os.Getenv("LEGION_E2E_COMPOSED_PREDECESSOR_ROOT")
 	driver := os.Getenv("LEGION_E2E_COMPOSED_PREDECESSOR_DRIVER")
@@ -94,6 +95,9 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 	if receipt.Revision != pins.Predecessor || receipt.Issue != f.Issue || receipt.Pause != f.Pause || receipt.Launches != 0 || !receipt.Complete {
 		t.Fatal("obsolete-holds did not observe the exact stopped predecessor boot on the same paused fixture")
 	}
+	if actual := v87RecordedVersions(t, dsn); !slices.Equal(actual, wantEarlier) {
+		t.Fatalf("obsolete-holds earlier boot recorded %v, want the unchanged rollback versions %v", actual, wantEarlier)
+	}
 	pause := f
 	readObsoleteHoldsFixture(t, pool, &pause)
 	if pause.Pause != f.Pause || pause.Phase == "held" {
@@ -101,11 +105,14 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 	}
 	assertObsoleteHoldsPausedOrQueued(t, pool, f, episode)
 	count, err := proof.st.Migrate(t.Context())
-	if err != nil || count != 1 {
-		t.Fatalf("obsolete-holds reapplication applied %d migrations, want one: %v", count, err)
+	if err != nil || count != len(reversed) {
+		t.Fatalf("obsolete-holds reapplication applied %d migrations, want %d: %v", count, len(reversed), err)
+	}
+	if actual, want := slices.Sorted(slices.Values(v87RecordedVersions(t, dsn))), slices.Sorted(slices.Values(before)); !slices.Equal(actual, want) {
+		t.Fatalf("obsolete-holds reapplication recorded %v, want %v", actual, want)
 	}
 	assertObsoleteHoldsPausedOrQueued(t, pool, f, episode)
 	composedCapture(t, f.Form+"-way-back-migration.json", map[string]any{
-		"selected": selected, "reapplied": count, "preceding_boot": receipt.Revision,
+		"selected": selected, "reversed": reversed, "retained": retained, "reapplied": count, "preceding_boot": receipt.Revision,
 	})
 }
