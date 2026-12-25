@@ -136,10 +136,7 @@ Each item below names a case and how it is driven, then what each session's cons
   The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
-a kill case starts that wait once the restarted server reports that it holds the outbox's publisher hold, so a resend by the successor falls inside it;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
-The 60 s is for the kill cases:
-a process that is killed holds its outbox hold until its successor reports it lost, which is within six seconds of its last renewal, and the successor relays the intent on the pass after that.
 
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
