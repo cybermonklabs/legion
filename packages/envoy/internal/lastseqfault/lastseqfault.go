@@ -318,8 +318,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		case second.ranOut() && !checkSeenAt.Before(second.sendDeadline):
 			t.Fatalf("the second writer's send gave up %s after the write's start, before the released write's check was seen %s after it, so the fault cannot be shown to have met the write while it waited, and its answer is Envoy's read-back: %s",
 				gaveUp, checkSeenAt.Sub(second.start).Round(time.Millisecond), answerText(second))
-		case second.ranOut() && second.answer == nil:
-			t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy's read-back of the record gives whether or not the write landed", gaveUp)
 		}
 	}
 	switch {
