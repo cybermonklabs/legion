@@ -17,6 +17,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -618,7 +620,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatal("stopped watcher should make the registry unhealthy")
 	}
 
-	replacement := bustest.Client(t, url, givenUpOptions(t)...)
+	replacement := bustest.Client(t, url, bus.WithRequestWait(untilGiveUp(t)), bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())))
 	if err := registry.Rewatch(testwait.Context(t), replacement.Conn); err != nil {
 		t.Fatalf("rewatch registry: %v", err)
 	}
