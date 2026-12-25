@@ -142,7 +142,7 @@ func watchLaneReads(t *testing.T, url, subject string) *laneReads {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	w := &laneReads{t: t, msgs: make(chan *natsgo.Msg, 1<<12), mark: "lanereads.mark", subject: subject}
+	w := &laneReads{t: t, msgs: make(chan *natsgo.Msg, 1<<12), mark: natsgo.NewInbox(), subject: subject}
 	for _, watched := range []string{"$JS.API.STREAM.MSG.GET." + bus.Stream, w.mark} {
 		if _, err := conn.ChanSubscribe(watched, w.msgs); err != nil {
 			t.Fatalf("subscribe to %s: %v", watched, err)
