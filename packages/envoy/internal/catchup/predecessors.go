@@ -365,12 +365,15 @@ type inheritance struct {
 
 // predecessor is one gone or unresponsive predecessor of an inherited read's walk: its chain row,
 // its progress key, the floors of its own contexts, and the predecessor check of the records of
-// its mailboxes the walk reads from its progress on.
+// its mailboxes the walk reads from its progress on. end is where those records end (mailboxEnd),
+// once bounded says that the walk has read it.
 type predecessor struct {
 	row      ChainRow
 	progress progressKey
 	floors   *mergedView
 	links    *mailboxChain
+	end      uint64
+	bounded  bool
 }
 
 // predecessorOf is the walk of row's predecessor from the successor's stored progress through it.
@@ -433,12 +436,24 @@ type inheritedRecord struct {
 // nextCopies reads the next record of p's mailboxes from from at the leader on in.conn, checks the
 // predecessor it names (chainStep), and answers each record that delivers at or below the captured
 // tail, those a re-read healed first, with whether the successor inherits it (inheritedCopy), up
-// to one the frame builder refuses; none where no record remains through the tail.
+// to one the frame builder refuses; none where no record remains through the tail, which the newest
+// record of the mailboxes, read before the first, shows (mailboxEnd).
 func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecessor, from uint64) ([]inheritedRecord, error) {
 	if from > in.tail {
 		return nil, nil
 	}
-	msg, err := in.conn.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
+	mailboxes := native.SessionMailboxPrefix + p.row.Predecessor + ".*"
+	if !p.bounded {
+		end, err := s.mailboxEnd(ctx, in.conn, in.identity, mailboxes, in.tail)
+		if err != nil {
+			return nil, err
+		}
+		p.end, p.bounded = end, true
+	}
+	if from > p.end {
+		return nil, nil
+	}
+	msg, err := s.nextStored(ctx, in.conn, native.MailboxStream, mailboxes, from, ReadMissMailbox)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil, nil
 	}

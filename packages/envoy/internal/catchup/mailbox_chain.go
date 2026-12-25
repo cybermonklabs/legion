@@ -210,7 +210,7 @@ func rereadOnce(ctx context.Context, conn *bus.Client, subject string, after, th
 	var found []bus.SubjectMessage
 	for next := after + 1; next <= through; {
 		msg, err := conn.NextBySubject(ctx, native.MailboxStream, subject, next)
-		if errors.Is(err, bus.ErrNoMessage) {
+		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
 			return nil, false, nil
 		}
 		if err != nil {

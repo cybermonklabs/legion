@@ -81,9 +81,10 @@ func TestACollectionScanWhoseReadAnswersNoMessageEndsThereAndCollectsWhatItMet(t
 	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
+	_, persisting := keyMisses(t, a.service)
 	collectionPass(t, passCollector(a))
-	if missed.Load() != 1 {
-		t.Fatalf("the bucket scan missed %d times, want exactly one end", missed.Load())
+	if _, now := keyMisses(t, a.service); missed.Load() != 2 || now-persisting != 1 {
+		t.Fatalf("the bucket scan missed %d times and counted %d persisting misses, want one end after two reads, counted once", missed.Load(), now-persisting)
 	}
 	collectedRetirement(t, r, c, "72h")
 	leftWhole(t, r, past, pastHead, "the pass whose scan ended before the context")
@@ -115,9 +116,10 @@ func TestACollectionScanWhoseHeadsReadAnswersNoMessageEndsThereAndCollectsWhatIt
 	missed := missStoreReads(t, a, func(read bus.StreamRead) bool {
 		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == filter && read.Seq != 0
 	})
+	_, persisting := keyMisses(t, a.service)
 	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{Refresh: refreshAge, Delete: deleteAge}))
-	if missed.Load() != 1 {
-		t.Fatalf("the heads scan missed %d times, want one end", missed.Load())
+	if _, now := keyMisses(t, a.service); missed.Load() != 2 || now-persisting != 1 {
+		t.Fatalf("the heads scan missed %d times and counted %d persisting misses, want one end after two reads, counted once", missed.Load(), now-persisting)
 	}
 	collectedRetirement(t, r, c, "72h")
 	if h := r.writer.Head(young.sid, young.ctx); h.Marker || h.Revision != youngHead.Revision {

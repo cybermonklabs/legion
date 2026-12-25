@@ -288,7 +288,7 @@ func start(t *testing.T, environ map[string]string) (int, string) {
 // request_time is 40 s by default and the drain limit 45 s. The settings reader and the constructor
 // take a request_time up to 60 s beside a drain limit 5 s past it, refuse one outside its own
 // bounds naming ENVOY_CATCHUP_REQUEST_TIME, and refuse a drain limit less than 5 s past it naming
-// ENVOY_CATCHUP_DRAIN_LIMIT.
+// ENVOY_CATCHUP_DRAIN_LIMIT and ENVOY_CATCHUP_REQUEST_TIME.
 func TestRequestTimeBoundsAreCheckedByTheReaderAndConstructor(t *testing.T) {
 	environ := validSettings(t)
 	values, err := catchup.ReadSettings(environList(environ))
@@ -329,6 +329,9 @@ func TestRequestTimeBoundsAreCheckedByTheReaderAndConstructor(t *testing.T) {
 			t.Errorf("constructor took request_time %s beside landing_wait %s: %v", row.request, row.landing, err)
 		}
 	}
+	namesBoth := func(err error) bool {
+		return strings.Contains(err.Error(), catchup.DrainLimitSetting) && strings.Contains(err.Error(), catchup.RequestTimeSetting)
+	}
 	for _, row := range []struct{ request, drain time.Duration }{
 		{40 * time.Second, 44 * time.Second},
 		{41 * time.Second, 45 * time.Second},
@@ -337,13 +340,13 @@ func TestRequestTimeBoundsAreCheckedByTheReaderAndConstructor(t *testing.T) {
 		environ := validSettings(t)
 		environ[catchup.RequestTimeSetting] = row.request.String()
 		environ[catchup.DrainLimitSetting] = row.drain.String()
-		if _, err := catchup.ReadSettings(environList(environ)); err == nil || !strings.Contains(err.Error(), catchup.DrainLimitSetting) {
-			t.Errorf("reader took drain limit %s beside request_time %s: %v, want a refusal naming %s", row.drain, row.request, err, catchup.DrainLimitSetting)
+		if _, err := catchup.ReadSettings(environList(environ)); err == nil || !namesBoth(err) {
+			t.Errorf("reader took drain limit %s beside request_time %s: %v, want a refusal naming %s and %s", row.drain, row.request, err, catchup.DrainLimitSetting, catchup.RequestTimeSetting)
 		}
 		invalid := values
 		invalid.RequestTime, invalid.DrainLimit = row.request, row.drain
-		if _, err := catchup.New(serviceConfig(invalid, nil)); err == nil || !strings.Contains(err.Error(), catchup.DrainLimitSetting) {
-			t.Errorf("constructor took drain limit %s beside request_time %s: %v, want a refusal naming %s", row.drain, row.request, err, catchup.DrainLimitSetting)
+		if _, err := catchup.New(serviceConfig(invalid, nil)); err == nil || !namesBoth(err) {
+			t.Errorf("constructor took drain limit %s beside request_time %s: %v, want a refusal naming %s and %s", row.drain, row.request, err, catchup.DrainLimitSetting, catchup.RequestTimeSetting)
 		}
 	}
 }

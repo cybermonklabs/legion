@@ -316,6 +316,7 @@ go_test(
         "transfer_latch_live_test.go",
         "transfer_live_test.go",
         "transfer_sightings_live_test.go",
+        "unreadable_scans_live_test.go",
         "visibility_wait_live_test.go",
         "visibility_wait_test.go",
         "witness_live_test.go",

@@ -165,7 +165,7 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 	}
 	for {
 		from := records.scanned + 1
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			if from <= last.Sequence {
 				return fmt.Errorf("the index scan of %s read no message from %d below its known last message %d: %w", subject, from, last.Sequence, err)

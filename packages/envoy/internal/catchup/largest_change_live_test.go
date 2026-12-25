@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// bucketLatency is what V84's case (45) adds to the servers' own time for each request a replica
-// sends to the bucket.
+// bucketLatency is what the largest change's tests add to the servers' own time for each request a
+// replica sends to the bucket.
 const bucketLatency = 10 * time.Millisecond
 
 // halfRequestTime is the most each request of the largest change takes at the default
@@ -171,16 +171,15 @@ func requireLargestStored(t *testing.T, r *rig, c *contextClient, change string,
 	}
 }
 
-// The largest change under added latency (V84, catchup-v-records case 45), in parts. The rig delays
-// every request of the replica to the bucket by 10 milliseconds (delayBucket). Each request of a
-// registration of 256 topics, a third of them with a * token, is answered within half of the
-// default request_time, 20 seconds, and the registration commits with no unavailable answer. The
-// topics are of contracts.SubjectMaxBytes bytes of ", which the registration's encoder writes as two
-// bytes, so the registration as one request is past twice the 524,288-byte body, and the authority
-// array is of three parts; the registration is staged in part requests each as full as the body
-// holds and in three staged parts, its manifest takes the new context's challenge, and the
-// registration staged again under a change that acknowledges that challenge commits by its
-// manifest.
+// The largest change under added latency, in parts. The rig delays every request of the replica to
+// the bucket by 10 milliseconds (delayBucket). Each request of a registration of 256 topics, a
+// third of them with a * token, is answered within half of the default request_time, 20 seconds,
+// and the registration commits with no unavailable answer. The topics are of
+// contracts.SubjectMaxBytes bytes of ", which the registration's encoder writes as two bytes, so
+// the registration as one request is past twice the 524,288-byte body, and the authority array is
+// of three parts; the registration is staged in part requests each as full as the body holds and
+// in three staged parts, its manifest takes the new context's challenge, and the registration
+// staged again under a change that acknowledges that challenge commits by its manifest.
 func TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime(t *testing.T) {
 	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, native.ProjectScopePerson, wideProjects()...)}})
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
@@ -204,12 +203,11 @@ func TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime(t *te
 	requireLargestStored(t, r, c, acknowledged, uint64(len(parts)), topics)
 }
 
-// The largest change under added latency (V84, catchup-v-records case 45), in one request. The rig
-// delays every request of the replica to the bucket by 10 milliseconds (delayBucket). Each request
-// of a registration of 256 topics, a third of them with a * token, as long as the largest body of
-// at most 524,288 bytes holds, is answered within half of the default request_time, 20 seconds,
-// the first request taking the challenge and the one that acknowledges it committing with no
-// unavailable answer.
+// The largest change under added latency, in one request. The rig delays every request of the
+// replica to the bucket by 10 milliseconds (delayBucket). Each request of a registration of 256
+// topics, a third of them with a * token, as long as the largest body of at most 524,288 bytes
+// holds, is answered within half of the default request_time, 20 seconds, the first request taking
+// the challenge and the one that acknowledges it committing with no unavailable answer.
 func TestTheLargestChangeInOneRequestAnswersEachRequestWithinHalfItsRequestTime(t *testing.T) {
 	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})

@@ -143,7 +143,7 @@ func (s *Service) recentRegistrationTexts(ctx context.Context, conn *bus.Client,
 	var reducer contextstate.Reducer
 	now := s.now()
 	for from := uint64(1); from <= last.Sequence; {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if err != nil {
 			return fmt.Errorf("read the records of %s from %d through %d: %w", subject, from, last.Sequence, err)
 		}
