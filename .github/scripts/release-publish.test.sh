@@ -259,6 +259,7 @@ def combined_publication():
     steps = worker["steps"]
     by_id = {step["id"]: step for step in steps if "id" in step}
     order = [step.get("id") for step in steps]
+    [claude_release] = [step for step in steps if step.get("name") == "Publish the Claude and Codex Envoy release"]
     for package in ("pi_envoy", "pi_legion", "claude", "codex"):
         assert order.index(package) < order.index("worker_pair")
         condition = by_id[package]["if"]
@@ -266,8 +267,10 @@ def combined_publication():
         if package.startswith("pi_"):
             assert f"steps.{package}.outcome == 'success'" in by_id["worker_pair"]["if"]
         else:
-            assert f"steps.{package}.outcome == 'success'" in by_id["claude_release"]["if"]
-    assert "steps.claude_release.outcome == 'success'" in by_id["worker_pair"]["if"]
+            assert f"steps.{package}.outcome == 'success'" in claude_release["if"]
+    worker_condition = by_id["worker_pair"]["if"]
+    assert "steps.claude_names.outcome == 'success'" in worker_condition
+    assert all(f"steps.{step}." not in worker_condition for step in ("claude", "codex", "claude_release"))
     pi_dispatch = by_id["pi_dispatch"]["if"]
     assert "!cancelled()" in pi_dispatch and ".worker_image." not in pi_dispatch and ".legion_build." not in pi_dispatch, pi_dispatch
     for step in ("worker_pair", "legion_pair"):

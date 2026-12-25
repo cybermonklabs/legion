@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -497,6 +497,30 @@ with_tools_test(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_build(
+    name = "forward_count_proof_bundle",
+    srcs = [
+        "package.json",
+        "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
+        "scripts/skill-scenarios/production-dispatch.ts",
+        "//packages/envoy-client:srcs",
+    ],
+    command = [
+        "bash",
+        "-ec",
+        "bun build packages/pi-legion/scripts/forward-count/forward-count.ts --target=bun --outfile=bundle/forward-count.js && cp packages/pi-legion/scripts/forward-count/planted.jsonl bundle/",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["scripts/forward-count/control-readings.jsonl"],
+    visibility = ["//scripts:__pkg__"],
+)
 
 exports_files(
     ["ARCHITECTURE.md"],
