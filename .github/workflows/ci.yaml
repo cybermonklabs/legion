@@ -28,7 +28,7 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - name: Free disk space
         run: |
@@ -200,8 +200,8 @@ jobs:
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
       - name: Build and test
-        # Reserve 26 minutes of the job for setup, cleanup and Build Event Protocol upload.
-        timeout-minutes: 34
+        # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"

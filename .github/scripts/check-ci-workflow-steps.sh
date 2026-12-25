@@ -14,15 +14,17 @@ OWN_BASE = "Find the comparison base"
 SAVE = "Save Bazel repository cache on main"
 
 
-def steps(path, job):
+def job_settings(path, job):
     try:
         doc = yaml.safe_load((root / path).read_text())
-        found = doc["jobs"][job]["steps"]
+        settings = doc["jobs"][job]
+        timeout = settings["timeout-minutes"]
+        found = settings["steps"]
     except (OSError, yaml.YAMLError, KeyError, TypeError) as error:
-        sys.exit(f"::error::{path}: cannot read job {job}'s steps: {error!r}")
+        sys.exit(f"::error::{path}: cannot read job {job}'s timeout-minutes and steps: {error!r}")
     if not isinstance(found, list) or not found:
         sys.exit(f"::error::{path}: job {job} lists no steps")
-    return found
+    return timeout, found
 
 
 def label(step):
@@ -30,17 +32,19 @@ def label(step):
 
 
 def shared(path, job, own):
-    listed = steps(path, job)
+    timeout, listed = job_settings(path, job)
     names = [step.get("name") for step in listed]
     for name in own:
         if names.count(name) != 1:
             sys.exit(f"::error::{path}: job {job} has {names.count(name)} steps named {name!r}, not 1")
-    return [step for step in listed if step.get("name") not in own]
+    return timeout, [step for step in listed if step.get("name") not in own]
 
 
-ci = shared(CI, "ci", {OWN_BASE})
-main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
+ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
+cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
 problems = []
+if ci_timeout != cache_timeout:
+    problems.append(f"job timeout-minutes differs between {CI} ({ci_timeout}) and {MAIN_CACHE} ({cache_timeout})")
 for index in range(max(len(ci), len(main_cache))):
     left = ci[index] if index < len(ci) else None
     right = main_cache[index] if index < len(main_cache) else None
@@ -53,6 +57,7 @@ for index in range(max(len(ci), len(main_cache))):
 if problems:
     for problem in problems:
         print(f"::error::{problem}")
-    sys.exit(f"{MAIN_CACHE}'s main-cache steps must equal {CI}'s ci steps but for {OWN_BASE!r} and {SAVE!r}")
-print(f"{MAIN_CACHE} runs {CI}'s {len(ci)} shared ci steps, plus its own {OWN_BASE!r} and {SAVE!r}")
+    sys.exit(f"{MAIN_CACHE}'s main-cache job must match {CI}'s timeout and shared ci steps")
+print(f"{MAIN_CACHE} matches {CI}'s job timeout ({ci_timeout}) and its {len(ci)} shared ci steps,")
+print(f"plus its own {OWN_BASE!r} and {SAVE!r}")
 PY
