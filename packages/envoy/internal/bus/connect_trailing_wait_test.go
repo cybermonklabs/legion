@@ -82,7 +82,7 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 
 func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	listener := closingDialTo(t, passwordServer(t))
+	listener := closingDial(t, passwordServer(t))
 	listener.closeNext(1)
 	dials := listener.dials
 	start := time.Now()
@@ -130,12 +130,7 @@ func passwordServer(t *testing.T) string {
 	return parsed.String()
 }
 
-func closingDial(t *testing.T) *closingListener {
-	t.Helper()
-	return closingDialTo(t, testnats.URL(t))
-}
-
-func closingDialTo(t *testing.T, uri string) *closingListener {
+func closingDial(t *testing.T, uri string) *closingListener {
 	t.Helper()
 	server, err := url.Parse(uri)
 	if err != nil {
@@ -223,7 +218,7 @@ func callOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 
 func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	listener := closingDialTo(t, passwordServer(t))
+	listener := closingDial(t, passwordServer(t))
 	dials := listener.dials
 	dialClock := clocktest.New(time.Now())
 	client, err := callOnDialClock(t, dialClock, "the constructor", func() (*Client, error) {

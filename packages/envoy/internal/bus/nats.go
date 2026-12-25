@@ -323,10 +323,6 @@ func WithStartDeadline(end clock.Deadline) DialOption {
 	return func(o *connectOpts) { o.startDeadline = end }
 }
 
-// startDial is the context a start dials under and the tries it makes: until WithStartDeadline's
-// end for a start in the foreground that names one, with no deadline and no count for no end, else
-// connectTries with no deadline. Its caller releases the context once the start has ended: a start
-// that connected holds nothing of it.
 func (o connectOpts) startDial() (context.Context, context.CancelFunc, int) {
 	ctx := withHandshakeLimit(context.Background(), o.connectTimeout)
 	if o.background || o.startDeadline.IsZero() {
@@ -335,6 +331,7 @@ func (o connectOpts) startDial() (context.Context, context.CancelFunc, int) {
 	ctx, cancel := o.startDeadline.WithTimeout(clock.Real(), ctx, 0)
 	return ctx, cancel, math.MaxInt
 }
+
 func WithReconnectWait(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.reconnectWait = d }
 }
@@ -2139,11 +2136,10 @@ func validSubject(subject string) bool {
 
 const publishBound = 5 * time.Second
 
-// ownPublishBoundClock is the clock Publish, PublishReportingDuplicate and PublishCoreContext arm
-// publishBound on: publishBoundClock, or the client's own clock (ownClock) where that is nil.
 func (c *Client) ownPublishBoundClock() clock.Clock {
 	return cmp.Or(c.publishBoundClock, c.ownClock())
 }
+
 func (c *Client) Publish(item contracts.Envelope) error {
 	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), publishBound)
 	defer cancel()

@@ -23,8 +23,6 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
-// pauseTaken sees each wall-clock pause a wait takes (pause), with the context it waits under, so
-// a row can count the pauses its own client took, which no fake clock of the client sees.
 var pauseTaken atomic.Pointer[func(ctx context.Context)]
 
 type streamReadStep uint8

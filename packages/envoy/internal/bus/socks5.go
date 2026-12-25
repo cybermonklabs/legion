@@ -23,8 +23,6 @@ type socks5Dialer struct {
 	lastErr *atomic.Pointer[error]
 }
 
-// within bounds the SOCKS5 negotiation by the try's own connect timeout (connectTrying), so the one
-// setting that bounds a try's NATS handshake bounds its proxy negotiation too.
 func (d *socks5Dialer) within(timeout time.Duration) *socks5Dialer {
 	if timeout == d.timeout {
 		return d

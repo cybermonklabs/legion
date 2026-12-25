@@ -282,9 +282,6 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 
 const tapEnd = "test.tap.end"
 
-// tapJetStreamRequests subscribes, on the server at uri, to every JetStream API subject and to
-// tapEnd. The server hands the tap each request a client of that server publishes, every resend
-// too, in the order that client sent them.
 func tapJetStreamRequests(t *testing.T, uri string) <-chan *nats.Msg {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -301,9 +298,6 @@ func tapJetStreamRequests(t *testing.T, uri string) <-chan *nats.Msg {
 	return tapped
 }
 
-// tappedRequestsOf has each conn send tapEnd after everything it sent before, and returns the
-// JetStream API subjects each conn sent up to it, in order. nats.go gives every request of a
-// connection a reply under that connection's one response prefix, which names the sender.
 func tappedRequestsOf(t *testing.T, tapped <-chan *nats.Msg, conns []*nats.Conn) [][]string {
 	t.Helper()
 	of := map[string]int{}
@@ -340,7 +334,6 @@ func responsePrefix(reply string) string {
 	return reply
 }
 
-// pausesUnder counts each wall-clock pause (pause) taken under a context whose wait clock is c.
 func pausesUnder(t *testing.T, c clock.Clock) *atomic.Int64 {
 	var pauses atomic.Int64
 	taken := func(ctx context.Context) {
@@ -366,11 +359,6 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	}
 	logs := captureLogs()
 	logger := slog.New(slog.NewMultiHandler(logs.logger.Handler(), slog.NewTextHandler(os.Stderr, nil)))
-	// Each bound a start can wait out and still succeed is held past the give-up: the wait before
-	// another try, on the dial clock, and the read limits and hang guards on the client's clock.
-	// The keeper's passes and the subjects reread are held too, so the tap sees the starts' requests
-	// alone. The checks after the starts cover the rest: a try that went on to the next server, a
-	// reconnect, a request more or less than the start's own chain, and a wall-clock pause.
 	urls := cluster.URLs()
 	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	dialClock := clocktest.New(time.Now())
@@ -393,16 +381,13 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		})
 	}
 	close(gate)
-	returned := make(chan struct{})
-	go func() {
+	returned := runCall(func() (struct{}, error) {
 		wg.Wait()
-		close(returned)
-	}()
+		return struct{}{}, nil
+	})
 	if armed := testwait.Until(t, "both starts to return, or one to wait on the dial clock for a try after its first", func() ([]time.Time, bool) {
-		select {
-		case <-returned:
+		if returned.ended() {
 			return nil, true
-		default:
 		}
 		armed := dialClock.Armed()
 		return armed, len(armed) > 0

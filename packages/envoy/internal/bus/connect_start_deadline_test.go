@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -105,7 +106,7 @@ func TestAStartWithADeadlineTriesPastTenUntilItConnects(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
-			listener := closingDial(t)
+			listener := closingDial(t, testnats.URL(t))
 			listener.closeNext(connectTries + 1)
 			waits := clocktest.New(time.Now())
 			_, err := callOnDialClock(t, waits, "the "+row.name+" start", func() (struct{}, error) {
