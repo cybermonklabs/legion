@@ -66,4 +66,5 @@ test:ci --run_under=//bazel/sh:row328_shm_under
 test:ci --sandbox_base=/dev/shm
 test:ci --noreuse_sandbox_directories
 test:ci --local_test_jobs=1
+test:ci --runs_per_test=3
 test:ci --test_timeout=300,300,900,4200
