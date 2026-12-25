@@ -508,11 +508,13 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to drop the TLS port before any CONNECT", exit, stdout, stderr, seen)
 		}
 	}
-	requireReached := func(t *testing.T, p *tlsAirlockStandIn, what string) tlsAirlockSeen {
+	// requireReached takes the client's output so a failure says why the client stopped; status is
+	// its exit code or error.
+	requireReached := func(t *testing.T, p *tlsAirlockStandIn, what, stdout, stderr string, status any) tlsAirlockSeen {
 		t.Helper()
 		seen := p.take()
 		if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || len(seen.calls) == 0 {
-			t.Errorf("%s: TLS port %+v; want one CONNECT %s:443 and a call at the origin", what, seen, origin)
+			t.Errorf("%s: TLS port %+v (client status %v, stdout %q, stderr %q); want one CONNECT %s:443 and a call at the origin", what, seen, status, stdout, stderr, origin)
 		}
 		return seen
 	}
@@ -578,9 +580,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			t.Run("the control: refused where a root neither the release nor the command trusts signed the TLS port", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, other, release, origin)
 				stdout, stderr, exit := run(t, direct(p), "", c.words, keptCurlrc)
-				if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
-					t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to dial the TLS port and drop it before any CONNECT", exit, stdout, stderr, seen)
-				}
+				requireDropped(t, p, stdout, stderr, exit)
 			})
 			if c.wholeBundle != nil {
 				commandTrusts := func(p *tlsAirlockStandIn) []string {
@@ -593,16 +593,14 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				})
 				t.Run("the control: the same port is reached where the run's whole bundle verifies the proxy, as up to 56c17c70", func(t *testing.T) {
 					p := newTLSAirlockStandIn(t, other, release, origin)
-					run(t, commandTrusts(p), "", c.wholeBundle, keptCurlrc)
-					requireReached(t, p, c.name+" with the bundle as its proxy trust")
+					stdout, stderr, exit := run(t, commandTrusts(p), "", c.wholeBundle, keptCurlrc)
+					requireReached(t, p, c.name+" with the bundle as its proxy trust", stdout, stderr, exit)
 				})
 			}
 			t.Run("the control: without "+c.control+" the TLS port is not trusted", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
 				stdout, stderr, exit := run(t, direct(p), c.control, c.words, keptCurlrc)
-				if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
-					t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to dial the TLS port and drop it before any CONNECT", exit, stdout, stderr, seen)
-				}
+				requireDropped(t, p, stdout, stderr, exit)
 			})
 			t.Run("the control: without "+tlsURLVar+" the release's URL is used", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
@@ -641,7 +639,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 						t.Fatal(err)
 					}
 					stdout, stderr, err := curlAlone(t, p, home)
-					seen := requireReached(t, p, "curl alone")
+					seen := requireReached(t, p, "curl alone", stdout, stderr, err)
 					// curl wraps a long warning and starts each continuation with "curl: ",
 					// which can split the file name, so match the warning unwrapped.
 					warned := strings.Contains(strings.ReplaceAll(stderr, "\ncurl: ", ""), ".curlrc:")
@@ -657,7 +655,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				t.Run("under agent-secrets, reached where the release's authority signed the port", func(t *testing.T) {
 					p := newTLSAirlockStandIn(t, release, release, origin)
 					stdout, stderr, exit := run(t, direct(p), "", command, row.curlrc)
-					if seen := requireReached(t, p, "curl under agent-secrets"); exit != 0 || stdout != "reached-origin\n" || len(seen.kept) != 0 {
+					if seen := requireReached(t, p, "curl under agent-secrets", stdout, stderr, exit); exit != 0 || stdout != "reached-origin\n" || len(seen.kept) != 0 {
 						t.Errorf("exit %d, stdout %q, stderr %q, header %q; want the origin's answer and the command's curlrc unread", exit, stdout, stderr, seen.kept)
 					}
 				})
@@ -674,17 +672,14 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		t.Run("a port the release's authority signed", func(t *testing.T) {
 			p := newTLSAirlockStandIn(t, release, release, origin)
 			stdout, stderr, exit := run(t, direct(p), "", command, own)
-			seen := p.take()
-			if exit != 0 || !strings.Contains(stdout, "reached-origin\n") || !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || len(seen.kept) != 0 {
-				t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want one CONNECT %s:443, the origin's answer and the command's curlrc unread", exit, stdout, stderr, seen, origin)
+			if seen := requireReached(t, p, "curl under agent-secrets", stdout, stderr, exit); exit != 0 || !strings.Contains(stdout, "reached-origin\n") || len(seen.kept) != 0 {
+				t.Errorf("exit %d, stdout %q, stderr %q, header %q; want the origin's answer and the command's curlrc unread", exit, stdout, stderr, seen.kept)
 			}
 		})
 		t.Run("a port the authority the command's curlrc names signed", func(t *testing.T) {
 			p := newTLSAirlockStandIn(t, other, release, origin)
 			stdout, stderr, exit := run(t, direct(p), "", command, own)
-			if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
-				t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want curl to drop the TLS port before any CONNECT", exit, stdout, stderr, seen)
-			}
+			requireDropped(t, p, stdout, stderr, exit)
 		})
 	})
 	t.Run("CA directories", func(t *testing.T) {
@@ -713,7 +708,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			if err != nil || stdout != "reached-origin\n" {
 				t.Errorf("curl alone: %v, stdout %q, stderr %q; want the origin's answer", err, stdout, stderr)
 			}
-			requireReached(t, p, "curl alone")
+			requireReached(t, p, "curl alone", stdout, stderr, err)
 		})
 		t.Run("the machine's CA directory", func(t *testing.T) {
 			machine := func(dir string, command ...string) []string {
@@ -736,7 +731,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				if err != nil || stdout != "reached-origin\n" {
 					t.Errorf("curl alone: %v, stdout %q, stderr %q; want the origin's answer", err, stdout, stderr)
 				}
-				requireReached(t, p, "curl alone")
+				requireReached(t, p, "curl alone", stdout, stderr, err)
 			})
 			t.Run("the control: curl reaches a port the release's authority signed under the same bwrap", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
@@ -744,12 +739,12 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				if exit != 0 || stdout != "reached-origin\n" {
 					t.Errorf("exit %d, stdout %q, stderr %q; want the origin's answer", exit, stdout, stderr)
 				}
-				requireReached(t, p, "curl under agent-secrets")
+				requireReached(t, p, "curl under agent-secrets", stdout, stderr, exit)
 			})
 			t.Run("the limit, not the trust rule: git trusts a port signed by a root in the machine's CA directory", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, other, release, origin)
-				run(t, direct(p), "", machine(otherDir, git...), keptCurlrc)
-				requireReached(t, p, "git under agent-secrets")
+				stdout, stderr, exit := run(t, direct(p), "", machine(otherDir, git...), keptCurlrc)
+				requireReached(t, p, "git under agent-secrets", stdout, stderr, exit)
 			})
 			t.Run("the control of the limit: git refuses the same port with the machine's CA directory empty", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, other, release, origin)
