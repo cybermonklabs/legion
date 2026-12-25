@@ -243,6 +243,13 @@ func (w *TaskWorkflow) Attempt(id string) *TaskAttempt {
 	return nil
 }
 
+func (w *TaskWorkflow) TaskResultAttempt(slot *TaskSlot) *TaskAttempt {
+	if slot == nil {
+		return nil
+	}
+	return w.Attempt(slot.Attempt)
+}
+
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if i, ok := w.byTaskKey[key]; ok {
 		return &w.Tasks[i]

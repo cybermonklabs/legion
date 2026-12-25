@@ -16,6 +16,7 @@ go_library(
         "task_checks.go",
         "task_custody.go",
         "task_plan.go",
+        "task_production_key.go",
         "task_rounds.go",
         "task_snapshot.go",
         "workflowstore.go",

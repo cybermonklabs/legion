@@ -686,7 +686,7 @@ func (rig closeRig) seedAttempt(t *testing.T, task, attempt, receipt, pullReques
 	}
 }
 
-func (rig closeRig) seedProductionCheck(t *testing.T, key, input, decision string) {
+func (rig closeRig) seedProductionCheck(t *testing.T, key, input, decision, commit string) {
 	t.Helper()
 	attempt := uuid.NewString()
 	for _, step := range []struct {
@@ -702,7 +702,7 @@ func (rig closeRig) seedProductionCheck(t *testing.T, key, input, decision strin
 			values ($1, $2, 1, $3, 'task', 0, (select coalesce(max(start_no), 0) + 1 from workflow_run_launches where issue_key = $1 and task = $3),
 			$4, gen_random_uuid())`, []any{rig.issue, attempt, key, "session-" + attempt}},
 		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
-			values (gen_random_uuid(), $1, $2, 1, 'The production check.', $3, $4, '{}', $3)`, []any{rig.issue, attempt, decision, headCommit}},
+			values (gen_random_uuid(), $1, $2, 1, 'The production check.', $3, $4, '{}', $3)`, []any{rig.issue, attempt, decision, commit}},
 		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.issue, key, attempt}},
 	} {
 		seedExec(t, rig.database, step.what, step.query, step.args...)
@@ -824,36 +824,75 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 
 func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 	t.Parallel()
-	rig := newCloseRig(t, "VCLPC")
-	rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
-	plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true}), closeTask("notes", map[string]any{"merges": false})}}
-	wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
-	merge, other := uuid.NewString(), uuid.NewString()
-	rig.seedAttempt(t, "notes", other, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":69}`, closeRepo))
-	rig.seedAttempt(t, "work", merge, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
-	rig.protectedMerge(t, 70)
-	rig.record(t, "k1", "pass", headCommit)
-	rig.passStands(t, "k1", model.PassStandsYes)
-	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
-	if err != nil || workflow.Plan == nil {
-		t.Fatalf("read the workflow of %s: %v", rig.issue, err)
+	type productionRig struct {
+		closeRig
+		work, extra, merge, extraMerge, other string
 	}
-	key := fmt.Sprintf("generated/production/%d/default/work", workflow.Plan.Generation)
-	seedExec(t, rig.database, "the production check's slot",
-		`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.issue, key)
-	wantBlocked := func(t *testing.T, code apicode.Code) {
+	setup := func(t *testing.T, project string) productionRig {
 		t.Helper()
-		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), code, key, "work")
+		rig := productionRig{closeRig: newCloseRig(t, project), merge: uuid.NewString(), extraMerge: uuid.NewString(), other: uuid.NewString()}
+		rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+		plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true}),
+			closeTask("extra", map[string]any{"merges": true}), closeTask("notes", map[string]any{"merges": false})}}
+		wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+		rig.seedAttempt(t, "notes", rig.other, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":69}`, closeRepo))
+		rig.seedAttempt(t, "work", rig.merge, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+		rig.seedAttempt(t, "extra", rig.extraMerge, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":71}`, closeRepo))
+		rig.protectedMerge(t, 70)
+		rig.record(t, "k1", "pass", headCommit)
+		rig.passStands(t, "k1", model.PassStandsYes)
+		workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+		if err != nil || workflow.Plan == nil {
+			t.Fatalf("read the workflow of %s: %v", rig.issue, err)
+		}
+		rig.work = workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/work")
+		rig.extra = workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/extra")
+		for _, key := range []string{rig.work, rig.extra} {
+			seedExec(t, rig.database, "the production check's slot",
+				`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.issue, key)
+		}
+		return rig
+	}
+	type blocked struct {
+		code apicode.Code
+		keys []string
+	}
+	wantBlocked := func(t *testing.T, rig productionRig, want ...blocked) {
+		t.Helper()
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), want[0].code, want[0].keys...)
 		state := rig.closeState(t, rig.daemon)
-		if len(state.Blockers) != 1 || state.Blockers[0].Rule != code.Name() || !slices.Equal(state.Blockers[0].Keys, []string{key}) {
-			t.Fatalf("the close state has blockers %+v, want only %s on %s", state.Blockers, code.Name(), key)
+		matches := len(state.Blockers) == len(want)
+		for i := 0; matches && i < len(want); i++ {
+			matches = state.Blockers[i].Rule == want[i].code.Name() && slices.Equal(state.Blockers[i].Keys, want[i].keys)
+		}
+		if !matches {
+			t.Fatalf("the close state has blockers %+v, want %+v", state.Blockers, want)
 		}
 	}
-	wantBlocked(t, apicode.CloseCheckPending)
-	rig.seedProductionCheck(t, key, other, "pass")
-	wantBlocked(t, apicode.CloseCheckPending)
-	rig.seedProductionCheck(t, key, merge, "fail")
-	wantBlocked(t, apicode.CloseCheckFailed)
-	rig.seedProductionCheck(t, key, merge, "pass")
-	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	t.Run("the check of each delivered merge holds the close", func(t *testing.T) {
+		t.Parallel()
+		rig := setup(t, "VCLPC")
+		missingExtra := blocked{apicode.CloseDeliveryMissing, []string{"extra"}}
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckPending, []string{rig.work}})
+		rig.seedProductionCheck(t, rig.work, rig.other, "pass", mergeCommit)
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckPending, []string{rig.work}})
+		rig.seedProductionCheck(t, rig.work, rig.merge, "pass", headCommit)
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckPending, []string{rig.work}})
+		rig.seedProductionCheck(t, rig.work, rig.merge, "fail", mergeCommit)
+		wantBlocked(t, rig, missingExtra, blocked{apicode.CloseCheckFailed, []string{rig.work}})
+		rig.seedProductionCheck(t, rig.work, rig.merge, "pass", mergeCommit)
+		wantBlocked(t, rig, missingExtra)
+		rig.protectedMerge(t, 71)
+		wantBlocked(t, rig, blocked{apicode.CloseCheckPending, []string{rig.extra}})
+		rig.seedProductionCheck(t, rig.extra, rig.extraMerge, "pass", mergeCommit)
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	})
+	t.Run("a cancelled production check holds nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := setup(t, "VCLPD")
+		rig.protectedMerge(t, 71)
+		seedExec(t, rig.database, "cancel the production checks",
+			`update workflow_task_slots set cancelled = true where issue_key = $1 and task_key = any($2)`, rig.issue, []string{rig.work, rig.extra})
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	})
 }
