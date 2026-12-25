@@ -18,41 +18,19 @@ const (
 const StagingRunEvent = "push"
 
 func judgeRun(jobs []RunJob, head string) RunState {
-	verdict := VerdictJobName(
-		slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == CIOKCheck }),
-		len(jobs) == 1 && jobs[0].Name == CICheck,
-	)
-	if verdict == "" {
+	if len(jobs) != 1 || jobs[0].Name != CICheck {
 		return RunIncomplete
 	}
-	ci, red := false, false
-	for _, job := range jobs {
-		if job.Status != "completed" {
-			return RunIncomplete
-		}
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
-		class := cievidence.Conclusion(job.Conclusion).Class()
-		switch class {
-		case cievidence.ClassPass, cievidence.ClassNoResult:
-		default:
-			red = true
-		}
-		if job.Name == verdict {
-			if class == cievidence.ClassNoResult || job.Conclusion == "" || ci || head == "" || job.HeadSHA != head {
-				return RunIncomplete
-			}
-			ci = true
-		}
-	}
-	if !ci {
+	job := jobs[0]
+	class := cievidence.Conclusion(job.Conclusion).Class()
+	switch {
+	case job.Status != "completed" || class == cievidence.ClassNoResult || job.Conclusion == "" || head == "" || job.HeadSHA != head:
 		return RunIncomplete
-	}
-	if red {
+	case class == cievidence.ClassPass:
+		return RunGreen
+	default:
 		return RunRed
 	}
-	return RunGreen
 }
 
 type causeCache struct {
@@ -82,10 +60,7 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {
 	if slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
-		// The cached listing stays whole: drop setup-only jobs from a copy.
 		f.Jobs = slices.DeleteFunc(slices.Clone(f.Jobs), func(job FailedJob) bool { return job.SetupOnly && !job.Evidence.Present() })
-		// Like cancelled work, setup that never ran its tests forbids landing,
-		// but cannot erase a test target's independently known attribution.
 		f.Cancelled = true
 	}
 	cause := FindStagingCause(f.Jobs, changes, base)

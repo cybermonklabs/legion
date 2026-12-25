@@ -338,7 +338,8 @@ against the `main` commit the group is built on and runs their small tests.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for a split workflow or `ci` for a one-job workflow.
+ID and reads attempt 1. It takes the verdict only from the run's one job, `ci`: a run of the old
+split workflow, whose verdict was `ci-ok`, gives none.
 A completed failed run is red even when it published no verdict job. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
 accepting a verdict, it records the run's completion using database time and rereads readiness

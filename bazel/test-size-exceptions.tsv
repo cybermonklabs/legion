@@ -868,7 +868,6 @@
 //packages/envoy/internal/dispatch/mergebot/cleangroups:cleangroups_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot/mergebotgithub:mergebotgithub_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	medium	moderate	-
-//packages/envoy/internal/dispatch/mergebot/runner:compare_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot/runner:runner_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2	medium	moderate	-

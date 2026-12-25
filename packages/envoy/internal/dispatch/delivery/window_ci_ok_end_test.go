@@ -12,18 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The merge bot takes ci-ok from the window's view of a head's checks: the view the window takes
-// from Dispatch's CI record of the head (recordWindowView), which its snapshot reads
-// (LoadWindowSnapshot). The repository requires ci-ok (seedWindowRepository), so the view judges it
-// as GitHub's required check judges it, by its newest run; contracts.CIOKEvidenceEnd, from which a
-// ci-ok run proves no check to the results read, is no part of that judgment. A ci-ok success that
-// started after the end passes the merge bot's ci-ok gate (mergebot.Ready), and a record that holds
-// no ci-ok leaves the pull request out for ci-ok (LeftOutCIOKNotPassed). So does one whose run of
-// ci-ok's job carries another name alone: the old split ci.yaml posted `ci-ok (<route>)` on its
-// dispatch and staging routes, and contracts.NamesCIOK reads it as ci-ok's. The facts the test does
-// not hold to the gate, GitHub's mergeable answer, the delivery rank and the approval's carry, are
-// given as the gate needs them.
-func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks(t *testing.T) {
+// The merge bot takes ci from the window's view of a head's checks: the view the window takes from
+// Dispatch's CI record of the head (recordWindowView), which its snapshot reads
+// (LoadWindowSnapshot). main's rules require ci from GitHub Actions, App 15368
+// (seedWindowRepositoryRequiringCI), so a ci success passes the merge bot's gate (mergebot.Ready),
+// and a record whose only success is ci-ok, from after contracts.CIOKEvidenceEnd, or that holds no
+// ci, leaves the pull request out for ci (LeftOutCheckNotPassed). The facts the test does not hold
+// to the gate, GitHub's mergeable answer, the delivery rank and the approval's carry, are given as
+// the gate needs them.
+func TestTheMergeBotTakesCIAndNotCIOKFromTheWindowsChecks(t *testing.T) {
 	t.Parallel()
 	after := contracts.CIOKEvidenceEnd.Add(time.Hour)
 	for _, row := range []struct {
@@ -31,22 +28,19 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 		runs []cievidence.CheckRun
 		want mergebot.Readiness
 	}{
-		{name: "a ci-ok success that started after the end", want: mergebot.Readiness{Ready: true},
-			runs: []cievidence.CheckRun{{ID: 100, Name: "ci-ok"}}},
-		{name: "a record holding no ci-ok", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
-			runs: []cievidence.CheckRun{{ID: 101, Name: "lint"}}},
-		{name: "the ci-ok job posted only qualified names", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
-			runs: []cievidence.CheckRun{
-				{ID: 102, Name: "ci-ok (dispatch)"},
-				{ID: 103, Name: "ci-ok (staging)"},
-			}},
+		{name: "a ci success", want: mergebot.Readiness{Ready: true},
+			runs: []cievidence.CheckRun{{ID: 100, Name: "ci"}}},
+		{name: "a ci-ok success alone", want: mergebot.Readiness{Reason: mergebot.LeftOutCheckNotPassed, Check: "ci"},
+			runs: []cievidence.CheckRun{{ID: 101, Name: "ci-ok"}}},
+		{name: "a record holding no ci", want: mergebot.Readiness{Reason: mergebot.LeftOutCheckNotPassed, Check: "ci"},
+			runs: []cievidence.CheckRun{{ID: 102, Name: "lint"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, mode := range []string{"legacy", "event"} {
 				t.Run(mode, func(t *testing.T) {
 					t.Parallel()
 					pool, ctx := deliveryTestPool(t)
-					seedWindowRepository(t, ctx, pool)
+					seedWindowRepositoryRequiringCI(t, ctx, pool)
 					seedApprovedSeven(t, ctx, pool, "h1")
 					if mode == "legacy" {
 						settlement := legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
@@ -55,7 +49,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 							checks := make(map[string]any, len(row.runs))
 							for _, run := range row.runs {
 								checks[run.Name] = map[string]any{"name": run.Name, "check_run_id": run.ID, "status": "completed",
-									"conclusion": "success", "observed_at": after.Format(time.RFC3339)}
+									"conclusion": "success", "observed_at": after.Format(time.RFC3339), "app_id": "15368"}
 							}
 							wire["checks"] = checks
 						})
