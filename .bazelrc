@@ -68,4 +68,5 @@ test:ci --local_test_jobs=1
 test:ci --noreuse_sandbox_directories
 test:ci --test_timeout=300,300,900,4200
 test:ci --test_env=ROW328_LOAD_DIR=/work/tmp
-test:ci --test_env=ROW328_FSYNC_WRITERS=8
+test:ci --test_env=ROW328_FSYNC_WRITERS=32
+test:ci --test_env=ROW328_COPY_LOOPS=4
