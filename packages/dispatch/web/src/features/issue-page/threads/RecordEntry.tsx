@@ -7,8 +7,10 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { PostBody } from "../../refs/PostBody";
 import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
+import { WHOLE_TEXT } from "../../refs/task-comments";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
@@ -39,6 +41,7 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 
 export function RecordEntry({
   author,
+  defaultPage = false,
   depth,
   edit,
   focusRef,
@@ -50,6 +53,7 @@ export function RecordEntry({
   post,
 }: {
   readonly author: string;
+  readonly defaultPage?: boolean;
   readonly depth: number;
   readonly edit?: ReactNode;
   readonly focusRef?: Ref<HTMLLIElement>;
@@ -82,12 +86,24 @@ export function RecordEntry({
         (edit ?? (
           <QuotableText onQuote={onQuote}>
             <div className={`text-sm ${pageInkText}`}>
-              <RowText
-                markdown={post.body}
-                source={textSourceOf(kind, post.id, post.issue_key)}
-                tabStops
-                tree={post.body_tree}
-              />
+              {defaultPage ? (
+                <PostBody
+                  deleted={null}
+                  markdown={post.body}
+                  source={textSourceOf(kind, post.id, post.issue_key)}
+                  surface={kind === "message" ? "conversation-reply" : "margin-comment-body"}
+                  taskComments={WHOLE_TEXT}
+                  tree={post.body_tree}
+                  wholeText
+                />
+              ) : (
+                <RowText
+                  markdown={post.body}
+                  source={textSourceOf(kind, post.id, post.issue_key)}
+                  tabStops
+                  tree={post.body_tree}
+                />
+              )}
             </div>
           </QuotableText>
         ))

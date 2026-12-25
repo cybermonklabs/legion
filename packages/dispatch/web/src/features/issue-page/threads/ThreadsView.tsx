@@ -32,9 +32,13 @@ interface DrawnRecord {
 
 export function ThreadsView({
   addressActs,
+  defaultPage = false,
   issue,
   route,
-}: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
+}: SlotProps & {
+  readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly defaultPage?: boolean;
+}): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
@@ -122,6 +126,7 @@ export function ThreadsView({
       {record !== undefined ? (
         opened !== undefined ? (
           <OpenedRecord
+            defaultPage={defaultPage}
             focus={focusedEntry(state)}
             issue={issue}
             key={opened.id}
