@@ -926,10 +926,15 @@ func (c *HTTPClient) Ask(ctx context.Context, id string) (Ask, error) {
 
 func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, error) {
 	var response []reviewResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &response); err != nil {
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/reviews"
+	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return nil, err
 	}
-	return decodeReviews(artifactID, response)
+	reviews, err := decodeReviews(artifactID, response)
+	if err != nil {
+		return nil, failedRead(path, "a review in the response has an invalid carries_version", err)
+	}
+	return reviews, nil
 }
 
 func decodeReviews(artifactID string, response []reviewResponse) ([]Review, error) {
@@ -963,11 +968,12 @@ func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, versi
 }
 
 func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, version int, query string) ([]DocumentBlock, error) {
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?" + query
 	if version < 1 {
-		return nil, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
+		return nil, failedRead(path, "no request was sent because a document version must be positive",
+			fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version))
 	}
 	var response versionBlocksResponse
-	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?" + query
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return nil, err
 	}

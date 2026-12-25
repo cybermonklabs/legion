@@ -57,6 +57,6 @@ func safeReadCause(err error) string {
 	case errors.As(err, &network) && network.Timeout():
 		return "the HTTP transport timed out"
 	default:
-		return "the HTTP request failed"
+		return "no further detail is available"
 	}
 }

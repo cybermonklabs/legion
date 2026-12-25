@@ -229,8 +229,13 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) {
 		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile, never a plan", document, err)
 	}
-	if _, err := client.PlanDocument(context.Background(), "plan-1", 0); err == nil {
+	_, err = client.PlanDocument(context.Background(), "plan-1", 0)
+	if err == nil {
 		t.Fatal("version 0 was read, want a refusal before any request")
+	}
+	detail := ReadFailureDetail(err)
+	if !strings.Contains(detail, "/api/v1/artifacts/plan-1/versions/0") || !strings.Contains(detail, "no request was sent") {
+		t.Errorf("version 0 failure detail = %q, want the skipped request and the reason", detail)
 	}
 
 	for _, row := range []struct{ name, artifact string }{
