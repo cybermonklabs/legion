@@ -69,9 +69,9 @@ wrapper.sh runs every public Go test's cases and checks its target-local caps.
 The inner gets no -test.timeout from the wrapper: rules_go sets the inner's Go timeout from
 TEST_TIMEOUT, which wrapper.sh sets to what is left of a deadline's budget, and its test main cuts
 that timeout, and each value set to it later, to what is left until LEGION_ACTION_DEADLINE_MS,
-which //bazel/sh:test-path.sh exports 1 s before Bazel's TERM, as it is set; testwait.Run sets it
-again as a TestMain's tests start. Go starts the alarm, which prints every goroutine's stack, in
-(*M).Run from the last value set, so under that stamp a cut alarm fires at the stamp plus any
+which //bazel/sh:test-path.sh exports about 1 s before Bazel's TERM, as it is set; testwait.Run
+sets it again as a TestMain's tests start. Go starts the alarm, which prints every goroutine's stack,
+in (*M).Run from the last value set, so under that stamp a cut alarm fires at the stamp plus any
 pause between that set and (*M).Run. A Go test binary that rules_go does not build, such as one a
 test builds with go test -c, gets no cut. Without the stamp the alarm counts TEST_TIMEOUT from
 (*M).Run, so Bazel's TERM can come first unless a deadline's budget ends sooner.

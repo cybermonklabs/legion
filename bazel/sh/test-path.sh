@@ -10,7 +10,7 @@ case $1 in
   *) set -- "$PWD/${1#./}" "${@:2}" ;;
 esac
 action_deadline() {
-  local pid=$$ setup='' parent comm='' anchor stat argument started uptime='' now spent ticks_per_second=100
+  local pid=$$ setup='' parent comm='' anchor stat argument started uptime='' now spent ticks_per_second=100 warning=''
   local -a fields
   [ -z "${LEGION_ACTION_DEADLINE_MS:-}" ] && ((BASH_VERSINFO[0] >= 5)) && [[ ${TEST_TIMEOUT:-} =~ ^[1-9][0-9]*$ ]] || return 0
   while [[ $pid =~ ^[1-9][0-9]*$ ]] && IFS= read -r stat 2>/dev/null <"/proc/$pid/stat"; do
@@ -29,7 +29,7 @@ action_deadline() {
   anchor=$parent
   if [[ $comm != linux-sandbox && $comm != process-wrapper ]]; then
     anchor=$setup
-    echo "test-path.sh: the parent of test-setup.sh, process $parent ($comm), is neither linux-sandbox nor process-wrapper, so LEGION_ACTION_DEADLINE_MS counts from test-setup.sh's own start" >&2
+    warning="test-path.sh: the parent of test-setup.sh, process $parent ($comm), is neither linux-sandbox nor process-wrapper, so LEGION_ACTION_DEADLINE_MS counts from test-setup.sh's own start"
   fi
   IFS= read -r stat 2>/dev/null <"/proc/$anchor/stat" || return 0
   read -ra fields <<<"${stat##*)}"
@@ -40,6 +40,7 @@ action_deadline() {
   spent=$((10#${uptime/./} * 10 - started * 1000 / ticks_per_second))
   ((spent >= 0 && spent <= TEST_TIMEOUT * 1000)) || return 0
   export LEGION_ACTION_DEADLINE_MS=$((now / 1000 - spent + TEST_TIMEOUT * 1000 - 1000))
+  [ -z "$warning" ] || printf '%s\n' "$warning" >&2
 }
 action_deadline
 incoming_path=${PATH:-}
