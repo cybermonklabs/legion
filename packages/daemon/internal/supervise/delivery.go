@@ -1237,7 +1237,7 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	reading, cancel := m.bounded(ctx)
 	commits, err := m.deps.RoleCommits.InPhase(reading, m.claim.Issue, m.claim.Role)
 	if err == nil {
-		commits, _, err = StepWork(reading, commits, m.deps.BranchPreparation, m.claim.Issue, m.claim.Role, m.claim.Token)
+		commits, err = CommitsInStep(reading, commits, m.deps.BranchPreparation, m.claim.Issue, m.claim.Role, m.claim.Token)
 	}
 	cancel()
 	if err != nil {
@@ -1257,6 +1257,16 @@ func StepWork(ctx context.Context, roleCommits bool, prepares runtime.BranchPrep
 		return false, "", err
 	}
 	return roleCommits || branch != "", branch, nil
+}
+
+// CommitsInStep answers as StepWork does, but reads the step's branch only when the role alone does
+// not commit, since the branch cannot change the answer then.
+func CommitsInStep(ctx context.Context, roleCommits bool, prepares runtime.BranchPreparation, issue string, role claim.Role, token claim.Token) (bool, error) {
+	if roleCommits {
+		return true, nil
+	}
+	commits, _, err := StepWork(ctx, roleCommits, prepares, issue, role, token)
+	return commits, err
 }
 
 func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {

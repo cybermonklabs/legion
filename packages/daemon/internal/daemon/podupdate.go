@@ -2737,16 +2737,12 @@ type podClaim struct {
 type podPlanRoles struct {
 	planned map[claim.Role]bool
 	unread  map[claim.Role]bool
-	reviews map[claim.Role]bool
-	steps   map[podClaim]bool
+	reviews map[podClaim]bool
 	errs    []error
 }
 
 func (p podPlanRoles) reviewsRecordedHead(role claim.Role, token claim.Token) bool {
-	if reviews, read := p.steps[podClaim{role: role, token: token}]; read {
-		return reviews
-	}
-	return p.reviews[role]
+	return p.reviews[podClaim{role: role, token: token}]
 }
 
 func (p podPlanRoles) judged(slot claim.Agent, role claim.Role) (judged claim.Role, read bool) {
@@ -2761,7 +2757,7 @@ func (p podPlanRoles) err() error {
 }
 
 func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart, claims []supervise.Claim) podPlanRoles {
-	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[claim.Role]bool{}, steps: map[podClaim]bool{}}
+	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[podClaim]bool{}}
 	podReviews, _ := s.runtime.(runtime.IssuePodReviewCommits)
 	var deployment *stepplan.Deployment
 	commits := map[claim.Role]bool{}
@@ -2796,20 +2792,19 @@ func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waitin
 			deployment = &d
 		}
 		commits[role] = deployment.CommitsInPhase(role, planned)
-		plans.reviews[role] = stepplan.ReviewWorker(role, commits[role])
 	}
 	step := func(role claim.Role, token claim.Token) {
 		roleCommits, gap := commits[role]
 		key := podClaim{role: role, token: token}
-		if _, read := plans.steps[key]; !gap || read {
+		if _, read := plans.reviews[key]; !gap || read {
 			return
 		}
-		stepCommits, _, err := supervise.StepWork(ctx, roleCommits, s.supervisor.deps.BranchPreparation, issue, role, token)
+		stepCommits, err := supervise.CommitsInStep(ctx, roleCommits, s.supervisor.deps.BranchPreparation, issue, role, token)
 		if err != nil {
 			plans.errs = append(plans.errs, fmt.Errorf("read whether %s prepares a task's branch on %s: %w", token, issue, err))
 			return
 		}
-		plans.steps[key] = stepplan.ReviewWorker(role, stepCommits)
+		plans.reviews[key] = stepplan.ReviewWorker(role, stepCommits)
 	}
 	for _, w := range waiting {
 		read(w.Role, runtime.OtherSlot(w.Slot, w.Role))

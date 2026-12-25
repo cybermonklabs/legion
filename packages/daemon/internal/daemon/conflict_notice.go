@@ -43,7 +43,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	commits, err := r.supervisor.deps.RoleCommits.InPhase(ctx, row.Issue, role)
 	if err == nil {
-		commits, _, err = supervise.StepWork(ctx, commits, r.supervisor.deps.BranchPreparation, row.Issue, role, token)
+		commits, err = supervise.CommitsInStep(ctx, commits, r.supervisor.deps.BranchPreparation, row.Issue, role, token)
 	}
 	if err != nil {
 		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)

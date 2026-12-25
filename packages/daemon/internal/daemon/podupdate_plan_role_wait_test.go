@@ -175,6 +175,35 @@ func TestAWaitingStartThatPreparesItsTasksBranchWaitsForNoReviewCommits(t *testi
 	}
 }
 
+func TestAStartWhosePreparationCannotBeReadGivesNoReviewCommitsReason(t *testing.T) {
+	t.Parallel()
+	_, read := planRolesFixture(podUpdateIssue,
+		map[claim.Role]stepplan.Type{"critic": stepplan.TypeReview, "prober": stepplan.TypeTesting}, nil)
+	critic := mustClaimToken(t, podUpdateIssue, "critic")
+	waiting := []record.WaitingStart{
+		{Role: "critic", Token: critic, Slot: "critic"},
+		{Role: "prober", Token: mustClaimToken(t, podUpdateIssue, "prober"), Slot: "prober"},
+	}
+	unread := errors.New("the store did not answer")
+	var asked []claim.Token
+	prepares := func(_ context.Context, _ string, _ claim.Role, token claim.Token) (string, error) {
+		asked = append(asked, token)
+		return "", unread
+	}
+	s := &supervision{log: quietLogger(), runtime: podRolesRuntime{Runtime: fake.NewRuntime(), podFacts: podFacts{made: belowReviewCommits(podUpdatePod)}},
+		supervisor: &supervisor{deps: supervise.Deps{BranchPreparation: prepares}}, planRole: read}
+	plans := s.readPodPlanRoles(t.Context(), podUpdateIssue, waiting, nil)
+	if err := plans.err(); !errors.Is(err, unread) {
+		t.Errorf("the reading failed with %v, want %v", err, unread)
+	}
+	if !slices.Equal(asked, []claim.Token{critic}) {
+		t.Errorf("the reading asked which branch %v prepares, want only the critic's %s: the prober's role commits, so its branch cannot change the answer", asked, critic)
+	}
+	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); len(got) != 0 {
+		t.Errorf("the waiting starts give %+v, want none: whether the critic's step prepares its branch is unread, and the prober commits", got)
+	}
+}
+
 func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
 	t.Parallel()
 	numbered := readyWorker("critic")

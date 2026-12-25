@@ -299,7 +299,7 @@ func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string
 		return
 	}
 	if pod, read := reader.IssuePod(issue); read && pod != "" {
-		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, s.readPodPlanRoles(ctx, issue, waiting, nil), nil, holds)
+		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, s.readPodPlanRoles(ctx, issue, waiting, podClaims(group)), nil, holds)
 	}
 }
 
