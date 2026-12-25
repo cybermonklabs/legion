@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import { match } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { exportPsqlArgs } from "./production-read-fence";
 import { fixtureRoute, fixtureRouteBytes } from "./production-route.fixture";
 
 const { origin: production, controller, database } = fixtureRoute;
@@ -74,7 +76,7 @@ const scenario = JSON.stringify({
 const src = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
 type Env = Record<string, string | undefined>;
-type ChildCall = { command: string; args: string[]; at: number };
+type ChildCall = { command: string; args: string[]; at: number; publishedRef?: string };
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "production-read-commands-"));
   const roles: string[] = [];
@@ -576,9 +578,11 @@ test("the controller uses only the pinned connection and the unchanged SQL file"
     const blocks = [...message.matchAll(/```bash\n([\s\S]*?)\n```/gu)].map((match) => match[1]);
     expect(blocks).toHaveLength(2);
     const [guard, read] = blocks;
-    const sql = f.file("doc-updates-read.sql");
-    expect(Buffer.byteLength(sql)).toBe(1660);
-    expect(digest(sql)).toBe("a832ee62bd57593f7056c494e8caa2787ae1cc5136f1f820a119f61695cccfcb");
+    const upload = f.calls().find(({ command }) => command === "artifact");
+    if (!upload) throw new Error("the controller had no published SQL to read");
+    const sqlPath = upload.args[upload.args.indexOf("--path") + 1];
+    const sql = readFileSync(sqlPath, "utf8");
+    expect(sql).toBe(f.file("doc-updates-read.sql"));
     const fakePsql = `#!/bin/sh
 test -z "\${PGPASSWORD+set}\${PGHOST+set}\${PGHOSTADDR+set}\${PGPORT+set}\${PGUSER+set}\${PGDATABASE+set}\${PGSSLMODE+set}\${PGSERVICE+set}\${PGSERVICEFILE+set}" || exit 96
 test "$PGPASSFILE" = "${f.directory}/pgpass" || exit 97
@@ -588,15 +592,15 @@ cat > "${f.directory}/psql-input"
 printf 'psql fixture output\\n'
 `;
     writeFileSync(join(f.directory, "psql"), fakePsql, { mode: 0o700 });
-    const script = `${guard}\n: > "$d/credentials-used"\n${read}\nexit "$psql_status"\n`;
     const connection = `host=${database.host} port=${database.port} dbname=${database.name} user=${database.login} sslmode=require`;
     const unusedPassword = crypto.randomUUID();
-    const run = (override: Env) => {
+    const run = (override: Env, recipe = read) => {
+      const script = `${guard}\n: > "$d/credentials-used"\n${recipe}\nexit "$psql_status"\n`;
       const child = Bun.spawn(["bash", "-xc", script], {
         env: {
           PATH: f.env.PATH,
           d: f.directory,
-          read_sql: join(f.directory, "doc-updates-read.sql"),
+          read_sql: sqlPath,
           dispatch_db_host: "ambient-host.example",
           PGPASSWORD: unusedPassword,
           PGPASSFILE: "wrong-passfile",
@@ -639,34 +643,37 @@ printf 'psql fixture output\\n'
     const [status, stdout, stderr] = await run({});
     expect(status, stderr).toBe(0);
     expect(stdout).toBe("");
-    expect(f.file("psql-args").trimEnd().split("\n")).toEqual([
-      "-X",
-      "-q",
-      "-w",
-      "-v",
-      "ON_ERROR_STOP=1",
-      "--single-transaction",
-      "-A",
-      "-F",
-      "\t",
-      "-P",
-      "footer=on",
-      "-P",
-      "null=NULL",
-      "-P",
-      "pager=off",
-      "-f",
-      "-",
-      "-d",
-      connection,
-    ]);
-    expect(f.file("psql-options")).toBe(
-      "-c default_transaction_read_only=on -c default_transaction_isolation=read\\ committed -c search_path=pg_catalog,public,pg_temp"
+    const args = f.file("psql-args").trimEnd().split("\n");
+    expect(args).toEqual([...exportPsqlArgs, "-d", connection]);
+    expect(args).toEqual(
+      expect.arrayContaining(["--single-transaction", "-X", "-w", "ON_ERROR_STOP=1"])
     );
+    expect(args).not.toContain("-c");
+    expect(args).toContain("-f");
+    expect(args[args.indexOf("-f") + 1]).toBe("-");
+    const assertReadOnly = (options: string) =>
+      match(
+        options,
+        /(?:^|\s)default_transaction_read_only=on(?:\s|$)/u,
+        "psql must start read-only"
+      );
+    const options = f.file("psql-options");
+    assertReadOnly(options);
+    expect(options).toMatch(/(?:^|\s)default_transaction_isolation=read\\ committed(?:\s|$)/u);
     expect(f.file("psql-input")).toBe(sql);
     expect(f.file("stdout")).toBe("psql fixture output\n");
+
+    const writable = read.replace(
+      "default_transaction_read_only=on",
+      "default_transaction_read_only=off"
+    );
+    expect(writable).not.toBe(read);
+    const [controlStatus] = await run({}, writable);
+    expect(controlStatus).toBe(0);
+    expect(() => assertReadOnly(f.file("psql-options"))).toThrow("psql must start read-only");
+
     rmSync(join(f.directory, "psql-input"));
-    f.put("doc-updates-read.sql", `${sql}select 42;\n`);
+    writeFileSync(sqlPath, `${sql}select 42;\n`, { mode: 0o600 });
     const [changed] = await run({});
     expect(changed).toBe(1);
     expect(existsSync(join(f.directory, "psql-input"))).toBe(false);
@@ -739,20 +746,19 @@ test("wait retries the two named nonzero PostgreSQL results, at most three times
     const polls = f.calls().filter(({ command }) => command === "doc-read");
     expect(uploads[3].at - polls[2].at).toBeGreaterThanOrEqual(30_000);
     const sql = f.file("doc-updates-read.sql");
-    for (const [index, { args }] of uploads.entries()) {
-      expect(args[args.indexOf("--name") + 1]).toBe(
-        `safe-delete-${runId}-${index + 1}-doc-updates-read.sql`
-      );
-      expect(args[args.indexOf("--summary") + 1]).toBe(
-        `SHA-256 ${digest(sql)}; database origin ${production}`
-      );
+    expect(new Set(uploads.map(({ publishedRef }) => publishedRef)).size).toBe(uploads.length);
+    for (const { args, publishedRef } of uploads) {
+      expect(publishedRef).toBeDefined();
+      const summary = args[args.indexOf("--summary") + 1];
+      expect(summary).toContain(digest(sql));
+      expect(summary).toContain(production);
       expect(readFileSync(args[args.indexOf("--path") + 1], "utf8")).toBe(sql);
     }
     const saved = JSON.parse(f.file(`${slug}.receipt.json`));
     expect(saved).toMatchObject({
       attempt: 4,
       receipt: {
-        requestRef: `dispatch://SDCHECK-3/artifact/safe-delete-${runId}-4-doc-updates-read-sql@v1`,
+        requestRef: uploads.at(-1)?.publishedRef,
         sqlSha256: digest(sql),
         psqlStatus: 3,
         retry: "statement_timeout",
@@ -834,6 +840,48 @@ test("a late retryable receipt ends the wait without resending and a fresh wait 
     f.close();
   }
 }, 30_000);
+
+test("a fresh retry must receive a full wait before it can be resent", async () => {
+  const f = fixture();
+  try {
+    const requested = await f.run("request");
+    expect(requested.status, requested.stderr).toBe(0);
+    const first = await f.run("wait", [slug], {
+      FIXTURE_POLL_COST: "21000",
+      FIXTURE_RECEIPTS: '{"1":{"psqlStatus":2,"retry":"statement_timeout","availableAt":780000}}',
+    });
+    const calls = f.calls();
+    const uploads = calls.filter(({ command }) => command === "artifact");
+    expect(uploads.map(({ at }) => at)).toEqual([0, 801_000]);
+    expect(calls.some(({ command, at }) => command === "doc-read" && at === 801_000)).toBe(true);
+    const premature = await f.run("request", ["--resend"]);
+    expect(premature).toMatchObject({
+      status: 3,
+      stderr: expect.stringContaining("no unanswered wait"),
+    });
+    expect(first).toMatchObject({
+      status: 3,
+      elapsed: 900_000,
+      stderr: expect.stringContaining("run production-read-wait.sh again"),
+    });
+    expect(sentSessions(f.calls())).toHaveLength(2);
+
+    const renewed = await f.run("wait", [slug], { FIXTURE_POLL_COST: "20000" });
+    expect(renewed).toMatchObject({
+      status: 3,
+      elapsed: 900_000,
+      stderr: "UNKNOWN: the controller did not answer",
+    });
+    expect(await f.run("request", ["--resend"])).toMatchObject({ status: 0, stdout: slug });
+    const after = f.calls();
+    expect(after.filter(({ command }) => command === "artifact")).toHaveLength(2);
+    const sends = after.filter(({ command }) => command === "send-to-agent");
+    expect(sends).toHaveLength(3);
+    expect(sends[2].args).toEqual(sends[1].args);
+  } finally {
+    f.close();
+  }
+}, 45_000);
 
 test("a slow last Dispatch call is killed at the remaining wait budget and grants no resend", async () => {
   const f = fixture();

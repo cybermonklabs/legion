@@ -500,6 +500,7 @@ async function waitRemote(
     progress.phase === "polling" || progress.phase === "sending",
     "there is no controller answer pending for this request"
   );
+  const initialAttempt = progress.attempt;
   let sawMissing = false;
   while (remaining(deadline) > 0) {
     const { attempt } = progress;
@@ -530,6 +531,10 @@ async function waitRemote(
     const delay = Math.min(5_000, remaining(deadline));
     if (delay > 0) await Bun.sleep(delay);
   }
+  requireEvidence(
+    progress.attempt === initialAttempt,
+    "the retry has not had a full wait; run production-read-wait.sh again"
+  );
   requireEvidence(sawMissing, "the wait expired without checking the current attempt's output");
   progress.phase = "unanswered";
   await saveProgress(directory, progress);

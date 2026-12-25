@@ -50,7 +50,7 @@ bash e2e/acceptance/production-read-request.sh --resend "$DISPATCH_CHECK_DIR/sce
   bun e2e/acceptance/decode-updates.ts --from-artifact
 ```
 
-A nonzero PostgreSQL receipt that reports a connection limit or statement timeout can start a fresh read, up to three retries across the run. A connection-limit retry waits at least 30 seconds. If a retryable receipt arrives too late for another attempt, rerun command 3 without `--resend`. Other failures do not start another read.
+A nonzero PostgreSQL receipt that reports a connection limit or statement timeout can start a fresh read, up to three retries across the run. A connection-limit retry waits at least 30 seconds. If a receipt arrives too late to retry, or the retry has not had a full wait, rerun command 3 without `--resend`. Command 3 does not extend its 15-minute deadline for a new attempt.
 Production read commands use `flock` to serialize access to the saved request. An interrupted command releases the lock when its process exits.
 If message delivery was not confirmed, run command 3 again. It can recover the reply for that attempt without sending another message. If SQL publication was not confirmed, start a new run directory.
 The request and receipt bind the SHA-256 of the whole SQL file. Only the two run documents are queried.

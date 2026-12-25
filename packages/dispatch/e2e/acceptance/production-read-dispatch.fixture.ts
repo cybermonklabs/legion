@@ -20,17 +20,27 @@ const arg = (name: string) => args[args.indexOf(name) + 1];
 if (command === "artifact" || command === "doc-read") {
   if (arg("--issue") !== "SDCHECK-3") process.exit(91);
 }
-appendFileSync(join(dir, "calls.jsonl"), `${JSON.stringify({ command, args, at })}\n`);
+const uploadedSlug =
+  command === "artifact" && env.FIXTURE_UNCONFIRMED_UPLOAD !== "1"
+    ? arg("--name").replace(".", "-")
+    : undefined;
+const uploadedRef = uploadedSlug ? `dispatch://SDCHECK-3/artifact/${uploadedSlug}` : undefined;
+appendFileSync(
+  join(dir, "calls.jsonl"),
+  `${JSON.stringify({
+    command,
+    args,
+    at,
+    publishedRef: uploadedRef && `${uploadedRef}@v1`,
+  })}\n`
+);
 const sha256 = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
 
 switch (command) {
   case "artifact": {
     const name = arg("--name");
-    if (env.FIXTURE_UNCONFIRMED_UPLOAD === "1") process.exit(97);
-    const slug = name.replace(".", "-");
-    console.log(
-      `Uploaded ${name} as version 1, (artifact slug ${slug}; dispatch://SDCHECK-3/artifact/${slug})`
-    );
+    if (!uploadedSlug || !uploadedRef) process.exit(97);
+    console.log(`Uploaded ${name} as version 1, (artifact slug ${uploadedSlug}; ${uploadedRef})`);
     break;
   }
   case "send-to-agent":
