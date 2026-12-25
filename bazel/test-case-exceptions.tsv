@@ -410,7 +410,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesAHelpCallAndOpensNothing"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhPassesAHelpCallAndOpensNothing"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhPrintsNoCredentialARemotesURLCarries"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrivateNamesAlias"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhPrivateNamesAlias"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAShimPipe"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAShimPipe"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhQuotaExcludesOverview"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhQuotaExcludesOverview"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhQuotaInspectsConcatenatedGzipRefusal"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhQuotaInspectsConcatenatedGzipRefusal"]]
