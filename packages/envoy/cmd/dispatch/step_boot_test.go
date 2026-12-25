@@ -522,6 +522,58 @@ func TestAStepOffServerBackfillsTaskRunStartsBeforeServing(t *testing.T) {
 	}
 }
 
+func seedUnreadableTaskVersions(t *testing.T, db *store.Store) (string, string) {
+	t.Helper()
+	seedReleaseFill(t, db, 2)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const otherDoc = "00000000-0000-0000-0000-000000000002"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	const unreadable = task + "\n:::unknown\nHistorical content.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id in ($1, $3)`, doc, task, otherDoc)
+	migrateSQL(t, db, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $2), ($1, 5, $3), ($1, 6, $2)`, doc, task, unreadable)
+	migrateSQL(t, db, `
+		insert into artifact_version_forms (version_id, schema_version)
+		select id, 23 from artifact_versions where artifact_id = $1 and number in (3, 5)`, doc)
+	return doc, otherDoc
+}
+
+func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	doc, otherDoc := seedUnreadableTaskVersions(t, db)
+
+	env := stepEnvironment(t, db)
+	delete(env, "DISPATCH_MIGRATE_STEP")
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, f.task_run_starts is not null)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, doc)
+	const want = `{"1": true, "2": true, "3": false, "4": true, "5": false, "6": true}`
+	if got != want {
+		t.Errorf("stored starts by version = %s, want %s", got, want)
+	}
+	if !migrateRead[bool](t, db, `
+		select f.task_run_starts ->> 'review' = '1'
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number = 1`, otherDoc) {
+		t.Error("Dispatch did not fill the other document")
+	}
+	var reported []string
+	for _, line := range strings.Split(p.Output.String(), "\n") {
+		if strings.Contains(line, "ERROR") && strings.Contains(line, doc) {
+			reported = append(reported, line)
+		}
+	}
+	if len(reported) != 1 || !strings.Contains(reported[0], "version=3") {
+		t.Errorf("want one ERROR naming the document and first unreadable version 3, got %q", reported)
+	}
+}
+
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)

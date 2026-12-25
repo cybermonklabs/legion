@@ -87,7 +87,7 @@ var releasePasses = [...]releasePass{
 	taskRunStartsReleasePass: {
 		Name: readiness.PassTaskRunStartsFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillTaskRunStarts(poolguard.WithTransactionTracking(ctx), env.Database.Pool)
+			filled, err := store.FillReadableTaskRunStarts(poolguard.WithTransactionTracking(ctx), env.Database.Pool)
 			if err != nil {
 				return err
 			}
