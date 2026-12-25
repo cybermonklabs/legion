@@ -689,6 +689,59 @@ CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` whereve
 `//packages/dispatch:e2e_multiprocess_sign_in` runs the sign-in spec alone.
 
 
+### The backlink count's corpus specs
+
+`e2e/backlink-count-pages.e2e.ts`, `e2e/backlink-count-awaited.e2e.ts` and `e2e/backlink-count.multiprocess.e2e.ts` run by hand alone, and no CI target holds them.
+They read ten issues of a production issue's size, `SHAPEA-1` to `SHAPEJ-1`, which take minutes to seed, so each row skips unless `DISPATCH_E2E_CORPUS=1`.
+`e2e/backlink-count-first-drawing.e2e.ts` makes its own issues, and CI runs it.
+
+Seed the corpus once, from the repository root, on an isolated loopback PostgreSQL server that has `vector` and `pg_textsearch`.
+`PG` is that server's URL with no database, such as `postgres://postgres@127.0.0.1:5432`.
+The database `corpus` then holds the issues, and `corpus_counted` holds them with the counts a server stored:
+
+```bash
+shape=$(mktemp)
+cat > "$shape" << 'JSON'
+{
+  "source": "a large production issue",
+  "docs": 86, "files": 37, "images": 1,
+  "versions": 1358, "largest_versions": [778, 180, 133, 57, 23], "version_bytes": 155397,
+  "children": 65, "blocked_issues": 1, "open_asks": 1,
+  "citing_documents": 970, "block_relations": 3863, "current_relations": 3021,
+  "tuple_rows": 4680, "document_mentions": 953,
+  "comments": {"items": 1353, "links": 1699},
+  "messages": {"items": 96, "links": 106},
+  "asks": {"items": 52, "links": 69}
+}
+JSON
+psql "$PG/postgres" -c 'create database corpus'
+(cd packages/envoy &&
+  ISSUE_SHAPE_DATABASE_URL="$PG/corpus?sslmode=disable&statement_timeout=0" ISSUE_SHAPE_FILE="$shape" \
+  ISSUE_SHAPE_PROJECTS=SHAPEA,SHAPEB,SHAPEC,SHAPED,SHAPEE,SHAPEF,SHAPEG,SHAPEH,SHAPEI,SHAPEJ \
+  go test ./internal/dispatch/cmd/seed-issue-shape -run '^TestSeedIssueShape$' -count=1 -timeout 0)
+cd packages/dispatch
+bun run build:contracts && bun run build:web:test
+psql "$PG/postgres" -c 'create database corpus_counted template corpus'
+DATABASE_URL="$PG/corpus_counted?sslmode=disable" bun e2e/harness-up.ts > /dev/null &
+until [ "$(psql "$PG/corpus_counted" -tAc "select count(*) from issue_backlink_counts where part = '' and issue_key ~ '^SHAPE[A-J]-1$'")" = 10 ]; do sleep 5; done
+kill $! && wait $!
+```
+
+Then run one group of rows at a time from `packages/dispatch`, each over a fresh copy, since a row writes to its database:
+
+```bash
+logs=$(mktemp -d)
+psql "$PG/postgres" -c 'drop database if exists corpus_run' -c 'create database corpus_run template corpus_counted'
+DISPATCH_E2E_CORPUS=1 DATABASE_URL="$PG/corpus_run?sslmode=disable" \
+  DISPATCH_E2E_LOG_DIR="$logs" DISPATCH_E2E_SERVER_LOG="$logs/dispatch.log" \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium \
+  --grep 'count 5 and list 1 stay apart' e2e/backlink-count-pages.e2e.ts
+```
+
+- `--project=iphone` runs the group at 390 px.
+- The `an unfilled issue` group takes a copy of `corpus` and `DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1`.
+- The two-process spec takes `DISPATCH_E2E_PROCESSES=2` and `DISPATCH_E2E_B_ENV=DISPATCH_TEST_BACKLINK_WORKER=0`, and its cold groups also take `DISPATCH_E2E_COLD_SCRIPT`, a script that restarts PostgreSQL and drops the issue's pages from its cache.
+
 ### The alone and embedder targets
 
 The Chromium alone, Chromium bus and counting embedder targets use Bazel's Chromium and PostgreSQL.

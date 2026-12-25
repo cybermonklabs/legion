@@ -3,9 +3,10 @@
  * every row of `e2e/awaited-saves.ts` over the production-sized corpus (`SHAPEA`..`SHAPEJ`, each
  * with large issue `SHAPEx-1`).
  *
- * Every row is tagged `@corpus @phone` so both `chromium` (1440 px) and `iphone` (390 px) run it,
- * skips unless `DISPATCH_E2E_CORPUS=1`, imports `test` from `./corpus-test` (no database reset),
- * and asserts its viewport width first.
+ * No CI target holds this file: it runs by hand (`e2e/README.md`, "The backlink count's corpus
+ * specs"). Every row is tagged `@corpus @phone` so both `chromium` (1440 px) and `iphone` (390 px)
+ * run it, skips unless `DISPATCH_E2E_CORPUS=1`, imports `test` from `./corpus-test` (no database
+ * reset), and asserts its viewport width first.
  *
  * @stack real the issue read's stored count and its count source, the live socket's backlink_count
  * frames and the server's timing over the production-sized corpus, which no recording holds

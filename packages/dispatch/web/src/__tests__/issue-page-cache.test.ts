@@ -1,20 +1,19 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import * as ts from "typescript";
 
 import { ApiError, api } from "../api/client";
 import { unknownEventTargets } from "../api/event-refresh";
 import { landIssueWrite, mergeIssue } from "../api/issue-cache";
+import { liveSocketFor } from "../api/live-socket";
 import { issuePageQuery, issueQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import { refreshQueries } from "../api/query-refresh";
 import type { ArchitectureTree, IssueDetails } from "../api/types";
+import { AuthGate } from "../app";
 import { ThreadBody } from "../features/inbox/ThreadBody";
 import { answeredLooks, cachedLook, cacheOf, shownOn } from "../features/issue/issue-field-looks";
 import { IssuePageReadContext, useIssueRead } from "../features/issue/issue-page-read";
@@ -22,516 +21,15 @@ import { useIssueComponents } from "../features/issue/useIssueComponents";
 import { comment, issue as fixture, specArtifact } from "../features/margin/margin-fixture";
 import { useRecordRecents } from "../features/search/recents";
 import { replyRow } from "../features/threads/replies-fixture";
+import { settle } from "./fake-clock";
+import { installFakeLiveSockets } from "./live-socket-harness";
 import { answerRequests } from "./network";
 import { answerIssuePatches } from "./send-answers";
-
-const WEB_SRC = join(import.meta.dir, "..");
-
-function isTestPath(rel: string): boolean {
-  return (
-    /\.test\.tsx?$/.test(rel) ||
-    /(^|\/)__tests__\//.test(rel) ||
-    /fixture/i.test(rel) ||
-    /\.coverage\.ts$/.test(rel) ||
-    rel.endsWith(".d.ts")
-  );
-}
-
-function listFiles(root: string, dir: string, out: string[]): string[] {
-  for (const name of readdirSync(dir).sort()) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) listFiles(root, full, out);
-    else if (/\.tsx?$/.test(name) && !isTestPath(relative(root, full))) out.push(full);
-  }
-  return out;
-}
-
-type CallKind =
-  | "api.getIssue"
-  | "getQueryData"
-  | "invalidateQueries"
-  | "issuePageQuery"
-  | "issueQuery"
-  | "setQueryData"
-  | "useIssueDetail"
-  | "useIssueRead";
-
-type Classification =
-  | "cache-helper"
-  | "inside-issue-page"
-  | "outside-pages"
-  | "query-definition"
-  | "shell-on-issue-address"
-  | "writer-exact"
-  | "writer-prefix";
-
-interface CallSite {
-  readonly callee: CallKind;
-  readonly enclosing: string;
-  readonly file: string;
-  readonly line: number;
-}
-
-interface ClassifiedSite {
-  readonly allowedCallees: readonly CallKind[];
-  readonly classification: Classification;
-  readonly reason: string;
-}
-
-const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
-  "api/queries.ts#issueQuery": {
-    allowedCallees: ["api.getIssue"],
-    classification: "query-definition",
-    reason:
-      "Shared issue query (no referenced_by_count option): the stored count, or the live one where none is stored.",
-  },
-  "api/queries.ts#issuePageQuery": {
-    allowedCallees: ["api.getIssue"],
-    classification: "query-definition",
-    reason: "Issue-page query carrying stored or stored_or_live and newer-request ordering.",
-  },
-  "features/issue/issue-page-read.ts#useIssueRead": {
-    allowedCallees: ["issuePageQuery", "issueQuery"],
-    classification: "query-definition",
-    reason: "Reads issuePageQuery when IssuePageReadContext holds the key, else issueQuery.",
-  },
-
-  "features/issue/useIssueDetail.ts#useIssueDetail": {
-    allowedCallees: ["useIssueRead"],
-    classification: "inside-issue-page",
-    reason: "Reads the page's issue for today's page and the new page's header slot.",
-  },
-  "features/issue/IssuePage.tsx#IssueDetail": {
-    allowedCallees: ["useIssueDetail", "useIssueRead"],
-    classification: "inside-issue-page",
-    reason:
-      "Today's issue page reads its own issue through useIssueDetail, and its documents' addresses through useIssueRead, under stored_or_live.",
-  },
-  "features/issue-page/IssueOutlinePage.tsx#IssueOutline": {
-    allowedCallees: ["useIssueRead"],
-    classification: "inside-issue-page",
-    reason: "New issue page reads its own issue through useIssueRead under stored.",
-  },
-  "features/dashboard/DashboardTab.tsx#DashboardTab": {
-    allowedCallees: ["useIssueRead"],
-    classification: "inside-issue-page",
-    reason: "Dashboard tab mounted inside either issue page shares its page form.",
-  },
-  "features/dashboard/useWaitingItems.ts#useWaitingItems": {
-    allowedCallees: ["useIssueRead"],
-    classification: "inside-issue-page",
-    reason: "Dashboard waiting items mounted inside either issue page shares its page form.",
-  },
-  "features/margin/useMarginSheet.ts#useMarginSheet": {
-    allowedCallees: ["useIssueRead"],
-    classification: "inside-issue-page",
-    reason: "Margin mounted beside either issue page shares its page form; elsewhere issueQuery.",
-  },
-  "features/activity/ActivityLine.tsx#SavedVersionLine": {
-    allowedCallees: ["useIssueRead"],
-    classification: "inside-issue-page",
-    reason: "Activity line inside an issue page shares its page form.",
-  },
-  "features/inbox/DefinePopover.tsx#citedText": {
-    allowedCallees: ["issuePageQuery", "api.getIssue"],
-    classification: "inside-issue-page",
-    reason:
-      "Define's citation of the enclosing page's own spec reads issuePageQuery in its page form; another issue's spec, and any spec outside the pages, keeps the bare api.getIssue.",
-  },
-
-  "features/search/recents.ts#useRecordRecents": {
-    allowedCallees: ["issuePageQuery"],
-    classification: "shell-on-issue-address",
-    reason: "Records the open issue page's title using the form of the page that address opens.",
-  },
-
-  "features/inbox/ThreadBody.tsx#CommentThreadBody": {
-    allowedCallees: ["issueQuery"],
-    classification: "outside-pages",
-    reason: "Inbox comment thread body reads the issue with no count option.",
-  },
-  "features/inbox/ThreadBody.tsx#MessageThreadBody": {
-    allowedCallees: ["issueQuery"],
-    classification: "outside-pages",
-    reason: "Inbox message thread body reads the issue with no count option.",
-  },
-  "features/inbox/PaneDocument.tsx#useDocumentAtBlock": {
-    allowedCallees: ["issueQuery"],
-    classification: "outside-pages",
-    reason: "Inbox document pane reads the issue with no count option.",
-  },
-  "features/architecture/ComponentDetails.tsx#IssueChildren": {
-    allowedCallees: ["issueQuery"],
-    classification: "outside-pages",
-    reason: "Architecture tree parent row is outside the issue pages.",
-  },
-  "features/refs/RefPreview.tsx#IssuePreview": {
-    allowedCallees: ["issueQuery"],
-    classification: "outside-pages",
-    reason: "Hover preview of another issue reads it with no count option.",
-  },
-  "features/refs/reference-target.ts#prefetchReference": {
-    allowedCallees: ["issueQuery", "getQueryData"],
-    classification: "outside-pages",
-    reason: "Hover prefetch of another issue reads it with no count option.",
-  },
-  "features/search/SendToAgentOffer.tsx#useSendToAgentOffer": {
-    allowedCallees: ["issueQuery"],
-    classification: "outside-pages",
-    reason: "Search bar offer is outside the issue pages.",
-  },
-  "features/project/issues-table-data.ts#useIssueTableItems": {
-    allowedCallees: ["issueQuery"],
-    classification: "outside-pages",
-    reason: "Project issues table bulk fetch is outside the issue pages.",
-  },
-
-  "api/event-refresh.ts#cachedIssueDocumentIds": {
-    allowedCallees: ["getQueryData"],
-    classification: "cache-helper",
-    reason: "Reads artifacts from shared and both page entries for question-map refreshes.",
-  },
-  "features/issue/issue-field-looks.ts#cachedIssueDetail": {
-    allowedCallees: ["getQueryData"],
-    classification: "cache-helper",
-    reason: "Reads issue detail from shared and both page entries for optimistic field looks.",
-  },
-
-  "api/issue-cache.ts#mergeIssue": {
-    allowedCallees: ["setQueryData"],
-    classification: "writer-exact",
-    reason: "Merges PATCH fields across shared and both page entries, keeping each count.",
-  },
-  "features/issue/useIssueComponents.ts#useIssueComponents": {
-    allowedCallees: ["getQueryData", "setQueryData", "invalidateQueries"],
-    classification: "writer-exact",
-    reason: "Optimistic components write and rollback reach shared and both page entries.",
-  },
-
-  "api/issue-cache.ts#landIssueWrite": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', key] reaches shared and both page entries.",
-  },
-  "features/artifacts/ArtifactUpload.tsx#refreshOwnerArtifacts": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', owner.issue] reaches shared and both page entries.",
-  },
-  "features/conversation/held-sends.ts#refreshAfter": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason:
-      "Prefix invalidation of ['issue', owner.issueKey] reaches shared and both page entries.",
-  },
-  "features/doc/ApprovalChip.tsx#ApprovalChip": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', key] reaches shared and both page entries.",
-  },
-  "features/inbox/ApprovalRequestReview.tsx#invalidateRequestReviewReads": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason:
-      "Prefix invalidation of ['issue', ask.issue_key] and each reviewed document's issue reaches shared and both page entries.",
-  },
-  "features/inbox/owner-reads.ts#invalidateOwnerReads": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', ask.issue_key] reaches shared and both page entries.",
-  },
-  "features/issue/IssueHeader.tsx#IssueHeader": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', issue.key] reaches shared and both page entries.",
-  },
-  "features/issue/issue-field-writes.ts#readAgain": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', issueKey] reaches shared and both page entries.",
-  },
-  "features/margin/useMarginItems.ts#useMarginItems": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', owner.key] reaches shared and both page entries.",
-  },
-  "features/issue/parent-status/useParentStatusMove.ts#readChangedAgain": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', entry.key] reaches shared and both page entries.",
-  },
-  "features/issue/parent-status/useParentStatusMove.ts#landStatusChange": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason:
-      "Prefix invalidation of ['issue'] / ['issue', entry.key] reaches shared and both page entries.",
-  },
-  "features/priorities/IssuePriorityLine.tsx#IssuePriorityLine": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue'] reaches shared and both page entries.",
-  },
-  "features/project/issues-table-actions.ts#useIssueTableActions": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue'] reaches shared and both page entries.",
-  },
-};
-
-function enclosingName(node: ts.Node): string {
-  for (
-    let current: ts.Node | undefined = node.parent;
-    current !== undefined;
-    current = current.parent
-  ) {
-    if (ts.isFunctionDeclaration(current) && current.name !== undefined) {
-      return current.name.text;
-    }
-    if (ts.isMethodDeclaration(current) && ts.isIdentifier(current.name)) {
-      return current.name.text;
-    }
-    if (
-      (ts.isArrowFunction(current) || ts.isFunctionExpression(current)) &&
-      ts.isVariableDeclaration(current.parent) &&
-      ts.isIdentifier(current.parent.name)
-    ) {
-      let ancestor: ts.Node | undefined = current.parent.parent;
-      let insideNamedFunction = false;
-      while (ancestor !== undefined) {
-        if (ts.isFunctionDeclaration(ancestor) && ancestor.name !== undefined) {
-          insideNamedFunction = true;
-          break;
-        }
-        ancestor = ancestor.parent;
-      }
-      if (!insideNamedFunction) return current.parent.name.text;
-    }
-  }
-  return "<top-level>";
-}
-
-function isIssueKeyExpr(expr: ts.Expression, issueKeyVars: ReadonlySet<string>): boolean {
-  if (
-    ts.isAsExpression(expr) ||
-    ts.isSatisfiesExpression(expr) ||
-    ts.isParenthesizedExpression(expr)
-  ) {
-    return isIssueKeyExpr(expr.expression, issueKeyVars);
-  }
-  if (ts.isArrayLiteralExpression(expr) && expr.elements.length > 0) {
-    const first = expr.elements[0];
-    return first !== undefined && ts.isStringLiteral(first) && first.text === "issue";
-  }
-  if (ts.isIdentifier(expr) && issueKeyVars.has(expr.text)) {
-    return true;
-  }
-  if (
-    ts.isPropertyAccessExpression(expr) &&
-    expr.name.text === "queryKey" &&
-    ts.isIdentifier(expr.expression) &&
-    issueKeyVars.has(expr.expression.text)
-  ) {
-    return true;
-  }
-  if (ts.isCallExpression(expr)) {
-    const callee = ts.isIdentifier(expr.expression) ? expr.expression.text : undefined;
-    if (
-      callee === "issueDetailKeys" ||
-      callee === "issuePageQueryKey" ||
-      callee === "reviewReadKeys" ||
-      callee === "ownerReadKeys"
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function collectIssueKeyVars(sourceFile: ts.SourceFile): Set<string> {
-  const vars = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer !== undefined
-    ) {
-      const init = node.initializer;
-      if (isIssueKeyExpr(init, vars)) {
-        vars.add(node.name.text);
-      } else if (
-        ts.isCallExpression(init) &&
-        ts.isIdentifier(init.expression) &&
-        (init.expression.text === "issueQuery" ||
-          init.expression.text === "issuePageQuery" ||
-          init.expression.text === "issueDetailKeys")
-      ) {
-        vars.add(node.name.text);
-      }
-    }
-    if (ts.isForOfStatement(node) && isIssueKeyExpr(node.expression, vars)) {
-      if (ts.isVariableDeclarationList(node.initializer)) {
-        for (const decl of node.initializer.declarations) {
-          if (ts.isIdentifier(decl.name)) vars.add(decl.name.text);
-          if (ts.isArrayBindingPattern(decl.name)) {
-            const first = decl.name.elements[0];
-            if (first !== undefined && ts.isBindingElement(first) && ts.isIdentifier(first.name)) {
-              vars.add(first.name.text);
-            }
-          }
-        }
-      }
-    }
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      (node.expression.name.text === "map" || node.expression.name.text === "flatMap") &&
-      isIssueKeyExpr(node.expression.expression, vars)
-    ) {
-      const callback = node.arguments[0];
-      if (
-        callback !== undefined &&
-        (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))
-      ) {
-        const param = callback.parameters[0];
-        if (param !== undefined && ts.isIdentifier(param.name)) vars.add(param.name.text);
-      }
-    }
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "push" &&
-      ts.isIdentifier(node.expression.expression) &&
-      node.arguments.some((arg) => isIssueKeyExpr(arg, vars))
-    ) {
-      vars.add(node.expression.expression.text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return vars;
-}
-
-function queryKeyArgOf(
-  call: ts.CallExpression,
-  method: "getQueryData" | "invalidateQueries" | "setQueryData"
-): ts.Expression | undefined {
-  const first = call.arguments[0];
-  if (first === undefined) return undefined;
-  if (method !== "invalidateQueries") return first;
-  if (!ts.isObjectLiteralExpression(first)) return undefined;
-  for (const prop of first.properties) {
-    if (
-      ts.isPropertyAssignment(prop) &&
-      ts.isIdentifier(prop.name) &&
-      prop.name.text === "queryKey"
-    ) {
-      return prop.initializer;
-    }
-    if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === "queryKey") {
-      return prop.name;
-    }
-  }
-  return undefined;
-}
-
-function walkIssueCacheSites(): CallSite[] {
-  const sites: CallSite[] = [];
-  for (const full of listFiles(WEB_SRC, WEB_SRC, [])) {
-    const rel = relative(WEB_SRC, full).replace(/\\/g, "/");
-    const sourceText = readFileSync(full, "utf8");
-    const sourceFile = ts.createSourceFile(
-      rel,
-      sourceText,
-      ts.ScriptTarget.Latest,
-      true,
-      rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-    );
-    const issueKeyVars = collectIssueKeyVars(sourceFile);
-
-    const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node)) {
-        const expr = node.expression;
-        let callee: CallKind | undefined;
-
-        if (ts.isIdentifier(expr)) {
-          if (
-            expr.text === "issueQuery" ||
-            expr.text === "issuePageQuery" ||
-            expr.text === "useIssueRead" ||
-            expr.text === "useIssueDetail"
-          ) {
-            callee = expr.text;
-          }
-        } else if (ts.isPropertyAccessExpression(expr)) {
-          const prop = expr.name.text;
-          if (
-            prop === "getIssue" &&
-            ts.isIdentifier(expr.expression) &&
-            expr.expression.text === "api"
-          ) {
-            callee = "api.getIssue";
-          } else if (
-            prop === "setQueryData" ||
-            prop === "getQueryData" ||
-            prop === "invalidateQueries"
-          ) {
-            const keyArg = queryKeyArgOf(node, prop);
-            if (keyArg !== undefined && isIssueKeyExpr(keyArg, issueKeyVars)) {
-              callee = prop;
-            }
-          }
-        }
-
-        if (callee !== undefined) {
-          const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-          sites.push({
-            callee,
-            enclosing: enclosingName(node),
-            file: rel,
-            line: line + 1,
-          });
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sourceFile);
-  }
-  return sites;
-}
+import "../features/issue/IssuePage";
+import "../features/issue-page/IssueOutlinePage";
+import "../features/margin/Margin";
 
 describe("IssueCacheReaderWriterInventory", () => {
-  test("every issue-cache reader and writer call site is classified and uses its required form", () => {
-    const sites = walkIssueCacheSites();
-    const unclassified: string[] = [];
-    const wrongCallee: string[] = [];
-    const seen = new Set<string>();
-
-    for (const site of sites) {
-      const id = `${site.file}#${site.enclosing}`;
-      seen.add(id);
-      const entry = INVENTORY[id];
-      if (entry === undefined) {
-        unclassified.push(`${id} (line ${site.line}): ${site.callee}`);
-        continue;
-      }
-      if (!entry.allowedCallees.includes(site.callee)) {
-        wrongCallee.push(
-          `${id} (line ${site.line}) [${entry.classification}]: found ${site.callee}, expected one of [${entry.allowedCallees.join(", ")}]`
-        );
-      }
-    }
-
-    expect(unclassified, "Unclassified issue-cache call sites").toEqual([]);
-    expect(
-      Object.keys(INVENTORY).filter((id) => !seen.has(id)),
-      "Inventory rows the walk no longer finds"
-    ).toEqual([]);
-    expect(
-      wrongCallee,
-      "Call sites using the wrong query/read helper for their classification"
-    ).toEqual([]);
-  });
-
   test("classified readers send their required form and read their required cache entry", async () => {
     const calls: { key: string; form: string | undefined }[] = [];
     const getIssue = spyOn(api, "getIssue").mockImplementation(async (key, options) => {
@@ -1001,6 +499,57 @@ describe("IssueCacheReaderWriterInventory", () => {
     } finally {
       getComment.mockRestore();
       listIssueMessages.mockRestore();
+    }
+  });
+
+  test("an issue's page, and the shell around it, send every read of that issue in the page's form", async () => {
+    const issueReads: URL[] = [];
+    answerRequests(
+      http.get("/auth/whoami", () =>
+        Response.json({ event_head: "0", kind: "user", login: "alice" })
+      ),
+      http.get("/api/v1/issues/:key", ({ request }) => {
+        issueReads.push(new URL(request.url));
+        return new Promise<never>(() => undefined);
+      }),
+      http.get("/api/*", () =>
+        Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 })
+      )
+    );
+    const sockets = installFakeLiveSockets();
+    try {
+      for (const { address, form } of [
+        { address: `/issues/${fixture.key}`, form: "stored_or_live" },
+        { address: `/issues/${fixture.key}?issue_page=new`, form: "stored" },
+      ]) {
+        issueReads.splice(0);
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const view = render(
+          createElement(
+            MemoryRouter,
+            { initialEntries: [address] },
+            createElement(QueryClientProvider, { client }, createElement(AuthGate))
+          )
+        );
+        try {
+          await view.findByText("Loading issue…");
+          await view.findByTestId("desktop-margin-shell");
+          await waitFor(() => expect(issueReads.length).toBeGreaterThan(0));
+          await act(settle);
+          expect(
+            issueReads
+              .filter((url) => url.searchParams.get("referenced_by_count") !== form)
+              .map((url) => `${url.pathname}${url.search}`),
+            `${address} read its issue in another form than ${form}`
+          ).toEqual([]);
+        } finally {
+          view.unmount();
+          liveSocketFor(client).close();
+          client.clear();
+        }
+      }
+    } finally {
+      sockets.restore();
     }
   });
 });

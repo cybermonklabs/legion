@@ -1,4 +1,8 @@
-"""The spec files no browser spec group runs, which the step targets of the BUILD file run."""
+"""The spec files no browser spec group runs.
+
+The step targets of the BUILD file run them, but for the two backlink-count specs, which run by hand
+alone (e2e/README.md, "The backlink count's corpus specs").
+"""
 
 E2E_CLOCK_SPECS = [
     "e2e/agent-workspace-budget.e2e.ts",
@@ -13,6 +17,8 @@ E2E_CLOCK_SPECS = [
 
 E2E_OTHER_STEP_SPECS = [
     "e2e/answer-parties.bus.e2e.ts",
+    "e2e/backlink-count-awaited.e2e.ts",
+    "e2e/backlink-count-pages.e2e.ts",
     "e2e/deep-layout.e2e.ts",
     "e2e/github-line-snippets.e2e.ts",
     "e2e/rewrite-instructions-pictures.e2e.ts",
