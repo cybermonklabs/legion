@@ -4072,5 +4072,5 @@ case $mode in
   check-stream) run_check_stream ;;
   v1-same) run_v1_same ;;
   lint-counts) run_lint_counts ;;
-  scale-tests) run_scale_tests ;;
+  scale-tests) source "$src/zz-tester/run-tester.sh"; run_tester ;;
 esac
