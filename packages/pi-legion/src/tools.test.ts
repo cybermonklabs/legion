@@ -247,6 +247,23 @@ const toolFor = (active: LegionToolSession) =>
     session: () => active,
   });
 
+test("the Legion tool tells a worker when an ordinary failure reruns its step", () => {
+  const { description } = toolFor(claimSession("tester"));
+  expect(description).toContain(
+    "Without `return_to`, an ordinary failure returns to the earliest implementation step before the failed step. If there is none, the failed step runs again."
+  );
+});
+
+test("the Legion tool tells a planner how to link subordinate plan tasks before completion", () => {
+  const { description } = toolFor(claimSession("planner"));
+  expect(description).toContain(
+    "Before completing as a planner, put your `plan_task` blocks in `plan.md` under the owner's task block."
+  );
+  expect(description).toContain(
+    "Set each block's `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`."
+  );
+});
+
 test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
   const schema = z.toJSONSchema(toolFor(claimSession("implementer")).parameters as z.ZodType);
   const fields = Object.keys(schema.properties ?? {});

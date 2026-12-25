@@ -430,7 +430,7 @@ export function legionToolDescription(host: {
     "Architects use `sign_off` for acceptance. A root architect can complete the merging task's retro if that task has no implementation step.\n\n" +
     "For step completion, testers and custom roles defined by the plan give `verdict` as `pass` or `fail`. Other roles omit `verdict`. " +
     "Include `return_to` only with `verdict: fail`. Give the target step's position in the task, counting from 1. " +
-    "Without `return_to`, an ordinary failure returns to the earliest implementation step before the failed step. If there is none, the task stops.\n\n" +
+    "Without `return_to`, an ordinary failure returns to the earliest implementation step before the failed step. If there is none, the failed step runs again.\n\n" +
     "A test or review task without implementation checks the implementation tasks that supplied its work. " +
     "Follow dependencies through tasks without implementation. Stop each path at its first implementation task. " +
     "List every failed implementation task ID once in `failed_tasks`. " +
@@ -444,6 +444,11 @@ export function legionToolDescription(host: {
     "Once the repaired inputs are ready, Legion asks the first testing or review step to check the updated inputs in its existing session. " +
     "On `FAILED_INPUTS_ON_MAIN`, tell the architect what failed on main and pass the step instead. " +
     "If you are the reviewer and the target is still open, approve it before you complete.\n\n" +
+    "Before completing as a planner, put your `plan_task` blocks in `plan.md` under the owner's task block. Keep that block unchanged. " +
+    "See `dispatch doc-edit --help` for plan writes. " +
+    "Set each block's `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`. Use the id in your Task: line, or `default` for the project's default task. " +
+    "If your task is `default` and its `:::plan_task{#default}` block is missing, create it at the top level. Use the text of your start task and omit `steps`. " +
+    "Do not set `steps`, `owner` or `merges` on your subordinate blocks.\n\n" +
     "When you complete `planning`, `implementing`, `testing` or `reviewing`, send `report` as a string containing one JSON object. " +
     `The limit is ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes. ` +
     "Put the 40-character lowercase commit you worked against in `head` and add the fields your role asks for. " +
