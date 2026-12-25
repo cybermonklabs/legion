@@ -29,10 +29,10 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		"cli GET /api/v1/references?to={key_ref}":      {"/api/v1/references?to=dispatch%3A%2F%2FLGA-7", false},
 	}
 	for _, route := range mix.Routes {
-		path := route.render(issue, "LGB")
+		path := route.render(issue, "LGB", "")
 		expected, found := want[route.Name]
-		if !found || path != expected.path || route.Person != expected.person {
-			t.Errorf("%s: observed request %q with person=%t, want %+v", route.Name, path, route.Person, expected)
+		if !found || path != expected.path || (route.Identity == identityPerson) != expected.person {
+			t.Errorf("%s: observed request %q with identity=%s, want %+v", route.Name, path, route.Identity, expected)
 		}
 		delete(want, route.Name)
 	}
@@ -73,7 +73,7 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 		t.Fatalf("default mix needs more than an issue seed: %v", err)
 	}
 	for _, route := range mix.Routes {
-		path := route.render(seedIssue{Key: "LGA-1", ArtifactID: "artifact-1"}, "LGA")
+		path := route.render(seedIssue{Key: "LGA-1", ArtifactID: "artifact-1"}, "LGA", "")
 		if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "{}") {
 			t.Errorf("%s sends an unresolved request path %q", route.Name, path)
 		}
@@ -104,7 +104,7 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 	counts := make(map[string]int, len(want))
 	for i := range draws {
 		route := mix.pick((float64(i) + 0.5) / draws)
-		if route.Caller != "loop" || route.Person {
+		if route.Caller != "loop" || route.Identity == identityPerson {
 			t.Fatalf("route %s did not select the loop driver's agent identity", route.Name)
 		}
 		counts["GET "+route.Template]++
@@ -162,7 +162,7 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 			}
 			rng := rand.New(rand.NewPCG(3, 2))
 			for range 64 {
-				path := route.renderLoop(seed, 0, rng)
+				path := route.renderLoop(seed, 0, rng, "")
 				if _, found := seen[path]; !found {
 					t.Fatalf("request path %q, want one of %q", path, expected)
 				}
@@ -229,7 +229,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	if err := checkRouteMixSeed(mix, nil); err != nil {
 		t.Fatalf("issue seed should suffice for {artifact_id}: %v", err)
 	}
-	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP"); got != "/api/v1/artifacts/issue-artifact/text" {
+	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP", ""); got != "/api/v1/artifacts/issue-artifact/text" {
 		t.Fatalf("issue request path = %q", got)
 	}
 	seed := routeLoopSeed()
@@ -241,7 +241,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(5, 11))
 	for _, draw := range []float64{0, 0.5, 0.99} {
-		if got := route.renderLoop(seed, seed.pick(route.need, draw), rng); got != "/api/v1/artifacts/part-1/text" {
+		if got := route.renderLoop(seed, seed.pick(route.need, draw), rng, ""); got != "/api/v1/artifacts/part-1/text" {
 			t.Fatalf("draw %g picked request path %q, want the proposal with a part", draw, got)
 		}
 	}
@@ -307,9 +307,9 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 				t.Errorf("wrong kind of seed: %v, want refusal naming {%s}", err, tc.hole)
 			}
 			route := mix.pick(0.5)
-			got := route.renderPolls(seedIssue{}, "LGA", seed, rand.New(rand.NewPCG(1, 2)))
-			if got != tc.want || route.Person != tc.person || !mix.usesPolls() {
-				t.Errorf("request path=%q, person=%t, needs poll seed=%t; want %q, %t, true", got, route.Person, mix.usesPolls(), tc.want, tc.person)
+			got := route.renderPolls(seedIssue{}, "LGA", seed, rand.New(rand.NewPCG(1, 2)), "")
+			if got != tc.want || (route.Identity == identityPerson) != tc.person || !mix.usesPolls() {
+				t.Errorf("request path=%q, identity=%s, needs poll seed=%t; want %q, person=%t, true", got, route.Identity, mix.usesPolls(), tc.want, tc.person)
 			}
 		})
 	}
