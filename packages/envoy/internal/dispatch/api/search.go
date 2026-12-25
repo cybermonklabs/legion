@@ -1173,7 +1173,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen, vectorParams int) string {
 		found := ""
 		if arm := meaningVectorArmOf[own.kind]; vectorParams != 0 && arm != nil {
 			p := meaningVectorParams{first: vectorParams}
-			found = "(" + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, credential) + "))"
+			found = "(" + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, arm, p, credential) + "))"
 			if arm.none != nil {
 				found = "(" + found + "\n                     or (" + meaningVectorNoProjectReached(own.project, p) + " and exists (" + meaningVectorNoProjectFinds(own, credential) + ")))"
 			}

@@ -198,16 +198,26 @@ func meaningVectorCommentLive(seen string) string {
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
-// meaningVectorArmFinds is true where the vector arm of own's kind can find the leg's row l
+// meaningVectorArmFinds is true where the vector arm of own's kind, arm, can find the leg's row l
 // (searchOwnWindowLeg) in its project's partition: the partition holds a copy of it, of the
 // search's model, whose source holds the vector of its current text and whose blocks the reader may
 // see. A candidate the arm can find takes its meaning from the arm, so its leg reads none of its
 // windows. It sits beside the walk it must match: the walk's own project rule for a comment is
 // searchMeaningCommentProject over the walked row's aliases, and this is the same rule, a comment's
 // issue's project or its document's, over the leg's (searchOwnWindowComment's project).
-func meaningVectorArmFinds(own searchOwnWindowKind, credential string) string {
+//
+// The read also keeps to the projects arm walks or reads exactly, at the places p gives them. l's
+// project is a value of each row, by which PostgreSQL prunes no partition when it plans, so the plan
+// would list every project's partition, those the reader may not read among them; the reached
+// projects are constants of a plan made for the bound values (searchMeaningScan's
+// force_custom_plan), so it lists theirs alone. They are one array because PostgreSQL prunes by no
+// OR of two = any tests one of whose arrays is empty. Only a candidate of a project arm reaches
+// asks (meaningVectorReached), so the bound leaves out no copy the read could find.
+func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p meaningVectorParams, credential string) string {
+	reached := searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[]"
 	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11", "") + `
-                            where v.project_key = ` + own.project + ` and v.kind = '` + own.windowKind + `'
+                            where v.project_key = ` + own.project + ` and v.project_key = any(` + reached + `)
+                              and v.kind = '` + own.windowKind + `'
                               and v.owner_id = l.id and v.model = $11
                               and ` + own.blocksSeen("e", own.blockRow, credential)
 }

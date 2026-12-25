@@ -8,10 +8,15 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func ownWindowItemPositions(hits, items []string) []int {
@@ -397,5 +402,122 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	}
 	if anchor := "#b-" + text.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
 		t.Fatalf("the document's href is %q, want it to end in %q", hit.Href, anchor)
+	}
+}
+
+// ownWindowPages records each statement a search sends that holds an own-window leg, with its
+// arguments.
+type ownWindowPages struct {
+	mu   sync.Mutex
+	sent []explaintest.Statement
+}
+
+func (p *ownWindowPages) record(sql string, args []any) {
+	if !strings.Contains(sql, "own_window_") {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = append(p.sent, explaintest.Statement{SQL: sql, Args: slices.Clone(args)})
+}
+
+func (p *ownWindowPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	p.record(data.SQL, data.Args)
+	return ctx
+}
+
+func (p *ownWindowPages) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *ownWindowPages) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (p *ownWindowPages) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.record(data.SQL, data.Args)
+}
+
+func (p *ownWindowPages) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (p *ownWindowPages) take() []explaintest.Statement {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent := p.sent
+	p.sent = nil
+	return sent
+}
+
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' read
+// of the vector arm's copies (meaningVectorArmFinds) to the projects the arm reaches, in the plan
+// PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
+// it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
+// "varnish" and a document that holds "almanac", their windows embedded and copied into their
+// project's partition of meaning_vectors, each slice small enough that the arms read it exactly
+// (store.MeaningReachExact). bob's search of comments for "varnish" and of documents for "almanac"
+// each answer OWNR's item alone, and the plan of each one's page statement names OWNR's partition,
+// which the read keeps to, and no node of OWNH's.
+func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	const readable, hidden = "OWNR", "OWNH"
+	pages := &ownWindowPages{}
+	w := newVectorArmWorldWith(t, readable, testServerOptions{tracer: pages})
+	ctx := context.Background()
+	w.embedder.vectors["varnish"], w.embedder.vectors["almanac"] = queryVector(), queryVector()
+	other := createInteractionIssue(t, w.handler, hidden, "Rig the cutter", "Its plan.").Key
+	hiddenComment := decodeBody[model.Comment](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+other+"/comments",
+		map[string]any{"body": "The mast needs fresh varnish."}, "alice")).ID
+	hiddenDocument := asOfUpload(t, w.handler, "/api/v1/issues/"+other, "log.md", "# Log\n\nThe almanac names the moons.\n").ID
+	windowOwedOwners(t, w.served.deps)
+	w.embedPost(t, "comment", hiddenComment, angledVector(0.95, 5))
+	embedWindowsAs(t, w.database, w.embedder, "document_block", hiddenDocument, angledVector(0.95, 6))
+	processAllPending(t, w.database, w.embedder)
+	makeProjectPrivate(t, w.database, w.served.deps, hidden)
+	seedMember(t, w.database, w.served.deps, "bob", "full", "")
+	graphs(t, w.database)
+	var copied int
+	if err := w.database.Pool.QueryRow(ctx, `select count(distinct owner_id) from meaning_vectors where project_key = $1 and owner_id = any($2)`,
+		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
+		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
+	}
+	hiddenPartition, readablePartition := "meaning_vectors_p_"+strings.ToLower(hidden), "meaning_vectors_p_"+strings.ToLower(readable)
+	for _, row := range []struct{ kind, word, item string }{
+		{"comment", "varnish", w.comment},
+		{"document", "almanac", w.document},
+	} {
+		pages.take()
+		target := "/api/v1/search/results?" + url.Values{"q": {row.word}, "kind": {row.kind}}.Encode()
+		response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, "bob")
+		if response.Code != http.StatusOK {
+			t.Fatalf("bob's GET %s answered %d %s", target, response.Code, response.Body.String())
+		}
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		var hits []string
+		for _, result := range answer.Results {
+			hits = append(hits, result.ID)
+		}
+		if answer.Degraded != "" || !slices.Equal(hits, []string{row.item}) {
+			t.Fatalf("bob's GET %s answered %v marked %q, want %s's %s %s alone, not degraded", target, hits, answer.Degraded, readable, row.kind, row.item)
+		}
+		marker := "own_window_" + row.kind + "_fit as ("
+		var page []explaintest.Statement
+		for _, statement := range pages.take() {
+			if strings.Contains(statement.SQL, marker) {
+				page = append(page, statement)
+			}
+		}
+		if len(page) != 1 {
+			t.Fatalf("bob's GET %s sent %d statements holding %q, want one page statement", target, len(page), marker)
+		}
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, page[0].SQL, searchScanSettings(searchMeaningScan, searchStatementBound), page[0].Args...)
+		readsReadable := false
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation == hiddenPartition || strings.HasPrefix(node.Index, hiddenPartition+"_") {
+				t.Errorf("the plan of bob's %s page statement names %s's partition: %s, cond %s", row.kind, hidden, node, node.IndexCond)
+			}
+			readsReadable = readsReadable || node.Relation == readablePartition
+		}
+		if !readsReadable {
+			t.Errorf("the plan of bob's %s page statement names no node of %s's partition, so it holds no read of the arm's copies to keep to %s:\n%s",
+				row.kind, readable, readable, explaintest.Outline(t, plan))
+		}
 	}
 }
