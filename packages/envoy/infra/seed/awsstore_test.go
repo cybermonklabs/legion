@@ -6,7 +6,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -47,9 +46,11 @@ func TestAWSConfigReachesTheEndpointAndLogsNothing(t *testing.T) {
 	require.Equal(t, awsRegion, cfg.Region)
 	require.Equal(t, logging.Nop{}, cfg.Logger, "the SDK's logger, which can print request bodies, is off")
 	require.Zero(t, cfg.ClientLogMode)
-	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:1", nil)
-	require.NoError(t, err)
-	_, err = cfg.HTTPClient.Do(req)
+	client := secretsmanager.NewFromConfig(cfg, func(options *secretsmanager.Options) {
+		options.BaseEndpoint = aws.String("http://127.0.0.1:1")
+		options.Retryer = aws.NopRetryer{}
+	})
+	_, err = client.DescribeSecret(context.Background(), &secretsmanager.DescribeSecretInput{SecretId: aws.String(awsSecret)})
 	require.ErrorContains(t, err, "AWS fixture refused a request outside its test server")
 }
 

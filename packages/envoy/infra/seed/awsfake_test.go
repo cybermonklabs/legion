@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -398,15 +399,15 @@ func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	host := server.Listener.Addr().String()
-	f.client = awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
-		dial := transport.DialContext
-		transport.Proxy = nil
-		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+	f.client = awshttp.NewBuildableClient().WithDialerOptions(func(dialer *net.Dialer) {
+		dialer.ControlContext = func(_ context.Context, _, address string, _ syscall.RawConn) error {
 			if address != host {
-				return nil, errors.New("AWS fixture refused a request outside its test server")
+				return errors.New("AWS fixture refused a request outside its test server")
 			}
-			return dial(ctx, network, address)
+			return nil
 		}
+	}).WithTransportOptions(func(transport *http.Transport) {
+		transport.Proxy = nil
 	})
 	dir := t.TempDir()
 	f.baseConfig = filepath.Join(dir, "default-config")
@@ -438,6 +439,14 @@ func (f *fakeAWS) loadProfile(ctx context.Context) (config.SharedConfig, error) 
 
 func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 	env := f.env
+	var shared config.SharedConfig
+	endpointFor := func(name, service string) string {
+		if endpoint := env[name]; endpoint != "" {
+			return endpoint
+		}
+		endpoint, _, _ := shared.GetServiceBaseEndpoint(ctx, service)
+		return endpoint
+	}
 	profile, configFiles, credentialsFiles := f.profile()
 	metadata := imds.ClientDisabled
 	if env["AWS_EC2_METADATA_SERVICE_ENDPOINT"] != "" {
@@ -455,11 +464,11 @@ func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 		config.WithServiceOptions(func(_ string, opts any) {
 			switch o := opts.(type) {
 			case *secretsmanager.Options:
-				if endpoint := env["AWS_ENDPOINT_URL_SECRETS_MANAGER"]; endpoint != "" {
+				if endpoint := endpointFor("AWS_ENDPOINT_URL_SECRETS_MANAGER", "Secrets Manager"); endpoint != "" {
 					o.BaseEndpoint = aws.String(endpoint)
 				}
 			case *sts.Options:
-				if endpoint := env["AWS_ENDPOINT_URL_STS"]; endpoint != "" {
+				if endpoint := endpointFor("AWS_ENDPOINT_URL_STS", "STS"); endpoint != "" {
 					o.BaseEndpoint = aws.String(endpoint)
 				}
 			}
@@ -495,7 +504,6 @@ func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 	if err != nil {
 		return aws.Config{}, err
 	}
-	var shared config.SharedConfig
 	cfg.ConfigSources = slices.DeleteFunc(cfg.ConfigSources, func(source any) bool {
 		switch local := source.(type) {
 		case config.EnvConfig:
