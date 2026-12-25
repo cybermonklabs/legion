@@ -10,7 +10,6 @@ memory_harness_test.go 1 pending
 multiprocess_test.go 34 pending
 nats_unreachable_test.go 3 pending
 one_answer_test.go 5 pending
-previous_build_answer_test.go 2 pending
 processes_test.go 1 pending
 served_addresses_e2e_test.go 4 pending
 stale_lens_test.go 1 pending
