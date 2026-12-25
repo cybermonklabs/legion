@@ -499,7 +499,7 @@ EOF
   start_process omp bash "$R/launch-rpc.sh"
   exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
   rpc_ended=$ended
-  rpc_ready || fail "the run could not read its claim-ready evidence"
+  rpc_ready || exit 1
   if [ "${#rpc_notice_publish[@]}" -gt 0 ]; then
     start_process notice "${rpc_notice_publish[@]}"
     rpc_notice_pid=$notice_pid
@@ -509,26 +509,25 @@ EOF
     end_ms=$((${since#* } + bound * 1000))
     if [ "$rpc_reports_activity" = 0 ]; then
       if [ -n "$rpc_controller_start" ]; then
-        rpc_start_controller "$rpc_controller_start" "$end_ms" ||
-          fail "the run could not read the controller's startup evidence"
+        rpc_start_controller "$rpc_controller_start" "$end_ms" || exit 1
       fi
       if rpc_wait "$launched" "$end_ms" epoch-ms; then :; else
         status=$?
-        [ "$status" = 1 ] || fail "the run could not read its settlement evidence"
-        rpc_bound "$bound" "$launched" "$end_ms" || fail "the run could not read its bound evidence"
+        [ "$status" = 1 ] || exit 1
+        rpc_bound "$bound" "$launched" "$end_ms" || exit 1
         return 0
       fi
     elif [ ${#rpc_part_done[@]} -gt 0 ]; then
       if rpc_part "$launched" $((SECONDS + bound)); then :; else
         status=$?
-        [ "$status" = 1 ] || fail "the run could not read its planning-part evidence"
-        rpc_bound "$bound" "$launched" || fail "the run could not read its bound evidence"
+        [ "$status" = 1 ] || exit 1
+        rpc_bound "$bound" "$launched" || exit 1
         return 0
       fi
     elif rpc_wait "$launched" $((SECONDS + bound)); then :; else
       status=$?
-      [ "$status" = 1 ] || fail "the run could not read its settlement evidence"
-      rpc_bound "$bound" "$launched" || fail "the run could not read its bound evidence"
+      [ "$status" = 1 ] || exit 1
+      rpc_bound "$bound" "$launched" || exit 1
       return 0
     fi
   fi
@@ -539,14 +538,14 @@ EOF
     local deadline=$((SECONDS + bound))
     if rpc_prompt "$file" "$deadline"; then :; else
       status=$?
-      [ "$status" = 1 ] || fail "the run could not read its prompt response"
-      rpc_bound "$bound" "$since" || fail "the run could not read its bound evidence"
+      [ "$status" = 1 ] || exit 1
+      rpc_bound "$bound" "$since" || exit 1
       return 0
     fi
     if rpc_wait "$since" "$deadline"; then :; else
       status=$?
-      [ "$status" = 1 ] || fail "the run could not read its settlement evidence"
-      rpc_bound "$bound" "$since" || fail "the run could not read its bound evidence"
+      [ "$status" = 1 ] || exit 1
+      rpc_bound "$bound" "$since" || exit 1
       return 0
     fi
   done

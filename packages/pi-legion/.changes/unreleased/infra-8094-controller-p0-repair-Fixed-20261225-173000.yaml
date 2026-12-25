@@ -9,6 +9,7 @@ body: |-
     and bound callers. Optional evidence stays pending only for an absent leaf under a searchable
     initialized parent; denied traversal and dangling symlinks fail. Bound output writes and
     final evidence merging fail explicitly without a clean exit marker or retrying a sent command.
+    Scored runs retain the specific RPC failure and destination in their stored rig error.
 time: 2026-12-25T17:30:00Z
 custom:
     Issue: INFRA-8094

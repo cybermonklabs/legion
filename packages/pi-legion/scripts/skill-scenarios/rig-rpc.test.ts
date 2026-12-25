@@ -169,6 +169,7 @@ function rpcRun(
     notice,
     env = {},
     start,
+    afterReady = [],
   }: {
     thens?: string[];
     check?: string;
@@ -178,6 +179,7 @@ function rpcRun(
     notice?: string;
     env?: Record<string, string>;
     start?: string;
+    afterReady?: string[];
   } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
@@ -226,6 +228,20 @@ function rpcRun(
       : [
           "rpc_reports_activity=0 rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl",
         ]),
+    ...(afterReady.length === 0
+      ? []
+      : [
+          "ready_definition=$(declare -f rpc_ready)",
+          `eval "\${ready_definition/rpc_ready/rpc_fixture_ready}"`,
+          "rpc_fixture_cleanup() {",
+          '  [ -z "$omp_pid" ] || { stop_tree "$omp_pid" || true; wait "$omp_pid" 2>/dev/null || true; }',
+          "}",
+          "trap rpc_fixture_cleanup EXIT",
+          "rpc_ready() {",
+          '  rpc_fixture_ready || return "$?"',
+          ...afterReady,
+          "}",
+        ]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -245,7 +261,39 @@ function rpcRun(
     ...result,
     R,
     evidence,
-    out: existsSync(path.join(R, "out.txt")) ? readFileSync(path.join(R, "out.txt"), "utf8") : "",
+    out:
+      existsSync(path.join(R, "out.txt")) && statSync(path.join(R, "out.txt")).isFile()
+        ? readFileSync(path.join(R, "out.txt"), "utf8")
+        : "",
+  };
+}
+
+function recordRpcRefusal(run: { R: string; stderr: string }) {
+  const refusal =
+    run.stderr
+      .trimEnd()
+      .split("\n")
+      .filter((line) => line.startsWith("skill-scenarios: "))
+      .at(-1) ?? "";
+  const recorded = bash(
+    [
+      "R=$1 maps=$1/refusal-map",
+      defs("scored_rig_error"),
+      'mkdir -p "$maps/runs"',
+      'ln -s "$R" "$maps/runs/fixture"',
+      'scored_rig_error fixture label case "$2" controller-p0',
+    ].join("\n"),
+    [run.R, refusal]
+  );
+  if (recorded.code !== 0)
+    throw new Error(`could not record the launch refusal: ${recorded.stderr}`);
+  return {
+    refusal,
+    recorded: readFileSync(path.join(run.R, "rig-error.txt"), "utf8"),
+    row: JSON.parse(readFileSync(path.join(run.R, "row.json"), "utf8")) as {
+      outcome: string;
+      error: string;
+    },
   };
 }
 
@@ -902,6 +950,105 @@ describe("launch_rpc", () => {
       refusal: `skill-scenarios: could not merge ${run.R}/rpc-sent.jsonl and ${run.R}/rpc-events.jsonl into ${run.R}/rpc.jsonl`,
       out: "",
     });
+  });
+
+  test("launch_rpc preserves a bound final-merge refusal as the recorded rig error", () => {
+    const run = rpcRun(
+      "rpc-bound-refusal",
+      {},
+      [],
+      {},
+      { bound: 0, afterReady: ['printf "{}" >"$R/rpc-sent.jsonl"'] }
+    );
+    const reason = `could not merge ${run.R}/rpc-sent.jsonl and ${run.R}/rpc-events.jsonl into ${run.R}/rpc.jsonl`;
+    expect({
+      code: run.code,
+      ...recordRpcRefusal(run),
+      out: run.out,
+      held: existsSync(path.join(run.R, "held.txt")),
+    }).toEqual({
+      code: 1,
+      refusal: `skill-scenarios: ${reason}`,
+      recorded: `${reason}\n`,
+      row: expect.objectContaining({
+        outcome: "rig-error",
+        error: `the rig failed the run: ${reason}`,
+      }),
+      out: "exit=bound\n",
+      held: true,
+    });
+  });
+
+  test("launch_rpc preserves sender write refusals as the recorded rig error", () => {
+    for (const failure of ["command descriptor", "sent evidence"] as const) {
+      for (const controller of [false, true]) {
+        const run = rpcRun(
+          "rpc-send-refusal",
+          controller ? { controller: { card: true } } : {},
+          controller ? [] : ["Do the work.\n"],
+          {},
+          {
+            ...(controller ? { start: "Start.\n" } : {}),
+            afterReady:
+              failure === "command descriptor"
+                ? [
+                    'exec {readonly_fd}<"$R/rpc.in"',
+                    "exec {fixture_writer}>&$rpc_fd",
+                    "exec {rpc_fd}>&-",
+                    "rpc_fd=$readonly_fd",
+                  ]
+                : ['rm "$R/rpc-sent.jsonl"', 'mkdir "$R/rpc-sent.jsonl"'],
+          }
+        );
+        const reason =
+          failure === "command descriptor"
+            ? `could not write RPC command to ${run.R}/rpc.in`
+            : `could not append ${run.R}/rpc-sent.jsonl`;
+        const recorded = recordRpcRefusal(run);
+        expect({ failure, controller, code: run.code, out: run.out }).toEqual({
+          failure,
+          controller,
+          code: 1,
+          out: "",
+        });
+        expect(recorded.refusal).toStartWith(`skill-scenarios: ${reason}`);
+        expect(recorded.recorded).toStartWith(reason);
+        expect(recorded.row).toEqual(
+          expect.objectContaining({
+            outcome: "rig-error",
+            error: `the rig failed the run: ${recorded.recorded.trimEnd()}`,
+          })
+        );
+        expect(existsSync(path.join(run.R, "rpc.jsonl"))).toBe(false);
+      }
+    }
+  });
+
+  test("launch_rpc preserves held and out write refusals as the recorded rig error", () => {
+    for (const file of ["held.txt", "out.txt"]) {
+      const run = rpcRun(
+        "rpc-bound-write-refusal",
+        {},
+        [],
+        {},
+        {
+          bound: 0,
+          afterReady: [...(file === "out.txt" ? ['rm "$R/out.txt"'] : []), `mkdir "$R/${file}"`],
+        }
+      );
+      const reason = `could not ${file === "held.txt" ? "write" : "append"} ${run.R}/${file}`;
+      expect({ code: run.code, ...recordRpcRefusal(run), out: run.out }).toEqual({
+        code: 1,
+        refusal: `skill-scenarios: ${reason}`,
+        recorded: `${reason}\n`,
+        row: expect.objectContaining({
+          outcome: "rig-error",
+          error: `the rig failed the run: ${reason}`,
+        }),
+        out: "",
+      });
+      expect(existsSync(path.join(run.R, "rpc.jsonl"))).toBe(false);
+    }
   });
 
   const sentOf = (R: string) =>

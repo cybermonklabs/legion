@@ -40,6 +40,7 @@ At the run's bound, the diagnostic names unfinished turn or activity evidence ra
 Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
 After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
 Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
 
 ## Inspect a run's visible world
 
