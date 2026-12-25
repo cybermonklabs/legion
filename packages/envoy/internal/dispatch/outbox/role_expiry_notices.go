@@ -26,33 +26,49 @@ import (
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
 func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
+	return o.readKeptNotices(ctx, hold, keptNoticeRead{
+		cursorTable:  keptExpiryCursor,
+		subjects:     keptExpiryNotices,
+		record:       recordKeptExpiry,
+		readFailed:   "dispatch outbox: read the expiry notices",
+		notTheHolder: "dispatch outbox: the publisher hold is no longer this process's, so the expiry notices are left to the hold's next pass",
+		recordFailed: "dispatch outbox: record an expiry notice",
+	})
+}
+
+type keptNoticeRead struct {
+	cursorTable, subjects                  string
+	record                                 func(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string) error
+	readFailed, notTheHolder, recordFailed string
+}
+
+func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, read keptNoticeRead) (full, failed bool) {
 	deps, instance, stream := o.deps, o.instance, &o.keptStream
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
-	after, proceed, failed := keptExpiryStart(ctx, deps, instance, stream)
+	after, proceed, failed := keptNoticeStart(ctx, deps, instance, stream, read.cursorTable)
 	if !proceed {
 		return false, failed
 	}
 	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
+		stored, err := deps.KeptLanes.NextStoredMessage(ctx, read.subjects, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return false, false
 		}
 		if err != nil {
 			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: read the expiry notices", "after", after, "error", err)
+				slog.Error(read.readFailed, "after", after, "error", err)
 			}
 			return false, true
 		}
-		if err := recordKeptExpiry(ctx, deps, instance, stored, stream.id); err != nil {
+		if err := read.record(ctx, deps, instance, stored, stream.id); err != nil {
 			if errors.Is(err, errNotTheHolder) {
-				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the expiry notices are left to the hold's next pass",
-					"sequence", stored.Sequence)
+				slog.Warn(read.notTheHolder, "sequence", stored.Sequence)
 				return false, false
 			}
 			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: record an expiry notice", "sequence", stored.Sequence, "error", err)
+				slog.Error(read.recordFailed, "sequence", stored.Sequence, "error", err)
 			}
 			return false, true
 		}
@@ -61,42 +77,62 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 	return true, false
 }
 
-func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead) (after uint64, proceed, failed bool) {
+const (
+	keptExpiryCursor  = "outbox_kept_expiry_cursor"
+	keptForwardCursor = "outbox_kept_forward_cursor"
+)
+
+func keptNoticeStart(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead, cursorTable string) (after uint64, proceed, failed bool) {
+	var readCursor, setBack string
+	switch cursorTable {
+	case keptExpiryCursor:
+		readCursor = `select sequence, stream_id from outbox_kept_expiry_cursor`
+		setBack = `
+			update outbox_kept_expiry_cursor set sequence = 0, stream_id = $3
+			where sequence = $1 and stream_id = $2
+			  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
+		`
+	case keptForwardCursor:
+		readCursor = `select sequence, stream_id from outbox_kept_forward_cursor`
+		setBack = `
+			update outbox_kept_forward_cursor set sequence = 0, stream_id = $3
+			where sequence = $1 and stream_id = $2
+			  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
+		`
+	default:
+		panic("dispatch outbox: " + cursorTable + " is no notice read's cursor")
+	}
 	var cursor int64
 	var cursorStream string
-	err := deps.Store.Pool.QueryRow(ctx, `select sequence, stream_id from outbox_kept_expiry_cursor`).Scan(&cursor, &cursorStream)
+	err := deps.Store.Pool.QueryRow(ctx, readCursor).Scan(&cursor, &cursorStream)
 	written := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: read the expiry notices' cursor", "error", err)
+			slog.Error("dispatch outbox: read a kept-lane notices' cursor", "cursor", cursorTable, "error", err)
 		}
 		return 0, false, true
 	}
 	if err := stream.refresh(ctx, deps.KeptLanes, written && cursorStream != stream.id); err != nil {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: read the stream's identity for the expiry notices' cursor", "error", err)
+			slog.Error("dispatch outbox: read the stream's identity for a kept-lane notices' cursor", "cursor", cursorTable, "error", err)
 		}
 		return 0, false, true
 	}
 	if !written || cursorStream == stream.id {
 		return uint64(cursor), true, false
 	}
-	tag, err := deps.Store.Pool.Exec(ctx, `
-		update outbox_kept_expiry_cursor set sequence = 0, stream_id = $3
-		where sequence = $1 and stream_id = $2
-		  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
-	`, cursor, cursorStream, stream.id, publisherHold, instance)
+	tag, err := deps.Store.Pool.Exec(ctx, setBack, cursor, cursorStream, stream.id, publisherHold, instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: set the expiry notices' cursor back to the stream's start", "error", err)
+			slog.Error("dispatch outbox: set a kept-lane notices' cursor back to the stream's start", "cursor", cursorTable, "error", err)
 		}
 		return 0, false, true
 	}
 	if tag.RowsAffected() == 0 {
 		return 0, false, false
 	}
-	slog.Error("dispatch outbox: the expiry notices' cursor counts in a stream created again since; it is set back to this stream's start, and its notices are read from the first it holds",
-		"cursor", cursor, "cursor_stream_id", cursorStream, "stream_id", stream.id)
+	slog.Error("dispatch outbox: a kept-lane notices' cursor counts in a stream created again since; it is set back to this stream's start, and its notices are read from the first it holds",
+		"cursor", cursorTable, "sequence", cursor, "cursor_stream_id", cursorStream, "stream_id", stream.id)
 	return 0, true, false
 }
 
@@ -142,7 +178,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	default:
-		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, notice)
+		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, notice.NoticedCopy)
 		if err != nil {
 			return err
 		}
@@ -180,28 +216,51 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
 				"copy_sequence", notice.Sequence, "error", refusal)
 		}
-		if _, err := tx.Exec(ctx, `
-			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
-			on conflict (id) do update set
-				sequence = case when outbox_kept_expiry_cursor.stream_id = excluded.stream_id
-					then greatest(outbox_kept_expiry_cursor.sequence, excluded.sequence) else excluded.sequence end,
-				stream_id = excluded.stream_id
-		`, int64(stored.Sequence), streamID); err != nil {
+		if err := moveKeptNoticeCursor(ctx, tx, keptExpiryCursor, stored.Sequence, streamID); err != nil {
 			return nil, err
 		}
 		return appended, nil
 	})
 }
 
+func moveKeptNoticeCursor(ctx context.Context, tx pgx.Tx, cursorTable string, seq uint64, streamID string) error {
+	var move string
+	switch cursorTable {
+	case keptExpiryCursor:
+		move = `
+			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
+			on conflict (id) do update set
+				sequence = case when outbox_kept_expiry_cursor.stream_id = excluded.stream_id
+					then greatest(outbox_kept_expiry_cursor.sequence, excluded.sequence) else excluded.sequence end,
+				stream_id = excluded.stream_id
+		`
+	case keptForwardCursor:
+		move = `
+			insert into outbox_kept_forward_cursor (id, sequence, stream_id) values (true, $1, $2)
+			on conflict (id) do update set
+				sequence = case when outbox_kept_forward_cursor.stream_id = excluded.stream_id
+					then greatest(outbox_kept_forward_cursor.sequence, excluded.sequence) else excluded.sequence end,
+				stream_id = excluded.stream_id
+		`
+	default:
+		panic("dispatch outbox: " + cursorTable + " is no notice read's cursor")
+	}
+	_, err := tx.Exec(ctx, move, int64(seq), streamID)
+	return err
+}
+
 type keptDeliveryAttempts struct {
 	owner       model.Event
 	receiptType string
 	fail        func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
+	deliver     func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error)
+	queuedMode  func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error)
 }
 
 type settledAttempt struct {
-	attempt int
-	payload any
+	attempt   int
+	createdAt time.Time
+	payload   any
 }
 
 func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
@@ -229,7 +288,8 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		receiptType: "comment.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
+				update comment_deliveries
+				set state = 'failed', error = $4, `+model.KeptExpiryMoveSQL+`
 				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
 				returning attempt, delivery, duplicate
 			`, post.ID, target, envelopeID, failure)
@@ -243,6 +303,39 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
 				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
 			})
+		},
+		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
+			rows, err := tx.Query(ctx, `
+				update comment_deliveries
+				set state = 'sent', session_id = $4, envelope_id = $3, error = null, kept_expiry_envelope_id = null
+				where comment_id = $1 and target = $2 and session_id is null and reply_id is null
+				  and `+model.KeptForwardSettlesSQL("$3")+`
+				returning attempt, created_at, delivery, duplicate
+			`, post.ID, target, envelopeID, session)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
+				payload := model.CommentDeliveryEventPayload{
+					CommentID: post.ID, AskID: askID, Target: target, SessionID: &session, State: model.DeliveryStateSent,
+				}
+				var settled settledAttempt
+				err := row.Scan(&payload.Attempt, &settled.createdAt, &payload.Delivery, &payload.Duplicate)
+				settled.attempt, settled.payload = payload.Attempt, payload
+				return settled, err
+			})
+		},
+		queuedMode: func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error) {
+			var mode string
+			err := tx.QueryRow(ctx, `
+				select delivery from comment_deliveries
+				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
+				order by attempt desc limit 1
+			`, post.ID, target, envelopeID).Scan(&mode)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", nil
+			}
+			return mode, err
 		},
 	}, true, nil
 }
@@ -265,7 +358,8 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		receiptType: "message.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update message_deliveries set state = 'failed', error = $3, envelope_id = null
+				update message_deliveries
+				set state = 'failed', error = $3, `+model.KeptExpiryMoveSQL+`
 				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
 				returning attempt, delivery, duplicate
 			`, post.ID, envelopeID, failure)
@@ -280,6 +374,39 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
 			})
 		},
+		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
+			rows, err := tx.Query(ctx, `
+				update message_deliveries
+				set state = 'sent', session_id = $3, envelope_id = $2, error = null, kept_expiry_envelope_id = null
+				where message_id = $1 and session_id = '' and reply_id is null
+				  and `+model.KeptForwardSettlesSQL("$2")+`
+				returning attempt, created_at, delivery, duplicate
+			`, post.ID, envelopeID, session)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
+				payload := model.MessageDeliveryEventPayload{
+					MessageID: post.ID, Target: target, SessionID: session, State: model.DeliveryStateSent,
+				}
+				var settled settledAttempt
+				err := row.Scan(&payload.Attempt, &settled.createdAt, &payload.Delivery, &payload.Duplicate)
+				settled.attempt, settled.payload = payload.Attempt, payload
+				return settled, err
+			})
+		},
+		queuedMode: func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error) {
+			var mode string
+			err := tx.QueryRow(ctx, `
+				select delivery from message_deliveries
+				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
+				order by attempt desc limit 1
+			`, post.ID, envelopeID).Scan(&mode)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", nil
+			}
+			return mode, err
+		},
 	}, true, nil
 }
 
@@ -291,11 +418,19 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return nil, false, err
 	}
-	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
+	end := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
+	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, store.KeptDeliveryEnd{
+		ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode,
+	}); err != nil {
 		return nil, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
-	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
+	mode := notice.Mode
+	if notice.Cause == listenerwire.KeptExpiryCauseDeliveryMode && mode == "" {
+		if mode, err = attempts.queuedMode(ctx, tx, notice.EventID); err != nil {
+			return nil, false, fmt.Errorf("read the delivery mode of %s %s's attempts to role %s: %w", post.Kind, post.ID, notice.Role, err)
+		}
+	}
+	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryFailure(notice.Role, notice.ForwardUnconfirmed, notice.Cause, mode))
 	if err != nil {
 		return nil, false, err
 	}
@@ -315,27 +450,27 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return receipts, true, nil
 }
 
-func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, notice bus.KeptCopyExpiry) (string, error) {
-	if notice.Sequence == 0 || notice.Sequence >= stored.Sequence {
-		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", notice.Sequence, stored.Sequence), nil
+func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, named bus.NoticedCopy) (string, error) {
+	if named.Sequence == 0 || named.Sequence >= stored.Sequence {
+		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", named.Sequence, stored.Sequence), nil
 	}
-	held, err := laneCopyAt(ctx, reader, notice.Role, notice.Sequence, notice.CopyKind(), notice.SourceEventID, notice.DedupeKey)
+	held, err := laneCopyAt(ctx, reader, named.Role, named.Sequence, named.CopyKind(), named.SourceEventID, named.DedupeKey)
 	if err != nil {
 		return "", err
 	}
 	switch held.state {
 	case laneCopyOfEvent:
-		if held.item.EventID != notice.EventID {
+		if held.item.EventID != named.EventID {
 			return fmt.Sprintf("role %s's kept lane holds at sequence %d event %s's copy under dedupe key %s as envelope %q, not the notice's envelope %q",
-				notice.Role, notice.Sequence, notice.SourceEventID, notice.DedupeKey, held.item.EventID, notice.EventID), nil
+				named.Role, named.Sequence, named.SourceEventID, named.DedupeKey, held.item.EventID, named.EventID), nil
 		}
 		return "", nil
 	case laneCopyUndecodable:
-		return fmt.Sprintf("role %s's kept lane holds at sequence %d a message no read can decode, which is no copy Dispatch's outbox kept: %v",
-			notice.Role, notice.Sequence, held.decodeErr), nil
+		return fmt.Sprintf("role %s's kept lane holds at sequence %d a message no read can decode, which is no copy Dispatch answers for: %v",
+			named.Role, named.Sequence, held.decodeErr), nil
 	case laneCopyOther:
 		return fmt.Sprintf("role %s's kept lane holds at sequence %d another copy than event %s's under dedupe key %s (event %q, source %q, dedupe key %q)",
-			notice.Role, notice.Sequence, notice.SourceEventID, notice.DedupeKey, held.item.SourceEventID, held.item.Source, held.item.DedupeKey), nil
+			named.Role, named.Sequence, named.SourceEventID, named.DedupeKey, held.item.SourceEventID, held.item.Source, held.item.DedupeKey), nil
 	}
 	first, err := reader.NextStoredMessage(ctx, ">", 1)
 	switch {
@@ -343,11 +478,11 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("read the first message the stream holds: %w", err)
-	case notice.Sequence < first.Sequence:
+	case named.Sequence < first.Sequence:
 		return "", nil
 	}
-	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the stream holds (%d), so no copy of the lane's was dropped there",
-		notice.Role, notice.Sequence, first.Sequence), nil
+	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the stream holds (%d), so no copy of the lane's ended there",
+		named.Role, named.Sequence, first.Sequence), nil
 }
 
 type laneCopyState int

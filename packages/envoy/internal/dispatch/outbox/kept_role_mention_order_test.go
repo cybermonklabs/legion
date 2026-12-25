@@ -15,7 +15,7 @@ import (
 
 // TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole: a mention of a role of
 // its own issue that no session holds is published on the role's topic and kept there for the
-// role's first live holder (keptForIssueRole, publishForRole in internal/dispatch/api), and the
+// role's first live holder (keptForRole, publishForRole in internal/dispatch/api), and the
 // listener hands the role's kept lane to that holder in the order the lane holds its copies. So
 // the relay keeps the order the outbox keeps for the role's route: the mention's intent waits
 // behind an earlier event of the issue that still owes the role's topic - the key the outbox

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -167,6 +169,9 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		t.Fatalf("read role %s's kept copy: %v", role, err)
 	}
 	awaitWake(t, wakes, wakeKindRole, role)
+	if reports := storedRoleWakes(t, client, role); reports != 1 {
+		t.Fatalf("the stream holds %d role_message wake reports for %s on %s, want the keep's one", reports, role, bus.LegionWakeTopic)
+	}
 
 	const holder = "ses_post_first_holder"
 	frames := startStandIn(t, testnats.URL(t), holder)
@@ -201,6 +206,20 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	noFurtherFrame(t, client.Conn, holder, frames)
 }
 
+func storedRoleWakes(t *testing.T, client *bus.Client, role string) int {
+	t.Helper()
+	reports, err := readStored(testwait.Context(t), client, bus.LegionWakeTopic)
+	if err != nil {
+		t.Fatalf("read the wake reports: %v", err)
+	}
+	count := 0
+	for _, stored := range reports {
+		if wakeNamed(wakeReportIn(t, &natsgo.Msg{Data: stored.Data}), wakeKindRole, role) {
+			count++
+		}
+	}
+	return count
+}
 func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -304,6 +323,12 @@ func assertDeliveryNoticeOf(t *testing.T, notices []storedNotice, role string, h
 	}
 }
 
+func assertNoticeCause(t *testing.T, notices []storedNotice, cause, mode string) {
+	t.Helper()
+	if len(notices) != 1 || notices[0].notice.Cause != cause || notices[0].notice.Mode != mode {
+		t.Fatalf("the expiry notices are %+v, want one naming cause %q and mode %q", notices, cause, mode)
+	}
+}
 func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("a the copy's hour ends: one notice naming the post, and no dead letter", func(t *testing.T) {
@@ -325,6 +350,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		assertNoticeCause(t, rig.expiryNotices(role), listenerwire.KeptExpiryCauseExpired, "")
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
@@ -356,6 +382,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		assertNoticeCause(t, rig.expiryNotices(role), listenerwire.KeptExpiryCauseExpired, "")
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
@@ -379,6 +406,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		assertNoticeCause(t, rig.expiryNotices(role), listenerwire.KeptExpiryCauseDeliveryMode, "steer")
 		if lines := rig.lines(hourModeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 {
 			t.Fatalf("the copy's refusal for its delivery mode is logged %d times, want once: %v", len(lines), lines)
 		}
@@ -626,5 +654,184 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 					notices, kept.sequence, tc.forwarded)
 			}
 		})
+	}
+}
+
+type storedForward struct {
+	stored bus.StoredMessage
+	notice bus.KeptCopyForwarded
+}
+
+func (r *hourRig) forwardNotices(role string) []storedForward {
+	r.t.Helper()
+	var found []storedForward
+	for _, stored := range r.stored(bus.KeptForwardedSubject(role)) {
+		held := storedForward{stored: stored}
+		if err := json.Unmarshal(stored.Data, &held.notice); err != nil {
+			r.t.Fatalf("decode the forward notice stored at %d: %v", stored.Sequence, err)
+		}
+		found = append(found, held)
+	}
+	return found
+}
+
+func (r *hourRig) rewindKeptCursor(role string, seq uint64) {
+	r.t.Helper()
+	current, err := r.client().ReadKeptRoleCursor(r.ctx, role)
+	if err != nil {
+		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
+	}
+	body, err := json.Marshal(bus.KeptRoleCursor{Kept: seq - 1})
+	if err != nil {
+		r.t.Fatalf("encode the rewound cursor: %v", err)
+	}
+	if _, err := r.client().PublishCursorAt(r.ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
+		r.t.Fatalf("rewind role %s's drain cursor to before %d: %v", role, seq, err)
+	}
+}
+
+// The walk that forwards a copy of Dispatch's delivery of a post to the role's live holder stores
+// one forward notice on the role's forward subject before it confirms the copy: it names the
+// holder, the copy's envelope, the post and the copy's stream sequence, under the copy's own
+// message id, which Dispatch's outbox settles the delivery's attempts delivered by. A copy the
+// listener kept for a sender session, and a copy Dispatch's outbox kept, are forwarded and store no
+// forward notice. A second walk over the same copy, whether it forwards the copy again or ends it as
+// one the holder took already, passes the copy with the stream still holding the one notice, under
+// the copy's own message id. With tellDispatchForwarded taken away, the walk stores no notice of a
+// forward.
+func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *testing.T) {
+	t.Parallel()
+	holderEntry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}}
+
+	t.Run("a Dispatch's delivery forwarded to the holder: one notice naming the holder", func(t *testing.T) {
+		rig := newHourRig(t)
+		const (
+			role   = "forward-delivery-told"
+			holder = "ses_forward_delivery_holder"
+		)
+		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
+		rig.sweep()
+		if notices := rig.forwardNotices(role); len(notices) != 0 {
+			t.Fatalf("with no holder the stream holds forward notices %+v, want none", notices)
+		}
+		rig.claim(rig.listeners[1], holder, role, holderEntry)
+		rig.waitPassed(role, held.sequence)
+		rig.waitReported(role, hourForwardLine, 1)
+
+		if forwarded := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwarded) != 1 || forwarded[0].SourceEventID != held.item.SourceEventID {
+			t.Fatalf("the holder's agent subject holds %+v, want the one forward of the copy", forwarded)
+		}
+		notices := rig.forwardNotices(role)
+		if len(notices) != 1 {
+			t.Fatalf("the stream holds %d forward notices for role %s, want one: %+v", len(notices), role, notices)
+		}
+		want := bus.KeptCopyForwarded{
+			NoticedCopy: bus.NoticedCopy{
+				EventID: held.item.EventID, SourceEventID: bus.DispatchPostEventID(deliveredPost), Role: role,
+				DedupeKey: held.item.DedupeKey, Sequence: held.sequence, KeptAt: held.stored.UnixMilli(),
+			},
+			Session: holder, ForwardedAt: notices[0].notice.ForwardedAt,
+		}
+		if notices[0].notice != want || want.ForwardedAt < want.KeptAt {
+			t.Fatalf("the forward notice is %+v, want %+v forwarded at or after its keep", notices[0].notice, want)
+		}
+		if msgID := bus.KeptForwardedMsgID(role, held.sequence); notices[0].stored.MsgID != msgID {
+			t.Fatalf("the forward notice is stored under message id %q, want %q", notices[0].stored.MsgID, msgID)
+		}
+		if expired := rig.expiryNotices(role); len(expired) != 0 {
+			t.Fatalf("the stream holds expiry notices %+v, want none for a copy the holder took", expired)
+		}
+	})
+
+	t.Run("b a sender's copy and an outbox copy are forwarded and store no forward notice", func(t *testing.T) {
+		rig := newHourRig(t)
+		const (
+			role   = "forward-not-dispatch"
+			holder = "ses_forward_not_dispatch_holder"
+		)
+		rig.kept(rig.listeners[0], roleMessage(role, "ses_forward_sender", "From a session"))
+		outbox := rig.keep(role, outboxCopy(role, "", "From the outbox"))
+		rig.sweep()
+		rig.claim(rig.listeners[1], holder, role, holderEntry)
+		rig.waitPassed(role, outbox.sequence)
+		rig.waitReported(role, hourForwardLine, 2)
+
+		if forwarded := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwarded) != 2 {
+			t.Fatalf("the holder's agent subject holds %+v, want both copies forwarded", forwarded)
+		}
+		if notices := rig.forwardNotices(role); len(notices) != 0 {
+			t.Fatalf("the stream holds forward notices %+v, want none for copies Dispatch did not deliver", notices)
+		}
+	})
+
+	t.Run("c a second walk over the copy leaves the stream holding one notice", func(t *testing.T) {
+		rig := newHourRig(t)
+		const (
+			role   = "forward-delivery-again"
+			holder = "ses_forward_delivery_again_holder"
+		)
+		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
+		rig.sweep()
+		rig.claim(rig.listeners[1], holder, role, holderEntry)
+		rig.waitPassed(role, held.sequence)
+		if notices := rig.forwardNotices(role); len(notices) != 1 {
+			t.Fatalf("after the first walk over the copy the stream holds forward notices %+v, want one", notices)
+		}
+
+		rig.rewindKeptCursor(role, held.sequence)
+		rig.sweep()
+		rig.waitPassed(role, held.sequence)
+
+		if notices := rig.forwardNotices(role); len(notices) != 1 || notices[0].notice.Session != holder || notices[0].notice.Sequence != held.sequence {
+			t.Fatalf("after two walks over the copy the stream holds forward notices %+v, want the one naming %s and %d", notices, holder, held.sequence)
+		}
+	})
+}
+
+// Every expiry notice names why its copy ended, from the drop the walk judged: the end of the hour,
+// the delivery mode the holder does not advertise (with that mode, where the walk read it: a walk
+// that took over another's claim of the drop knows no mode), and a key the hub holds a message for
+// another role under. Dispatch words the attempt's failure by it (model.KeptDeliveryFailure). With
+// the cause taken away, every notice reads as the end of the hour, and the delivery mode and key
+// conflict rows fail.
+func TestEachExpiryNoticeNamesWhyItsCopyEnded(t *testing.T) {
+	t.Parallel()
+	body, err := json.Marshal(contracts.Envelope{EventID: "evt_cause", Topic: contracts.RoleTopicPrefix + "cause-role", DedupeKey: "cause-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := bus.StoredMessage{Sequence: 9, Data: body, Time: time.Unix(60, 0)}
+	var item contracts.Envelope
+	if err := json.Unmarshal(body, &item); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		drop        keptRoleDrop
+		cause, mode string
+	}{
+		{"the copy's hour ended", keptRoleDrop{reason: deadLetterExpired}, listenerwire.KeptExpiryCauseExpired, ""},
+		{"the holder does not advertise the copy's mode", keptRoleDrop{reason: deadLetterDeliveryMode, holder: "ses_h", mode: "steer"},
+			listenerwire.KeptExpiryCauseDeliveryMode, "steer"},
+		{"a walk took over the claim of a delivery mode drop", keptRoleDrop{reason: deadLetterDeliveryMode}, listenerwire.KeptExpiryCauseDeliveryMode, ""},
+		{"the hub holds a message for another role under the copy's id", keptRoleDrop{reason: deadLetterKeyConflict, forwarded: true},
+			listenerwire.KeptExpiryCauseKeyConflict, ""},
+	} {
+		notice := keptCopyExpiry("cause-role", stored, item, stored.Time.Add(time.Minute), tc.drop)
+		if notice.Cause != tc.cause || notice.Mode != tc.mode || notice.ForwardUnconfirmed != tc.drop.forwarded {
+			t.Errorf("%s: the notice is %+v, want cause %q, mode %q and forward_unconfirmed %t", tc.name, notice, tc.cause, tc.mode, tc.drop.forwarded)
+		}
+		encoded, err := json.Marshal(notice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded bus.KeptCopyExpiry
+		if err := json.Unmarshal(encoded, &decoded); err != nil || decoded != notice {
+			t.Errorf("%s: the notice decodes as %+v (%v), want %+v", tc.name, decoded, err, notice)
+		}
+	}
+	var earlier bus.KeptCopyExpiry
+	if err := json.Unmarshal([]byte(`{"event_id":"evt_old","role":"cause-role","sequence":3}`), &earlier); err != nil || earlier.Cause != "" || earlier.Mode != "" {
+		t.Errorf("an earlier listener's notice decodes as %+v (%v), want no cause and no mode", earlier, err)
 	}
 }

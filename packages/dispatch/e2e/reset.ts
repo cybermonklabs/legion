@@ -75,6 +75,7 @@ const tables = [
   "comment_fallback_copies",
   "comments",
   "kept_delivery_expiries",
+  "kept_delivery_forwards",
   "delivery_intents",
   "asks",
   "doc_checkpoints",
@@ -369,6 +370,8 @@ const kept: Readonly<Record<string, string>> = {
     "a document version's kept markdown stamp (migration 20261203165018_question_map_revisions), which rises with each write of the version and keeps rising from where it stood when the version's number is written again after its delete, since no row is deleted but by a fold. The server's process-wide parsed-blocks cache keeps each version it parsed beside its stamp and answers that version from the cache at an equal stamp (internal/dispatch/refs/question_blocks_cache.go), and it outlives the reset: emptied, a version written again would count up from 0 to the stamp the cache holds for the blocks of the version deleted",
   outbox_kept_expiry_cursor:
     "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
+  outbox_kept_forward_cursor:
+    "the forward notices' cursor over the same NATS stream, kept for the same reason as outbox_kept_expiry_cursor",
   block_index_event_cursors:
     "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
   word_records_cursor:

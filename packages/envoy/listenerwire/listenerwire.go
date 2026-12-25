@@ -6,8 +6,10 @@
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does
+// publishes it on (LegionHandoffSubject), the causes the listener's expiry notice of a kept copy
+// names, a bus body the listener writes and Dispatch reads (KeptExpiryCauseExpired,
+// KeptExpiryCauseDeliveryMode and KeptExpiryCauseKeyConflict), and the envelope and the states they
+// carry. The listener (cmd/listener) writes and reads these types, and so does
 // each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
 // (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
@@ -389,6 +391,10 @@ type RoleHolder struct {
 	Title            string       `json:"title"`
 }
 
+func NoRoleHolderError(role string) string {
+	return "no holder for role " + role
+}
+
 type RoleRefusal struct {
 	Code             string       `json:"code,omitempty"`
 	Error            string       `json:"error"`
@@ -478,6 +484,12 @@ type LegionHandoff struct {
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }
+
+const (
+	KeptExpiryCauseExpired      = "expired"
+	KeptExpiryCauseDeliveryMode = "delivery_mode"
+	KeptExpiryCauseKeyConflict  = "key_conflict"
+)
 
 const (
 	// HealthStarting: the pod does not serve yet.

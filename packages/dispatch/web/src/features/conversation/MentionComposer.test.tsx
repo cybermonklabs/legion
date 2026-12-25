@@ -1968,7 +1968,7 @@ test("stopped role options leave out held roles and name each role once", () => 
   const answerAgents = collaboratorsAnswer.agents ?? [];
   const reviewerOnly = stoppedRoleOptions([planner], answerAgents, storedNames);
   expect(reviewerOnly.map((option) => [option.target, option.sessionId, option.detail])).toEqual([
-    ["role:legion-p-core-1-reviewer", "new-reviewer", "reviewer · not running, not told"],
+    ["role:legion-p-core-1-reviewer", "new-reviewer", "reviewer · not running"],
   ]);
   expect(reviewerOnly.map((option) => option.holder)).toEqual(["New reviewer"]);
   expect(
@@ -2034,20 +2034,20 @@ for (const [write, options, label, words] of [
     "a reply to a message in a thread aimed at a session",
     { replyTo: plannersMessage({ delivery: "btw", target: "session:A" }) },
     "Comment",
-    "not told",
+    "not running",
   ],
   [
     "a reply to a message in a thread aimed at nobody",
     { replyTo: plannersMessage() },
     "Comment",
-    "not told",
+    "not running",
   ],
-  ["an ask's Question", { kind: "ask" }, "Question", "not told"],
+  ["an ask's Question", { kind: "ask" }, "Question", "not running"],
   [
     "an edit of a comment",
     { edit: { body: "Original", id: "comment-1" } },
     "Edit comment",
-    "not told",
+    "not running",
   ],
   [
     "a suggestion's Reason",
@@ -2059,16 +2059,21 @@ for (const [write, options, label, words] of [
     "a suggestion's Replacement",
     { anchor: { artifact: "artifact-1", mark_id: "mark-1", quote: "brown" }, kind: "suggestion" },
     "Replacement",
-    "not told",
+    "not running",
   ],
-] as const satisfies readonly (readonly [string, ComposerOptions, string, "kept" | "not told"])[]) {
-  test(`${write} says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+] as const satisfies readonly (readonly [
+  string,
+  ComposerOptions,
+  string,
+  "kept" | "not running",
+])[]) {
+  test(`${write} says of a role nobody runs that ${words === "kept" ? "a mention waits for its next session" : "it is not running"}`, async () => {
     const detail = await stoppedReviewerDetail(options, label);
     if (words === "kept") {
       expect(detail).toContain(`reviewer · ${REF_PICKER_COMMENT_STOPPED_ROLE}`);
       expect(detail).not.toContain("not told");
     } else {
-      expect(detail).toContain("reviewer · not running, not told");
+      expect(detail).toContain("reviewer · not running");
       expect(detail).not.toContain(REF_PICKER_COMMENT_STOPPED_ROLE);
     }
   });

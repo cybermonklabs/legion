@@ -240,7 +240,7 @@ export const BOX_PICKER_LINES = freeze({
   empty: "Nothing matches what you typed.",
   instruction: "Type to search.",
   parts_none: { blocks: "This holds no parts.", documents: "This agent holds no documents." },
-  stopped_role: "not running, so not told",
+  stopped_role: "not running",
   stopped_role_kept: "not running: a mention waits an hour for it",
 } as const);
 

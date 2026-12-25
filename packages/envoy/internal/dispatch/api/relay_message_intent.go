@@ -105,7 +105,7 @@ func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
-	return m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
+	return m.s.resolveMentionTarget(ctx, messageWriter(m.message), route, m.read.Delivery)
 }
 
 func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
@@ -196,10 +196,15 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	if answered {
 		sessionID = in.answered.sessionID
 	}
+	var keptSession *string
+	if in.keptSession != "" {
+		keptSession = &in.keptSession
+	}
 	row, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
-		    session_id = case when $9::boolean then $10::text else d.session_id end
+		    session_id = coalesce($11::text, case when $9::boolean then $10::text else d.session_id end),
+		    kept_expiry_envelope_id = $12
 		from delivery_intents i
 		where i.id = $8 and i.state = 'pending'
 		  and d.message_id = $1 and d.attempt = $2
@@ -208,7 +213,7 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at`,
 		intent.PostID, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID,
+		answered, sessionID, keptSession, in.keptExpiryEnvelopeID,
 	))
 	return m.settled(row), err
 }

@@ -37,13 +37,14 @@ var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped
 
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	forwardFull, forwardFailed := o.readKeptForwards(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
-	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
+	pruneFailed := o.pruneKeptDeliveryRecords(ctx, hold)
+	return readFull || forwardFull || keepFull || postFull, readFailed || forwardFailed || keepFailed || postFailed || pruneFailed
 }
 
-func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
+func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (failed bool) {
 	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false
 	}
@@ -52,17 +53,24 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 	}
 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	pruned, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
+	expired, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: prune the records of ended kept deliveries", "error", err)
 		}
 		return true
 	}
+	forwarded, err := store.PruneKeptDeliveryForwards(prune, o.deps.Store.Pool, publisherHold, o.instance)
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: prune the records of forwarded kept deliveries", "error", err)
+		}
+		return true
+	}
 	o.keptDeliveriesPrunedAt = time.Now()
-	if pruned > 0 {
-		slog.Info("dispatch outbox: pruned the records of ended kept deliveries past their retention",
-			"pruned", pruned, "retention", store.KeptDeliveryExpiryRetention)
+	if expired > 0 || forwarded > 0 {
+		slog.Info("dispatch outbox: pruned the records of ended and forwarded kept deliveries past their retention",
+			"ended", expired, "forwarded", forwarded, "retention", store.KeptDeliveryExpiryRetention)
 	}
 	return false
 }

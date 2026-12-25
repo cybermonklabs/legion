@@ -211,16 +211,26 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	return attempt
 }
 
+type NoticedCopy struct {
+	EventID       string `json:"event_id"`
+	SourceEventID string `json:"source_event_id"`
+	Role          string `json:"role"`
+	DedupeKey     string `json:"dedupe_key"`
+	Sequence      uint64 `json:"sequence"`
+	KeptAt        int64  `json:"kept_at"`
+}
+
+func (c NoticedCopy) CopyKind() KeptCopyKind {
+	return dispatchCopyKind(c.DedupeKey, c.SourceEventID)
+}
+
 type KeptCopyExpiry struct {
-	EventID            string `json:"event_id"`
-	SourceEventID      string `json:"source_event_id"`
-	Role               string `json:"role"`
+	NoticedCopy
 	Attempt            int    `json:"attempt"`
-	DedupeKey          string `json:"dedupe_key"`
-	Sequence           uint64 `json:"sequence"`
-	KeptAt             int64  `json:"kept_at"`
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+	Cause              string `json:"cause,omitempty"`
+	Mode               string `json:"mode,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
 }
 

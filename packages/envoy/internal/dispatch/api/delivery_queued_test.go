@@ -23,6 +23,7 @@ import (
 type fakeSession struct {
 	title        string
 	capabilities []string
+	roles        []string
 	stopped      bool
 	crashed      bool
 	hold         *sendHold
@@ -75,7 +76,7 @@ func newQueueingListener(t *testing.T, sessions map[string]fakeSession) *queuein
 func liveRow(id string, session fakeSession) map[string]any {
 	return map[string]any{
 		"session_id": id, "title": session.title, "machine_id": "m1", "host": "m1",
-		"capabilities": session.capabilities, "topics": []string{}, "roles": []string{},
+		"capabilities": session.capabilities, "topics": []string{}, "roles": append([]string{}, session.roles...),
 		"last_seen": stoppedLastSeen, "state": envoy.StateLive,
 	}
 }
@@ -844,7 +845,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 		t.Fatalf("liveness of a stopped holder = %#v, want fetched with no holder", liveness)
 	}
 
-	found := direct.resolveDeliveryTarget(ctx, model.Route{Kind: "session", ID: "s1"}, "steer")
+	found := direct.resolveDeliveryTarget(ctx, postWriter{author: model.Actor{Kind: "user", ID: "alice"}}, model.Route{Kind: "session", ID: "s1"}, "steer")
 	if found.sessionID != "s1" || found.resolveError != "" {
 		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", found.sessionID, found.resolveError)
 	}

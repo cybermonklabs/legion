@@ -302,8 +302,9 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill_asks.go#writeAskFollowerBatch": "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
 	// The publisher's record of a batch, which splices the store's arms into its statement, and
 	// its record of a fallback pass, which splices in what each published copy delivered.
-	"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",
-	"outbox/publisher.go#recordBatch":         "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+	"outbox/mentions.go#recordFallbackCopies":          "outbox#TestAFallbackCopyThePassPublishedIsADelivery",
+	"outbox/publisher.go#recordBatch":                  "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+	"outbox/role_forward_notices.go#settleKeptForward": "outbox#TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder",
 	// The block index: its nodes inside the revision fence, queued on the write phase of the
 	// writer that runs it (BlockIndexing.Queue), with the typed-node pass's own nodes and their
 	// authors' (refs.PlanBlocks' typed facts), whose tuples and cause wait for the event that

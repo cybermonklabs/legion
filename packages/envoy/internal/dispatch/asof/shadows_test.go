@@ -286,6 +286,129 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}, message.CreatedAt.Add(time.Second))
 }
 
+func TestARecoveredKeptAttemptAtItsExpiryCutStillOffersRetry(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T00:00:00Z")
+	w.project("ASOF", "carol", made)
+	issue := newIssue("ASOF-1", "ASOF", 1, "A confirmed kept delivery", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	const (
+		commentID = "00000000-0000-4000-8000-0000000000e1"
+		messageID = "00000000-0000-4000-8000-0000000000e2"
+		target    = "role:kept-historical-role"
+		holder    = "ses_confirmed_holder"
+		envelope  = "confirmed-kept-envelope"
+		failure   = "The listener's kept copy expired."
+	)
+	w.exec(`insert into comments (id, issue_key, author, body, created_at)
+		values ($1, 'ASOF-1', $2, 'For the role.', $3)`, commentID, w.encode(alice), made)
+	w.exec(`insert into messages (id, issue_key, author, body, target, created_at)
+		values ($1, 'ASOF-1', $2, 'For the role.', $3, $4)`, messageID, w.encode(alice), target, made)
+	type reading struct {
+		state, session, envelope, failure string
+	}
+	for _, kind := range []string{"comment", "message"} {
+		for _, tc := range []struct {
+			name           string
+			attempt        int
+			present        reading
+			expiryEnvelope string
+			confirmed      bool
+			atExpiry       reading
+			later          reading
+		}{
+			{name: "recovered after expiry", attempt: 1, confirmed: true,
+				present:  reading{"sent", holder, envelope, ""},
+				atExpiry: reading{"failed", "", "", failure},
+				later:    reading{"sent", holder, envelope, ""}},
+			{name: "pinned failure", attempt: 2,
+				present:  reading{"failed", holder, envelope, failure},
+				atExpiry: reading{"failed", holder, envelope, failure},
+				later:    reading{"failed", holder, envelope, failure}},
+			{name: "unpinned failure no correction touched", attempt: 3,
+				present:  reading{"failed", "", envelope, failure},
+				atExpiry: reading{"failed", "", envelope, failure},
+				later:    reading{"failed", "", envelope, failure}},
+			{name: "expiry not yet recovered", attempt: 4, expiryEnvelope: envelope,
+				present:  reading{"failed", "", "", failure},
+				atExpiry: reading{"failed", "", "", failure},
+				later:    reading{"failed", "", "", failure}},
+			{name: "recovered then answered with an error", attempt: 5, confirmed: true,
+				present:  reading{"failed", holder, envelope, failure},
+				atExpiry: reading{"failed", "", "", failure},
+				later:    reading{"failed", holder, envelope, failure}},
+		} {
+			if kind == "comment" {
+				w.exec(`insert into comment_deliveries
+					(comment_id, target, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, created_at)
+					values ($1, $2, $3, 'steer', nullif($4, ''), nullif($5, ''), $6, nullif($7, ''), nullif($8, ''), $9)`,
+					commentID, target, tc.attempt, tc.present.session, tc.present.envelope, tc.present.state,
+					tc.present.failure, tc.expiryEnvelope, made)
+				payload := model.CommentDeliveryEventPayload{
+					CommentID: commentID, Target: target, Attempt: tc.attempt, Delivery: "steer",
+					State: tc.atExpiry.state, Error: tc.atExpiry.failure,
+				}
+				if tc.atExpiry.session != "" {
+					payload.SessionID = new(tc.atExpiry.session)
+				}
+				w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(time.Hour))
+				if tc.confirmed {
+					payload.State, payload.Error, payload.SessionID = "sent", "", new(holder)
+					w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(2*time.Hour))
+					if tc.later.state == "failed" {
+						payload.State, payload.Error = "failed", failure
+						w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(2*time.Hour+time.Minute))
+					}
+				}
+			} else {
+				w.exec(`insert into message_deliveries
+					(message_id, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, created_at)
+					values ($1, $2, 'steer', $3, nullif($4, ''), $5, nullif($6, ''), nullif($7, ''), $8)`,
+					messageID, tc.attempt, tc.present.session, tc.present.envelope, tc.present.state,
+					tc.present.failure, tc.expiryEnvelope, made)
+				payload := model.MessageDeliveryEventPayload{
+					MessageID: messageID, Target: target, Attempt: tc.attempt, Delivery: "steer",
+					State: tc.atExpiry.state, Error: tc.atExpiry.failure, SessionID: tc.atExpiry.session,
+				}
+				w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(time.Hour))
+				if tc.confirmed {
+					payload.State, payload.Error, payload.SessionID = "sent", "", holder
+					w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(2*time.Hour))
+					if tc.later.state == "failed" {
+						payload.State, payload.Error = "failed", failure
+						w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(2*time.Hour+time.Minute))
+					}
+				}
+			}
+			for _, cut := range []struct {
+				at   string
+				want reading
+			}{
+				{"2026-11-10T01:30:00Z", tc.atExpiry},
+				{"2026-11-10T02:30:00Z", tc.later},
+			} {
+				query, id := `select state, coalesce(session_id, ''), coalesce(envelope_id, ''), coalesce(error, ''), kept_expiry_envelope_id
+					from comment_deliveries where comment_id = $1 and attempt = $2`, commentID
+				if kind == "message" {
+					query, id = `select state, session_id, coalesce(envelope_id, ''), coalesce(error, ''), kept_expiry_envelope_id
+						from message_deliveries where message_id = $1 and attempt = $2`, messageID
+				}
+				var got reading
+				var privateCopy *string
+				if err := w.database.Pool.QueryRow(atCut(t, cut.at), query, id, tc.attempt).
+					Scan(&got.state, &got.session, &got.envelope, &got.failure, &privateCopy); err != nil {
+					t.Fatalf("read %s %s at %s: %v", kind, tc.name, cut.at, err)
+				}
+				if got != cut.want || privateCopy != nil {
+					t.Errorf("%s %s at %s: %+v, private copy %v; want %+v and no private copy",
+						kind, tc.name, cut.at, got, privateCopy, cut.want)
+				}
+			}
+		}
+	}
+}
+
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()

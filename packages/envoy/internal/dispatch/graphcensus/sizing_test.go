@@ -949,7 +949,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
-		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t))
+		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t), keptForwardDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1068,7 +1068,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 // it, the receipt of its mention's attempt.
 func publishTheLog(t *testing.T, database *store.Store) {
 	t.Helper()
-	runTheOutbox(t, database, "publish every event", `select not exists (select 1 from events where published_at is null)`)
+	runTheOutbox(t, database, nil, "publish every event", `select not exists (select 1 from events where published_at is null)`)
 }
 
 // appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
@@ -1108,14 +1108,14 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 	`, contracts.LegacyAgentSubject("ses_copy")); err != nil {
 		t.Fatalf("hold the comment's copy for ses_copy: %v", err)
 	}
-	runTheOutbox(t, database, "publish the held copy",
+	runTheOutbox(t, database, nil, "publish the held copy",
 		`select exists (select 1 from comment_fallback_copies where published and settled_at is not null)`)
 }
 
 // runTheOutbox runs the real outbox over database (outbox.New, Run), every role held by
 // censusRoleHolder and every send acknowledged at once, until settled answers true, and then
 // stops it and waits for it to stop, so nothing it writes lands after this returns.
-func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
+func runTheOutbox(t *testing.T, database *store.Store, lanes outbox.KeptLaneReader, what, settled string) {
 	t.Helper()
 	commits := watchOutboxCommits(t, database)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1125,7 +1125,7 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 		defer close(done)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders, KeptLanes: lanes,
 		}).Run(ctx)
 	}()
 	defer func() {

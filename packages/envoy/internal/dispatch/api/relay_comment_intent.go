@@ -134,8 +134,8 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
-	target, resolveError := c.s.commentMentionResolution(ctx,
-		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	target, resolveError := c.s.mentionResolutionFor(ctx, commentWriter(comment),
+		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom)
 	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -218,11 +218,16 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	if answered {
 		sessionID, resolveError = in.answered.sessionID, in.answered.resolveError
 	}
+	var keptSession *string
+	if in.keptSession != "" {
+		keptSession = &in.keptSession
+	}
 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d
 		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
-		    session_id = case when $10::boolean then $11::text else d.session_id end,
-		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end
+		    session_id = coalesce($13::text, case when $10::boolean then $11::text else d.session_id end),
+		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end,
+		    kept_expiry_envelope_id = $14
 		from delivery_intents i
 		where i.id = $9 and i.state = 'pending'
 		  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
@@ -231,7 +236,7 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
 		intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID, resolveError,
+		answered, sessionID, resolveError, keptSession, in.keptExpiryEnvelopeID,
 	))
 	return c.settled(row, true), err
 }
