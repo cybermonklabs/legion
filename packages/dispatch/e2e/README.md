@@ -1031,9 +1031,9 @@ The push specs select full Chromium in the `chromium` project because Chromium's
 The rows start keyed Dispatch servers on a private database and use a loopback push service.
 The other stacks stay keyless.
 
-`e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
-It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
-The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
+`e2e/conversation-refresh-retention.e2e.ts` holds comment responses on the Threads tab to check that an opened ask's controls, the ask's row and the open Handoffs list keep their original elements and local state while a refresh reads the page a new root pushed the last row onto.
+It also moves a thread above an already-read cursor and checks its opened record's original Reply field through the complete walk that omits it and the owed refetch.
+The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read, and an opened record's Reply while a new root pushes its thread onto a page the list reads by itself.
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
@@ -1151,9 +1151,11 @@ Three clockless checks run in the regular `chromium` project:
 - `e2e/block-places.e2e.ts` compares the margin's placement reports with a full read after a remote character, wrapped text and a new block.
 - `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
 
-`chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
-issue larger than the largest in production to every card drawn within 10 s of the press, with no
-long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+`chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Threads list of an
+issue larger than the largest in production to its first screen within 10 s of the press, every
+thread reached with Show the next 20, and its largest record within 10 s of its press, with no long
+task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the list says while
+it draws the asks, messages and handoffs.
 
 `chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).
