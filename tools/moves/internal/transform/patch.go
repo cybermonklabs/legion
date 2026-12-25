@@ -276,7 +276,10 @@ func (p *PatchCarry) RestoreConflicts(ctx context.Context, r *gitx.Repo, base, p
 			switch repair {
 			case patchRepaired:
 				p.Repaired = append(p.Repaired, c)
+				p.Unresolved = append(p.Unresolved, c)
 			case patchUnresolved:
+				p.Unresolved = append(p.Unresolved, c)
+			case patchKept:
 				p.Unresolved = append(p.Unresolved, c)
 			}
 			continue
