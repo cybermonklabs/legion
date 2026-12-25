@@ -77,7 +77,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
-  The standard-library listing in `tools/moves/internal/transform` keeps `GOCACHEPROG`, and runs `go list` again without it if an export file is gone.
+  The standard-library listing in `tools/moves/internal/transform` keeps this `GOCACHEPROG`, which the wrapper also names in `SEEDCACHE_GOCACHEPROG`, strips any other, and runs `go list` again without it on a failure.
   The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
 
 - `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, so it compiles only that test binary's closure, built with cgo: on go1.27.3 for linux/amd64, 131 of the 383 standard packages, without `net`, `os/user`, `net/http` or `crypto/tls`.

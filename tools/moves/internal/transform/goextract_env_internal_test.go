@@ -36,6 +36,36 @@ func TestStandardExportsEnvKeepsTheCacheHelperOnlyOnTheFirstTry(t *testing.T) {
 	}
 }
 
+func TestStandardExportsKeepOnlyTheSeedcacheHelper(t *testing.T) {
+	ours := "'/runfiles/seedcache' '/runfiles/go_stdlib_cache'"
+	for _, tc := range []struct {
+		name    string
+		environ []string
+		want    string
+	}{
+		{"the seedcache helper with-tools.sh set is kept",
+			[]string{"GOCACHEPROG=" + ours, "SEEDCACHE_GOCACHEPROG=" + ours}, "GOCACHEPROG=" + ours},
+		{"a foreign inherited helper is stripped",
+			[]string{"GOCACHEPROG=/usr/local/bin/remote-cache"}, ""},
+		{"a foreign helper is stripped even beside the seedcache name",
+			[]string{"GOCACHEPROG=/usr/local/bin/remote-cache", "SEEDCACHE_GOCACHEPROG=" + ours}, ""},
+		{"an empty name trusts nothing",
+			[]string{"GOCACHEPROG=", "SEEDCACHE_GOCACHEPROG="}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			for _, setting := range standardExportsEnv(tc.environ, seedcacheHelper(tc.environ)) {
+				if strings.HasPrefix(setting, "GOCACHEPROG=") {
+					got = setting
+				}
+			}
+			if got != tc.want {
+				t.Errorf("GOCACHEPROG kept %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExportsOnDiskNeedsEveryExportFile(t *testing.T) {
 	dir := t.TempDir()
 	present := filepath.Join(dir, "io.a")

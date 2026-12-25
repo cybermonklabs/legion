@@ -75,7 +75,10 @@ if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
       echo "with-tools.sh: GOCACHEPROG cannot name a path holding both quote characters: $LEGION_GO_SEEDCACHE $LEGION_GO_STDLIB" >&2
       exit 2
     fi
-    export GOCACHEPROG="$seedcache $seed"
+    # SEEDCACHE_GOCACHEPROG names this helper: tools/moves' standard-library listing keeps a
+    # GOCACHEPROG only when it equals that and strips any other it inherits. It has no LEGION_
+    # prefix because legion-carry's tests remove those variables from go's environment.
+    export GOCACHEPROG="$seedcache $seed" SEEDCACHE_GOCACHEPROG="$seedcache $seed"
   fi
 fi
 

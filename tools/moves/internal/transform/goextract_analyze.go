@@ -241,9 +241,19 @@ func exportsOnDisk(exports map[string]string) bool {
 	return true
 }
 
+func seedcacheHelper(environ []string) bool {
+	values := map[string]string{}
+	for _, setting := range environ {
+		name, value, _ := strings.Cut(setting, "=")
+		values[name] = value
+	}
+	return values["GOCACHEPROG"] != "" && values["GOCACHEPROG"] == values["SEEDCACHE_GOCACHEPROG"]
+}
+
 func (e *extraction) standardExports(ctx context.Context) map[string]string {
-	exports, failed := e.listStandardExports(ctx, standardExportsEnv(os.Environ(), true))
-	if os.Getenv("GOCACHEPROG") != "" && (e.standardUnavailable || failed || !exportsOnDisk(exports)) {
+	keep := seedcacheHelper(os.Environ())
+	exports, failed := e.listStandardExports(ctx, standardExportsEnv(os.Environ(), keep))
+	if keep && (e.standardUnavailable || failed || !exportsOnDisk(exports)) {
 		exports, _ = e.listStandardExports(ctx, standardExportsEnv(os.Environ(), false))
 	}
 	return exports
