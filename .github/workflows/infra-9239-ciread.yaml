@@ -1,7 +1,7 @@
 # INFRA-9239's run of V2's CI-read labels at #10630's head (Verification v85's scratch-branch route). This file lives only
 # on the scratch branch legion/INFRA-9239-tester-ciread-*, which never merges. Each job checks out the
 # head itself, so every label runs on the head's tree with the head's .bazelrc ci flags.
-name: INFRA-9239 CI-read labels
+name: INFRA-9239 live_stop pairs
 
 on:
   push:
@@ -26,26 +26,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: x86_64 CI-read labels, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/envoy:merge_window_image //packages/envoy:squawk_migrations //packages/daemon/internal/daemon:daemon_nats_grant_servers_test //packages/daemon/internal/launcher:launcher_test //packages/claude-envoy:bun_test //packages/pi-envoy:bun_test //packages/envoy-client:bun_test //packages/daemon/internal/leakguard:leakguard_prepush_step_test //packages/dispatch:e2e_chromium_alone"}
-          - {name: amd64 image outside the sandbox, runner: ubuntu-24.04, part: fixed, parts: 1, unset_ci: true, labels: "//packages/envoy:intake_receiver_image_amd64"}
-          - {name: x86_64 labels a builds Job cannot run, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/dispatch:e2e_chromium_bus //packages/dispatch:e2e_embedder //packages/dispatch:e2e_visual //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery //packages/dispatch:e2e_cross_build_previous //packages/pi-legion:bun_test_judge_docker //packages/pi-envoy:bun_test_live_stop_long_session_omp //docs/site:build"}
-          - {name: arm64 labels, runner: ubuntu-24.04-arm, part: fixed, parts: 1, unset_ci: true, labels: "//packages/envoy:intake_receiver_image_arm64"}
-          - {name: browser part 0 of 16, runner: ubuntu-24.04, part: 0, parts: 16, labels: ""}
-          - {name: browser part 1 of 16, runner: ubuntu-24.04, part: 1, parts: 16, labels: ""}
-          - {name: browser part 2 of 16, runner: ubuntu-24.04, part: 2, parts: 16, labels: ""}
-          - {name: browser part 3 of 16, runner: ubuntu-24.04, part: 3, parts: 16, labels: ""}
-          - {name: browser part 4 of 16, runner: ubuntu-24.04, part: 4, parts: 16, labels: ""}
-          - {name: browser part 5 of 16, runner: ubuntu-24.04, part: 5, parts: 16, labels: ""}
-          - {name: browser part 6 of 16, runner: ubuntu-24.04, part: 6, parts: 16, labels: ""}
-          - {name: browser part 7 of 16, runner: ubuntu-24.04, part: 7, parts: 16, labels: ""}
-          - {name: browser part 8 of 16, runner: ubuntu-24.04, part: 8, parts: 16, labels: ""}
-          - {name: browser part 9 of 16, runner: ubuntu-24.04, part: 9, parts: 16, labels: ""}
-          - {name: browser part 10 of 16, runner: ubuntu-24.04, part: 10, parts: 16, labels: ""}
-          - {name: browser part 11 of 16, runner: ubuntu-24.04, part: 11, parts: 16, labels: ""}
-          - {name: browser part 12 of 16, runner: ubuntu-24.04, part: 12, parts: 16, labels: ""}
-          - {name: browser part 13 of 16, runner: ubuntu-24.04, part: 13, parts: 16, labels: ""}
-          - {name: browser part 14 of 16, runner: ubuntu-24.04, part: 14, parts: 16, labels: ""}
-          - {name: browser part 15 of 16, runner: ubuntu-24.04, part: 15, parts: 16, labels: ""}
+          - {name: live_stop run 1 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
+          - {name: live_stop run 1 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
+          - {name: live_stop run 2 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
+          - {name: live_stop run 2 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
+          - {name: live_stop run 3 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
+          - {name: live_stop run 3 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
