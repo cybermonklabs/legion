@@ -356,7 +356,6 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return nil, err
 			}
 		}
-		attemptDialer := dialer
 		if deadline, ok := ctx.Deadline(); ok {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
@@ -365,13 +364,10 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			if remaining < next.Timeout {
 				next.Timeout = remaining
 			}
-			if dialer != nil {
-				attemptDialer = dialer.bounded(remaining)
-			}
 		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
-		if attemptDialer != nil {
-			dial = attemptDialer.DialContext
+		if dialer != nil {
+			dial = dialer.within(next.Timeout).DialContext
 		}
 		next.CustomDialer = newSeverableDialer(dial)
 		next.SkipHostLookup = true
