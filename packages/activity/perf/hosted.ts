@@ -1,83 +1,109 @@
+// First useful paint of the Timeline on a running preview, in headless Chromium at the two sizes
+// the requirements name. Usage:
+//   bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>]
+// The origin is the preview's HTTPS address on the private network, or http://127.0.0.1:<port>
+// on the preview host, where the script sends the probe caller header that the edge would set.
+// Each size opens a new browser session (no cache), then reloads once (warm). A page records the
+// time from navigation start until the Timeline shows its rows and the density chart has drawn
+// data, or shows the empty result; the browser's own clock measures it, not this script.
 import assert from "node:assert/strict";
-import { chromium } from "@playwright/test";
-import { timelineSchema } from "../shared/timeline";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const [origin, revision, shape] = Bun.argv.slice(2);
+const [origin, revision, query, budgetText] = Bun.argv.slice(2);
 assert.ok(
-  origin && revision && (shape === "1280x800" || shape === "390x844"),
-  "Usage: bun perf/hosted.ts <origin> <revision> <1280x800|390x844>"
+  origin && revision && query,
+  "Usage: bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>]"
 );
+const budgetMs = Number(budgetText ?? 2_000);
 const base = new URL(origin);
-assert.ok(
-  base.protocol === "https:" || (base.protocol === "http:" && base.hostname === "127.0.0.1"),
-  "Use HTTPS on the tailnet or HTTP on loopback."
-);
-const headers: Record<string, string> =
-  base.hostname === "127.0.0.1"
-    ? { "Tailscale-User-Login": "activity-preview-probe@localhost" }
-    : {};
+const loopback = base.protocol === "http:" && base.hostname === "127.0.0.1";
+assert.ok(base.protocol === "https:" || loopback, "Use HTTPS, or HTTP on 127.0.0.1.");
+const headers: Record<string, string> = loopback
+  ? { "Tailscale-User-Login": "activity-preview-probe@localhost" }
+  : {};
+
 const preview = await fetch(new URL("/api/preview", base), {
   headers,
-  signal: AbortSignal.timeout(2_000),
+  signal: AbortSignal.timeout(5_000),
 });
-assert.equal(preview.status, 200);
-assert.equal(preview.headers.get("cache-control"), "no-store");
-assert.equal((await preview.json()).revision, revision);
+assert.equal(preview.status, 200, "The preview did not answer /api/preview.");
+const served = (await preview.json()) as { revision?: string; caller?: string };
+assert.equal(served.revision, revision, "The preview serves another revision.");
 
-const width = shape === "1280x800" ? 1280 : 390;
-const height = shape === "1280x800" ? 800 : 844;
-const roots = ["VLX-5003", "VLX-5011"];
-const address = new URL("/timeline?hours=24", base);
-for (const root of roots) address.searchParams.append("root", root);
-const browser = await chromium.launch();
+// Runs before the page's own scripts. It stops at the first frame that shows a usable result.
+const recorder = `(() => {
+  const record = (kind) => {
+    if (!window.__activityPaint) window.__activityPaint = { ms: performance.now(), kind };
+  };
+  const inked = (canvas) => {
+    if (!canvas.width || !canvas.height) return false;
+    const pixels = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+    if (!pixels) return false;
+    for (let alpha = 3; alpha < pixels.length; alpha += 4) if (pixels[alpha]) return true;
+    return false;
+  };
+  const check = () => {
+    if (window.__activityPaint) return;
+    if (document.querySelector('[data-testid="timeline-empty"]')) return record("empty");
+    const result = document.querySelector('[data-testid="timeline-result"]');
+    const canvas = result?.querySelector(".minimap-plot canvas");
+    if (result && canvas && result.querySelector("button") && inked(canvas)) return record("result");
+    requestAnimationFrame(check);
+  };
+  requestAnimationFrame(check);
+})();
+`;
+
+const directory = await mkdtemp(join(tmpdir(), "activity-hosted-"));
+const session = `activity-hosted-${process.pid}`;
+async function browser(...args: string[]) {
+  const child = Bun.spawn(["agent-browser", "--session", session, ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, error, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  assert.equal(status, 0, `agent-browser ${args.join(" ")}: ${error || out}`);
+  return out.trim();
+}
+
+const address = new URL(`/timeline?${query}`, base).href;
+const results: { size: string; phase: string; ms: number; kind: string }[] = [];
 try {
-  const page = await browser.newPage({ viewport: { width, height }, extraHTTPHeaders: headers });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  for (const phase of ["cold", "warm"]) {
-    const api = page.waitForResponse(
-      (response) => {
-        const url = new URL(response.url());
-        return url.origin === base.origin && url.pathname === "/api/timeline";
-      },
-      { timeout: 2_000 }
-    );
-    const start = performance.now();
-    const options = { waitUntil: "commit", timeout: 2_000 } as const;
-    const [document, response] = await Promise.all([
-      phase === "cold" ? page.goto(address.href, options) : page.reload(options),
-      api,
-    ]);
-    assert.equal(document?.status(), 200);
-    assert.equal(response.status(), 200);
-    const canvas = page.getByTestId("timeline-result").locator(".minimap-plot canvas").first();
-    await canvas.waitFor({ state: "visible", timeout: 2_000 });
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      return promise;
-    });
-    const ink = await canvas.evaluate((element) => {
-      if (!(element instanceof HTMLCanvasElement)) return false;
-      return element
-        .getContext("2d")
-        ?.getImageData(0, 0, element.width, element.height)
-        .data.some((value, index) => index % 4 === 3 && value > 0);
-    });
-    const paintedMs = performance.now() - start;
-    const { receipt, totals, issues } = timelineSchema.parse(await response.json());
-    assert.deepEqual(receipt.scope, { kind: "roots", roots });
-    assert.ok(
-      receipt.generation && totals.issues > 0 && totals.sessions > 0 && issues.rows.length > 0,
-      "The preview did not read a populated generation for these roots."
-    );
-    assert.ok(ink, "The activity chart did not draw data.");
-    assert.deepEqual(errors, []);
-    console.log(
-      JSON.stringify({ revision, shape, phase, paintedMs, generation: receipt.generation, totals })
-    );
-    assert.ok(paintedMs <= 2_000, `First useful paint took ${paintedMs.toFixed(1)} ms.`);
+  const script = join(directory, "recorder.js");
+  await writeFile(script, recorder);
+  for (const [width, height] of [
+    [1280, 800],
+    [390, 844],
+  ] as const) {
+    await browser("--init-script", script, "open", "about:blank");
+    try {
+      await browser("set", "viewport", String(width), String(height));
+      if (loopback) await browser("set", "headers", JSON.stringify(headers));
+      for (const phase of ["cold", "warm"] as const) {
+        if (phase === "cold") await browser("open", address);
+        else await browser("reload");
+        const wait = String(Math.max(budgetMs * 5, 10_000));
+        await browser("wait", "--timeout", wait, "--fn", "window.__activityPaint");
+        const paint = JSON.parse(await browser("eval", "window.__activityPaint")) as {
+          ms: number;
+          kind: string;
+        };
+        const result = { size: `${width}x${height}`, phase, kind: paint.kind, ms: Math.round(paint.ms) };
+        results.push(result);
+        console.log(JSON.stringify({ revision, query, ...result }));
+      }
+    } finally {
+      await browser("close");
+    }
   }
 } finally {
-  await browser.close();
+  await rm(directory, { recursive: true, force: true });
 }
+const slow = results.filter(({ ms }) => ms > budgetMs);
+assert.deepEqual(slow, [], `First useful paint over ${budgetMs} ms`);

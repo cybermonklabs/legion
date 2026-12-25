@@ -1,55 +1,119 @@
 import assert from "node:assert/strict";
-import type { Timeline } from "../shared/timeline";
+import { type Timeline, workTimeClassification } from "../shared/timeline";
+import { intervalMs } from "./fixture";
 import type { Fixture } from "./support";
 
 export const largeQuery = "project=LINUX&hours=168";
 export const missingQuery = "root=DEMO-999999&hours=24";
+const hosts = ["fixture-east", "fixture-west"];
+const hour = 3_600_000;
 
-function verifyReceipt(data: Timeline, fixture: Fixture) {
+function work(sessions: number) {
+  return {
+    timeByState: { model: sessions * intervalMs },
+    timeByPart: {
+      work: sessions * intervalMs,
+      waiting: 0,
+      stalled: 0,
+      interrupted: 0,
+      outsideClassifier: 0,
+      residualGap: 0,
+      unknown: 0,
+    },
+  };
+}
+
+// A rolling window ends at the generation's cut, so the fixture fixes both bounds.
+function verifyReceipt(data: Timeline, fixture: Fixture, hours: number, scopeHosts: string[]) {
   const { receipt, bucketMs, density } = data;
+  const to = new Date(fixture.to).toISOString();
   assert.equal(receipt.generation, fixture.generation);
   assert.equal(receipt.publishedAt, fixture.publishedAt);
-  assert.equal(Date.parse(receipt.window.to), fixture.to);
-  const span = fixture.to - Date.parse(receipt.window.from);
+  assert.equal(receipt.refreshError, null, "The writer recorded a refresh failure");
+  assert.deepEqual(receipt.window, {
+    from: new Date(fixture.to - hours * hour).toISOString(),
+    to,
+  });
+  const span = hours * hour;
   assert.ok(
     span > (density.length - 1) * bucketMs && span <= density.length * bucketMs,
     "The bucket grid must span the reported window"
   );
-  for (const host of ["fixture-east", "fixture-west"]) {
-    assert.ok(
-      receipt.coverage.some(
-        (row) =>
-          row.source === "intervals" &&
-          row.host === host &&
-          row.state === "complete" &&
-          row.through === receipt.window.to
-      ),
-      `Missing interval coverage for ${host}`
-    );
-  }
+  assert.deepEqual(
+    receipt.coverage.find(({ source }) => source === "read model"),
+    { source: "read model", host: null, through: to, state: "complete", detail: null },
+    "The window must not be clipped to the read model"
+  );
+  const hostRows = receipt.coverage
+    .filter(({ host }) => host !== null)
+    .map(({ source, host, through, state, classifierVersions }) => ({
+      source,
+      host,
+      through,
+      state,
+      classifierVersions,
+    }));
+  // Coverage names only the hosts whose sessions are in scope.
+  assert.deepEqual(
+    hostRows,
+    ["intervals", "transcripts"].flatMap((source) =>
+      scopeHosts.map((host) => ({
+        source,
+        host,
+        through: to,
+        state: "complete",
+        classifierVersions:
+          source === "intervals" ? [workTimeClassification.classifierVersion] : undefined,
+      }))
+    )
+  );
 }
 
 export function verifyLarge(data: Timeline, fixture: Fixture) {
-  verifyReceipt(data, fixture);
+  verifyReceipt(data, fixture, 168, hosts);
   assert.deepEqual(data.receipt.scope, { kind: "project", project: "LINUX" });
   assert.equal(data.receipt.label, "LINUX");
-  assert.deepEqual(data.totals, { issues: 169, sessions: 25_583, work: { working: 25_583_000 } });
-  assert.equal(data.bucketMs, 3_600_000);
+  assert.deepEqual(data.totals, {
+    issues: 169,
+    sessions: 25_583,
+    ...work(25_583),
+    partialWorkSessions: 0,
+    activityThrough: new Date(fixture.to).toISOString(),
+  });
+  assert.equal(data.bucketMs, hour);
   assert.deepEqual(data.density, [...Array<number>(47).fill(153), ...Array<number>(121).fill(152)]);
+  // LINUX-1001 and LINUX-1000 hold session 0's three events. The other issues tie on activity.
   assert.deepEqual(
-    data.issues.rows.map(({ key }) => key).sort(),
-    Array.from({ length: 50 }, (_, n) => `LINUX-${1000 + n}`)
+    data.issues.rows.map(({ key }) => key),
+    ["LINUX-1001", "LINUX-1000", ...Array.from({ length: 48 }, (_, n) => `LINUX-${1002 + n}`)]
   );
-  assert.equal(data.issues.rows.find(({ key }) => key === "LINUX-1000")?.sessions, 152);
-  assert.equal(data.issues.rows.find(({ key }) => key === "LINUX-1001")?.sessions, 153);
+  for (const [key, sessions] of [
+    ["LINUX-1000", 152],
+    ["LINUX-1001", 153],
+  ] as const) {
+    const row = data.issues.rows.find((issue) => issue.key === key);
+    assert.ok(row, `${key} is not on the first page`);
+    assert.deepEqual(
+      { sessions: row.sessions, timeByState: row.timeByState, timeByPart: row.timeByPart },
+      { sessions, ...work(sessions) },
+      key
+    );
+  }
   assert.ok(data.issues.next, "The 169 issues must not fit in one 50-issue page");
 }
 
 export function verifyMissing(data: Timeline, fixture: Fixture) {
-  verifyReceipt(data, fixture);
+  verifyReceipt(data, fixture, 24, []);
   assert.deepEqual(data.receipt.scope, { kind: "roots", roots: ["DEMO-999999"] });
   assert.equal(data.receipt.label, "DEMO-999999");
-  assert.deepEqual(data.totals, { issues: 0, sessions: 0, work: null });
+  assert.deepEqual(data.totals, {
+    issues: 0,
+    sessions: 0,
+    timeByState: null,
+    timeByPart: null,
+    partialWorkSessions: 0,
+    activityThrough: new Date(fixture.to).toISOString(),
+  });
   assert.ok(data.density.length > 0 && data.density.every((count) => count === 0));
   assert.deepEqual(data.issues, { rows: [], next: null });
 }

@@ -16,7 +16,6 @@ const timelineBudgetMs = 300;
 const networkTimeoutMs = 2_000;
 
 async function request(url: URL, identity?: string) {
-  const sentAt = Date.now();
   const started = performance.now();
   let status: number | undefined;
   try {
@@ -28,11 +27,10 @@ async function request(url: URL, identity?: string) {
     const headersMs = performance.now() - started;
     const body = Buffer.from(await response.arrayBuffer());
     const elapsed = performance.now() - started;
-    const receivedAt = Date.now();
     console.log(
       `GET ${url.href}: HTTP ${status}, headers ${headersMs.toFixed(1)} ms, body complete ${elapsed.toFixed(1)} ms, ${body.byteLength} bytes`
     );
-    return { response, body, elapsed, sentAt, receivedAt };
+    return { response, body, elapsed };
   } catch (cause) {
     const elapsed = (performance.now() - started).toFixed(1);
     const phase =
@@ -50,7 +48,7 @@ async function readTimeline(
   scenario: "indexed" | "scan control" = "indexed"
 ) {
   const url = new URL(`/api/timeline?${query}`, base);
-  const { response, body, elapsed, sentAt, receivedAt } = await request(url, caller);
+  const { response, body, elapsed } = await request(url, caller);
   const text = body.toString();
   assert.equal(response.status, 200, `${url.href}: ${text.slice(0, 500)}`);
   if (scenario === "indexed") {
@@ -59,7 +57,7 @@ async function readTimeline(
       `GET ${url.href}: ${elapsed.toFixed(1)} ms exceeds ${timelineBudgetMs} ms`
     );
   }
-  return { result: timelineSchema.parse(JSON.parse(text)), sentAt, receivedAt };
+  return timelineSchema.parse(JSON.parse(text));
 }
 
 async function assertDenied(base: URL, path: string) {
@@ -130,8 +128,7 @@ await withFixture(async (fixture) => {
         console.log(
           "Artifact scan control: check correctness without the project index before checking the query plan"
         );
-        const { result } = await readTimeline(base, largeQuery, "scan control");
-        verifyLarge(result, mutant);
+        verifyLarge(await readTimeline(base, largeQuery, "scan control"), mutant);
         console.log(
           "Artifact scan control: same Timeline totals and receipt without the project index"
         );
@@ -147,32 +144,18 @@ await withFixture(async (fixture) => {
       assert.equal(response.headers.get("cache-control"), "no-store");
       assert.deepEqual(JSON.parse(body.toString()), { revision, caller: identity });
     }
-    const large = await readTimeline(base, largeQuery);
-    verifyLarge(large.result, fixture);
-    const missing = await readTimeline(base, missingQuery);
-    verifyMissing(missing.result, fixture);
-    for (const [read, hours] of [
-      [large, 168],
-      [missing, 24],
-    ] as const) {
-      const from = Date.parse(read.result.receipt.window.from);
-      assert.ok(
-        from >= read.sentAt - hours * 3_600_000 && from <= read.receivedAt - hours * 3_600_000,
-        `Expected the rolling ${hours}-hour start, got ${read.result.receipt.window.from}`
-      );
-    }
+    verifyLarge(await readTimeline(base, largeQuery), fixture);
+    verifyMissing(await readTimeline(base, missingQuery), fixture);
     const nearby = await readTimeline(base, "root=DEMO-999998&hours=24");
-    assert.deepEqual(nearby.result.receipt.scope, { kind: "roots", roots: ["DEMO-999998"] });
-    assert.equal(nearby.result.totals.issues, 1);
-    assert.equal(nearby.result.totals.sessions, 1);
-    assert.equal(nearby.result.issues.rows[0]?.key, "DEMO-999998");
-    const pair = await readTimeline(base, "root=LINUX-1000&root=LINUX-1001&hours=168");
-    assert.deepEqual(pair.result.receipt.scope, {
-      kind: "roots",
-      roots: ["LINUX-1000", "LINUX-1001"],
-    });
-    assert.equal(pair.result.totals.issues, 2);
-    assert.equal(pair.result.totals.sessions, 304);
+    assert.deepEqual(nearby.receipt.scope, { kind: "roots", roots: ["DEMO-999998"] });
+    assert.equal(nearby.totals.issues, 1);
+    assert.equal(nearby.totals.sessions, 1);
+    assert.equal(nearby.issues.rows[0]?.key, "DEMO-999998");
+    // One root takes `root`; each further root takes `related`.
+    const pair = await readTimeline(base, "root=LINUX-1000&related=LINUX-1001&hours=168");
+    assert.deepEqual(pair.receipt.scope, { kind: "roots", roots: ["LINUX-1000", "LINUX-1001"] });
+    assert.equal(pair.totals.issues, 2);
+    assert.equal(pair.totals.sessions, 304);
     await assertDenied(base, `/api/timeline?${largeQuery}`);
     await verifyAssets(base, artifact);
   });

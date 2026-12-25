@@ -1,4 +1,5 @@
 import type { SessionKey, Sources } from "../server/sources/types";
+import { workTimeClassification } from "../shared/timeline";
 
 const hour = 3_600_000;
 const hosts = ["fixture-east", "fixture-west"] as const;
@@ -7,6 +8,10 @@ const sessionCount = 25_583;
 const outsiderCount = 8_192;
 const issueKey = (n: number) => `LINUX-${1000 + (n % issueCount)}`;
 const outsiderKey = (n: number) => (n === 0 ? "DEMO-999998" : `DEMO-${n}`);
+const revision = "1";
+// Each session has one certified interval of model work that the current classifier counts as work.
+const work = { state: "model", classifier: workTimeClassification.classifierVersion, revision };
+export const intervalMs = 1_000;
 
 function session(n: number): SessionKey {
   return { host: n % 2 === 0 ? hosts[0] : hosts[1], sessionId: `session-${Math.floor(n / 2)}` };
@@ -14,6 +19,11 @@ function session(n: number): SessionKey {
 
 function outsider(n: number): SessionKey {
   return { host: hosts[0], sessionId: `outsider-${n}` };
+}
+
+function* sessions() {
+  for (let n = 0; n < sessionCount; n++) yield session(n);
+  for (let n = 0; n < outsiderCount; n++) yield outsider(n);
 }
 
 export function fixtureSources(from: number, to: number): Sources {
@@ -49,7 +59,7 @@ export function fixtureSources(from: number, to: number): Sources {
           title: `Kernel run ${n + 1}`,
           role: "worker",
           startedAt: at,
-          endedAt: at + 1_000,
+          endedAt: at + intervalMs,
           evidence: ["title"],
         };
       }
@@ -60,7 +70,7 @@ export function fixtureSources(from: number, to: number): Sources {
         title: "Kernel run 1",
         role: "worker",
         startedAt: activityAt(0),
-        endedAt: activityAt(0) + 1_000,
+        endedAt: activityAt(0) + intervalMs,
         evidence: ["claim"],
       };
       for (let n = 0; n < outsiderCount; n++) {
@@ -70,10 +80,13 @@ export function fixtureSources(from: number, to: number): Sources {
           title: `Outside run ${n + 1}`,
           role: "worker",
           startedAt: outsiderAt,
-          endedAt: outsiderAt + 1_000,
+          endedAt: outsiderAt + intervalMs,
           evidence: ["title"],
         };
       }
+    },
+    async *intervalRevisions() {
+      for (const key of sessions()) yield { ...key, revision, certified: true };
     },
     async *activity() {
       for (let n = 0; n < sessionCount; n++) yield { ...session(n), at: activityAt(n), count: 1 };
@@ -84,16 +97,10 @@ export function fixtureSources(from: number, to: number): Sources {
     async *intervals() {
       for (let n = 0; n < sessionCount; n++) {
         const from = activityAt(n);
-        yield { ...session(n), from, to: from + 1_000, state: "working", classifier: "fixture-v1" };
+        yield { ...session(n), from, to: from + intervalMs, ...work };
       }
       for (let n = 0; n < outsiderCount; n++) {
-        yield {
-          ...outsider(n),
-          from: outsiderAt,
-          to: outsiderAt + 1_000,
-          state: "working",
-          classifier: "fixture-v1",
-        };
+        yield { ...outsider(n), from: outsiderAt, to: outsiderAt + intervalMs, ...work };
       }
     },
     async *markers() {},
