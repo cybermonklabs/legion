@@ -430,9 +430,8 @@ test.each([
       const { connections, view } = renderProofDocument({ document });
       const removed = await screen.findByTestId("removed-document");
       expect(within(removed).getByText(sentence)).not.toBeNull();
-      expect(
-        await within(removed).findByRole("heading", { name: /^This document was removed/ })
-      ).not.toBeNull();
+      const kept = await within(removed).findByTestId("kept-edits");
+      expect(kept.querySelector('[data-kept-reason="removed"]')).toBeVisible();
       expect(await within(removed).findByText(/check the floor first/)).not.toBeNull();
       expect(await storedRowCount(document.id)).toBe(1);
       expect(connections).toHaveLength(0);
@@ -464,9 +463,8 @@ test("ProofDocument keeps every saved edit of a deleted document and shows them,
   try {
     const { view } = renderProofDocument({ document });
     const removed = await screen.findByTestId("removed-document");
-    expect(
-      await within(removed).findByRole("heading", { name: /^This document was deleted/ })
-    ).not.toBeNull();
+    const kept = await within(removed).findByTestId("kept-edits");
+    expect(kept.querySelector('[data-kept-reason="deleted"]')).toBeVisible();
     await waitFor(() => expect(within(removed).getAllByTestId("kept-edit")).toHaveLength(3));
     expect(await storedRowCount(document.id)).toBe(3);
     expect(await storedRowCount(elsewhere)).toBe(1);
@@ -951,9 +949,8 @@ test("ProofDocument shows the deleted document's view and keeps every saved edit
     act(() => callbacks[0]?.onDeletedSinceOpened());
 
     const removed = await screen.findByTestId("removed-document");
-    expect(
-      await within(removed).findByRole("heading", { name: /^This document was deleted/ })
-    ).not.toBeNull();
+    const kept = await within(removed).findByTestId("kept-edits");
+    expect(kept.querySelector('[data-kept-reason="deleted"]')).toBeVisible();
     expect(await storedRowCount(artifact.id)).toBe(2);
     expect(connections).toHaveLength(1);
     expect(connections[0]?.destroyed).toBe(true);

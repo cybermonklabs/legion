@@ -26,8 +26,10 @@ export const CLOSED_ISSUE_RENAME_REFUSAL = "This issue is closed. Reopen it to c
 export const CLOSED_ISSUE_DELETE_REFUSAL =
   "This issue is closed. Reopen it to delete this document.";
 
-const REMOVAL_IS_PERMANENT =
+export const REMOVAL_IS_PERMANENT =
   "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
+export const DELETION_IS_RECOVERABLE =
+  "Comments, asks and links on it stay, and Restore brings it back.";
 
 export const ARTIFACTS_NOT_LOADED = "Could not load artifacts.";
 
@@ -206,11 +208,7 @@ export function RemoveDocument({
       )}
       {confirming ? (
         <ConfirmDialog
-          body={
-            documentDelete
-              ? "Comments, asks and links on it stay, and Restore brings it back."
-              : REMOVAL_IS_PERMANENT
-          }
+          body={documentDelete ? DELETION_IS_RECOVERABLE : REMOVAL_IS_PERMANENT}
           busyLabel={busy}
           confirmLabel="Delete"
           onCancel={() => setConfirming(false)}
@@ -225,6 +223,7 @@ export function RemoveDocument({
   );
 }
 
+/** The Restore button comes before its refusal. */
 export function RestoreDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();

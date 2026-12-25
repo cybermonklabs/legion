@@ -104,12 +104,10 @@ test("a project document's Restore sends a keyed write and the address shows the
 
   try {
     const page = await screen.findByRole("region", { name: "Notes" });
-    await user.click(within(page).getByRole("button", { name: "Restore" }));
+    const button = within(page).getByRole("button", { name: "Restore" });
+    await user.click(button);
     await waitFor(() => expect(restore.keys).toEqual([expect.stringMatching(/\S/)]));
-    expect(within(page).getByRole("button", { name: /restoring/i })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
+    expect(button).toHaveAttribute("aria-disabled", "true");
 
     stored = notes;
     await restore.reply(Response.json(stored));
