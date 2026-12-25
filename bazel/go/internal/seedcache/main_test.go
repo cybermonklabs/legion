@@ -394,11 +394,11 @@ func snapshot(t *testing.T, root string) map[string]fileState {
 	return files
 }
 
-// TestGoExportsASeededArchiveWithoutTouchingTheSeed runs the go command on PATH with this binary
-// as its GOCACHEPROG. go build -o of a package whose archive the seed holds exports that archive:
-// go renames a cached file it was given outside GOCACHE, after a chmod, and copies one inside it.
-// go also copies into a directory with the setgid bit, so the output directory must not have it.
-func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
+// goFixture prepares a seed built by the declared go, an output directory without the setgid bit
+// (go copies into one that has it, which would hide a move), and a gocmd that runs the declared go
+// with this binary as its GOCACHEPROG. cache is the GOCACHE spelling the caller wants go to use.
+func goFixture(t *testing.T, cache func(dir string) string) (dir, seed, outDir string, gocmd func(extra []string, args ...string) string) {
+	t.Helper()
 	gobin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("no go on PATH (seedcache_test names the go tool, which with-tools.sh puts on PATH): %v", err)
@@ -407,9 +407,8 @@ func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	seed, cache, outDir := filepath.Join(dir, "seed"), filepath.Join(dir, "cache"), filepath.Join(dir, "out")
-	out := filepath.Join(outDir, "bits.a")
+	dir = t.TempDir()
+	seed, outDir = filepath.Join(dir, "seed"), filepath.Join(dir, "out")
 	if err := os.Mkdir(outDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +435,7 @@ func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
 			env = append(env, setting)
 		}
 	}
-	gocmd := func(extra []string, args ...string) string {
+	run := func(extra []string, args ...string) string {
 		cmd := exec.Command(gobin, args...)
 		cmd.Dir, cmd.Env = dir, append(append([]string{}, env...), extra...)
 		output, err := cmd.CombinedOutput()
@@ -445,7 +444,7 @@ func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
 		}
 		return string(output)
 	}
-	gocmd([]string{"GOCACHE=" + seed}, "build", "-trimpath", "math/bits")
+	run([]string{"GOCACHE=" + seed}, "build", "-trimpath", "math/bits")
 	old := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
 	filepath.WalkDir(seed, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && d.Type().IsRegular() {
@@ -454,111 +453,60 @@ func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
 		}
 		return nil
 	})
-	before := snapshot(t, seed)
-
-	log := gocmd([]string{"GOCACHE=" + cache, "GOCACHEPROG=" + self + " " + seed, "SEEDCACHE_TEST_AS_HELPER=1"},
-		"build", "-x", "-trimpath", "-o", out, "math/bits")
-	if strings.Contains(log, "/compile ") || strings.Contains(log, "compile -o") {
-		t.Fatalf("go compiled math/bits instead of reusing the seed's archive:\n%s", log)
-	}
-	if info, err := os.Stat(out); err != nil || info.Size() == 0 {
-		t.Fatalf("the exported archive: %v %v", info, err)
-	}
-	pkg := filepath.Join(dir, "p")
-	if err := os.Mkdir(pkg, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkg, "p.go"), []byte("package p\n\nfunc F() int { return 42 }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	put := gocmd([]string{"GOCACHE=" + cache, "GOCACHEPROG=" + self + " " + seed, "SEEDCACHE_TEST_AS_HELPER=1"},
-		"build", "-x", "-trimpath", "-o", filepath.Join(outDir, "p.a"), "./p")
-	if !strings.Contains(put, "compile") {
-		t.Fatalf("go did not compile ./p, so it sent no put with a body:\n%s", put)
-	}
-	if entries, _ := filepath.Glob(filepath.Join(cache, "seedcache", "*", "*-d")); len(entries) == 0 {
-		t.Fatalf("seedcache stored no output for ./p:\n%s", put)
-	}
-	after := snapshot(t, seed)
-	if len(after) != len(before) {
-		t.Fatalf("the seed held %d files and now holds %d:\n%s", len(before), len(after), log)
-	}
-	for path, was := range before {
-		if now, ok := after[path]; !ok || now != was {
-			t.Fatalf("%s changed: %+v, was %+v\n%s", path, now, was, log)
-		}
+	helper := []string{"GOCACHE=" + cache(dir), "GOCACHEPROG=" + self + " " + seed, "SEEDCACHE_TEST_AS_HELPER=1"}
+	return dir, seed, outDir, func(extra []string, args ...string) string {
+		return run(append(append([]string{}, helper...), extra...), args...)
 	}
 }
 
-// TestGoExportsTheSeedUnderAnUncleanGOCACHE gives go a GOCACHE with a "./" in it. go copies a
-// cached file it exports only when the file's path starts with GOCACHE as written, so seedcache
-// must return paths built on that spelling, not on a cleaned one.
-func TestGoExportsTheSeedUnderAnUncleanGOCACHE(t *testing.T) {
-	gobin, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("no go on PATH (seedcache_test names the go tool, which with-tools.sh puts on PATH): %v", err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	seed, cache, outDir := filepath.Join(dir, "seed"), dir+"/./cache", filepath.Join(dir, "out")
-	if err := os.Mkdir(outDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(outDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := os.Stat(outDir); err != nil || info.Mode()&fs.ModeSetgid != 0 {
-		t.Fatalf("the output directory keeps the setgid bit (%v, %v), so go would copy and the test could not see a move", info, err)
-	}
-	t.Cleanup(func() {
-		filepath.WalkDir(seed, func(path string, d fs.DirEntry, err error) error {
-			if err == nil {
-				os.Chmod(path, 0o755)
+// TestGoExportsASeededArchiveWithoutTouchingTheSeed runs the declared go with this binary as its
+// GOCACHEPROG. go build -o of a package whose archive the seed holds exports that archive: go
+// renames a cached file it was given outside GOCACHE, after a chmod, and copies one inside it. The
+// two GOCACHE spellings cover that: with a cleaned path seedcache's own link is inside GOCACHE,
+// and with "/./" in it only paths built on the spelling go was given still are.
+func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cache func(dir string) string
+	}{
+		{"a plain GOCACHE", func(dir string) string { return filepath.Join(dir, "cache") }},
+		{"a GOCACHE holding ./", func(dir string) string { return dir + "/./cache" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, seed, outDir, gocmd := goFixture(t, tc.cache)
+			before := snapshot(t, seed)
+			log := gocmd(nil, "build", "-x", "-trimpath", "-o", filepath.Join(outDir, "bits.a"), "math/bits")
+			if strings.Contains(log, "/compile ") || strings.Contains(log, "compile -o") {
+				t.Fatalf("go compiled math/bits instead of reusing the seed's archive:\n%s", log)
 			}
-			return nil
+			if info, err := os.Stat(filepath.Join(outDir, "bits.a")); err != nil || info.Size() == 0 {
+				t.Fatalf("the exported archive: %v %v", info, err)
+			}
+			if tc.name == "a plain GOCACHE" {
+				pkg := filepath.Join(dir, "p")
+				if err := os.Mkdir(pkg, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(pkg, "p.go"), []byte("package p\n\nfunc F() int { return 42 }\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				put := gocmd(nil, "build", "-x", "-trimpath", "-o", filepath.Join(outDir, "p.a"), "./p")
+				if !strings.Contains(put, "compile") {
+					t.Fatalf("go did not compile ./p, so it sent no put with a body:\n%s", put)
+				}
+				if entries, _ := filepath.Glob(filepath.Join(dir, "cache", "seedcache", "*", "*-d")); len(entries) == 0 {
+					t.Fatalf("seedcache stored no output for ./p:\n%s", put)
+				}
+			}
+			after := snapshot(t, seed)
+			if len(after) != len(before) {
+				t.Fatalf("the seed held %d files and now holds %d: go moved a seed file it took for one outside GOCACHE\n%s", len(before), len(after), log)
+			}
+			for path, was := range before {
+				if now, ok := after[path]; !ok || now != was {
+					t.Fatalf("%s changed: %+v, was %+v\n%s", path, now, was, log)
+				}
+			}
 		})
-	})
-	env := []string{"GOENV=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0", "GO111MODULE=off", "HOME=" + dir}
-	for _, setting := range os.Environ() {
-		name, _, _ := strings.Cut(setting, "=")
-		switch name {
-		case "GOCACHE", "GOCACHEPROG", "GOENV", "GOTOOLCHAIN", "GOWORK", "GOFLAGS", "CGO_ENABLED", "GO111MODULE", "HOME":
-		default:
-			env = append(env, setting)
-		}
-	}
-	gocmd := func(extra []string, args ...string) string {
-		cmd := exec.Command(gobin, args...)
-		cmd.Dir, cmd.Env = dir, append(append([]string{}, env...), extra...)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, output)
-		}
-		return string(output)
-	}
-	gocmd([]string{"GOCACHE=" + seed}, "build", "-trimpath", "math/bits")
-	filepath.WalkDir(seed, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			os.Chmod(path, 0o444)
-		}
-		return nil
-	})
-	before := snapshot(t, seed)
-	log := gocmd([]string{"GOCACHE=" + cache, "GOCACHEPROG=" + self + " " + seed, "SEEDCACHE_TEST_AS_HELPER=1"},
-		"build", "-x", "-trimpath", "-o", filepath.Join(outDir, "bits.a"), "math/bits")
-	if info, err := os.Stat(filepath.Join(outDir, "bits.a")); err != nil || info.Size() == 0 {
-		t.Fatalf("the exported archive: %v %v\n%s", info, err, log)
-	}
-	after := snapshot(t, seed)
-	if len(after) != len(before) {
-		t.Fatalf("the seed held %d files and now holds %d: go moved a seed file it took for one outside GOCACHE\n%s", len(before), len(after), log)
-	}
-	for path, was := range before {
-		if now, ok := after[path]; !ok || now != was {
-			t.Fatalf("%s changed: %+v, was %+v\n%s", path, now, was, log)
-		}
 	}
 }
