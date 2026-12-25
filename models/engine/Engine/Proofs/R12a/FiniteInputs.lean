@@ -52,31 +52,39 @@ theorem tickPoint (script : Nat → Option Input) {n : Nat} (silent : script n =
     WirePoint script n .daemon (.fleet .tick) none := by
   constructor <;> simp [silent, nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet]
 
+theorem maskedWireFits {rules : Rules} (r : Runner rules) (script : Nat → Option Input)
+    (takes : Nat → Bool) (limits : Limits) (configured : (r.state 0).native.limits = some limits)
+    (mandatory : ∀ n entry, script n = some entry → ¬ ResponseInput entry → takes n = true)
+    (point : ∀ n, WirePoint (fun j => if takes j then script j else none)
+      n (r.owner n) (r.event n) (r.senderEvent n)) :
+    FitsInputs r (FairContinuation.sampleScript script takes limits) := by
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers mandatory, FairContinuation.sampleScriptListed,
+    FairContinuation.sampleScriptOrdered, configured⟩
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).intake
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).raw
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).ready
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).stop
+  · intro n; simpa only [FairContinuation.atSampleScript, Seen] using (point n).connected
+  · exact fun n ask observed => ((point n).noPerson ask observed).elim
+  · exact fun n episode observed => ((point n).noBegin episode observed).elim
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).releaseEnd
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).workLoss
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).disconnect
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).agent
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).arrival
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).replyLoss
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).silence
+  · intro n; simpa only [FairContinuation.atSampleScript] using (point n).controller
+  · intro n; simpa only [FairContinuation.atSampleScript, Seen] using (point n).dispatch
+
 theorem wireFits {rules : Rules} (r : Runner rules) (script : Nat → Option Input) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits)
     (point : ∀ n, WirePoint script n (r.owner n) (r.event n) (r.senderEvent n)) :
     FitsInputs r (input script limits) := by
-  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered, configured⟩
-  · intro n; simpa only [atInput] using (point n).intake
-  · intro n; simpa only [atInput] using (point n).raw
-  · intro n; simpa only [atInput] using (point n).ready
-  · intro n; simpa only [atInput] using (point n).stop
-  · intro n; simpa only [atInput, Seen] using (point n).connected
-  · exact fun n ask observed => ((point n).noPerson ask observed).elim
-  · exact fun n episode observed => ((point n).noBegin episode observed).elim
-  · intro n; simpa only [atInput] using (point n).releaseEnd
-  · intro n; simpa only [atInput] using (point n).workLoss
-  · intro n; simpa only [atInput] using (point n).disconnect
-  · intro n; simpa only [atInput] using (point n).agent
-  · intro n; simpa only [atInput] using (point n).arrival
-  · intro n; simpa only [atInput] using (point n).replyLoss
-  · intro n; simpa only [atInput] using (point n).silence
-  · intro n; simpa only [atInput] using (point n).controller
-  · intro n; simpa only [atInput, Seen] using (point n).dispatch
-  · apply FairContinuation.sampleScriptDelivers
-    intro _ _ _ _
-    rfl
+  apply maskedWireFits r script (fun _ => true) limits configured (by intros; rfl)
+  intro n
+  simpa only [ite_true] using point n
 
 theorem sameWireArrivals {left right : Rules} (a : Runner left) (b : Runner right)
     (script : Nat → Option Input) (limits : Limits) (n : Nat) (optional : Bool) :
@@ -90,6 +98,7 @@ theorem sameWireArrivals {left right : Rules} (a : Runner left) (b : Runner righ
 #print axioms atInput
 #print axioms tickPoint
 #print axioms wireFits
+#print axioms maskedWireFits
 #print axioms sameWireArrivals
 
 end Engine.V7.Contracts.Proofs.R12a.FiniteInputs
