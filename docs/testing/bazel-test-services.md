@@ -57,8 +57,10 @@ On Linux the fixture builder chooses ports outside the kernel's outgoing ephemer
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
+The restore uses ClickHouse's own refresh pause while loading tables and leaves the running service's startup pause off. Tests that reset the database can then create enabled refresh views. A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
 After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
 It compares `DateTime` and `DateTime64` to the start second, and `Date` and `Date32` to that UTC day, including values in nullable fields, arrays and tuples.
 It refuses stored types with declared timestamp fields it cannot inspect. It ignores views, aliases, and values synthesized for columns absent from a part. It cannot detect timestamps stored as text, numbers, or dynamically typed values, or values older than the cutoff.
+Before export, the builder checks the `events` database engine, UUID and Keeper path in the running server's system catalogues. It also checks the table UUID prefix. The database check does not certify which spellings the SQL rewriter recognizes or validate other Keeper state.
 Compare the output tree's paths and file digests from independent cache-cold builds when you change how this fixture is made; a successful restore alone cannot detect bytes that vary across nodes.

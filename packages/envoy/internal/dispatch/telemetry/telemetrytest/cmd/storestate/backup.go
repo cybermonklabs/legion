@@ -21,6 +21,8 @@ import (
 )
 
 const fixtureIDPrefix = "12e1370e-ac88-43ac-92f4-"
+const fixtureDatabaseUUID = fixtureIDPrefix + "000000000001"
+const fixtureDatabaseKeeperPath = "/clickhouse/databases/events_fixture"
 const backupLocation = "File('backup')"
 
 var createObject = regexp.MustCompile(`(?i)^(?:[[:space:]]|--[^\n]*\n|/\*(?s:.*?)\*/)*CREATE\s+(?:(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?events\.[a-z_0-9]+|DATABASE\s+events)\b`)
@@ -36,7 +38,7 @@ func (ids *fixtureIDs) pin(statement string) string {
 	}
 	head, tail := statement[:at[1]], statement[at[1]:]
 	if strings.HasSuffix(head, "DATABASE events") {
-		tail = randomDatabasePath.ReplaceAllString(tail, "/clickhouse/databases/events_fixture")
+		tail = randomDatabasePath.ReplaceAllString(tail, fixtureDatabaseKeeperPath)
 	}
 	if fields := strings.Fields(tail); len(fields) != 0 && strings.EqualFold(fields[0], "UUID") {
 		return head + tail
@@ -368,6 +370,16 @@ func prepareBackup(ctx context.Context, admin *telemetry.Client) (startup, error
 }
 
 func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot startup, buildStart int64) error {
+	identity, err := admin.Query(ctx, `SELECT d.engine, toString(d.uuid), r.zookeeper_path
+		FROM system.databases AS d LEFT JOIN system.database_replicas AS r ON d.name = r.database
+		WHERE d.name = 'events' FORMAT TabSeparated`)
+	if err != nil {
+		return fmt.Errorf("read events database identity: %w", err)
+	}
+	wantIdentity := "Replicated\t" + fixtureDatabaseUUID + "\t" + fixtureDatabaseKeeperPath + "\n"
+	if identity != wantIdentity {
+		return fmt.Errorf("unpinned events database identity: engine, UUID and Keeper path are %q, want %q", identity, wantIdentity)
+	}
 	unknown, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND NOT startsWith(toString(uuid), '"+fixtureIDPrefix+"') ORDER BY name FORMAT TabSeparated")
 	if err != nil {
 		return err

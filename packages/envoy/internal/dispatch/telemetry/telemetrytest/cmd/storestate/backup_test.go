@@ -43,6 +43,14 @@ func TestBackupTimestampDoesNotChangeFixtureBytes(t *testing.T) {
 }
 
 func TestFixtureIdentitiesKeepNamesAndDistinctReplacements(t *testing.T) {
+	const databaseDDL = "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_0123456789abcdef0123456789abcdef', '{shard}', '{replica}')"
+	otherDDL := strings.Replace(databaseDDL, "0123456789abcdef0123456789abcdef", strings.Repeat("f", 32), 1)
+	database := (&fixtureIDs{}).pin(databaseDDL)
+	if other := (&fixtureIDs{}).pin(otherDDL); database != other ||
+		!strings.HasPrefix(database, "CREATE DATABASE events UUID '") ||
+		!strings.HasSuffix(database, ", '{shard}', '{replica}')") {
+		t.Fatalf("database identity varies or changed the replica parameters: %q / %q", database, other)
+	}
 	const ddl = "-- view definition\nCREATE OR REPLACE VIEW events.visible AS SELECT 1"
 	var first, second fixtureIDs
 	a, b := first.pin(ddl), first.pin(ddl)

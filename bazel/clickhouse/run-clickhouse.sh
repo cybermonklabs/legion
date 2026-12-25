@@ -13,7 +13,6 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   export CLICKHOUSE_BACKUP_ROOT="$runfiles/$CLICKHOUSE_STATE"
   if [[ ! -f "$dir/.restored" ]]; then
     restore=1
-    export CLICKHOUSE_PAUSE_VIEWS=1
   fi
 fi
 cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
