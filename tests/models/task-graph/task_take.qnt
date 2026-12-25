@@ -10,8 +10,9 @@
 /// of X's work: K1 (independent of X's authors) and K2 (not). Rule 13 (brief version 27): the
 /// confirmation also checks that X is still ready (CONFREADY). Brief version 34 ("Rules added from
 /// the task-graph model"): a check whose input has a new attempt since its take is refused at the
-/// confirmation, and its team takes the new attempt (CHECKREADY). README.md names each rule, fault
-/// and property.
+/// confirmation, and its team takes the new attempt (CHECKREADY); after a refused confirmation the
+/// team keeps X and confirms again only with the revision of a later snapshot that shows X ready
+/// (RECONFIRM). README.md names each rule, fault and property.
 module task_take {
   const RULES: Set[str]
   const MAX_FAULTS: int
@@ -189,6 +190,12 @@ module task_take {
   pure def liveOf(st: State, a: int): bool = st.live.exists(x => x.a == a)
   /// The attempt a person's release is about: the closed one, else X's if a team holds X.
   pure def pTarget(st: State): int = if (st.closedA >= 0) st.closedA else if (st.holder != NOBODY) st.attempt else -1
+  /// Whether daemon d's confirmation is refused now for the old revision of its start (CONFREADY):
+  /// its team holds X on the recorded attempt, nothing is launched, and X's revision moved since.
+  def confirmRefused(st: State, d: str): bool =
+    on("CONFREADY") and st.up.get(d) and st.dup and st.holder == d and st.record.get(d) == st.attempt and
+    not(st.launched.get(d)) and not(st.done) and not(st.stopping.get(d)) and
+    not(st.tokens.exists(c => c.d == d and c.a == st.record.get(d))) and st.startRev.get(d) != st.rev
 
   // ---- Dispatch ----
 
@@ -287,7 +294,8 @@ module task_take {
     "adopt", "confirm", "launch", "start", "report", "endAgent", "close", "resendClose", "look", "open", "read", "take",
     "seeEnd", "personClose", "personLook", "personOpen", "lost", "launchStale", "ask", "work", "quit", "retake",
     "checkTake", "checkLaunch", "checkStart", "checkPass", "checkRelaunch", "learnFail", "closeRound", "personCloseCheck",
-    "personLookCheck", "personOpenCheck", "checkEnd", "checkClose", "checkLook", "checkOpen", "merge")
+    "personLookCheck", "personOpenCheck", "checkEnd", "checkClose", "checkLook", "checkOpen", "merge", "readyAgain",
+    "renew")
 
   pure def firstReq(st: State, d: str): Set[Req] = st.reqs.filter(r => r.d == d)
   pure def firstAns(st: State, d: str): Set[Ans] = st.answers.filter(a => a.d == d)
@@ -368,9 +376,11 @@ module task_take {
     else if (mv.kind == "endAgent") agentsOf(st, d) != Set() and st.stopping.get(d)
     // Rule 8, release step 1: a stopped team sends its close first. A daemon that finds its team's
     // attempt closed (after its own crash, or once its issue was resumed) also finishes the release.
+    // REFUSEREL (a control, not a rule): a team whose confirmation was refused releases X.
     else if (mv.kind == "close")
       st.up.get(d) and not(st.closeSent.get(d)) and relTarget(st, d) >= 0 and
-      (st.stopping.get(d) or (on("FINISH") and st.dup and st.holder == d and st.closedA == st.attempt))
+      (st.stopping.get(d) or (on("FINISH") and st.dup and st.holder == d and st.closedA == st.attempt) or
+       (on("REFUSEREL") and confirmRefused(st, d)))
     // A close whose answer did not come is sent again; it changes nothing.
     else if (mv.kind == "resendClose")
       st.up.get(d) and st.closeSent.get(d) and not(st.closeAcked.get(d)) and
@@ -427,6 +437,8 @@ module task_take {
     // CORDER: Dispatch confirms a check's start in the same order as failures, so a check taken but
     // not confirmed cannot start on an attempt with an accepted failure unless it is in the set.
     // The confirmation gives the daemon a token; `checkStart` starts the agent, at once or after a pause.
+    // CHECKREADY (brief version 34): Dispatch refuses the confirmation of a check whose input X has a
+    // new attempt since the check's take.
     else if (mv.kind == "checkLaunch")
       CHECK_IDS.contains(k) and st.checks.get(k).holder == d and st.up.get(d) and st.dup and not(st.stopping.get(d)) and
       not(st.checks.get(k).done) and not(st.checks.get(k).confirmed) and not(st.kClosed.contains(k)) and
@@ -437,8 +449,6 @@ module task_take {
     else if (mv.kind == "checkStart")
       CHECK_IDS.contains(k) and st.up.get(d) and st.kTok.exists(t => t.d == d and t.k == k) and (not(on("AGENTASK")) or st.dup)
     else if (mv.kind == "checkPass") CHECK_IDS.contains(k) and st.dup and st.checks.get(k).live > 0
-    // CHECKREADY (brief version 34): Dispatch refuses the confirmation of a check whose input X has a
-    // new attempt since the check's take.
     // R2 for checks: a confirmed check of the plan whose agent ended without a report starts again.
     else if (mv.kind == "checkRelaunch")
       CHECK_IDS.contains(k) and st.planned.contains(k) and st.checks.get(k).holder == d and st.up.get(d) and
@@ -485,6 +495,18 @@ module task_take {
       d == "D1" and st.dup and st.done and not(st.merged) and st.waitSet == Set() and
       st.planned.forall(c => passedNow(st, c)) and
       (not(on("INDEP")) or CHECK_IDS.exists(c => independent(c) and countsForMerge(st, c)))
+    // X's start can rest on W again: W runs again and passes (after a reopening of W, or a pass of W
+    // that stopped counting). REV: Dispatch raises X's readiness revision.
+    else if (mv.kind == "readyAgain") d == "D1" and st.dup and st.inPlan and not(st.ready)
+    // RECONFIRM (brief version 34): a team whose start rests on an old revision keeps X, and moves its
+    // recorded start to the revision of a later snapshot only if that snapshot shows X held by its
+    // team on the same attempt, in the plan and ready. Then it confirms again. Without RECONFIRM the
+    // team confirms only with the revision its start rested on, which Dispatch refuses for good.
+    else if (mv.kind == "renew")
+      on("RECONFIRM") and st.up.get(d) and not(st.stopping.get(d)) and st.record.get(d) >= 0 and
+      not(st.launched.get(d)) and st.view.get(d).known and st.view.get(d).holder == d and
+      st.view.get(d).attempt == st.record.get(d) and st.view.get(d).inPlan and st.view.get(d).ready and
+      not(st.view.get(d).done) and st.view.get(d).rev > st.startRev.get(d)
     else false
   }
 
@@ -626,17 +648,19 @@ module task_take {
                named.exists(c => independent(c))
       { ...st, merged: true, badMerge: st.badMerge or not(ok) }
     }
+    else if (mv.kind == "readyAgain") { ...st, ready: true, rev: if (on("REV")) st.rev + 1 else st.rev }
+    else if (mv.kind == "renew") { ...st, startRev: st.startRev.set(d, st.view.get(d).rev) }
     else st
   }
 
   // ---- P2 and P6: pure bounded runs with no more faults ----
 
   pure val MOVE_LIST: List[Move] =
-    [{ kind: "dispatchUp", d: "D1", k: "" }].concat(["D1", "D2"].foldl([], (acc, d) => acc.concat([
+    [{ kind: "dispatchUp", d: "D1", k: "" }, { kind: "readyAgain", d: "D1", k: "" }].concat(["D1", "D2"].foldl([], (acc, d) => acc.concat([
       { kind: "restart", d: d, k: "" }, { kind: "deliverTake", d: d, k: "" }, { kind: "receive", d: d, k: "" },
       { kind: "deliverClose", d: d, k: "" }, { kind: "receiveClose", d: d, k: "" },
       { kind: "deliverReport", d: d, k: "" }, { kind: "adopt", d: d, k: "" },
-      { kind: "seeEnd", d: d, k: "" }, { kind: "confirm", d: d, k: "" }, { kind: "launch", d: d, k: "" },
+      { kind: "seeEnd", d: d, k: "" }, { kind: "renew", d: d, k: "" }, { kind: "confirm", d: d, k: "" }, { kind: "launch", d: d, k: "" },
       { kind: "start", d: d, k: "" }, { kind: "endAgent", d: d, k: "" }, { kind: "close", d: d, k: "" },
       { kind: "resendClose", d: d, k: "" }, { kind: "look", d: d, k: "" }, { kind: "open", d: d, k: "" }])))
       .concat(["D1", "D2"].foldl([], (acc, d) => acc.concat([
@@ -660,17 +684,18 @@ module task_take {
   pure val FINISH_STEPS = 30
 
   /// X is done, open, or held by a team with a live agent (also while X is closed: that agent ends
-  /// on its own, and then the look and the open can follow). Or X is out of the plan or not ready:
-  /// then no agent is owed until X is ready again, which the model leaves out (CONFREADY refuses
-  /// the start that rested on the old snapshot).
+  /// on its own, and then the look and the open can follow). Or X is out of the plan: then no agent
+  /// is owed. An X that is in the plan but not ready is not settled: in the fault-free run W passes
+  /// again (`readyAgain`), and the team must then start X (RECONFIRM).
   pure def settled(st: State): bool =
-    st.done or st.holder == NOBODY or st.live.exists(x => x.d == st.holder) or not(st.inPlan and st.ready)
+    st.done or st.holder == NOBODY or st.live.exists(x => x.d == st.holder) or not(st.inPlan)
 
-  /// In the fault-free run, a check is taken only to replace a released check of the waiting set.
+  /// In the fault-free run, a check is taken only to replace a released check of the waiting set,
+  /// and a daemon reads only when it has no snapshot or its snapshot is older than X's revision.
   def nextNoFault(st: State): State =
     MOVE_LIST.foldl((false, st), (acc, mv) =>
       if (acc._1) acc
-      else if (canMove(st, mv) and not(mv.kind == "read" and st.view.get(mv.d).known) and
+      else if (canMove(st, mv) and not(mv.kind == "read" and st.view.get(mv.d).known and st.view.get(mv.d).rev == st.rev) and
                not(mv.kind == "checkTake" and not(st.waitSet.contains(mv.k))))
         (true, applyMove(st, mv))
       else acc)._2
@@ -829,9 +854,10 @@ module task_take {
   val p1 = s.live.size() <= 1 and CHECK_IDS.forall(c => s.checks.get(c).live <= 1)
   /// P1a: no attempt of X has two live agents.
   val p1a = s.live.forall(x => s.live.forall(y => x.a == y.a implies x == y))
-  /// P2: from this state, the fixed fault-free schedule MOVE_LIST (Dispatch up, crashed daemons
-  /// restarting when RESTART is on, a person's releases when PERSON is on) reaches X
-  /// done, X open, X held by a team with a live agent, or X out of the plan or not ready, within 30 steps.
+  /// P2: from this state, the fixed fault-free schedule MOVE_LIST (Dispatch up, W passing again if X
+  /// is not ready, crashed daemons restarting when RESTART is on, a person's releases when PERSON is
+  /// on) reaches X done, X open, X held by a team with a live agent, or X out of the plan, within 30
+  /// steps.
   val p2 = finishes(s)
   /// P3: a report of an earlier grant changes nothing in Dispatch's result.
   val p3 = not(s.oldChanged)
