@@ -7,6 +7,8 @@ body: |-
   Dispatch now marks a keyed write committed from its transaction record without reading
   `pg_locks`. The `/metrics` counters `envoy_dispatch_write_attempts_retried_total` and
   `envoy_dispatch_write_conflicts_total` count retries and conflict responses by route.
+  Document settlement and repository-discovery writes run outside the request's attempt and
+  its before-commit steps, so those writes cannot mark the caller's request key.
   Dispatch's write-guard tests use declared, cacheable package metadata and compiler exports
   instead of compiling dependencies during each test run. The tests retain their whole-program
   source analysis and planted controls.

@@ -646,6 +646,36 @@ func TestATransactionRunsItsRequestWriteStepsAfterTheOthers(t *testing.T) {
 	}
 }
 
+func TestATransactionBesideTheAttemptRunsNoneOfItsCommitSteps(t *testing.T) {
+	t.Parallel()
+	database, ctx := transactionFixture(t)
+	var ran []string
+	step := func(name string) store.BeforeCommit {
+		return func(context.Context, pgx.Tx) error {
+			ran = append(ran, name)
+			return nil
+		}
+	}
+	request, _ := store.WithAttempt(store.WithBeforeRequestWriteCommit(store.WithBeforeCommit(ctx, step("ordinary")), step("request write")))
+	for i, row := range []struct {
+		name string
+		ctx  context.Context
+		want []string
+	}{
+		{"the attempt's own", request, []string{"ordinary", "request write"}},
+		{"WithoutAttempt", store.WithoutAttempt(request), nil},
+		{"AsideFromAttempt", store.AsideFromAttempt(request), nil},
+	} {
+		ran = nil
+		tx := begin(t, row.ctx, database.Pool)
+		execute(t, row.ctx, tx, writeItem, i+1)
+		commit(t, row.ctx, tx)
+		if !slices.Equal(ran, row.want) {
+			t.Errorf("%s: the steps ran %q, want %q", row.name, ran, row.want)
+		}
+	}
+}
+
 func TestTheTransactionTellsATestEachStatementsClass(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)

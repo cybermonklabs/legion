@@ -35,7 +35,7 @@ func WithAttempt(ctx context.Context) (context.Context, *Attempt) {
 }
 
 func WithoutAttempt(ctx context.Context) context.Context {
-	ctx = context.WithValue(ctx, attemptKey{}, (*Attempt)(nil))
+	ctx = context.WithValue(withoutCommitSteps(ctx), attemptKey{}, (*Attempt)(nil))
 	if aside, _ := ctx.Value(roomWaitKey{}).(*Attempt); aside != nil {
 		ctx = context.WithValue(ctx, roomWaitKey{}, (*Attempt)(nil))
 	}
@@ -44,7 +44,7 @@ func WithoutAttempt(ctx context.Context) context.Context {
 
 func AsideFromAttempt(ctx context.Context) context.Context {
 	request := RoomWaitAttempt(ctx)
-	return context.WithValue(context.WithValue(ctx, attemptKey{}, (*Attempt)(nil)), roomWaitKey{}, request)
+	return context.WithValue(context.WithValue(withoutCommitSteps(ctx), attemptKey{}, (*Attempt)(nil)), roomWaitKey{}, request)
 }
 
 func AttemptFrom(ctx context.Context) *Attempt {
