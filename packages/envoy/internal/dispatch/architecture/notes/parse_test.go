@@ -200,8 +200,6 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 
 func note(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
 
-const formProblem = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
-
 // depends_on maps each target's id to the kind of the edge, build or runtime, in a flow mapping on
 // one line. Parse answers the edges in id order with their kinds, and refuses every other form and
 // kind, each problem naming the note and, for a bad edge, the edge.
@@ -281,8 +279,8 @@ func TestParseDependsOnKinds(t *testing.T) {
 			name:  "an empty list and one id are no mapping, and name the form",
 			files: map[string][]byte{"x.md": note("depends_on: []"), "y.md": note("depends_on: a"), "a.md": note("title: A")},
 			problems: []string{
-				"x.md: " + formProblem,
-				"y.md: " + formProblem,
+				"x.md: " + dependsOnForm,
+				"y.md: " + dependsOnForm,
 			},
 		},
 		{
@@ -293,7 +291,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"g.md": note("title: G"),
 			},
 			problems: []string{
-				"x.md: " + formProblem,
+				"x.md: " + dependsOnForm,
 			},
 		},
 		{
@@ -303,7 +301,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"a.md": note("title: A"),
 			},
 			problems: []string{
-				"x.md: " + formProblem,
+				"x.md: " + dependsOnForm,
 			},
 		},
 		{
@@ -315,7 +313,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"g.md": note("title: G"),
 			},
 			problems: []string{
-				"y.md: " + formProblem,
+				"y.md: " + dependsOnForm,
 			},
 		},
 		{
@@ -337,18 +335,18 @@ func TestParseDependsOnKinds(t *testing.T) {
 				"g.md": note("title: G"),
 			},
 			problems: []string{
-				"x.md: " + formProblem,
+				"x.md: " + dependsOnForm,
 			},
 		},
 		{
 			name:     "a quoted kind holding a comment mark keeps the problem that names its edge",
 			files:    map[string][]byte{"x.md": note("depends_on: {a: 'build#'}"), "a.md": note("title: A")},
-			problems: []string{`x.md: depends_on edge "a" has the unknown kind "build#" (write build or runtime)`, "x.md: " + formProblem},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "build#" (write build or runtime)`, "x.md: " + dependsOnForm},
 		},
 		{
 			name:     "a plain kind holding a tag mark keeps the problem that names its edge",
 			files:    map[string][]byte{"x.md": note("depends_on: {a: build!}"), "a.md": note("title: A")},
-			problems: []string{`x.md: depends_on edge "a" has the unknown kind "build!" (write build or runtime)`, "x.md: " + formProblem},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "build!" (write build or runtime)`, "x.md: " + dependsOnForm},
 		},
 		{
 			name:  "an edge with no kind beside a kind holding a comment mark keeps both problems",
@@ -356,28 +354,28 @@ func TestParseDependsOnKinds(t *testing.T) {
 			problems: []string{
 				`x.md: depends_on edge "a" has no kind (write build or runtime)`,
 				`x.md: depends_on edge "g" has the unknown kind "#" (write build or runtime)`,
-				"x.md: " + formProblem,
+				"x.md: " + dependsOnForm,
 			},
 		},
 		{
 			name:     "an edge written twice, the second time with a tag mark, keeps the problem that names it",
 			files:    map[string][]byte{"x.md": note("depends_on: {a: build, a: 'bad!'}"), "a.md": note("title: A")},
-			problems: []string{`x.md: depends_on edge "a" is written more than once`, "x.md: " + formProblem},
+			problems: []string{`x.md: depends_on edge "a" is written more than once`, "x.md: " + dependsOnForm},
 		},
 		{
 			name:     "a quoted kind holding an opening bracket keeps the problem that names its edge",
 			files:    map[string][]byte{"x.md": note("depends_on: {a: '[x'}"), "a.md": note("title: A")},
-			problems: []string{`x.md: depends_on edge "a" has the unknown kind "[x" (write build or runtime)`, "x.md: " + formProblem},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "[x" (write build or runtime)`, "x.md: " + dependsOnForm},
 		},
 		{
 			name:     "a quoted kind holding a comment mark and a closer keeps the problem that names its edge",
 			files:    map[string][]byte{"x.md": note("depends_on: {a: '#}'}"), "a.md": note("title: A")},
-			problems: []string{`x.md: depends_on edge "a" has the unknown kind "#}" (write build or runtime)`, "x.md: " + formProblem},
+			problems: []string{`x.md: depends_on edge "a" has the unknown kind "#}" (write build or runtime)`, "x.md: " + dependsOnForm},
 		},
 		{
 			name:     "a target id holding a comment mark keeps the problem that names it",
 			files:    map[string][]byte{"x.md": note("depends_on: {'nobody#': build}"), "a.md": note("title: A")},
-			problems: []string{`x.md: unknown depends_on "nobody#"`, "x.md: " + formProblem},
+			problems: []string{`x.md: unknown depends_on "nobody#"`, "x.md: " + dependsOnForm},
 		},
 		{
 			name:  "a kind holding a comment mark keeps the problems of the other edges",
@@ -386,18 +384,18 @@ func TestParseDependsOnKinds(t *testing.T) {
 				`x.md: depends_on edge "a" has the unknown kind "build#" (write build or runtime)`,
 				`x.md: unknown depends_on "nobody"`,
 				"x.md: component depends on itself",
-				"x.md: " + formProblem,
+				"x.md: " + dependsOnForm,
 			},
 		},
 		{
 			name:     "a mapping that breaks keeps the problem of an edge to no note",
 			files:    map[string][]byte{"x.md": note("depends_on: {nobody: build,\n  g: runtime}"), "a.md": note("title: A"), "g.md": note("title: G")},
-			problems: []string{`x.md: unknown depends_on "nobody"`, "x.md: " + formProblem},
+			problems: []string{`x.md: unknown depends_on "nobody"`, "x.md: " + dependsOnForm},
 		},
 		{
 			name:     "keys and entries that are lists name the form once",
 			files:    map[string][]byte{"x.md": note("depends_on: {[a]: build, [g]: runtime}"), "y.md": note("depends_on: [[a], [g]]"), "a.md": note("title: A"), "g.md": note("title: G")},
-			problems: []string{"x.md: " + formProblem, "y.md: " + formProblem},
+			problems: []string{"x.md: " + dependsOnForm, "y.md: " + dependsOnForm},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -431,7 +429,7 @@ func TestParseDependsOnKinds(t *testing.T) {
 }
 
 // The one form of depends_on is a flow mapping on one line with its key: a flow mapping that a
-// note spreads over more than one line is refused as the block mapping is, naming the note.
+// note spreads over more than one line is refused, naming the note.
 func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, matter string }{
@@ -454,13 +452,13 @@ func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 			t.Parallel()
 			_, err := Parse(map[string][]byte{"x.md": note(row.matter), "a.md": note("title: A"), "g.md": note("title: G")})
 			if err == nil {
-				t.Fatalf("Parse accepted depends_on written as %q, want the problem x.md: %s", row.matter, formProblem)
+				t.Fatalf("Parse accepted depends_on written as %q, want the problem x.md: %s", row.matter, dependsOnForm)
 			}
 			var got []string
 			for _, problem := range parseProblems(err) {
 				got = append(got, problem.Error())
 			}
-			if want := []string{"x.md: " + formProblem}; !slices.Equal(got, want) {
+			if want := []string{"x.md: " + dependsOnForm}; !slices.Equal(got, want) {
 				t.Errorf("problems %q, want %q", got, want)
 			}
 		})

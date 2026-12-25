@@ -55,8 +55,9 @@ type frontMatter struct {
 }
 
 type dependsOn struct {
-	edges    []Dependency
-	problems []string
+	edges          []Dependency
+	problems       []string
+	hasFormProblem bool
 }
 
 // UnmarshalYAML reads depends_on from its node, and answers one problem for each bad edge rather
@@ -67,21 +68,21 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	case node.Kind == yaml.SequenceNode && len(node.Content) > 0:
 		for _, entry := range node.Content {
 			if entry.Kind != yaml.ScalarNode {
-				d.formProblem()
+				d.addFormProblem()
 				continue
 			}
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", entry.Value))
 		}
 		return nil
 	case node.Kind != yaml.MappingNode || node.Style&yaml.FlowStyle == 0:
-		d.formProblem()
+		d.addFormProblem()
 		return nil
 	}
 	written := map[string]int{}
 	for pair := 0; pair+1 < len(node.Content); pair += 2 {
 		key, value := node.Content[pair], node.Content[pair+1]
 		if key.Kind != yaml.ScalarNode {
-			d.formProblem()
+			d.addFormProblem()
 			continue
 		}
 		target := key.Value
@@ -107,6 +108,13 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 }
 
 const dependsOnForm = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
+
+func (d *dependsOn) addFormProblem() {
+	if !d.hasFormProblem {
+		d.hasFormProblem = true
+		d.problems = append(d.problems, dependsOnForm)
+	}
+}
 
 func nodeKindName(kind yaml.Kind) string {
 	switch kind {
@@ -295,15 +303,9 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
 	}
 	if key, value := flowDependsOn(block); key != nil && !dependsOnOnItsLine(block, key, value) {
-		matter.DependsOn.formProblem()
+		matter.DependsOn.addFormProblem()
 	}
 	return matter, body, nil
-}
-
-func (d *dependsOn) formProblem() {
-	if !slices.Contains(d.problems, dependsOnForm) {
-		d.problems = append(d.problems, dependsOnForm)
-	}
 }
 
 func flowDependsOn(block string) (*yaml.Node, *yaml.Node) {
