@@ -146,6 +146,13 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if err != nil {
 			return err
 		}
+		workflow, err := ReadTaskWorkflow(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if err := workflow.FinishFailureRounds(ctx, tx); err != nil {
+			return err
+		}
 	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
 }

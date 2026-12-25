@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -102,9 +103,15 @@ func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *Task
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `insert into workflow_task_attempts
-		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, fix_check)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9::text, '')::uuid, nullif($10, '')) returning id::text`,
-		w.Issue, slot.Key, task.ID, team, project, w.Plan.ID, version, task, previous, fix).Scan(&id); err != nil {
+		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, fix_check, failure_round)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9::text, '')::uuid, nullif($10, ''),
+			case when $11 then (
+				select id from workflow_task_failure_rounds
+				where issue_key = $1 and nullif($9::text, '')::uuid = any(failed) and finished_at is not null and merged_into is null
+				order by finished_at desc, id limit 1
+			) end) returning id::text`,
+		w.Issue, slot.Key, task.ID, team, project, w.Plan.ID, version, task, previous, fix,
+		slot.Attempt == "" && slot.ReleaseID != "" && previous != "").Scan(&id); err != nil {
 		return "", err
 	}
 	if len(inputs) > 0 {
@@ -152,9 +159,36 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 		return false
 	}
 	expected, ready := w.CurrentInputs(*task)
-	return ready && len(expected) == len(a.Inputs) && !slices.ContainsFunc(expected, func(edge AttemptInput) bool {
-		return !slices.Contains(a.Inputs, edge)
+	return ready && sameAttemptInputs(expected, a.Inputs)
+}
+
+func sameAttemptInputs(expected, saved []AttemptInput) bool {
+	return len(expected) == len(saved) && !slices.ContainsFunc(expected, func(edge AttemptInput) bool {
+		return !slices.Contains(saved, edge)
 	})
+}
+
+func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement *report.Placement) bool {
+	if !attempt.Definition.Checking() || attempt.Definition.ProducesWork() || placement.PullRequest == 0 {
+		return true
+	}
+	seen := make(map[string]bool)
+	var matches func(*TaskAttempt) bool
+	matches = func(input *TaskAttempt) bool {
+		if input == nil || seen[input.ID] {
+			return true
+		}
+		seen[input.ID] = true
+		if input.Report != nil && input.Definition.ProducesWork() {
+			if pull := w.ReportedPull(input); pull != nil && pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
+				return input.Report.Commit == placement.Revision
+			}
+		}
+		return !slices.ContainsFunc(input.Inputs, func(edge AttemptInput) bool {
+			return !matches(w.Attempt(edge.Attempt))
+		})
+	}
+	return matches(attempt)
 }
 
 func (w *TaskWorkflow) TaskLaunches(key string) []LaunchEnd {

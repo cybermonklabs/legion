@@ -34,7 +34,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		repository := placement.Repository
 		head := w.TestedHead(repository, placement.PullRequest, a.Report.Commit)
 		if a.Definition.ProducesWork() {
-			if pull := w.producerPull(a); pull != nil {
+			if pull := w.ReportedPull(a); pull != nil {
 				repository, head = pull.Repository, a.Report.Commit
 			}
 		}
@@ -63,13 +63,6 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 	return changed, TaskReadinessChanged(ctx, tx, w.Plan, changed)
 }
 
-func (w *TaskWorkflow) producerPull(attempt *TaskAttempt) *TaskPull {
-	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
-		return w.Pull(launch.Placement.Repository, launch.Placement.PullRequest)
-	}
-	return nil
-}
-
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
 	if !source.Definition.ProducesWork() || source.Report == nil || source.Decision != "pass" || !w.Open || source.Delivered {
 		return nil
@@ -78,7 +71,7 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 	if slot == nil || slot.Cancelled || slot.ClosedAt != nil {
 		return nil
 	}
-	pull := w.producerPull(source)
+	pull := w.ReportedPull(source)
 	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head {
 		return nil
 	}

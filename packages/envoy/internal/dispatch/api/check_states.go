@@ -881,10 +881,10 @@ type publishedCheckState struct {
 }
 
 type publishedCheckSet struct {
-	checks    []string
+	checks       []string
 	pullRequests []int
-	eventSeq  int64
-	unstamped bool
+	eventSeq     int64
+	unstamped    bool
 }
 
 func (p publishedCheckState) sameState(state checkStateAt) bool {

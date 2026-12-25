@@ -18,7 +18,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 		if !a.Current || a.Definition.Checking() && a.Definition.Merges == nil {
 			continue
 		}
-		if launch := a.LatestLaunch(); launch != nil && launch.Placement != nil && launch.Placement.PullRequest == number && strings.EqualFold(launch.Placement.Repository, repo) {
+		if pull := a.ResultPullRequest(); pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo) {
 			if producer != nil {
 				return false, []string{"task_pull_request_binding"}, nil
 			}

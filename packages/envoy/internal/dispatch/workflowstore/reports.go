@@ -92,7 +92,7 @@ func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch i
 const runReportRows = `
 	select r.id::text, r.issue_key, r.run_id::text, r.launch, l.session, r.summary, r.verdict,
 	       r.commit_id, coalesce(h.body, r.historical_body, ''), r.return_to, r.failed_tasks,
-	       coalesce(h.id::text, ''), coalesce(h.version, 0), r.state, r.reason
+	       coalesce(h.id::text, ''), coalesce(h.version, 0), r.state, r.reason, r.result_pull_request
 	from workflow_run_reports r
 	join workflow_run_launches l using (issue_key, run_id, launch)
 	left join handoffs h on h.id = r.handoff_id
@@ -106,7 +106,7 @@ func scanRunReport(row pgx.Row) (report.Receipt, error) {
 	var launch int64
 	err := row.Scan(&receipt.ID, &receipt.Issue, &receipt.Run, &launch, &receipt.Session, &receipt.Summary,
 		&receipt.Verdict, &receipt.Commit, &receipt.Body, &receipt.ReturnTo, &receipt.FailedTasks,
-		&receipt.HandoffID, &receipt.HandoffVersion, &receipt.Status, &receipt.Reason)
+		&receipt.HandoffID, &receipt.HandoffVersion, &receipt.Status, &receipt.Reason, &receipt.PullRequest)
 	receipt.Launch = uint64(launch)
 	return receipt, err
 }
@@ -137,9 +137,9 @@ func HistoricalRunReport(ctx context.Context, q store.Queryer, issue, run string
 func InsertHistoricalRunReport(ctx context.Context, tx pgx.Tx, r report.Receipt) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, historical_body)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'historical', $8) returning id::text
-	`, r.Issue, r.Run, int64(r.Launch), r.Summary, r.Verdict, r.Commit, r.FailedTasks, r.Body).Scan(&id)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, historical_body, result_pull_request)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'historical', $8, $9) returning id::text
+	`, r.Issue, r.Run, int64(r.Launch), r.Summary, r.Verdict, r.Commit, r.FailedTasks, r.Body, r.PullRequest).Scan(&id)
 	return id, err
 }
 
@@ -147,18 +147,18 @@ func MatchingStandingRunReport(ctx context.Context, q store.Queryer, issue, run 
 	return scanRunReport(q.QueryRow(ctx, standingRunReportRows+`
 		and r.launch = $3 and r.summary = $4 and r.verdict = $5 and r.commit_id = $6
 		and r.return_to is not distinct from $7 and r.failed_tasks = coalesce($8::text[], '{}')
-		and coalesce(h.body, '') = $9
-	`, issue, run, launch, facts.Summary, facts.Verdict, facts.Commit, facts.ReturnTo, facts.FailedTasks, facts.Body))
+		and coalesce(h.body, '') = $9 and r.result_pull_request is not distinct from $10::jsonb
+	`, issue, run, launch, facts.Summary, facts.Verdict, facts.Commit, facts.ReturnTo, facts.FailedTasks, facts.Body, facts.PullRequest))
 }
 
 func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id)
-		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id, result_pull_request)
+		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10)
 		returning id::text
 	`, receipt.Issue, receipt.Run, int64(receipt.Launch), receipt.Summary, receipt.Verdict, receipt.Commit,
-		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID).Scan(&id)
+		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest).Scan(&id)
 	return id, err
 }
 

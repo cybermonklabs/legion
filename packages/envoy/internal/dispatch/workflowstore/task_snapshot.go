@@ -48,28 +48,28 @@ type AttemptLaunch struct {
 }
 
 type TaskAttempt struct {
-	ID          string            `json:"id"`
-	Task        string            `json:"task"`
-	TaskKey     string            `json:"task_key"`
-	TeamRun     string            `json:"team_run,omitempty"`
-	TeamProject string            `json:"team_project,omitempty"`
-	PlanID      string            `json:"plan_id,omitempty"`
-	PlanVersion int               `json:"plan_version,omitempty"`
-	Definition  PlanTask          `json:"definition"`
-	Previous    string            `json:"previous_attempt,omitempty"`
-	StartedAt   *time.Time        `json:"started_at,omitempty"`
-	FixCheck    string            `json:"fix_check,omitempty"`
-	Inputs      []AttemptInput    `json:"inputs" nullable:"false"`
-	Launches    []AttemptLaunch   `json:"launches" nullable:"false"`
-	Report      *report.Receipt   `json:"report,omitempty"`
-	Decision    string            `json:"decision,omitempty"`
-	CheckSerial int64             `json:"check_serial,omitempty"`
-	Current     bool              `json:"current"`
-	PassStands  bool              `json:"pass_stands"`
-	Delivered   bool              `json:"delivered"`
-	Independent []string          `json:"independent_for" nullable:"false"`
-	Findings    []string          `json:"findings" nullable:"false"`
-	Step        *model.StepRecord `json:"step,omitempty"`
+	ID             string            `json:"id"`
+	Task           string            `json:"task"`
+	TaskKey        string            `json:"task_key"`
+	TeamRun        string            `json:"team_run,omitempty"`
+	TeamProject    string            `json:"team_project,omitempty"`
+	PlanID         string            `json:"plan_id,omitempty"`
+	PlanVersion    int               `json:"plan_version,omitempty"`
+	Definition     PlanTask          `json:"definition"`
+	Previous       string            `json:"previous_attempt,omitempty"`
+	StartedAt      *time.Time        `json:"started_at,omitempty"`
+	FixCheck       string            `json:"fix_check,omitempty"`
+	Inputs         []AttemptInput    `json:"inputs" nullable:"false"`
+	Launches       []AttemptLaunch   `json:"launches" nullable:"false"`
+	Report         *report.Receipt   `json:"report,omitempty"`
+	Decision       string            `json:"decision,omitempty"`
+	CheckSerial    int64             `json:"check_serial,omitempty"`
+	Current        bool              `json:"current"`
+	PassStands     bool              `json:"pass_stands"`
+	Delivered      bool              `json:"delivered"`
+	Independent    []string          `json:"independent_for" nullable:"false"`
+	Findings       []string          `json:"findings" nullable:"false"`
+	Step           *model.StepRecord `json:"step,omitempty"`
 	storedDecision string
 }
 
@@ -98,11 +98,11 @@ type TaskCheck struct {
 }
 
 type TaskCheckSet struct {
-	Repository string      `json:"repository"`
-	Head       string      `json:"head"`
-	Serial     int64       `json:"serial"`
-	Current    bool        `json:"current"`
-	Checks     []TaskCheck `json:"checks" nullable:"false"`
+	Repository   string      `json:"repository"`
+	Head         string      `json:"head"`
+	Serial       int64       `json:"serial"`
+	Current      bool        `json:"current"`
+	Checks       []TaskCheck `json:"checks" nullable:"false"`
 	pullRequests []int
 }
 
@@ -349,7 +349,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	}
 	if err := readTaskRows(ctx, q, issue, `
 		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
-		       coalesce(h.body, ''), r.return_to, r.failed_tasks, coalesce(h.id::text, ''),
+		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, '')
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
@@ -358,7 +358,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		var launch, serial int64
 		var decision string
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
-			&r.FailedTasks, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &serial, &decision); err != nil {
+			&r.FailedTasks, &r.PullRequest, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &serial, &decision); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
@@ -462,6 +462,27 @@ func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
 	return nil
 }
 
+func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
+	pull := attempt.ResultPullRequest()
+	if pull == nil {
+		return nil
+	}
+	return w.Pull(pull.Repository, pull.Number)
+}
+
+func (attempt *TaskAttempt) ResultPullRequest() *report.ResultPullRequest {
+	if attempt.Report == nil {
+		return nil
+	}
+	if output := attempt.Report.PullRequest; output != nil {
+		return output
+	}
+	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil && launch.Placement.PullRequest > 0 {
+		return &report.ResultPullRequest{Repository: launch.Placement.Repository, Number: launch.Placement.PullRequest}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) InputsCurrent(a *TaskAttempt) bool {
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
@@ -490,9 +511,9 @@ func (w *TaskWorkflow) derive() {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
 		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled
+		pull := w.ReportedPull(a)
+		a.Delivered = pull != nil && pull.Protected && pull.Head == a.Report.Commit
 		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {
-			pull := w.Pull(latest.Placement.Repository, latest.Placement.PullRequest)
-			a.Delivered = pull != nil && pull.Protected && a.Report != nil && pull.Head == a.Report.Commit
 			if a.Report != nil && a.Definition.Testing() && a.Decision != "fail" {
 				placement := latest.Placement
 				head := w.TestedHead(placement.Repository, placement.PullRequest, a.Report.Commit)
@@ -608,13 +629,19 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 }
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
-	if a := w.Attempt(slot.Attempt); a != nil {
-		if a.Report == nil || a.PassStands || a.Delivered || a.Decision == "waiting" {
-			return false
-		}
-	}
 	inputs, ready := w.CurrentInputs(task)
-	return ready && !w.InputsHeld(slot.Key, "", inputs)
+	if !ready || w.InputsHeld(slot.Key, "", inputs) {
+		return false
+	}
+	a := w.Attempt(slot.Attempt)
+	if a == nil {
+		return true
+	}
+	if a.Report == nil {
+		latest := a.LatestLaunch()
+		return (latest == nil || latest.Retired) && !sameAttemptInputs(inputs, a.Inputs)
+	}
+	return !a.PassStands && !a.Delivered && a.Decision != "waiting"
 }
 
 func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bool {

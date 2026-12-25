@@ -14,10 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -331,6 +333,16 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
+	if output := input.PullRequest; output != nil {
+		owner, repository, err := refs.ParseGitHubRepo(strings.TrimSpace(output.Repository))
+		if err != nil || output.Number <= 0 || !commitid.Valid(input.Commit) || launch.Placement == nil {
+			return nil, errorf(apicode.RunReportInput, "a task result pull request requires an exact repository, number and reported commit")
+		}
+		output.Repository = strings.ToLower(owner + "/" + repository)
+		if launch.Placement.Repository != "" && !strings.EqualFold(output.Repository, launch.Placement.Repository) {
+			return nil, errorf(apicode.RunReportInput, "the result pull request belongs to a different repository from the task")
+		}
+	}
 	receipt, err := workflowstore.MatchingStandingRunReport(ctx, write.tx, write.issue, write.run, launch.Number, input.Facts)
 	if err == nil {
 		return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})

@@ -247,7 +247,7 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	latest := a.LatestLaunch()
-	if latest == nil || latest.Number != number || latest.Retired || !workflow.LaunchAllowed(a) {
+	if !workflow.Open || !a.Current || latest == nil || latest.Number != number || latest.Retired {
 		s.writeHandlerError(w, r, errReportStale)
 		return
 	}
@@ -286,6 +286,9 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	placement, err := taskLaunchPlacement(workflow, a, input)
 	if err != nil {
 		return nil, err
+	}
+	if !workflow.CheckInputRevisionMatches(a, placement) {
+		return nil, errReportStale
 	}
 	if input.Session != "" {
 		if err := requireTaskArchitect(ctx, write.tx, write.issue, input.Session, a.Definition); err != nil {
@@ -432,8 +435,7 @@ func (write *runReportWrite) historicalTaskReport(launch workflowstore.RunLaunch
 	ctx := write.request.Context()
 	held, err := workflowstore.HistoricalRunReport(ctx, write.tx, write.issue, write.run, launch.Number)
 	if err == nil {
-		if held.Summary != input.Summary || held.Verdict != input.Verdict || held.Commit != input.Commit ||
-			held.Body != input.Body || !slices.Equal(held.FailedTasks, input.FailedTasks) {
+		if !held.Facts.SameAs(input.Facts) {
 			return report.Receipt{}, errReportHeld
 		}
 		return held, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: held.ID})

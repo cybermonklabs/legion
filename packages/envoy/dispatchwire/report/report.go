@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -19,12 +20,25 @@ const (
 )
 
 type Facts struct {
-	Summary     string   `json:"summary" required:"true"`
-	Verdict     string   `json:"verdict,omitempty"`
-	Commit      string   `json:"commit,omitempty"`
-	Body        string   `json:"body"`
-	ReturnTo    *int     `json:"return_to,omitempty"`
-	FailedTasks []string `json:"failed_tasks,omitempty"`
+	Summary     string             `json:"summary" required:"true"`
+	Verdict     string             `json:"verdict,omitempty"`
+	Commit      string             `json:"commit,omitempty"`
+	Body        string             `json:"body"`
+	ReturnTo    *int               `json:"return_to,omitempty"`
+	FailedTasks []string           `json:"failed_tasks,omitempty"`
+	PullRequest *ResultPullRequest `json:"pull_request,omitempty"`
+}
+
+type ResultPullRequest struct {
+	Repository string `json:"repository" required:"true"`
+	Number     int    `json:"number" required:"true" minimum:"1"`
+}
+
+func (f Facts) SameAs(other Facts) bool {
+	return f.Summary == other.Summary && f.Verdict == other.Verdict && f.Commit == other.Commit &&
+		f.Body == other.Body && slices.Equal(f.FailedTasks, other.FailedTasks) &&
+		(f.ReturnTo == other.ReturnTo || f.ReturnTo != nil && other.ReturnTo != nil && *f.ReturnTo == *other.ReturnTo) &&
+		(f.PullRequest == other.PullRequest || f.PullRequest != nil && other.PullRequest != nil && *f.PullRequest == *other.PullRequest)
 }
 
 type Binding struct {
