@@ -3350,7 +3350,7 @@ const [, , , runs, , name] = process.argv;
 writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scored", run: name }) + "\n");
 `
     );
-    for (const file of ["scored-scenarios.ts", "run-names.ts"])
+    for (const file of ["scored-scenarios.ts", "run-names"])
       symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }

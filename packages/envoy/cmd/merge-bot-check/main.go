@@ -75,7 +75,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|private-names|untouched|verdict-time|failed-targets> [flags]"
+const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|private-names|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
@@ -130,11 +130,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", command.name, description)
 		}
 		_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", "failed-targets", failedTargetsSummary)
+		_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", "executed-inputs", executedInputsSummary)
 		_, _ = fmt.Fprintln(stderr, "\n"+exitHelp)
 		return 0
 	}
 	if args[0] == "failed-targets" {
 		return runFailedTargets(args[1:], stdout, stderr)
+	}
+	if args[0] == "executed-inputs" {
+		return runExecutedInputs(args[1:], stdout, stderr)
 	}
 	i := slices.IndexFunc(subcommands, func(command subcommand) bool { return command.name == args[0] })
 	if i < 0 {

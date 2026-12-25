@@ -111,7 +111,10 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
-    small = ["web/src/features/push"],
+    small = [
+        "web/src/components/list",
+        "web/src/features/push",
+    ],
 )
 
 test_suite(
@@ -163,6 +166,7 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
+    tools = ["node"],
 )
 
 bun_test(
@@ -458,7 +462,6 @@ filegroup(
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
-        "scripts/shell-quote.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -1448,8 +1451,8 @@ filegroup(
         ],
     ) + [
         "package.json",
-        "scripts/shell-quote.ts",
         "tsconfig.json",
+        "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
     ],

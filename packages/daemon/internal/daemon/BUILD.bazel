@@ -281,6 +281,7 @@ go_test(
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testkernel",
+        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
@@ -424,6 +425,13 @@ filegroup(
         "//packages/daemon:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "launch_adapter_frames",
+    srcs = glob(["testdata/launch-adapter/*.json"]),
+    visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],
 )
 
 # keep

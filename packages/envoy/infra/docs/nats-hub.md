@@ -1154,11 +1154,10 @@ this test decides is checked by a reviewer.
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
 - The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), and a run of
-  `packages/envoy/scripts/lastseqfault-outside.sh` at that pull request's head, whose report its
-  reviewer reads. The pin pull request is approved only once that pull request merged with clean
-  runs of both. Where the run's linked nats-server is at or above the rule's minimum, or, with no
-  minimum set, at or above a release that a shipped-fix record in
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`). The reviewer reads
+  their reports. Approve the pin pull request only after the module pull request merges with a
+  clean regression run. Where the run's linked nats-server is at or above the rule's minimum, or,
+  with no minimum set, at or above a release that a shipped-fix record in
   `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
   a varying trial's included, since a fixed release has none to declare. On harm there, the pin
   does not move: the release goes on the rule's refused list instead, and that refused version
@@ -1838,17 +1837,22 @@ number, and one route name can hold a forged line for each likely id. The auth s
 text is the same path, for any client that reaches the client port, at any stage: so the auth
 service must put no newline a client chose into its error text, and one that does lets a client
 force exit 1 as a route peer can during `env` and `routes` (below). A forged line of either kind
-can make the check stricter, and can turn exit 1 for that peer's own connections into exit 2, but
-cannot make it pass, on one condition: authorization loads more than 10 s after each pod's
-container started, which the `env` roll and the two applies after it give, each one after the one
-before has finished. Within those 10 s a reader with the password could forge a start line the
-start rule takes, so the check holds to it: when the runtime read the `Reloaded: cluster` line of
-the reload that loaded authorization within 10 s of the container's `startedAt`, it is exit 2.
-Measured in this change's review: env, the record, routes, authorization and the reader within
-4 s of the start let a forged start line pass; the same line written more than 11 s after the
-start gave exit 1. A log with any line that carries no time of the runtime's is judged by no rule,
-since which of its lines the server wrote cannot be told, and is exit 2; `routes check` always
-reads with `--timestamps`.
+can make the check stricter, and can turn exit 1 for that peer's own connections into exit 2, but,
+apart from the two exit 2s it can clear (below), cannot make it pass, on one condition:
+authorization loads more than 10 s after each pod's container started, which the `env` roll and
+the two applies after it give, each one after the one before has finished. Within those 10 s a
+reader with the password could forge a start line the start rule takes, so the check holds to it:
+when the runtime read the `Reloaded: cluster` line of the reload that loaded authorization within
+10 s of the container's `startedAt`, it is exit 2. Measured in this change's review: env, the
+record, routes, authorization and the reader within 4 s of the start let a forged start line
+pass; the same line written more than 11 s after the start gave exit 1. Forged lines can clear
+two exit 2s: a `Reloaded server configuration` line a peer writes after the `Reloaded: cluster`
+marker silences the finding that the reload logged no end, and a `Trapped "hangup" signal` line a
+peer writes between the routes stage's reload and that marker silences the finding that the log
+holds no hangup, and opens the window at its own line. Neither finding is the verdict on
+authorization, which the route port's INFO read gives. A log with any line that carries no time of
+the runtime's is judged by no rule, since which of its lines the server wrote cannot be told, and
+is exit 2; `routes check` always reads with `--timestamps`.
 
 - **Every route is the hub's own.** Every route's `ip` is one of the pod IPs and every `remote_id`
   another pod's `server_id`, from that pod's own IP, and each pod has a route to each of its
