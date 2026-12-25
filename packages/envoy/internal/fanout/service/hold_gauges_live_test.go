@@ -40,6 +40,8 @@ const (
 	releaseReach = 15 * time.Second
 	readingHold  = 2 * time.Second
 	readingSlack = time.Second
+
+	retainedPassEvery = 18 * time.Second
 )
 
 // A held session D with no presence key counts for both hold gauges while its mark.<sid> stands,
@@ -192,7 +194,7 @@ func TestTheHoldGaugesCarryAHoldAcrossATakeover(t *testing.T) {
 	presence := keepPresent(t, w, b, c)
 
 	seam := &holdSeam{}
-	opts := w.takeoverOptions("replica-a", options)
+	opts := w.takeoverOptions("replica-a", options, time.Hour)
 	opts.HoldHooks.Turn = seam.turn
 	first := w.run(t, 0, opts, nil)
 	w.awaitOwned(t, first.Service, "the first replica to run partition 0")
@@ -214,7 +216,7 @@ func TestTheHoldGaugesCarryAHoldAcrossATakeover(t *testing.T) {
 	reading(t, first.Service, "the first replica: B's hold, C having no presence", holdB, readingReach,
 		holdGauges(held{holdAt: holdB, sourceAt: sourceAt}))
 
-	second, reads := w.takeOver(t, first, options)
+	second, reads := w.takeOver(t, first, w.takeoverOptions("replica-b", options, time.Hour))
 	released := time.Now()
 	reading(t, first.Service, "the first replica, which lost the partition", released, releaseReach, holdGauges(held{}))
 	reading(t, second.Service, "the second replica: B's original hold, C having no presence", released, releaseReach,
@@ -234,14 +236,22 @@ func TestTheHoldGaugesCarryAHoldAcrossATakeover(t *testing.T) {
 // so it writes no retention gap meanwhile. Within 15 s of the takeover the first replica reads 0
 // for both hold gauges, and the second reads now less B's original hold_at and now less the stored
 // time of the stream's first retained source. Both read 0 once B's hold ends.
+//
+// Each authority pass stores its record in ENVOY_NOTIFICATIONS on the condition that the pass
+// subject's previous record is still stored there, and a new owner of partition 0 refuses the stream
+// once no pass record that ENVOY_CONTROL's newest pass copy names is left in it. So the owners pass
+// each 18 s on a stream that keeps a source 25 s: each pass record stays 7 s past the next one, and
+// a pass record always stands in the stream. The stream's first retained source, the direct mail
+// stored 10 s after B's hold or the pass record after B's held source, whichever is first, outlives
+// the takeover and the readings, which the test holds until B's hold ends.
 func TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover(t *testing.T) {
-	options := fanouttest.Options{NotificationsAge: 20 * time.Second, PresenceAge: presenceAge, LivenessAge: 3 * time.Second}
+	options := fanouttest.Options{NotificationsAge: 25 * time.Second, PresenceAge: presenceAge, LivenessAge: 3 * time.Second}
 	w := startHoldWorld(t, 1, options)
 	b, other := w.sessionIn(t, "ses_retained", 0), w.sessionIn(t, "ses_other", 0)
 	keepPresent(t, w, b)
 
 	seam := &holdSeam{}
-	opts := w.takeoverOptions("replica-a", options)
+	opts := w.takeoverOptions("replica-a", options, retainedPassEvery)
 	opts.HoldHooks.Turn = seam.turn
 	first := w.run(t, 0, opts, nil)
 	w.awaitOwned(t, first.Service, "the first replica to run partition 0")
@@ -257,15 +267,15 @@ func TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover(t *testing.T) {
 		t.Fatalf("B's stored hold position is %d, want its held source %d", *value.HoldSeq, source)
 	}
 	reading(t, first.Service, "the first replica: B's hold", holdAt, readingReach, holdGauges(held{holdAt: holdAt, sourceAt: sourceAt}))
-	testwait.Span(t, 4*holdSpan, "the first retained source is to be stored more than 3 s after B's hold_at, and long enough after B's held source that the takeover and the readings end before it leaves the stream; no state shows that span")
-	retained := w.directMail(t, other)
+	testwait.Span(t, 10*time.Second, "a source stored more than 3 s after B's hold_at is to stand after B's held source long enough that the takeover and the readings end before it leaves the stream; no state shows that span")
+	w.directMail(t, other)
 	w.awaitRetentionPast(t, source)
-	firstSeq, retainedAt := w.firstRetained(t)
-	if firstSeq != retained || retainedAt.Before(holdAt.Add(holdSpan)) {
-		t.Fatalf("the stream's first retained source is %d stored at %v, want %d stored more than 3 s after B's hold_at %v", firstSeq, retainedAt, retained, holdAt)
+	retained, retainedAt := w.firstRetained(t)
+	if retainedAt.Before(holdAt.Add(holdSpan)) {
+		t.Fatalf("the stream's first retained source is %d stored at %v, want one stored more than 3 s after B's hold_at %v", retained, retainedAt, holdAt)
 	}
 
-	second, reads := w.takeOver(t, first, options)
+	second, reads := w.takeOver(t, first, w.takeoverOptions("replica-b", options, retainedPassEvery))
 	released := time.Now()
 	reading(t, first.Service, "the first replica, which lost the partition", released, releaseReach, holdGauges(held{}))
 	reading(t, second.Service, "the second replica: B's original hold, recovered at a source retention has passed", released, releaseReach,
@@ -278,18 +288,17 @@ func TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover(t *testing.T) {
 	}
 }
 
-func (w *holdWorld) takeoverOptions(holder string, options fanouttest.Options) service.Options {
+func (w *holdWorld) takeoverOptions(holder string, options fanouttest.Options, passEvery time.Duration) service.Options {
 	opts := w.options(holder)
-	opts.AuthorityPassEvery = time.Hour
+	opts.AuthorityPassEvery = passEvery
 	opts.LivenessEvery = options.LivenessEvery()
 	return opts
 }
 
-func (w *holdWorld) takeOver(t *testing.T, first *holdReplica, options fanouttest.Options) (*holdReplica, *heldReads) {
+func (w *holdWorld) takeOver(t *testing.T, first *holdReplica, opts service.Options) (*holdReplica, *heldReads) {
 	t.Helper()
 	reads := newHeldReads()
 	reads.block(0, 0)
-	opts := w.takeoverOptions("replica-b", options)
 	opts.HoldHooks.BeforeHeldRead = reads.before
 	second := w.run(t, 1, opts, nil)
 	first.proxy.Cut()
