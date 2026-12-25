@@ -10,14 +10,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
+
+func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
@@ -60,41 +61,6 @@ var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` 
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
 		end`
 
-var runSources = `select data->>'kind', data->>'id' from going_events
-	where request_id = ` + store.CanonicalUUID("$1::text") + ` and name = $2
-	union select 'comment', comment_id::text from going_request_posts
-	where request_id = ` + store.CanonicalUUID("$1::text") + ` and comment_id is not null
-	union select 'message', message_id::text from going_request_posts
-	where request_id = ` + store.CanonicalUUID("$1::text") + ` and message_id is not null`
-
-func runSourcesSeen(ctx context.Context, q store.Queryer, id string, who model.Actor) (bool, error) {
-	rows, err := q.Query(ctx, runSources, id, contracts.GoingEventItem)
-	if err != nil {
-		return false, err
-	}
-	type source struct{ kind, id *string }
-	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (source, error) {
-		var item source
-		err := row.Scan(&item.kind, &item.id)
-		return item, err
-	})
-	if err != nil || len(sources) == 0 {
-		return err == nil, err
-	}
-	items := make([]access.Item, 0, len(sources))
-	for _, item := range sources {
-		if item.kind == nil || item.id == nil {
-			return false, nil
-		}
-		items = append(items, access.Item{Kind: *item.kind, ID: *item.id})
-	}
-	viewer, err := access.Resolve(ctx, q, who)
-	if err != nil {
-		return false, err
-	}
-	return access.SeesItems(ctx, q, viewer, items)
-}
-
 var betweenInteractionReads func()
 
 type snapshotBeginner interface {
@@ -133,7 +99,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	if betweenInteractionReads != nil {
 		betweenInteractionReads()
 	}
-	seen, err := runSourcesSeen(ctx, q, id, who)
+	seen, err := access.RunSourcesSeen(ctx, q, id, who)
 	if err != nil {
 		return nil, fmt.Errorf("check the sources of interaction %s: %w", id, err)
 	}

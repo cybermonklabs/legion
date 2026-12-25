@@ -14,8 +14,9 @@ import (
 )
 
 // The read of a run's own address answers the frames its answer stored. Once the reader can no
-// longer read an item the answer cited, or a post whose text the run gave its model, the read
-// answers the withdrawal alone: none of the stored text or citations.
+// longer read an item the answer cited, a post whose text the run gave its model, or a search hit
+// the run gave its model without its text, the read answers the withdrawal alone: none of the
+// stored text or citations.
 func TestTheGraphReadOfARunWithdrawsItWhenItsReaderLosesASource(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -25,18 +26,20 @@ func TestTheGraphReadOfARunWithdrawsItWhenItsReaderLosesASource(t *testing.T) {
 	vaultComment := strings.TrimPrefix(f.items["VAULT"][4], "comment ")
 	openIssue := strings.TrimPrefix(f.items["OPEN"][0], "issue ")
 	type run struct{ id, marker, source string }
-	answer := func(marker, source string, given []going.Hit, cited *going.Hit) run {
+	answer := func(marker, source string, given []going.Hit, read bool, cited *going.Hit) run {
 		t.Helper()
 		asked, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
 		if err != nil {
 			t.Fatal(err)
 		}
 		texts := map[string]going.Body{}
-		for _, hit := range given {
-			texts[hit.Key()] = going.Body{Passage: "The passage the model read."}
+		if read {
+			for _, hit := range given {
+				texts[hit.Key()] = going.Body{Passage: "The passage the model read."}
+			}
 		}
-		if err := f.served.recordGoingPosts(ctx, asked.ID, given, texts); err != nil {
-			t.Fatalf("record the posts run %s gave its model: %v", asked.ID, err)
+		if err := f.served.recordGoingSources(ctx, asked.ID, given, texts); err != nil {
+			t.Fatalf("record the sources run %s gave its model: %v", asked.ID, err)
 		}
 		events := []going.Event{going.Text(marker)}
 		if cited != nil {
@@ -52,10 +55,11 @@ func TestTheGraphReadOfARunWithdrawsItWhenItsReaderLosesASource(t *testing.T) {
 		}
 		return run{id: asked.ID, marker: marker, source: source}
 	}
-	cites := answer("The vault issue's answer marker.", "the vault issue it cited", nil,
+	cites := answer("The vault issue's answer marker.", "the vault issue it cited", nil, false,
 		&going.Hit{Kind: "issue", ID: vaultIssue, Title: "vault title marker", Href: "/issues/" + vaultIssue})
-	reads := answer("The vault comment's answer marker.", "the vault comment it read", []going.Hit{{Kind: "comment", ID: vaultComment}}, nil)
-	open := answer("The open issue's answer marker.", "the open issue it cited", nil,
+	reads := answer("The vault comment's answer marker.", "the vault comment it read", []going.Hit{{Kind: "comment", ID: vaultComment}}, true, nil)
+	gave := answer("The vault hit's answer marker.", "the vault issue it was given as a search hit", []going.Hit{{Kind: "issue", ID: vaultIssue}}, false, nil)
+	open := answer("The open issue's answer marker.", "the open issue it cited", nil, false,
 		&going.Hit{Kind: "issue", ID: openIssue, Title: "open title marker", Href: "/issues/" + openIssue})
 	read := func(r run) string {
 		t.Helper()
@@ -72,14 +76,14 @@ func TestTheGraphReadOfARunWithdrawsItWhenItsReaderLosesASource(t *testing.T) {
 		}
 		return string(frames)
 	}
-	for _, r := range []run{cites, reads, open} {
+	for _, r := range []run{cites, reads, gave, open} {
 		if frames := read(r); !strings.Contains(frames, r.marker) {
 			t.Fatalf("before any access changed, the run that used %s answers %s, want its text", r.source, frames)
 		}
 	}
 	setVaultVisibility(t, f, model.ProjectPrivate)
 	wantStatus(t, "the vault's issue after revocation", dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+vaultIssue, nil, "bob"), http.StatusNotFound)
-	for _, r := range []run{cites, reads} {
+	for _, r := range []run{cites, reads, gave} {
 		frames := read(r)
 		if strings.Contains(frames, r.marker) || strings.Contains(frames, "vault title marker") || strings.Contains(frames, vaultIssue) ||
 			!strings.Contains(frames, contracts.GoingErrorAnswerWithdrawn) {
