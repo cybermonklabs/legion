@@ -243,8 +243,8 @@ func (b *rpBroker) trades(session string) []rpTrade {
 	return trades
 }
 
-func (c *rpControl) brokerClock(action string) (time.Duration, error) {
-	answer, err := c.requireAPI(http.MethodPost, "/__role_publishers/broker-clock/"+action, nil)
+func (c *rpControl) brokerClock(ctx context.Context, action string) (time.Duration, error) {
+	answer, err := c.requireAPIIn(ctx, http.MethodPost, "/__role_publishers/broker-clock/"+action, nil)
 	if err != nil {
 		return 0, fmt.Errorf("broker-429 clock %s failed (the listener needs -tags role_publishers_auth_clock): %w", action, err)
 	}
@@ -261,14 +261,48 @@ func (c *rpControl) brokerClock(action string) (time.Duration, error) {
 	return state.RefillNanos, nil
 }
 
+// releaseBrokerClock also runs after a setup wait gave up at the test's give-up, when
+// testwait.Context has no time left, so the release takes a teardown context.
 func (c *rpControl) releaseBrokerClock(run *rpRun) error {
-	if _, err := c.brokerClock("release"); err != nil {
+	ctx, cancel := testwait.TeardownContext(c.t)
+	defer cancel()
+	if _, err := c.brokerClock(ctx, "release"); err != nil {
 		return err
 	}
 	c.mu.Lock()
 	run.brokerClockHeld = false
 	c.mu.Unlock()
 	return nil
+}
+
+// holdBrokerAtItsLimit readies row f's broker-429 publish on forward's handler goroutine, with
+// c.mu held: the token's cached introspection has ended, the broker clock is held, and the
+// listener's introspection bucket is spent. held reports whether the clock may be held, so the
+// caller releases it on every path.
+func (c *rpControl) holdBrokerAtItsLimit(run *rpRun, listener, authorization string, body []byte) (held bool, err error) {
+	if err := c.handlerWait("the broker's cache hold of the publish's token to end", func() (string, bool) {
+		hold := c.broker.cacheHold(authorization)
+		return hold.String() + " left", hold == 0
+	}); err != nil {
+		return false, err
+	}
+	run.brokerClockHeld = true
+	every, err := c.brokerClock(testwait.Context(c.t), "hold")
+	if err != nil {
+		return true, err
+	}
+	if err := c.exhaustTokenChecks(listener, body); err != nil {
+		return true, err
+	}
+	if os.Getenv("ROLE_PUBLISH_BROKER_429_FORWARD_DELAY") == "" {
+		return true, nil
+	}
+	refilled := time.Now().Add(2 * every)
+	c.t.Logf("%s/%s setup: delaying the publisher forward until two exported refill intervals (%s) have passed since the bucket ran out", run.Row, run.Variant, 2*every)
+	return true, c.handlerWait("two refill intervals of real time since the bucket ran out", func() (string, bool) {
+		left := time.Until(refilled)
+		return left.String() + " left", left <= 0
+	})
 }
 
 func rpRequireBrokerRateLimit(response *http.Response, answer []byte) error {

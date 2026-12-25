@@ -495,11 +495,15 @@ type rpAnswer struct {
 }
 
 func (c *rpControl) call(method, path string, body any) (rpAnswer, error) {
+	return c.callIn(testwait.Context(c.t), method, path, body)
+}
+
+func (c *rpControl) callIn(ctx context.Context, method, path string, body any) (rpAnswer, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return rpAnswer{}, err
 	}
-	req, err := http.NewRequestWithContext(testwait.Context(c.t), method, c.listener+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, method, c.listener+path, bytes.NewReader(data))
 	if err != nil {
 		return rpAnswer{}, err
 	}
@@ -520,11 +524,15 @@ func (c *rpControl) api(method, path string, body any) (int, []byte, error) {
 }
 
 func (c *rpControl) requireAPI(method, path string, body any) ([]byte, error) {
-	status, answer, err := c.api(method, path, body)
-	if err == nil && status/100 != 2 {
-		err = fmt.Errorf("%s %s answered %d: %s", method, path, status, answer)
+	return c.requireAPIIn(testwait.Context(c.t), method, path, body)
+}
+
+func (c *rpControl) requireAPIIn(ctx context.Context, method, path string, body any) ([]byte, error) {
+	answer, err := c.callIn(ctx, method, path, body)
+	if err == nil && answer.status/100 != 2 {
+		err = fmt.Errorf("%s %s answered %d: %s", method, path, answer.status, answer.body)
 	}
-	return answer, err
+	return answer.body, err
 }
 
 var rpRegistrationRetried = []string{"consumer_error", "no_grant", "consumer_limit"}
@@ -590,7 +598,7 @@ func (c *rpControl) register(run *rpRun, session string, relay bool) error {
 	var answer rpAnswer
 	var refused error
 	attempts := 0
-	registered := testwait.Holds(bound, sessiontiming.CallRetryDelay, func() bool {
+	if !testwait.Holds(bound, sessiontiming.CallRetryDelay, func() bool {
 		if attempts > 0 && !time.Now().Before(giveUp) {
 			return false
 		}
@@ -608,14 +616,15 @@ func (c *rpControl) register(run *rpRun, session string, relay bool) error {
 			refused = fmt.Errorf("POST %s answered %d: %s", rpRegisterPath, answer.status, answer.body)
 			return true
 		}
-		c.t.Logf("%s: POST %s of %s answered %d %s at attempt %d; registering it again in %s", run.ID, rpRegisterPath, session, answer.status, why, attempts, sessiontiming.CallRetryDelay)
+		if time.Now().Add(sessiontiming.CallRetryDelay).Before(giveUp) {
+			c.t.Logf("%s: POST %s of %s answered %d %s at attempt %d; registering it again in %s", run.ID, rpRegisterPath, session, answer.status, why, attempts, sessiontiming.CallRetryDelay)
+		}
 		return false
-	})
+	}) {
+		return fmt.Errorf("%s: gave up registering %s again after %d attempts: POST %s answered %d: %s", run.ID, session, attempts, rpRegisterPath, answer.status, answer.body)
+	}
 	if refused != nil {
 		return refused
-	}
-	if !registered {
-		return fmt.Errorf("%s: gave up registering %s again after %d attempts: POST %s answered %d: %s", run.ID, session, attempts, rpRegisterPath, answer.status, answer.body)
 	}
 	if !relay {
 		return nil
@@ -702,7 +711,7 @@ func (c *rpControl) noHolder(run *rpRun) error {
 	} else if err := kv.Delete(key); err != nil {
 		return err
 	}
-	testwait.Until(c.t, "the listener to read the role's no-holder state", func() (string, bool) {
+	return c.handlerWait("the listener to read the role's no-holder state", func() (string, bool) {
 		status, body, err := c.api(http.MethodGet, "/v1/roles/"+run.Role, nil)
 		var answer struct {
 			Reason string `json:"reason"`
@@ -716,7 +725,25 @@ func (c *rpControl) noHolder(run *rpRun) error {
 		return fmt.Sprintf("%d %s (%v)", status, body, err), err == nil && status == 404 && answer.Reason == want &&
 			(run.Variant != "holder_unresponsive" || answer.State == "unresponsive")
 	})
-	return nil
+}
+
+// handlerWait waits on forward's handler goroutine, where a failing testwait helper would end only
+// that goroutine, with c.mu held, and leave the test hanging to its alarm: the bound answers rather
+// than fails, and a spent bound or a give-up comes back as the setup error with the last reading.
+func (c *rpControl) handlerWait(what string, read func() (string, bool)) error {
+	bound := testwait.Bounded(c.t, testwait.DefaultSpan, testwait.Margin)
+	if bound <= 0 {
+		return fmt.Errorf("the test's give-up had passed before the wait for %s began", what)
+	}
+	var last string
+	if testwait.Holds(bound, testwait.Poll, func() bool {
+		var holds bool
+		last, holds = read()
+		return holds
+	}) {
+		return nil
+	}
+	return fmt.Errorf("gave up after %s waiting for %s; last: %s", bound, what, last)
 }
 
 func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
@@ -782,25 +809,7 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if run.Row == rpAuthRow && run.Variant == rpBrokerRecovers429 {
-			authorization := r.Header.Get("Authorization")
-			if !testwait.Holds(testwait.Remaining(c.t), testwait.Poll, func() bool { return c.broker.cacheHold(authorization) == 0 }) {
-				err = fmt.Errorf("the broker's cache hold of the publish's token did not end before the test's give-up: %s left", c.broker.cacheHold(authorization))
-			}
-			var every time.Duration
-			if err == nil {
-				run.brokerClockHeld, clockHeld = true, true
-				every, err = c.brokerClock("hold")
-			}
-			if err == nil {
-				err = c.exhaustTokenChecks(listener, body)
-			}
-			if err == nil && os.Getenv("ROLE_PUBLISH_BROKER_429_FORWARD_DELAY") != "" {
-				refilled := time.Now().Add(2 * every)
-				c.t.Logf("%s/%s setup: delaying the publisher forward until two exported refill intervals (%s) have passed since the bucket ran out", run.Row, run.Variant, 2*every)
-				if !testwait.Holds(testwait.Remaining(c.t), testwait.Poll, func() bool { return !time.Now().Before(refilled) }) {
-					err = fmt.Errorf("two refill intervals (%s) did not pass before the test's give-up", 2*every)
-				}
-			}
+			clockHeld, err = c.holdBrokerAtItsLimit(run, listener, r.Header.Get("Authorization"), body)
 		}
 	}
 	if err == nil && run.Row == "d" && len(run.sends) < 5 {
