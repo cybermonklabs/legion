@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX` is 16, from 8, so a predecessor progress, still
+  protocol 2, takes at most 988 bytes. A dead letter's `copy_not_found` is described as it is
+  answered: the mailbox sequence holds no data copy of the session and no predecessor copy that the
+  service sent the context and that the context has not passed.
+time: 2026-12-25T15:10:00Z
+custom:
+    Issue: INFRA-8632

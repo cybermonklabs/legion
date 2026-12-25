@@ -271,6 +271,7 @@ export interface CatchupRetireRequest {
 
 export interface CatchupDeadLetterRequest {
   readonly request_id: string;
+  readonly mailbox_stream_id: string;
   readonly mailbox_seq: number;
   readonly reason: string;
   readonly detail?: string;
