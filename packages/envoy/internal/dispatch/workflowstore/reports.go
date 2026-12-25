@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,7 +14,8 @@ type ReportRun struct {
 	Issue, ID, Task, Kind, Role, Writer, Result string
 	Place                                       int
 	Generation                                  int64
-	Started, Ended                              bool
+	StartedAt                                   *time.Time
+	Ended                                       bool
 }
 
 func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (ReportRun, error) {
@@ -21,25 +23,34 @@ func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (Rep
 	err := q.QueryRow(ctx, `
 		select attributes->>'task', attributes->>'kind', attributes->>'role', made_by->>'id',
 		       coalesce(attributes->>'result', ''), (attributes->>'step')::integer,
-		       (attributes->>'generation')::bigint, attributes ? 'started_at', attributes ? 'ended_at'
+		       (attributes->>'generation')::bigint, (attributes->>'started_at')::timestamptz, attributes ? 'ended_at'
 		from workflow_nodes
 		where kind = 'step' and id = $2 and attributes->>'issue' = $1 and made_by->>'kind' = 'session'
 	`, issue, run).Scan(&step.Task, &step.Kind, &step.Role, &step.Writer, &step.Result,
-		&step.Place, &step.Generation, &step.Started, &step.Ended)
+		&step.Place, &step.Generation, &step.StartedAt, &step.Ended)
 	return step, err
 }
 
-// NewerGeneration uses the plan and step projections that take the issue's owner lock.
-func (run ReportRun) NewerGeneration(ctx context.Context, q store.Queryer) (bool, error) {
+// Superseded reports whether the issue's current projections have moved past this run.
+// The same-step comparison follows compareRuns even before the newer run binds its launch.
+func (run ReportRun) Superseded(ctx context.Context, q store.Queryer) (bool, error) {
 	var newer bool
 	err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 			where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
-			  and t.from_kind in ('step', 'plan') and (n.attributes->>'generation')::bigint > $2
+			  and t.from_kind in ('step', 'plan')
 			  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
+			  and (
+				(n.attributes->>'generation')::bigint > $2
+				or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
+				    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
+				    and (n.attributes->>'step')::integer = $6
+				    and ((n.attributes->>'started_at')::timestamptz, n.id collate "C")
+				        > ($7::timestamptz, $8::text collate "C"))
+			  )
 		)
-	`, run.Issue, run.Generation, run.Writer).Scan(&newer)
+	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.StartedAt, run.ID).Scan(&newer)
 	return newer, err
 }
 

@@ -165,10 +165,10 @@ func (write *runReportWrite) currentRun() (workflowstore.ReportRun, error) {
 	if err != nil {
 		return workflowstore.ReportRun{}, err
 	}
-	if !run.Started || run.Ended || run.Result != "" {
+	if run.StartedAt == nil || run.Ended || run.Result != "" {
 		return workflowstore.ReportRun{}, errReportStale
 	}
-	newer, err := run.NewerGeneration(write.request.Context(), write.tx)
+	newer, err := run.Superseded(write.request.Context(), write.tx)
 	if newer {
 		return workflowstore.ReportRun{}, errReportStale
 	}
