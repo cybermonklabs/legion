@@ -56,7 +56,7 @@ async function seedOpenAsk(question = "Which release path?") {
 async function pickPlanner(field: Locator, prefix: string): Promise<void> {
   const list = await openRefPicker(field, `${prefix}@`);
   const option = list.getByRole("option", { name: /^Planner\b/ }).first();
-  await option.getByRole("img", { name: /^Planner\b/ }).click();
+  await option.click({ position: { x: 8, y: 8 } });
   await expect(field).toHaveValue(`${prefix}${plannerMention}`);
 }
 
