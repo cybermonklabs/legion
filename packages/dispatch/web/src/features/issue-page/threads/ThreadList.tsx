@@ -162,8 +162,8 @@ function useMergedChoice({
     }
   });
   const drawn = on && answered.length > 0 && answered.every((route) => route.pages !== undefined);
-  const waiting = merged.refill.length > 0;
-  const refilling = waiting && merged.refill.every((at) => answered[at]?.nextFailed !== true);
+  const refilling =
+    merged.refill.length > 0 && merged.refill.every((at) => answered[at]?.nextFailed !== true);
   const refreshing = new Set(
     routes
       .filter((route) => {
@@ -173,18 +173,17 @@ function useMergedChoice({
       .map((route) => route.id)
   );
   const lastDrawn = useRef<DrawnRows | undefined>(undefined);
-  const fresh: DrawnRows = {
-    left: merged.left,
-    routeOf: routeOfRecords(answered),
-    rows: merged.rows,
-  };
   const now: DrawnRows | undefined = !drawn
     ? undefined
-    : waiting
-      ? (lastDrawn.current ?? fresh)
-      : keptThrough(fresh, lastDrawn.current, refreshing);
+    : refilling
+      ? (lastDrawn.current ?? { routeOf: routeOfRecords(answered), rows: merged.rows })
+      : keptThrough(
+          { routeOf: routeOfRecords(answered), rows: merged.rows },
+          lastDrawn.current,
+          refreshing
+        );
   useLayoutEffect(() => {
-    if (now === undefined || waiting) return;
+    if (now === undefined || refilling) return;
     lastDrawn.current = now;
     if (refreshing.size === 0) {
       whole.current =
@@ -194,15 +193,14 @@ function useMergedChoice({
   return {
     busy: refilling,
     failed: on ? routes.flatMap(failedRoute) : [],
-    held: drawn && waiting && !refilling,
-    left: now?.left ?? 0,
+    held: drawn && merged.refill.length > 0 && !refilling,
+    left: drawn ? merged.left : 0,
     olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
     rows: now?.rows,
   };
 }
 
 interface DrawnRows {
-  readonly left: number;
   readonly rows: readonly ThreadRecord[];
   readonly routeOf: ReadonlyMap<string, string>;
 }
@@ -243,7 +241,7 @@ function keptThrough(
     routeOf.set(record.id, route);
     anchor = record.id;
   }
-  return rows.length === fresh.rows.length ? fresh : { left: fresh.left, routeOf, rows };
+  return rows.length === fresh.rows.length ? fresh : { routeOf, rows };
 }
 
 function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly ThreadRecord[]> {
