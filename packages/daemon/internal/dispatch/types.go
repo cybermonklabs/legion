@@ -334,6 +334,17 @@ const (
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
+// PassStandsReasonUnnamed reports whether reason is set and no PassStandsReason constant names it.
+func PassStandsReasonUnnamed(reason string) bool {
+	switch reason {
+	case "", PassStandsReasonFail, PassStandsReasonNoResult, PassStandsReasonPassAndFail, PassStandsReasonNotPlaced,
+		PassStandsReasonReadFailed, PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
+		PassStandsReasonNoResultFromDeploy, PassStandsReasonNoPullRequestOnBranches:
+		return false
+	}
+	return true
+}
+
 const (
 	CheckBasisNamed       = "named"
 	CheckBasisPullRequest = "pull_request"

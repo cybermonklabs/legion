@@ -839,6 +839,51 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 	})
 }
 
+func TestTheCloseWaitTakesSinceForAnUnknownReason(t *testing.T) {
+	t.Parallel()
+	readsAgain := func(t *testing.T, reason string) []time.Duration {
+		t.Helper()
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Merging, "retro")
+		rig.mergeRoot()
+		rig.ranOut(waitRoot, "close_read")
+		unknown := answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsUnknown, reason))
+		var due []time.Duration
+		for range 2 {
+			rig.read(waitRoot, unknown)
+			if checks := rig.stored(waitRoot).Checks; len(checks) != 1 || checks[0].Answer != dispatch.PassStandsUnknown || checks[0].Reason != reason {
+				t.Fatalf("the stored wait's checks = %+v, want c-after unknown for %s", checks, reason)
+			}
+			for _, row := range issueOutboxOf(t, rig.pool, waitRoot, "close_read") {
+				due = append(due, row.nextAt.Sub(rig.now))
+			}
+			rig.ranOut(waitRoot, "close_read")
+			rig.now = rig.now.Add(10 * time.Minute)
+		}
+		return due
+	}
+	readFailed := readsAgain(t, dispatch.PassStandsReasonReadFailed)
+	if len(readFailed) != 2 {
+		t.Fatalf("close_read rows due after two reads of a check unknown for %s = %v, want one after each read", dispatch.PassStandsReasonReadFailed, readFailed)
+	}
+	for _, tc := range []struct {
+		reason string
+		want   []time.Duration
+	}{
+		{reason: "not_recorded", want: readFailed},
+		{reason: "comparison_budget_spent", want: readFailed},
+		{reason: dispatch.PassStandsReasonNotPlaced, want: readFailed},
+		{reason: dispatch.PassStandsReasonPassAndFail},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Parallel()
+			if got := readsAgain(t, tc.reason); !slices.Equal(got, tc.want) {
+				t.Fatalf("close_read rows due after two reads of a check unknown for %s = %v, want %v", tc.reason, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAPassOfAnEarlierMergeDoesNotReplaceTheNewestCheck(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
