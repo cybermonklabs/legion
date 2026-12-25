@@ -46,8 +46,9 @@ const oneBoardOrderDown = "migrations/20261207062052_project_rank_orders_one_boa
 // rankOrderFirstText is the first text of 20261201141645, which added projects.rank_order, byte for
 // byte as main held it before the file was edited in place. The runner accepts the row a database
 // records of that text only while this tree's file of the version names the text's sha256 in its
-// replaces line, so the Migrate that TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds
-// calls over a database that ran these bytes proves them: one changed here fails it.
+// replaces line, so the MigrateThrough that
+// TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds calls over a database that ran these
+// bytes proves them: one changed here fails it.
 const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the project's delivery-rank setting.\n" +
 	"--\n" +
 	"-- priority_first uses an issue's resolved priority, then its board rank.\n" +
@@ -62,7 +63,7 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
-	set := migrationsThrough(t, latestVersion)
+	set := migrationsThrough(t, readerGrantVersion)
 	for name, file := range set {
 		if pgmigrate.IsBaselineText(string(file.Data)) {
 			delete(set, name)
@@ -333,7 +334,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	started := time.Now()
-	if err := database.Migrate(bounded); err != nil {
+	if err := database.MigrateThrough(bounded, readerGrantVersion); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
 	t.Logf("Migrate applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
@@ -386,7 +387,7 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	}
 	before := projectRowsAsStored(t, database)
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, readerGrantVersion); err != nil {
 		t.Fatalf("migrate the database as the next release's boot does: %v", err)
 	}
 	requireRankOrderTableShape(t, database, true)
