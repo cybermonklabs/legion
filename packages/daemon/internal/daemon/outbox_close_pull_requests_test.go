@@ -37,6 +37,8 @@ type closingGitHub struct {
 	commentFault, closeFault *closingFault
 }
 
+const closingCommentIDsAboveInt4 int64 = 8036025547
+
 type closingComment struct {
 	id      int64
 	body    string
@@ -100,7 +102,7 @@ func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request, number s
 		}
 		g.ids++
 		now := g.clock()
-		made := closingComment{id: g.ids, body: body.Body, updated: now.Add(-g.behind), visible: now}
+		made := closingComment{id: closingCommentIDsAboveInt4 + g.ids, body: body.Body, updated: now.Add(-g.behind), visible: now}
 		if fault != nil {
 			made.visible = now.Add(fault.lag)
 		}
