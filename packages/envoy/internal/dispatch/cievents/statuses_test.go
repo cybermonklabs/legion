@@ -231,12 +231,18 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 // finished, with a receipt stream epoch) holds a receipt for each copy the gap lost: a context with
 // no receipt in it had no delivery and its stored status is current, and a context whose receipt is
 // still unanswered reads ci_copy_not_applied instead. The window evidence stamp reads the same end.
+// A listener of an earlier release could store a copy with no receipt, so a range covers only under
+// the lane's latest activation, when that activation is above the generation this release migrated
+// at (ci_lane_receipt_first) and came before the range's earliest copy.
 // A gap that no covered range holds whole keeps the mark: a waiting, unknown or legacy range,
-// coverage proved before the range was observed, a range of another stream epoch or of part of the
-// gap, and a later gap with no range.
+// coverage proved before the range was observed or with no receipt stream epoch, a range of another
+// stream epoch or that misses part of the gap, an older or a later gap with no range, an activation
+// no newer than the migration or after the range's earliest copy, and a suspended lane.
 // Mutants: the covered range left out of the rule (ci/y stays marked; fails); the observed time not
 // compared (the early coverage clears it; fails); the gap read as covered by a range that holds
-// part of it (fails); the stamp left on every gap (its end stays; fails).
+// part of it (fails); the stamp left on every gap (its end stays; fails); the latest gap taken
+// before the covered ones are left out (the older gap's end is lost; fails); the activation not
+// compared with the migration's generation or the range's earliest copy (fails).
 func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -290,6 +296,8 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 		{"coverage proved before the range was observed", lossRange{testEpoch, 5, 7, "ready", &early, receiptEpoch}},
 		{"a range of another stream epoch", lossRange{testEpoch + 2, 5, 7, "ready", &later, receiptEpoch}},
 		{"a range of part of the gap", lossRange{testEpoch, 5, 6, "ready", &later, receiptEpoch}},
+		{"a range that misses the gap's start", lossRange{testEpoch, 6, 8, "ready", &later, receiptEpoch}},
+		{"coverage with no receipt stream epoch", lossRange{testEpoch, 5, 7, "ready", &later, 0}},
 	} {
 		insertRange(row.r)
 		if !marked("ci/x") || !marked("ci/y") {
@@ -328,6 +336,42 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	}
 	if got := stamped(); got == nil || !got.Equal(at(300)) {
 		t.Errorf("with a later uncovered gap, the window evidence stamp's gap end is %v, want %v", got, at(300))
+	}
+	exec(`delete from ci_event_gaps where first_seq = 9`)
+	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at) values ($1, 2, 2, $2, $3, $3)`,
+		testEpoch, at(20), at(150))
+	if !marked("ci/y") {
+		t.Errorf("an older gap with no loss range does not mark ci/y beside a newer covered gap")
+	}
+	if got := stamped(); got == nil || !got.Equal(at(150)) {
+		t.Errorf("with an older uncovered gap and a newer covered one, the window evidence stamp's gap end is %v, want %v", got, at(150))
+	}
+	exec(`delete from ci_event_gaps where first_seq = 2`)
+	exec(`delete from ci_receipt_debts`)
+	if marked("ci/y") || stamped() != nil {
+		t.Fatalf("control: ci/y is marked, or the stamp holds a gap end, under the covered gap and the activation after the migration")
+	}
+	exec(`update ci_lane_receipt_first set generation = 1`)
+	if !marked("ci/y") || stamped() == nil {
+		t.Errorf("a covered range under an activation no newer than this release's migration clears the gap")
+	}
+	laneControl := func(generation int64, op string, recordedAt time.Time) {
+		t.Helper()
+		exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}')`,
+			generation, op, fmt.Sprintf("covered-gap-%d", generation), recordedAt, testEpoch, fmt.Sprintf("lane-control:%d:covered-gap", generation))
+	}
+	laneControl(2, "activate", at(150))
+	if !marked("ci/y") {
+		t.Errorf("a covered range whose copies may predate the latest activation clears the gap")
+	}
+	exec(`update ci_lane_controls set recorded_at = $1 where generation = 2`, at(50))
+	if marked("ci/y") || stamped() != nil {
+		t.Errorf("a covered range after an activation newer than this release's migration keeps the gap")
+	}
+	laneControl(3, "suspend", at(300))
+	if !marked("ci/y") {
+		t.Errorf("a covered range while the lane is suspended clears the gap")
 	}
 }
 

@@ -1,3 +1,8 @@
+-- The highest CI lane generation when this release migrated. A listener of an earlier release
+-- could store a copy with no receipt, so only an activation above it proves receipt coverage.
+create table ci_lane_receipt_first (generation bigint primary key);
+insert into ci_lane_receipt_first select coalesce(max(generation), 0) from ci_lane_controls;
+
 -- A loss range of the copy stream is covered once its receipt coverage was proved at or after the
 -- range was observed. The listener stores each delivery's receipt before its copy, so a covered
 -- range holds a receipt for every copy it lost.

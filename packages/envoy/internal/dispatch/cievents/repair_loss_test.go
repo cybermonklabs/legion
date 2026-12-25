@@ -410,10 +410,12 @@ func TestASecondReceiptMovesTheDebtToTheCopysSequence(t *testing.T) {
 
 // A loss range whose receipt coverage becomes proved at or after it was observed stops the lane
 // gap it holds from marking statuses, though no fact of any head changes, so Dispatch marks every
-// open head owed in that step; a pass that only moves the coverage time of a covered range marks
-// nothing, and a covered range that becomes unknown marks them again. Coverage proved before the
-// range was observed clears no gap and marks nothing.
-// Mutant: the coverage step marks nothing (the issue is unmarked; fails).
+// open head owed in that step, also when the range was ready already with coverage from before it
+// was observed; a pass that only moves the coverage time of a covered range marks nothing, and a
+// covered range that becomes unknown marks them again. Coverage proved before the range was
+// observed clears no gap and marks nothing.
+// Mutants: the coverage step marks nothing (the issue is unmarked; fails); marks only where the
+// phase changes (the ready range that becomes covered is unmarked; fails).
 func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -426,14 +428,11 @@ func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 	coverage := func(at time.Time, receiptEpoch int64) receiptCoverage {
 		return receiptCoverage{stream: bus.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1, Now: at}, caughtUp: true, coveredAt: at}
 	}
-	lossRange := func(observed time.Time) lossCursor {
-		t.Helper()
-		c := lossCursor{epoch: 701, first: 5, last: 7, earliest: now.Add(-time.Hour), phase: "waiting"}
-		if err := w.pool.QueryRow(ctx, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-			values (701,5,7,8,$1,$2,'waiting') returning id`, c.earliest, observed).Scan(&c.id); err != nil {
-			t.Fatal(err)
-		}
-		return c
+	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: now.Add(-time.Hour), phase: "waiting"}
+	observed := now.Add(time.Hour)
+	if err := w.pool.QueryRow(ctx, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+		values (701,5,7,8,$1,$2,'waiting') returning id`, c.earliest, observed).Scan(&c.id); err != nil {
+		t.Fatal(err)
 	}
 	ready := func(c lossCursor, r receiptCoverage) lossCursor {
 		t.Helper()
@@ -446,21 +445,18 @@ func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 		}
 		return c
 	}
-	early := lossRange(now.Add(time.Hour))
 	w.exec(`delete from check_states_owed`)
-	if early = ready(early, coverage(now, epoch)); early.phase != "ready" || w.owed("GVUP-61") != 0 {
-		t.Fatalf("coverage proved before the range was observed: phase %s, %d marks; want ready and none", early.phase, w.owed("GVUP-61"))
+	if c = ready(c, coverage(now, epoch)); c.phase != "ready" || w.owed("GVUP-61") != 0 {
+		t.Fatalf("coverage proved before the range was observed: phase %s, %d marks; want ready and none", c.phase, w.owed("GVUP-61"))
 	}
-	w.exec(`delete from ci_loss_recovery`)
-	c := lossRange(now)
-	if c = ready(c, coverage(now, epoch)); c.phase != "ready" || w.owed("GVUP-61") == 0 {
-		t.Fatalf("coverage that covers the range: phase %s, %d marks; want ready and the open head marked owed", c.phase, w.owed("GVUP-61"))
+	if c = ready(c, coverage(observed, epoch)); c.phase != "ready" || w.owed("GVUP-61") == 0 {
+		t.Fatalf("coverage that reaches the range's observation: phase %s, %d marks; want ready and the open head marked owed", c.phase, w.owed("GVUP-61"))
 	}
 	w.exec(`delete from check_states_owed`)
-	if c = ready(c, coverage(now.Add(time.Minute), epoch)); c.phase != "ready" || w.owed("GVUP-61") != 0 {
+	if c = ready(c, coverage(observed.Add(time.Minute), epoch)); c.phase != "ready" || w.owed("GVUP-61") != 0 {
 		t.Fatalf("a later coverage time of a covered range: phase %s, %d marks; want ready and none", c.phase, w.owed("GVUP-61"))
 	}
-	if c = ready(c, coverage(now.Add(2*time.Minute), epoch+1)); c.phase != "unknown" || w.owed("GVUP-61") == 0 {
+	if c = ready(c, coverage(observed.Add(2*time.Minute), epoch+1)); c.phase != "unknown" || w.owed("GVUP-61") == 0 {
 		t.Fatalf("a covered range on a replaced receipt stream: phase %s, %d marks; want unknown and the open head marked owed", c.phase, w.owed("GVUP-61"))
 	}
 }
