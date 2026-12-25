@@ -35,8 +35,8 @@
   "ci_workflow": {
     "path": ".github/workflows/ci.yaml",
     "ref": "main",
-    "sha": "57fa1f9657f62a794b8bc432e83e1ff4d5789ca2",
-    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\njobs:\n  ci:\n    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-24.04\n    steps:\n      # A step that names merge_group is not a trigger.\n      - run: echo merge_group"
+    "sha": "6cf76a90494465bc909eefd83adb9aa64044bcdc",
+    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  push:\n    branches: ['automation/merge-bot/**']\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      # A step that names merge_group is not a trigger.\n      - run: echo merge_group"
   },
   "main_rules": [
     {

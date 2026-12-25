@@ -345,28 +345,29 @@ func workflowJobs(top mapping) (mapping, error) {
 	return jobs, nil
 }
 
+const stagingBranches = "automation/merge-bot/**"
+
 func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, triggerConfig map[string]*yaml.Node) {
-	var hasPullRequest, hasPush bool
+	var hasPullRequest, hasStagingPush bool
 	for _, event := range triggers {
 		switch event {
 		case "pull_request":
 			hasPullRequest = true
 		case "push":
-			hasPush = true
-			if !pushOnMainOnly(triggerConfig["push"]) {
-				out.fail("%s has a push trigger not restricted to main", ciWorkflowPath)
+			var alone bool
+			hasStagingPush, alone = stagingPushFilter(triggerConfig["push"])
+			if !alone {
+				out.fail("%s has a push trigger other than branches: ['%s'] alone", ciWorkflowPath, stagingBranches)
 			}
 		default:
-			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request and main pushes", ciWorkflowPath, event)
+			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request and pushes to %s", ciWorkflowPath, event, stagingBranches)
 		}
 	}
 	if !hasPullRequest {
 		out.fail("%s has no pull_request trigger", ciWorkflowPath)
 	}
-
-	const mainCache = "main-cache"
-	if hasPush && jobs.values[mainCache] == nil {
-		out.fail("%s has a push trigger but no %s job", ciWorkflowPath, mainCache)
+	if !hasStagingPush {
+		out.fail("%s has no push trigger for %s, so no merge bot staging push starts its run", ciWorkflowPath, stagingBranches)
 	}
 	for _, key := range jobs.keys {
 		job := key.Value
@@ -378,48 +379,35 @@ func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, trig
 		if fields.values["needs"] != nil {
 			out.fail("%s job %q must not depend on other jobs", ciWorkflowPath, job)
 		}
-		switch job {
-		case mergebot.CICheck:
-			checkCIJob(out, job, fields, hasPush, triggerConfig["pull_request"])
-		case mainCache:
-			const condition = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-			if !hasPush || !yamlStringIs(fields.values["if"], condition) {
-				out.fail("%s job %q must run only on main push with if: %s", ciWorkflowPath, job, condition)
-			}
-			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mainCache) {
-				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mainCache)
-			}
-		default:
-			out.fail("%s has unexpected job %q; only ci may run on pull_request", ciWorkflowPath, job)
+		if job != mergebot.CICheck {
+			out.fail("%s has unexpected job %q; a staging push's run must list ci alone, since GitHub lists a skipped job too", ciWorkflowPath, job)
+			continue
 		}
+		checkCIJob(out, job, fields, triggerConfig["pull_request"])
 	}
 }
 
 const (
-	ciPullRequestCondition = "github.event_name == 'pull_request'"
-	ciReadyCondition       = ciPullRequestCondition + " && !github.event.pull_request.draft"
-	ciReadyName            = "${{ " + ciReadyCondition + " && 'ci' || 'ci (not run)' }}"
+	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
+	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
 )
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
 
-func checkCIJob(out *result, job string, fields mapping, hasPush bool, pullRequest *yaml.Node) {
+func checkCIJob(out *result, job string, fields mapping, pullRequest *yaml.Node) {
 	name, condition := fields.values["name"], fields.values["if"]
 	draftName := yamlStringIs(name, ciReadyName)
 	switch {
 	case draftName:
 		if !yamlStringIs(condition, ciReadyCondition) {
-			out.fail("%s job %q is named %s only for a pull request that is not a draft, so it must run with if: %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyCondition)
+			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyCondition)
 		}
 	case name != nil && !yamlStringIs(name, mergebot.CICheck):
-		out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mergebot.CICheck)
+		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyName)
 	case yamlStringIs(condition, ciReadyCondition):
 		out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyName)
-	case yamlStringIs(condition, ciPullRequestCondition), condition == nil && !hasPush:
-	case hasPush:
-		out.fail("%s job %q must run on every pull request and on no push, with if: %s", ciWorkflowPath, job, ciPullRequestCondition)
-	default:
-		out.fail("%s job %q must run on every pull request, with no if or with if: %s", ciWorkflowPath, job, ciPullRequestCondition)
+	case condition != nil:
+		out.fail("%s job %q must run on every pull request and every push to %s, with no if, or skip only a draft with if: %s", ciWorkflowPath, job, stagingBranches, ciReadyCondition)
 	}
 	want := slices.Clone(defaultPullRequestTypes)
 	if draftName {
@@ -481,17 +469,20 @@ func yamlStrings(node *yaml.Node) ([]string, bool) {
 	return values, true
 }
 
-func pushOnMainOnly(push *yaml.Node) bool {
-	if push == nil {
-		return false
+func stagingPushFilter(push *yaml.Node) (staging, alone bool) {
+	if push == nil || push.Kind == yaml.ScalarNode && push.ShortTag() == "!!null" {
+		return true, false
 	}
 	filters, err := mappingPairs(push)
-	if err != nil || len(filters.keys) != 1 {
-		return false
+	if err != nil {
+		return false, false
 	}
-	branches := filters.values["branches"]
-	return branches != nil && branches.Kind == yaml.SequenceNode && len(branches.Content) == 1 &&
-		yamlStringIs(resolved(branches.Content[0]), "main")
+	branches, ok := []string(nil), false
+	if node := filters.values["branches"]; node != nil && node.Kind == yaml.SequenceNode {
+		branches, ok = yamlStrings(node)
+	}
+	staging = ok && slices.Contains(branches, stagingBranches)
+	return staging, staging && len(filters.keys) == 1 && len(branches) == 1
 }
 
 func yamlStringIs(node *yaml.Node, want string) bool {
