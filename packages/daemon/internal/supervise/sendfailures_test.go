@@ -955,6 +955,37 @@ func TestTheStoreNeverHoldsAnAnswersMarkWithoutTheEndOfTheSilentRun(t *testing.T
 	}
 }
 
+func TestTheNoticeWaitsForTheSettlementWrite(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	answers := tellAnsweredNoticesOf(h)
+	h.restart()
+	h.reach(StateReady)
+	h.conn.FailPrompt(promptRefusal(agentRefusal))
+	limit := h.m.deps.Limits.PromptFailures
+
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
+	for range limit - 2 {
+		h.observe(runtime.Alive)
+	}
+	wantAnsweredFailures(t, h, limit-1, false)
+
+	h.store.fail("PutClaim", errBoom)
+	_ = h.handle(h.sweepEvent())
+	prompts := h.prompts()
+	if len(prompts) != limit {
+		t.Fatalf("the agent was sent %d prompts, want %d: the answer that reaches the limit is the one this test needs", len(prompts), limit)
+	}
+	if got := answers.notices(); len(got) != 0 {
+		t.Errorf("the architect was told %d times though the write of the answer that reached the limit failed", len(got))
+	}
+	last := prompts[limit-1].SendID
+	if stored, ok := h.store.delivery(testToken); !ok || stored.AnsweredFailures != limit-1 || stored.AnsweredTold ||
+		slices.ContainsFunc(stored.IssuedSends, func(s IssuedSend) bool { return s.Request == last && s.Answered }) {
+		t.Fatalf("the stored pending task = %+v (held %t), want %d answered failures, not told, and %s unmarked", stored, ok, limit-1, last)
+	}
+}
+
 func TestAnswersUnderSendsTheDaemonNeverIssuedRaiseNoNotice(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
