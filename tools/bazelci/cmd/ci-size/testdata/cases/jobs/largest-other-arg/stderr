@@ -1,1 +1,0 @@
-ci-size: .github/workflows/ci.yaml:targets step 1 passes --largest '{"test-arm64":5}'; only "$CI_LARGEST_LEGS" may give the planning job's writer its largest leg count
