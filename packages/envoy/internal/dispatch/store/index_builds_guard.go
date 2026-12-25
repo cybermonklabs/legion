@@ -95,7 +95,11 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 	if err != nil {
 		return guardPlan{}, err
 	}
-	defer func() { err = errors.Join(err, restore()) }()
+	defer func() {
+		if restoreErr := restore(); restoreErr != nil {
+			err = errors.Join(err, restoreErr)
+		}
+	}()
 	name := pending[0].Name
 	overloads, err := catalogOverloads(ctx, conn, run, name, recordedDefinitions(migrations, recorded))
 	if err != nil {
