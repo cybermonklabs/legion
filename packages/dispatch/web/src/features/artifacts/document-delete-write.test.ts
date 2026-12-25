@@ -12,6 +12,10 @@ const cases = [
     label: "an already marked document",
     answer: () => Response.json({ code: "ARTIFACT_DELETED" }, { status: 410 }),
   },
+  {
+    label: "an already removed document",
+    answer: () => Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 }),
+  },
 ];
 
 test.each(cases)("a missing-route retry reads the document again and sees $label", async (row) => {
@@ -30,12 +34,15 @@ test.each(cases)("a missing-route retry reads the document again and sees $label
     row.answer,
     () => new Response(null, { status: 204 }),
   ];
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
     const reply = answers[requests.length];
     requests.push(`${init?.method ?? "GET"} ${input}`);
     if (reply === undefined) throw new Error(`Unexpected request ${requests.at(-1)}`);
     return reply();
-  });
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
 
   try {
     const error = await deleteConfirmedDocument(

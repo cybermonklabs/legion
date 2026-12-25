@@ -326,7 +326,7 @@ test("a keyed retry rechecks the mode before it sends another Delete", async () 
 
 test.each([
   { mode: "recoverable", enabled: true, status: 410, code: "ARTIFACT_DELETED" },
-  { mode: "permanent", enabled: false, status: 404, code: "ARTIFACT_NOT_FOUND" },
+  { mode: "permanent", enabled: false, status: 404, code: "ARTIFACT_TEXT_NOT_FOUND" },
 ])("a lost $mode delete answer can finish once the text confirms it is gone", async (row) => {
   const user = userEvent.setup();
   const read = spyOn(api, "getArtifactDeleteMode")
