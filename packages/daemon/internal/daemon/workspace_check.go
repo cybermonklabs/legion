@@ -506,11 +506,9 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 			noReaderPauseRules,
 		}
 	default:
-		steps = append([]string{"Ask a person whether the pod may go, in one dispatch ask on the root issue of the tree."},
+		steps = append([]string{fmt.Sprintf("Ask a person whether the pod may go, in one dispatch ask on %s yourself, also as a child's architect.", issue)},
 			noReaderAsk(issue, pod, "the failed read from this notice")...)
 		steps = append(steps,
-			"If an architect is above you in the tree, open no ask.",
-			"Send the question to that architect.",
 			"On `Done`, send the controller a message.",
 			"Make `Pod release answered` the message's first line.",
 			fmt.Sprintf("Name issue %s, pod %s and the reference of the ask on its next lines.", issue, pod),
@@ -539,7 +537,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 			"Once the turn of that role ends and the pod is idle, read " + observation + ".",
 			"If the pod went, or a later read found work, ask nobody.",
 			"Wait until its lastEvidence records a refusal of a role shim.",
-			"Then ask the person yourself, in one dispatch ask on the root issue of the tree.",
+			fmt.Sprintf("Then ask the person yourself, in one dispatch ask on %s.", issue),
 		}, noReaderAsk(issue, pod, "that lastEvidence")...)
 		steps = append(steps, "If no such role can start in this pod, ask the person in the same way now, but quote the failed read from this notice.")
 		steps = append(steps, noReaderDaily(issue, pod)...)
@@ -554,7 +552,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		}
 		steps = append(steps, noReaderDaily(issue, pod)...)
 		steps = append(steps, fmt.Sprintf("If %s has left the workflow by then, no retro holds the pod, the pod still stays and you have opened no ask about pod %s, its close waits for a person's confirmation.", issue, pod),
-			"Then ask the person, in one dispatch ask on the root issue of the tree.")
+			fmt.Sprintf("Then ask the person, in one dispatch ask on %s.", issue))
 		steps = append(steps, noReaderAsk(issue, pod, "the failed read from this notice")...)
 		steps = append(steps, noReaderConfirm(issue, pod)...)
 	case noReaderStopCoveredWork:
@@ -570,7 +568,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		steps = append([]string{
 			fmt.Sprintf("The architect of %s asks a person whether the pod may go.", issue),
 			"Read " + observation + ".",
-			"If its architectNotice.outcome starts with `not delivered`, ask the person yourself, in one dispatch ask on the root issue of the tree.",
+			fmt.Sprintf("If its architectNotice.outcome starts with `not delivered`, ask the person yourself, in one dispatch ask on %s.", issue),
 		}, noReaderAsk(issue, pod, "the failed read from this notice")...)
 		steps = append(steps,
 			"Otherwise, after a `Done`, the architect sends you a message.",

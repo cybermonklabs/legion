@@ -824,9 +824,9 @@ export function createLegionTool(deps: {
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open ask block, as dispatch request-approval does. " +
         "When a worker fails, the daemon does not put its task on hold: the task stays at the step it stood at. If the daemon's " +
-        "notice says the worker reached its restart limit, fix the cause before an operator retries the worker with legion claims retry --claim <token>. " +
+        "notice says the worker reached its restart limit, fix the cause, then send the project's controller a message to retry the worker. " +
         "When the architect of your parent issue must decide for your issue, send that architect a message: say what you need " +
-        "decided and what you will do with each answer. For a decision only a person can make, open your own Dispatch ask. " +
+        "decided and what you will do with each answer. For a decision only a person can make, open a Dispatch ask on your own issue yourself, also as a child's architect. " +
         "For an action on an agent or a move of a tree to the backlog, send the controller a message with the evidence. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +

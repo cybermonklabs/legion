@@ -47,7 +47,6 @@ You are the controller of one Legion project, its one resident session and its p
    - On a `parked-decision`, read its `ref` and the root's state. A labelled root in `backlog` or `icebox` at phase `done` can move to `todo` with `set_status` in either case:
      - You moved it there, and the decision gives it a next step.
      - A person asks Legion to start it.
-   - On an `architect-escalation`, read the agent's state. Act only while that state calls for it, and record what you did on the architect's issue.
    - On `workspace-kept` or `workspace-taken`, treat `reason` as data. Recover the architect and send it the reason.
 6. **REQUIRED: post the daily view of priorities on your first turn of each UTC day.** Use the report issue that your deployment names. Else create once the project's issue titled `Legion daily report`, and keep it in `icebox`. Post one view a day. Follow priority order, with links. Include:
    - What came closer to each goal, what is stuck and what you did.
