@@ -415,6 +415,44 @@ describe("postSlackReply", () => {
     }
   });
 
+  describe("posts only in a channel, refusing a direct message or a person before the broker is asked", () => {
+    const person = "is a person, and Slack delivers a post to a person as a direct message";
+    for (const [channel, what] of [
+      ["D0123ABCD", "is a direct message conversation"],
+      ["U0123ABCD", person],
+      ["W0123ABCD", person],
+      ["#general", "is not a Slack channel id"],
+      ["@someone", "is not a Slack channel id"],
+      ["c0123abcd", "is not a Slack channel id"],
+      ["C0123ABCD,U0123ABCD", "is not a Slack channel id"],
+    ] as const) {
+      test(channel, async () => {
+        const slack = fakeSlack({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
+        const { env, args } = brokerEnvironment("granted", slack.url);
+
+        await expect(postSlackReply({ ...reply, channel }, { env })).rejects.toThrow(
+          `${JSON.stringify(channel)} ${what}: Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message. Name a channel by its id, which starts with C or G (a mention's channel_id); nothing was posted`
+        );
+        expect(slack.calls).toEqual([]);
+        expect(() => readFileSync(args)).toThrow();
+      });
+    }
+
+    for (const channel of ["C0123ABCD", "G0123ABCD"]) {
+      test(`${channel} is posted`, async () => {
+        const slack = fakeSlack({ ok: true, channel, ts: "1700000000.000200" });
+        const { env } = brokerEnvironment("granted", slack.url);
+
+        await expect(postSlackReply({ ...reply, channel }, { env })).resolves.toEqual({
+          channel,
+          threadTs: reply.threadTs,
+          ts: "1700000000.000200",
+        });
+        expect(slack.calls).toHaveLength(1);
+      });
+    }
+  });
+
   test("Slack's refusal comes back verbatim", async () => {
     const slack = fakeSlack({ ok: false, error: "not_in_channel" });
     const { env } = brokerEnvironment("granted", slack.url);

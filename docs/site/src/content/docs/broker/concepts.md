@@ -1356,6 +1356,16 @@ listed none, when its projects share none, when its person can no longer see one
 Dispatch's answer carries no list. A pod holding the secret reads the owners' lists again within
 ten minutes.
 
+`LEGION_SLACK_BOT_TOKEN`, the Legion Slack app's bot token, posts only in Slack channels: Legion
+never sends a person a direct message. Behind the airlock, every grant of it, by its own name or as
+a profile of it under any name, is held to that whoever's grant it is and whatever projects its
+credential names. The proxy refuses `conversations.open`, and refuses `chat.postMessage`,
+`chat.postEphemeral`, `chat.scheduleMessage` and `chat.meMessage` unless each `channel` they
+carry, in the query or in a JSON or form body, is a channel's id, one starting with `C` or `G`,
+each `403 DIRECT_MESSAGE_REFUSED` without calling Slack. A post that names no channel, or whose
+body it cannot read, is refused the same way. Every other call, reads, files and a thread's replies
+among them, goes as before, and a `project-channels` limit still applies beside this rule.
+
 A request of a private project is the project's own: one for a secret of the project, one from a
 credential that names the project (the list above), or one whose reason names one of the
 project's issues. A person who may not see the project does not find it in any list, cannot open

@@ -86,6 +86,9 @@ const (
 	// project-channels secret spent other than on a post to a channel its owner named
 	// (slackPostAllowed).
 	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
+	// serveBound: a request spending the Legion Slack bot token that could send a person a direct
+	// message, a post to anything but a channel's id or conversations.open (slackChannelsOnly).
+	codeChannelsOnly = "DIRECT_MESSAGE_REFUSED"
 	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
 	codeAppTokenRefused = "APP_TOKEN_REFUSED"
 	// serveBound: a request to /installation/token, GitHub's revoke of the installation token a

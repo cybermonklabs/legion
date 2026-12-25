@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `slack_post` posts only in Slack channels: Legion never sends a person a direct message. It refuses
+  a `channel` that is not a channel id starting with `C` or `G`, such as a direct message (`D…`), a
+  person (`U…` or `W…`, which Slack delivers as a direct message) or a channel's name, before it asks
+  the secrets broker for the token, and its refusal names the decision. The tool's description and
+  its `channel` argument say so.
+time: 2026-12-25T04:36:55Z
+custom:
+    Issue: INFRA-9936

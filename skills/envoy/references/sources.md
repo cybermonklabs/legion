@@ -1,6 +1,6 @@
 # Slack, Ghost Wispr and WhatsApp topics
 
-Read this when you subscribe to one of these sources or test its routing.
+Read this when you subscribe to one of these sources, post to Slack, or test a source's routing.
 
 ## Slack
 
@@ -11,7 +11,9 @@ Read this when you subscribe to one of these sources or test its routing.
 
 - The payload records `subtype` for edits, deletes and bot messages, `thread_ts` for replies, and `bot_id` and `bot_name` when a bot sent it.
 
-- Reply in a thread with `slack_post`.
+- Post with `slack_post`, in a channel or in a thread of one, by the channel's id (`C...` or `G...`).
+  Legion never sends a person a direct message: `slack_post` refuses a direct message (`D...`) or a person (`U...`, `W...`), and the secrets broker refuses the bot token's direct messages and `conversations.open`.
+  To reach a person, mention them in the channel or its thread.
 
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])

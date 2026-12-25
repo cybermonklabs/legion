@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The airlock's proxy holds every grant of `LEGION_SLACK_BOT_TOKEN`, by its own name or as a profile
+  of it under any name, to posts in Slack channels, whoever's grant it is: Legion never sends a
+  person a direct message. It refuses `conversations.open`, and refuses `chat.postMessage`,
+  `chat.postEphemeral`, `chat.scheduleMessage` and `chat.meMessage` unless each `channel` they carry,
+  in the query or a JSON or form body, is a channel id starting with `C` or `G`, with
+  `403 DIRECT_MESSAGE_REFUSED` and without calling Slack. A post that names no channel, or whose body
+  the proxy cannot read, is refused the same way. Reads, files and thread reads go as before, and a
+  private project's channel limit still applies beside this rule.
+time: 2026-12-25T04:36:55Z
+custom:
+    Issue: INFRA-9936

@@ -994,3 +994,43 @@ func TestARereadMovesTheNamesOfAMintedSourceOnlyWhenItMovesItsValueVersion(t *te
 		})
 	}
 }
+
+// TestTheLegionSlackBotTokenIsKnownByItsSource: LEGION_SLACK_BOT_TOKEN serves the Legion Slack bot
+// token (Secret.ServesLegionSlackBotToken), which the airlock holds to posts in channels, whether
+// it is served as the stored secret, as a profile of its own name, or as a profile of it under
+// another name; a stored value of another name, and a profile of one, do not.
+func TestTheLegionSlackBotTokenIsKnownByItsSource(t *testing.T) {
+	t.Parallel()
+	token := policytest.Secret(policy.LegionSlackBotToken, policy.OwnerShared, policy.TierAgent, "xoxb-v1")
+	bare, _ := profiled(t, []memory.Secret{token})
+	if got, served := bare.Get().Secrets[policy.LegionSlackBotToken]; !served || got.Profile != nil || !got.ServesLegionSlackBotToken() {
+		t.Errorf("with no profile, %s is served %t as %+v; want the stored secret, serving the Legion Slack bot token", policy.LegionSlackBotToken, served, got)
+	}
+
+	cur, _ := profiled(t, []memory.Secret{
+		token,
+		policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1"),
+		policytest.Secret("OTHER_KEY", appOwner, policy.TierAgent, "other-v1"),
+	},
+		`{"name": "`+policy.LegionSlackBotToken+`", `+apiProxy+`}`,
+		`{"name": "SLACK_POSTER", "source": "`+policy.LegionSlackBotToken+`", `+apiProxy+`}`,
+		`{"name": "OTHER_READ", "source": "OTHER_KEY", `+apiProxy+`}`)
+	set := cur.Get()
+	for _, row := range []struct {
+		name string
+		want bool
+	}{
+		{policy.LegionSlackBotToken, true},
+		{"SLACK_POSTER", true},
+		{"PLAIN_KEY", false},
+		{"OTHER_READ", false},
+	} {
+		secret, served := set.Secrets[row.name]
+		if !served {
+			t.Fatalf("%s is not served; refused %+v, as a profile %+v", row.name, set.Refused[policytest.ID(row.name)], set.Refused[profileKey(row.name)])
+		}
+		if got := secret.ServesLegionSlackBotToken(); got != row.want {
+			t.Errorf("%s.ServesLegionSlackBotToken() = %t; want %t", row.name, got, row.want)
+		}
+	}
+}

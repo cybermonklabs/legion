@@ -10,6 +10,10 @@ const POSTER_FLUSH_MS = 5_000;
 
 const POST_TIMEOUT_MS = 30_000;
 
+const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]+$/;
+const SLACK_DIRECT_MESSAGE_ID = /^D[A-Z0-9]+$/;
+const SLACK_PERSON_ID = /^[UW][A-Z0-9]+$/;
+
 const SLACK_ERROR_CODES = [
   "access_denied",
   "accesslimited",
@@ -268,6 +272,8 @@ export async function postSlackReply(
   reply: SlackReply,
   options: { readonly env?: Record<string, string | undefined>; readonly timeoutMs?: number } = {}
 ): Promise<SlackPosted> {
+  const notChannel = notAChannel(reply.channel);
+  if (notChannel !== undefined) throw new Error(notChannel);
   const env = options.env ?? process.env;
   const internal = linkInsideCluster(reply.text, env);
   if (internal !== undefined) {
@@ -362,6 +368,17 @@ export async function postSlackReply(
     ...(reply.threadTs === undefined ? {} : { threadTs: reply.threadTs }),
     ts: line.ts,
   };
+}
+
+function notAChannel(channel: string): string | undefined {
+  if (SLACK_CHANNEL_ID.test(channel)) return undefined;
+  const quoted = JSON.stringify(channel);
+  const what = SLACK_DIRECT_MESSAGE_ID.test(channel)
+    ? `${quoted} is a direct message conversation`
+    : SLACK_PERSON_ID.test(channel)
+      ? `${quoted} is a person, and Slack delivers a post to a person as a direct message`
+      : `${quoted} is not a Slack channel id`;
+  return `${what}: Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message. Name a channel by its id, which starts with C or G (a mention's channel_id); nothing was posted`;
 }
 
 function posterLine(stdout: string): PosterLine | undefined {

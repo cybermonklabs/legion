@@ -43,6 +43,13 @@ const (
 	unlisted    = "C0UNLISTED"
 	teamOnly    = "C0TEAMONLY"
 	slackThread = "1731700000.000100"
+	// privateChannel is a private channel's id in its older form, directMessage a direct
+	// message's, and person and gridPerson the ids of two people, to whom Slack posts as a direct
+	// message.
+	privateChannel = "G0PRIVATE1"
+	directMessage  = "D0DIRECT01"
+	person         = "U0PERSON01"
+	gridPerson     = "W0PERSON02"
 	// slackJSON is the Content-Type slack-post.ts sends (packages/envoy-client/src/slack-post.ts).
 	slackJSON = "application/json; charset=utf-8"
 	slackForm = "application/x-www-form-urlencoded"
@@ -50,9 +57,11 @@ const (
 
 // The placeholders of the fake grants, in the shape the broker mints them.
 var (
-	limitedPlaceholder   = placeholder.Prefix + "LimitedLimitedLimitedLimitedLim1"
-	unlimitedPlaceholder = placeholder.Prefix + "UnlimitedUnlimitedUnlimitedUnli1"
-	noListPlaceholder    = placeholder.Prefix + "NoListNoListNoListNoListNoListN1"
+	limitedPlaceholder      = placeholder.Prefix + "LimitedLimitedLimitedLimitedLim1"
+	unlimitedPlaceholder    = placeholder.Prefix + "UnlimitedUnlimitedUnlimitedUnli1"
+	noListPlaceholder       = placeholder.Prefix + "NoListNoListNoListNoListNoListN1"
+	channelsOnlyPlaceholder = placeholder.Prefix + "ChannelsOnlyChannelsOnlyChannel1"
+	bothPlaceholder         = placeholder.Prefix + "BothBothBothBothBothBothBothBot1"
 )
 
 // slackKindJSON is the deployment's slack kind as the profiles file declares it, on the rig's
@@ -264,14 +273,21 @@ func (a slackAnswer) served(t *testing.T, what string, p slackPost, value string
 // with its one refusal record, and reached no service.
 func (a slackAnswer) refused(t *testing.T, what string, p slackPost) {
 	t.Helper()
+	a.refusedAs(t, what, p, codeChannelNotAllowed, channelNotAllowed)
+}
+
+// refusedAs fails t unless p was answered 403 code, in the proxy's refusal shape with words, and
+// with its one refusal record, and reached no service.
+func (a slackAnswer) refusedAs(t *testing.T, what string, p slackPost, code, words string) {
+	t.Helper()
 	if a.status != http.StatusForbidden || len(a.seen) != 0 {
-		t.Fatalf("%s: %s answered %d %q and reached the stand-in %d time(s); want 403 %s and no call", what, p, a.status, a.body, len(a.seen), codeChannelNotAllowed)
+		t.Fatalf("%s: %s answered %d %q and reached the stand-in %d time(s); want 403 %s and no call", what, p, a.status, a.body, len(a.seen), code)
 	}
-	if !strings.HasPrefix(a.body, "airlock: "+channelNotAllowed) {
-		t.Errorf("%s: the refusal reads %q; want the airlock's words for %s", what, a.body, codeChannelNotAllowed)
+	if !strings.HasPrefix(a.body, "airlock: "+words) {
+		t.Errorf("%s: the refusal reads %q; want the airlock's words for %s", what, a.body, code)
 	}
-	if len(a.refusals) != 1 || a.refusals[0].fields["code"] != codeChannelNotAllowed || a.refusals[0].fields["status"] != int64(http.StatusForbidden) {
-		t.Errorf("%s: the proxy recorded %v; want one refusal, 403 %s", what, a.refusals, codeChannelNotAllowed)
+	if len(a.refusals) != 1 || a.refusals[0].fields["code"] != code || a.refusals[0].fields["status"] != int64(http.StatusForbidden) {
+		t.Errorf("%s: the proxy recorded %v; want one refusal, 403 %s", what, a.refusals, code)
 	}
 }
 
@@ -349,6 +365,137 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 			b.post(t, post).refused(t, c.name, post)
 		})
 	}
+}
+
+// channelPosts are the requests a grant of the Legion Slack bot token carries, whoever's grant it
+// is: posts to a channel's id in each shape Slack reads, and every request that is no post.
+func channelPosts() []slackRow {
+	jsonType := [][2]string{{"Content-Type", slackJSON}}
+	return []slackRow{
+		{"slack-post.ts's own post to a channel", jsonPost(postTo(channelA))},
+		{"a post to a private channel's G id", jsonPost(postTo(privateChannel))},
+		{"a form post to a channel", formPost("channel=" + channelB + "&text=the+release+notes+are+out")},
+		{"a post carrying blocks, which only a Limited grant refuses", jsonPost(`{"channel":"` + channelA + `","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"x"}}]}`)},
+		{"chat.postEphemeral to a person in a channel", slackPost{method: http.MethodPost, path: "/api/chat.postEphemeral", header: jsonType, body: `{"channel":"` + channelA + `","user":"` + person + `","text":"x"}`}},
+		{"chat.scheduleMessage to a channel", slackPost{method: http.MethodPost, path: "/api/chat.scheduleMessage", header: jsonType, body: `{"channel":"` + channelA + `","post_at":"1900000000","text":"x"}`}},
+		{"chat.meMessage in a channel", slackPost{method: http.MethodPost, path: "/api/chat.meMessage", header: jsonType, body: `{"channel":"` + privateChannel + `","text":"x"}`}},
+		{"a post whose arguments are its query", slackPost{method: http.MethodGet, path: slackPostPath + "?channel=" + channelA + "&text=x"}},
+		{"a read of a direct message's history", slackPost{method: http.MethodGet, path: "/api/conversations.history?channel=" + directMessage}},
+		{"a read of a thread's replies", slackPost{method: http.MethodGet, path: "/api/conversations.replies?channel=" + channelA + "&ts=" + slackThread}},
+		{"a read of a file", slackPost{method: http.MethodGet, path: "/api/files.info?file=F0FILE0001"}},
+	}
+}
+
+// directMessages are the requests that grant must not carry, each one a direct message or a post
+// whose channel the proxy cannot read.
+func directMessages(t *testing.T) []slackRow {
+	t.Helper()
+	jsonType := [][2]string{{"Content-Type", slackJSON}}
+	return []slackRow{
+		{"a post to a direct message", jsonPost(postTo(directMessage))},
+		{"a post to a person", jsonPost(postTo(person))},
+		{"a post to an Enterprise Grid person", jsonPost(postTo(gridPerson))},
+		{"a form post to a person", formPost("channel=" + person + "&text=x")},
+		{"a channel name, which only Slack resolves", jsonPost(postTo("#general"))},
+		{"a person's name", jsonPost(postTo("@someone"))},
+		{"a channel id in lower case", jsonPost(postTo("c0allowed1"))},
+		{"chat.postEphemeral in a direct message", slackPost{method: http.MethodPost, path: "/api/chat.postEphemeral", header: jsonType, body: `{"channel":"` + directMessage + `","user":"` + person + `","text":"x"}`}},
+		{"chat.scheduleMessage to a person", slackPost{method: http.MethodPost, path: "/api/chat.scheduleMessage", header: jsonType, body: `{"channel":"` + person + `","post_at":"1900000000","text":"x"}`}},
+		{"chat.meMessage in a direct message", slackPost{method: http.MethodPost, path: "/api/chat.meMessage", header: jsonType, body: `{"channel":"` + directMessage + `","text":"x"}`}},
+		{"conversations.open", slackPost{method: http.MethodPost, path: "/api/conversations.open", header: jsonType, body: `{"users":"` + person + `"}`}},
+		{"conversations.open as a GET", slackPost{method: http.MethodGet, path: "/api/conversations.open?users=" + person}},
+		{"conversations.open in another case", slackPost{method: http.MethodPost, path: "/api/Conversations.Open", header: jsonType, body: `{"users":"` + person + `"}`}},
+		{"chat.postMessage in another case", slackPost{method: http.MethodPost, path: "/api/CHAT.POSTMESSAGE", header: jsonType, body: postTo(person)}},
+		{"chat.postMessage spelled with an escape", slackPost{method: http.MethodPost, path: "/api/chat%2EpostMessage", header: jsonType, body: postTo(person)}},
+		{"a person in the query of a post to a channel", slackPost{method: http.MethodPost, path: slackPostPath + "?channel=" + person, header: jsonType, body: postTo(channelA)}},
+		{"a person as CHANNEL in the query", slackPost{method: http.MethodPost, path: slackPostPath + "?CHANNEL=" + person, header: jsonType, body: postTo(channelA)}},
+		{"a GET whose query names a person", slackPost{method: http.MethodGet, path: slackPostPath + "?channel=" + person + "&text=x"}},
+		{"JSON naming a person as CHANNEL beside a channel", jsonPost(`{"channel":"` + channelA + `","CHANNEL":"` + person + `","text":"x"}`)},
+		{"JSON repeating channel", jsonPost(`{"channel":"` + channelA + `","channel":"` + directMessage + `","text":"x"}`)},
+		{"JSON escaping a letter of channel", jsonPost(`{"chann\u0065l":"` + person + `","text":"x"}`)},
+		{"a form naming channel again as chann%65l", formPost("channel=" + channelA + "&chann%65l=" + person + "&text=x")},
+		{"JSON with a numeric channel", jsonPost(`{"channel":12345,"text":"x"}`)},
+		{"JSON naming no channel", jsonPost(`{"text":"x"}`)},
+		{"a post with no argument at all", slackPost{method: http.MethodPost, path: slackPostPath}},
+		{"JSON that is no object", jsonPost(`["` + person + `"]`)},
+		{"a second JSON value after the object", jsonPost(postTo(channelA) + `{"channel":"` + person + `"}`)},
+		{"a multipart/form-data body", multipartPost(t)},
+		{"a text/plain body", slackPost{method: http.MethodPost, path: slackPostPath, header: [][2]string{{"Content-Type", "text/plain; charset=utf-8"}}, body: postTo(channelA)}},
+		{"Content-Encoding: gzip", slackPost{method: http.MethodPost, path: slackPostPath,
+			header: [][2]string{{"Content-Type", slackJSON}, {"Content-Encoding", "gzip"}}, body: gzipped(t, postTo(channelA))}},
+		{"two Content-Type headers", slackPost{method: http.MethodPost, path: slackPostPath,
+			header: [][2]string{{"Content-Type", slackJSON}, {"Content-Type", slackForm}}, body: postTo(channelA)}},
+		{"a body over 1 MiB", jsonPost(paddedTo(maxSlackPostBody + 1))},
+	}
+}
+
+// TestTheLegionSlackBotTokenPostsOnlyInChannels: a grant of the Legion Slack bot token
+// (requests.AirlockSecret.ChannelsOnly) carries a post to a channel's id, and every read, and
+// refuses 403 DIRECT_MESSAGE_REFUSED, before any of it reaches Slack, a post to a direct message
+// or to a person, a post whose channel it cannot read, and conversations.open. A grant of any
+// other secret carries every one of those requests as before. A Limited grant of the token is held
+// to both rules, and a binding of the token that is no header swap carries nothing.
+// If this test fails because it is brittle, delete it.
+func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
+	t.Parallel()
+	r := newRuledRig(t, slackRules(), Options{})
+	value := map[string]string{requests.SlotValue: slackValue}
+	grantSlack(r, channelsOnlyPlaceholder, "grant-slack-channels-only", requests.AirlockSecret{Slots: value, ChannelsOnly: true})
+	grantSlack(r, unlimitedPlaceholder, "grant-slack-other", requests.AirlockSecret{Slots: value})
+	grantSlack(r, bothPlaceholder, "grant-slack-both", requests.AirlockSecret{Slots: value, Limited: true, Channels: []string{channelA, directMessage}, ChannelsOnly: true})
+	channelsOnlyClient, other := r.client(channelsOnlyPlaceholder), r.client(unlimitedPlaceholder)
+	served, refused := channelPosts(), directMessages(t)
+
+	for _, row := range served {
+		t.Run("served/"+row.name, func(t *testing.T) {
+			sendSlack(t, r, channelsOnlyClient, channelsOnlyPlaceholder, row.post).served(t, row.name, row.post, slackValue)
+		})
+	}
+	for _, row := range refused {
+		t.Run("refused/"+row.name, func(t *testing.T) {
+			sendSlack(t, r, channelsOnlyClient, channelsOnlyPlaceholder, row.post).refusedAs(t, row.name, row.post, codeChannelsOnly, channelsOnly)
+		})
+	}
+	for _, row := range append(served, refused...) {
+		t.Run("another secret/"+row.name, func(t *testing.T) {
+			sendSlack(t, r, other, unlimitedPlaceholder, row.post).served(t, row.name+", by a grant of another secret", row.post, slackValue)
+		})
+	}
+
+	t.Run("a Limited grant whose owner listed a direct message", func(t *testing.T) {
+		both := r.client(bothPlaceholder)
+		toDirect := jsonPost(postTo(directMessage))
+		sendSlack(t, r, both, bothPlaceholder, toDirect).refusedAs(t, "a post to the listed direct message", toDirect, codeChannelsOnly, channelsOnly)
+		toA := jsonPost(postTo(channelA))
+		sendSlack(t, r, both, bothPlaceholder, toA).served(t, "a post to the listed channel", toA, slackValue)
+		toUnlisted := jsonPost(postTo(unlisted))
+		sendSlack(t, r, both, bothPlaceholder, toUnlisted).refused(t, "a post to a channel nobody listed", toUnlisted)
+	})
+
+	t.Run("a binding of the token that is no header swap", func(t *testing.T) {
+		aws := newAWSRig(t, false)
+		values := map[string]string{requests.SlotAWSAccessKeyID: awsRealKeyID, requests.SlotAWSSecretAccessKey: awsRealSecret}
+		aws.grants.setValues(testGrantID, map[string]requests.AirlockSecret{awsName: {Slots: values, ChannelsOnly: true}})
+		post := jsonPost(postTo(channelA))
+		request := awsRequest(t, post.method, "https://"+boundHost+post.path, post.body, "execute-api", false, "Content-Type", slackJSON)
+		sendRequest(t, aws, aws.client(awsKeyPlaceholder), request).refusedAs(t, "a ChannelsOnly name of way sign", post, codeChannelsOnly, channelsOnly)
+	})
+}
+
+// TestAProfileOfTheLegionSlackBotTokenPostsOnlyInChannels: the real machine releases a profile
+// whose source is LEGION_SLACK_BOT_TOKEN as ChannelsOnly, though the session asks for it by another
+// name and names a public project alone, which limits nothing: the proxy carries its post to a
+// channel nobody listed and refuses its post to a person 403 DIRECT_MESSAGE_REFUSED.
+// If this test fails because it is brittle, delete it.
+func TestAProfileOfTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
+	t.Parallel()
+	public := projectaccesstest.Row{Visibility: "public", Owner: slackOwner, SlackChannels: []string{channelA}}
+	profile := `{"name": "` + slackName + `", "source": "` + policy.LegionSlackBotToken + `"}`
+	b := newSlackBrokerOf(t, policy.LegionSlackBotToken, []string{profile}, map[string]projectaccesstest.Row{privKey: public}, privKey)
+	toUnlisted := jsonPost(postTo(unlisted))
+	b.post(t, toUnlisted).served(t, "a post to a channel nobody listed", toUnlisted, slackValue)
+	toPerson := jsonPost(postTo(person))
+	b.post(t, toPerson).refusedAs(t, "a post to a person", toPerson, codeChannelsOnly, channelsOnly)
 }
 
 // ownerChangeHeard is how long a running proxy may go on spending an owner's old list: the
@@ -463,9 +610,17 @@ func (b *slackBroker) post(t *testing.T, p slackPost) slackAnswer {
 // t when BROKER_TEST_DATABASE_URL is unset (storetest.Open).
 func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
 	t.Helper()
+	return newSlackBrokerOf(t, slackName, nil, rows, projects...)
+}
+
+// newSlackBrokerOf is newSlackBroker with the token stored under the name source and the profiles
+// file holding profiles: the session asks for slackName all the same, which a profile names where
+// source is another name.
+func newSlackBrokerOf(t *testing.T, source string, profiles []string, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
+	t.Helper()
 	st := storetest.Open(t)
-	file := policytest.KindsFileOf(slackKindJSON)
-	token := policytest.Proxied(policytest.Secret(slackName, policy.OwnerShared, policy.TierAgent, slackValue), "slack")
+	file := policytest.KindsFileOf(slackKindJSON, profiles...)
+	token := policytest.Proxied(policytest.Secret(source, policy.OwnerShared, policy.TierAgent, slackValue), "slack")
 	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
 	local := memory.New(token)
 	loader := policytest.Loader(local)
