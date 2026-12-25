@@ -427,7 +427,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if taskReport.historical {
-			return write.historicalTaskReport(launch, input, taskReport, afterReceipt)
+			return s.historicalTaskReport(write, launch, input, taskReport, afterReceipt)
 		}
 		role = taskReport.attempt.Definition.Role
 	}
@@ -451,7 +451,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
+		noticeBasis = taskReport.workflow.TaskNoticeBasis()
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
 			return nil, err
 		}
@@ -472,6 +474,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if taskReport != nil {
+		notices, err := appendTaskDependentNotices(ctx, write.tx, s.deps.Events, write.issue, noticeBasis)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, notices...)
 	}
 	write.events = events
 	return receipt, nil

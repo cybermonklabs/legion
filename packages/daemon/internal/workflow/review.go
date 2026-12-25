@@ -529,7 +529,7 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (cl
 }
 
 func (e *Engine) recordGitHubReview(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) error {
-	pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || fact.ID == 0 {
 		return err
 	}

@@ -270,7 +270,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 			}
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, revision)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events"):
+		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -291,7 +291,9 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, func(spec *intake.ConsumerSpec) {
+		spec.NakDelay = time.Millisecond
+	})
 	defer consumers.Close()
 	through := r.publish(event)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the stale read of issue revision 8", "the published revision requires 9", staleRead)
@@ -383,7 +385,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 7)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events"):
+		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -434,6 +436,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	proxy.Cut()
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the issue receiver disconnected", "the next notification must not reach it", states)
 	r.board.show(issue, "in_progress")
+	r.board.listing()
 	visible.Store(true)
 	seq := r.publish(missing)
 	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
@@ -451,6 +454,67 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	if reads := historyReads.Load(); reads != 0 {
 		t.Fatalf("recovering the current issue read event history %d times", reads)
 	}
+}
+
+func TestTaskReceiverDetectsADeletedStreamSequenceWhileConnected(t *testing.T) {
+	t.Parallel()
+	t.Run("between deliveries", func(t *testing.T) {
+		t.Parallel()
+		testConnectedTaskStreamGap(t, false)
+	})
+	t.Run("before the first delivery", func(t *testing.T) {
+		t.Parallel()
+		testConnectedTaskStreamGap(t, true)
+	})
+}
+
+func testConnectedTaskStreamGap(t *testing.T, firstMissing bool) {
+	t.Helper()
+	r := newBusRig(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	issue := r.key(1)
+	gap := make(chan struct{}, 1)
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	consumers, err := intake.OpenConsumers(ctx, r.js, r.st.Pool(), intake.ConsumerSpec{
+		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
+		HandoffIssue: func(_ context.Context, _ intake.IssueHint, applied func(error)) bool {
+			applied(nil)
+			return true
+		},
+		DispatchGap: func() {
+			select {
+			case gap <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumers.Close()
+	first := r.publish(r.issueUpdated(issue, "in_progress", 1))
+	missing := r.publish(r.issueUpdated(issue, "in_progress", 2))
+	last := r.publish(r.issueUpdated(issue, "in_progress", 3))
+	if missing != first+1 || last != missing+1 {
+		t.Fatalf("fixture messages have stream sequences %d, %d, %d, want consecutive sequences", first, missing, last)
+	}
+	if firstMissing {
+		missing = first
+	}
+	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteMsg(ctx, missing); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumers.StartDispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.handled(last)
+	testwait.ReceiveWithin(t, taskCutoverObservation, "recovery of the missing JetStream sequence", "the broker delivered consecutive consumer sequences on the same connection", gap)
 }
 
 func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
@@ -658,15 +722,17 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			if event.Type == kind {
-				hint := intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: event.Type == "issue.updated"}
-				if err := queue.reconcile(ctx, hint); err != nil {
-					t.Fatalf("apply the committed %s of %s: %v", kind, issue, err)
-				}
-				return hint
+				return intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: event.Type == "issue.updated"}
 			}
 		}
 		t.Fatalf("Dispatch did not record a %s for %s", kind, issue)
 		return intake.IssueHint{}
+	}
+	receive := func(hint intake.IssueHint) {
+		t.Helper()
+		if err := queue.reconcile(ctx, hint); err != nil {
+			t.Fatalf("apply the committed %s of %s: %v", hint.Kind, hint.Issue, err)
+		}
 	}
 	source := func(issue, want string) {
 		t.Helper()
@@ -675,11 +741,17 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 			t.Errorf("stop source of %s = %q, want %q: %v", issue, got, want, err)
 		}
 	}
-	write(ancestor, map[string]any{"status": "backlog"}, "issue.updated")
+	receive(write(ancestor, map[string]any{"status": "backlog"}, "issue.updated"))
 	source(nested, ancestor)
 	source(sibling, "")
 	rootStop := write(root, map[string]any{"labels": []string{}}, "issue.updated")
+	receive(rootStop)
 	source(nested, ancestor)
+	source(sibling, root)
+	rootResume := write(root, map[string]any{"status": "todo", "labels": []string{"legion"}}, "issue.updated")
+	if err := queue.reconcile(ctx, rootResume); err == nil {
+		t.Error("root resume settled before the affected local attempt was released")
+	}
 	source(sibling, root)
 	w.releaseMark = new(projectRelease)
 	w.releaseMark.mark()
@@ -693,7 +765,7 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 			nestedAfterStop, siblingAfterStop, oldNested, oldSibling)
 	}
 
-	write(root, map[string]any{"status": "todo", "labels": []string{"legion"}}, "issue.updated")
+	receive(rootResume)
 	if err := queue.reconcile(ctx, rootStop); err != nil {
 		t.Fatalf("redeliver the previously applied root stop: %v", err)
 	}
@@ -707,7 +779,7 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 		t.Fatalf("after root resume: nested %q/%q; root-stopped sibling %q/%q, want no nested custody and a new sibling attempt for team %q",
 			newNested, newNestedTeam, newSibling, newSiblingTeam, siblingTeam)
 	}
-	write(root, map[string]any{"status": "done"}, "issue.closed")
+	receive(write(root, map[string]any{"status": "done"}, "issue.closed"))
 	source(nested, ancestor)
 	reconcile(nested)
 	if attempt, team := custody(nested); attempt != "" || team != "" {

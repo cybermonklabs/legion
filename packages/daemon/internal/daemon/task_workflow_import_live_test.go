@@ -57,11 +57,16 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if input.Server.Commit == input.Client.Commit || input.Old != nil || input.ViaSupport || input.Controls["twoTree"] != "" || input.Controls["rollback"] != "" {
 		t.Fatal("this case needs the pinned earlier writer and a separate candidate")
 	}
-	r := newLateCompletionLive(t, runtime.BackendOmp, input, "task-import", "")
+	writerInput := *input
+	writerInput.Old = &writerInput.Server
+	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 	original := r.twoTree.pane(worker)
+	if original.Claim.PluginContract != input.Server.Contract {
+		t.Fatalf("the original implementer uses contract %d, want the released writer's %d", original.Claim.PluginContract, input.Server.Contract)
+	}
 	originalWorkspace := taskImportWorkspace(t, original)
 	workspaceIdentity, err := os.Stat(originalWorkspace)
 	if err != nil {

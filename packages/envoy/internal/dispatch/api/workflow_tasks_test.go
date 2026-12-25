@@ -889,3 +889,42 @@ func TestTaskLaunchRetirementRecordsCheckoutMismatch(t *testing.T) {
 		t.Fatalf("retire a reported launch = %+v, want the original receipt %s", got, first.ID)
 	}
 }
+
+func TestBuiltInJoinerAcceptsItsBoundImplementationReport(t *testing.T) {
+	const resultHead = "abcdef0123456789abcdef0123456789abcdef01"
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "join", "role": "joiner", "workspace": "worktree"},
+		map[string]any{"id": "observe", "role": "observer"})
+	team := uuid.NewString()
+	worker := rig.worker(t, "session-bound-joiner")
+	attempt := rig.take(t, "join", team)
+	binding := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Session: worker.Token,
+		Repository: "acme/widgets", Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, attempt)}
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the joiner's exact checkout", rig.call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1", rig.daemon, binding), http.StatusOK))
+	if got := confirmed.Placement; got == nil || got.Workspace != "worktree" || got.Repository != "acme/widgets" || got.Revision != taskWorkflowHead {
+		t.Fatalf("joiner checkout = %+v, want acme/widgets at %s in its worktree", got, taskWorkflowHead)
+	}
+	facts := report.Facts{Summary: "Joined the inputs", Commit: resultHead,
+		Body: fmt.Sprintf(`{"head":%q,"summary":"Joined the inputs"}`, resultHead)}
+	observer := rig.worker(t, "session-bound-observer")
+	other := rig.take(t, "observe", team)
+	otherBinding := rig.confirm(t, other, team, observer)
+	wantStatus(t, "refuse implementation JSON from a role with no handoff phase",
+		rig.submit(t, other, otherBinding, observer, facts), http.StatusBadRequest)
+	wantStatus(t, "refuse the same JSON with a different launch binding",
+		rig.submit(t, attempt, uuid.NewString(), worker, facts), http.StatusConflict)
+
+	received := decodeBody[report.Receipt](t, wantStatus(t, "accept implementing JSON from the exact bound joiner",
+		rig.submit(t, attempt, binding.BindingID, worker, facts), http.StatusOK))
+	if !received.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) || received.Status != report.Accepted ||
+		received.Commit != resultHead || received.Body != facts.Body || received.HandoffID == "" {
+		t.Fatalf("receipt = %+v, want the accepted joiner report, its result head, and its implementation handoff", received)
+	}
+	path := "/api/v1/issues/" + rig.issue.Key + "/handoffs/implement/latest"
+	handoff := decodeBody[model.Handoff](t, wantStatus(t, "read the joined result as an implementation handoff",
+		dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	if handoff.ID != received.HandoffID || handoff.Body != facts.Body {
+		t.Fatalf("implementation handoff = %+v, want receipt handoff %s with the original body", handoff, received.HandoffID)
+	}
+}

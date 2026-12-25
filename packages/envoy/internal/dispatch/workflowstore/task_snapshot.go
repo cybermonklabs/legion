@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -451,23 +452,27 @@ func (w *TaskWorkflow) checkSet(repository, head string) *TaskCheckSet {
 	return nil
 }
 
-func (w *TaskWorkflow) TestingDecision(repository, head string) (string, int64) {
-	set := w.checkSet(repository, head)
+func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit string, historical bool) (string, int64) {
+	set := w.checkSet(placement.Repository, TestedHead(placement, commit))
 	if set == nil {
 		return "waiting", 0
 	}
-	if !set.Current || set.Serial == 0 {
+	if !set.Current || set.Serial == 0 || placement.PullRequest > 0 && !slices.Contains(set.pullRequests, placement.PullRequest) {
 		return "waiting", set.Serial
 	}
-	waiting := false
+	waiting, failed := false, false
 	for _, check := range set.Checks {
-		if check.CI != "" {
-			continue
+		switch {
+		case check.Cursor == 0 || check.CI != "" && !cicase.Ended(check.CI):
+			waiting = true
+		case check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail:
+			failed = true
+		case check.State != model.PassStandsYes:
+			waiting = true
 		}
-		if check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail && check.Cursor > 0 {
-			return "fail", set.Serial
-		}
-		waiting = waiting || check.Cursor == 0 || check.State != model.PassStandsYes
+	}
+	if failed && !(historical && waiting) {
+		return "fail", set.Serial
 	}
 	if waiting {
 		return "waiting", set.Serial
@@ -537,14 +542,12 @@ func (w *TaskWorkflow) derive() {
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
 		a.Delivered = !generated && pull != nil && pull.Protected && pull.Head == a.Report.Commit
-		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {
-			if a.Report != nil && a.Definition.Testing() && a.Decision != "fail" {
-				placement := latest.Placement
-				head := w.TestedHead(placement.Repository, placement.PullRequest, a.Report.Commit)
-				decision, _ := w.TestingDecision(placement.Repository, head)
-				if decision != "pass" {
-					a.Decision = decision
-				}
+		latest := a.LatestLaunch()
+		if latest != nil && latest.Placement != nil && a.Report != nil && uint64(latest.Number) == a.Report.Launch &&
+			a.Definition.Testing() && a.storedDecision == "pass" && !w.testingDecisionFinal(a) {
+			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
+			if decision != "pass" || serial < a.CheckSerial {
+				a.Decision = "waiting"
 			}
 		}
 	}

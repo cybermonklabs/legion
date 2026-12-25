@@ -176,10 +176,16 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 	if err != nil {
 		return err
 	}
+	event := intake.DispatchEventID(hint.Event)
+	if resume {
+		if err := q.requireStopReleases(ctx, snapshot, targets, event); err != nil {
+			return err
+		}
+	}
 	records := q.work.records
 	var changed []string
 	if err := store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := records.MarkProcessed(ctx, tx, "dispatch", intake.DispatchEventID(hint.Event))
+		fresh, err := records.MarkProcessed(ctx, tx, "dispatch", event)
 		if err != nil || !fresh {
 			return err
 		}
@@ -196,21 +202,69 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 		if key == hint.Issue {
 			continue
 		}
-		read := intake.IssueHint{Issue: key, Reload: true}
-		if !q.offer(ctx, read, q.retryAfter(ctx, read)) && ctx.Err() == nil {
-			q.deferRead(read)
-		}
+		q.wakeLifecycleIssue(ctx, key)
 	}
 	return nil
 }
 
+func (q *taskIssueQueue) requireStopReleases(ctx context.Context, source dispatch.WorkflowSnapshot, targets []string, event string) error {
+	type stopCustody struct {
+		Issue   string
+		TeamRun string
+	}
+	teams, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) ([]stopCustody, error) {
+		rows, err := tx.Query(ctx, `
+			select i.key, c.team_run::text from issues i
+			join task_issue_custody c on c.issue = i.key
+			where i.key = any($1::text[]) and i.stopped_by = $2
+			  and not exists (select 1 from processed_events where source = 'dispatch' and event_id = $3)`,
+			targets, source.Issue, event)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[stopCustody])
+	})
+	if err != nil {
+		return err
+	}
+	var releasing []string
+	for _, team := range teams {
+		current := source
+		if team.Issue != source.Issue {
+			current, err = q.client.WorkflowSnapshot(ctx, team.Issue)
+			if err != nil {
+				return err
+			}
+			if current.Issue != team.Issue || current.Project != source.Project {
+				return fmt.Errorf("received workflow %s from project %s while checking releases for %s", current.Issue, current.Project, team.Issue)
+			}
+		}
+		for _, slot := range current.Tasks {
+			if !slot.Cancelled && slot.Attempt != "" && slot.TeamRun == team.TeamRun {
+				releasing = append(releasing, team.Issue)
+				q.wakeLifecycleIssue(ctx, team.Issue)
+				break
+			}
+		}
+	}
+	if len(releasing) != 0 {
+		return fmt.Errorf("resume of %s waits for local task custody to be released in %v", source.Issue, releasing)
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
+	read := intake.IssueHint{Issue: issue, Reload: true}
+	if !q.offer(ctx, read, q.retryAfter(ctx, read)) && ctx.Err() == nil {
+		q.deferRead(read)
+	}
+}
+
 func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string) ([]string, error) {
-	pending := []string{source}
 	targets := []string{source}
 	seen := map[string]bool{source: true}
-	for len(pending) != 0 {
-		parent := pending[0]
-		pending = pending[1:]
+	for i := 0; i < len(targets); i++ {
+		parent := targets[i]
 		children, err := q.work.dispatch.ListChildren(ctx, parent)
 		if err != nil {
 			return nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
@@ -220,7 +274,6 @@ func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string) ([]
 				continue
 			}
 			seen[child.Key] = true
-			pending = append(pending, child.Key)
 			targets = append(targets, child.Key)
 		}
 	}

@@ -419,6 +419,112 @@ test("replay keeps each offline launch until Dispatch answers for that session a
   expect(routes).toEqual([]);
 });
 
+test("a bound report can be corrected after Dispatch rejects its input", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000141";
+  const binding = "00000000-0000-4000-8000-000000000142";
+  const input = {
+    op: "handoff_complete",
+    summary: "An input failed.",
+    verdict: "fail",
+    report: IMPLEMENTED,
+    task_report: { run, launch: 2, binding_id: binding, phase: "testing" },
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000143",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: "An input failed.",
+    body: IMPLEMENTED,
+    failed_tasks: ["input-a"],
+    status: "accepted",
+  };
+  const sent: unknown[] = [];
+  const fetchReport = (async (_input, init) => {
+    const submission = JSON.parse(String(init?.body));
+    sent.push(submission);
+    if (submission.failed_tasks?.[0] === "input-a") return Response.json(receipt);
+    return Response.json(
+      { code: "RUN_REPORT_INPUT", error: "the failing task must name the attested tasks it failed" },
+      { status: 400 }
+    );
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
+  );
+  await expect(
+    executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })
+  ).resolves.toEqual(receipt);
+  const original = {
+    launch: 2,
+    binding_id: binding,
+    summary: "An input failed.",
+    verdict: "fail",
+    commit: REPORT.commit,
+    body: IMPLEMENTED,
+  };
+  expect(sent).toEqual([original, { ...original, failed_tasks: ["input-a"] }]);
+  expect(routes).toEqual([]);
+});
+
+test("a generic Dispatch 400 preserves the first bound report bytes", async () => {
+  const { ops } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000151";
+  const binding = "00000000-0000-4000-8000-000000000152";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000153",
+    issue: "LEGION-208",
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: "Tests passed.",
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (_input, init) => {
+    sent.push(String(init?.body));
+    if (sent.length === 1) {
+      return Response.json(
+        { code: "BAD_REQUEST", error: "RUN_REPORT_INPUT is not the code of this refusal" },
+        { status: 400 }
+      );
+    }
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    verdict: "pass",
+    report: IMPLEMENTED,
+    task_report: { run, launch: 3, binding_id: binding, phase: "testing" },
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow("BAD_REQUEST");
+  await expect(
+    executePhaseOp(bound, { ...input, summary: "Changed after the generic refusal." })
+  ).resolves.toEqual(receipt);
+  expect(JSON.parse(sent[0] ?? "null")).toMatchObject({
+    summary: "Tests passed.",
+    binding_id: binding,
+  });
+  expect(sent).toEqual([sent[0], sent[0]]);
+});
+
 test("a bound report can be repeated unchanged after a lost answer without contacting the daemon", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000007";
@@ -481,7 +587,9 @@ test("a bound report can be repeated unchanged after a lost answer without conta
   await expect(executePhaseOp(bound, input)).rejects.toThrow(
     "Dispatch did not confirm the task report."
   );
-  await expect(executePhaseOp(bound, input)).resolves.toEqual({
+  await expect(
+    executePhaseOp(bound, { ...input, summary: "Changed after the loss" })
+  ).resolves.toEqual({
     ...receipt,
     status: "returned",
     reason: "Run [redacted] needs a current test head.",

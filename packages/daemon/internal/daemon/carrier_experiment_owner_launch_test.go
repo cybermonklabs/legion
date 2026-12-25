@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -31,6 +33,17 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	grant := rig.admit(issue.Key)
 	architect := rig.architects[issue.Key]
 	rig.ready(issue.Key)
+	worker := dialShim(t, "unix://"+filepath.Join(rig.cfg.StateDir, streamSocket), architect.launch.BootToken)
+	first := worker.prompt()
+	if pending := rig.d.claim(architect.launch.Claim).Pending; pending == nil || pending.ID != first.DeliveryID {
+		t.Fatalf("the architect's first prompt %s did not match the queued delivery %+v", first.DeliveryID, pending)
+	}
+	workTurn(worker, first)
+	testwait.Eventually(t, "the architect's first turn to settle before it takes implementation", func() bool {
+		c := rig.d.claim(architect.launch.Claim)
+		return c.State == string(supervise.StateIdle) && c.Pending == nil
+	})
+	worker.end()
 	id := rig.uploadDocument(issue.Key, "plan.md", ":::plan_task{#owner-proposal role=\"implementer\" merges=\"false\"}\nImplement this.\n:::\n")
 	if proposal := rig.givePlan(issue.Key, id, grant); proposal.status != http.StatusConflict {
 		t.Fatalf("owner-alone did not refuse the authored replacement: %d", proposal.status)

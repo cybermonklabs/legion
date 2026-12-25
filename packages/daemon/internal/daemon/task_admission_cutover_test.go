@@ -196,7 +196,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			}
 			snapshot.Tasks = []dispatch.WorkflowTaskSlot{task}
 			answer = snapshot
-			if taskAdmissionSlot(req.Context(), t, r, child) {
+			if taskAdmissionSlot(t.Context(), t, r, child) {
 				signal(childRead)
 			}
 		case cutoverSnapshot(req, waitingChild):

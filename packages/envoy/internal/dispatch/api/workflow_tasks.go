@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -577,7 +578,7 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	return place, nil
 }
 
-func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) (string, int64, []string, error) {
+func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical bool) (string, int64, []string, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -593,10 +594,17 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		return facts.Verdict, 0, nil, nil
 	}
-	if a.Definition.Checking() && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
+	role, roleType := a.Definition.Role, a.Definition.Type
+	reviewing := role != "acceptance" && !a.Definition.Testing() &&
+		(role == "reviewer" || roleType == "review" || roleType == "reviewing")
+	if reviewing && placement.Revision != "" && facts.Commit == "" {
+		return "", 0, nil, errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
+	}
+	checking := reviewing || a.Definition.Checking()
+	if checking && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		return "", 0, nil, errReportStale
 	}
-	if a.Definition.Checking() && !a.Definition.Testing() && facts.Verdict == "" {
+	if checking && !a.Definition.Testing() && facts.Verdict == "" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")
 	}
 	decision, serial := facts.Verdict, int64(0)
@@ -604,9 +612,9 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		decision = "pass"
 	}
 	if a.Definition.Testing() {
-		decision, serial = workflow.TestingDecision(placement.Repository, workflow.TestedHead(placement.Repository, placement.PullRequest, facts.Commit))
+		decision, serial = workflow.TestingDecision(placement, facts.Commit, historical)
 	}
-	if !workflow.InputsCurrent(a) && decision == "pass" && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
+	if !historical && decision == "pass" && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID)
 	}) {
 		decision = "stale"
@@ -656,7 +664,9 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if strings.TrimSpace(facts.Summary) == "" {
 		return nil, errorf(apicode.RunReportInput, "summary is required")
 	}
-	if phase := report.HandoffPhase(a.Definition.Role); facts.Body == "" && phase != "" || facts.Body != "" && phase == "" {
+	role := a.Definition.Role
+	phase := report.HandoffPhase(role)
+	if facts.Body == "" && phase != "" && role != "joiner" || facts.Body != "" && phase == "" {
 		return nil, errorf(apicode.RunReportInput, "the task report's handoff body does not match its role")
 	}
 	if facts.Body != "" {
@@ -664,14 +674,14 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts)
+	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
 	if err != nil {
 		return nil, err
 	}
 	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }
 
-func (write *runReportWrite) historicalTaskReport(launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string) (report.Receipt, error) {
+func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string) (report.Receipt, error) {
 	ctx := write.request.Context()
 	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
 		return report.Receipt{}, errReportHeld
@@ -692,7 +702,34 @@ func (write *runReportWrite) historicalTaskReport(launch workflowstore.RunLaunch
 			}
 		}
 	}
+	if task.decision == "waiting" && task.attempt.Definition.Testing() {
+		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, launch.Placement); err != nil {
+			return report.Receipt{}, err
+		}
+	}
 	return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
+}
+
+func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, placement *report.Placement) error {
+	ctx := write.request.Context()
+	var architect string
+	err := write.tx.QueryRow(ctx, `select session from issue_role_session_holders
+		where issue_key = $1 and role = 'architect' and daemon_proven
+		order by works_step desc, recorded_at desc, session collate "C" desc limit 1`, write.issue).Scan(&architect)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	reason := "the report and launch identify no tested revision"
+	if head := workflowstore.TestedHead(placement, receipt.Commit); head != "" {
+		reason = fmt.Sprintf("the applicable check states at revision `%s` were inconclusive", head)
+	}
+	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, attempt.Task, reason)
+	events, err := appendTaskNotices(ctx, write.tx, s.deps.Events, write.issue, []taskNoticeMessage{{session: architect, body: body}})
+	write.events = append(write.events, events...)
+	return err
 }
 
 func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, task workflowstore.PlanTask) error {

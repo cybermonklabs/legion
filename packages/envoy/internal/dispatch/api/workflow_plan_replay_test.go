@@ -1,0 +1,73 @@
+package api
+
+import (
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestReplayingAnAuthoredTaskPlanLeavesItsAttemptAndEventUnchanged(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n")
+	planID := uuid.NewString()
+	href := "/plans/" + planID
+	body := map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1,
+		"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": false}},
+	}
+	before := rig.snapshot(t)
+	if len(before.Plan.Tasks) != 0 || len(before.Attempts) != 0 || len(planEventsOf(t, rig.database, rig.issue.Key)) != 0 {
+		t.Fatalf("expected a new issue with no selected plan, attempt, or plan event: %+v", before)
+	}
+	write := func() model.PlanRecord {
+		t.Helper()
+		return decodeBody[model.PlanRecord](t, wantStatus(t, "select the authored plan",
+			rig.call(t, http.MethodPut, href, rig.daemon, body), http.StatusOK))
+	}
+	first := write()
+	if first.ID != planID || first.ArtifactID == nil || *first.ArtifactID != doc.ID || first.Version == nil || *first.Version != 1 ||
+		len(first.Tasks) != 1 || first.Tasks[0].ID != "work" || first.Tasks[0].BlockID == "" {
+		t.Fatalf("first selection = %+v, want document %s version 1 with one stable work task", first, doc.ID)
+	}
+	events := planEventsOf(t, rig.database, rig.issue.Key)
+	if len(events) != 1 || !reflect.DeepEqual(events[0].Record.PlanRecord, first) {
+		t.Fatalf("first selection recorded %+v, want one event for the selected plan", events)
+	}
+	team := uuid.NewString()
+	attempt := rig.take(t, "work", team)
+	standing := rig.snapshot(t)
+	if len(standing.Attempts) != 1 || standing.Attempts[0].ID != attempt {
+		t.Fatalf("taking work stored %+v, want its one current attempt %s", standing.Attempts, attempt)
+	}
+	rowVersions := func() [2]string {
+		t.Helper()
+		var versions [2]string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select s.xmin::text, a.xmin::text
+			from workflow_task_slots s join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
+			where s.issue_key = $1 and s.task_id = 'work' and a.id = $2::uuid`, rig.issue.Key, attempt).
+			Scan(&versions[0], &versions[1]); err != nil {
+			t.Fatalf("read the current slot and attempt rows for %s: %v", attempt, err)
+		}
+		return versions
+	}
+	firstRows := rowVersions()
+
+	if again := write(); !reflect.DeepEqual(again, first) {
+		t.Fatalf("repeated selection = %+v, want the original %+v", again, first)
+	}
+	if after := rig.snapshot(t); !reflect.DeepEqual(after, standing) {
+		t.Fatalf("repeated selection changed the workflow: before %+v, after %+v", standing, after)
+	}
+	if after := planEventsOf(t, rig.database, rig.issue.Key); !reflect.DeepEqual(after, events) {
+		t.Fatalf("repeated selection changed committed plan events: before %+v, after %+v", events, after)
+	}
+	if after := rowVersions(); after != firstRows {
+		t.Fatalf("repeated selection rewrote the current slot or attempt: before %v, after %v", firstRows, after)
+	}
+}

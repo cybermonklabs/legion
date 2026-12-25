@@ -201,6 +201,8 @@ if [[ -n "$upgrade_case" ]]; then
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
       live_daemon_proof "$release task workflow upgrade" task-workflow-upgrade \
         TestTaskWorkflowImportContinuesAReleasedWriterLive "$proof_evidence" 30m '' "$stamp"
+      grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$proof_evidence/proof.log" ||
+        refuse_input "$release did not supply the fixture through its released writer"
       jq -e '.complete == true' "$proof_evidence/task-import-complete.json" >/dev/null
     )
     release_status=$?

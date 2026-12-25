@@ -943,6 +943,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err != nil {
 		return nil, err
 	}
+	var noticeBasis workflowstore.TaskNoticeBasis
+	if taskWorkflow {
+		before, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		noticeBasis = before.TaskNoticeBasis()
+	}
 	artifact := computed.artifact
 	var events []model.Event
 	taskHeads := map[checkSetKey]bool{}
@@ -1117,6 +1125,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					events = append(events, wake)
 				}
 			}
+			notices, err := appendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, notices...)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
