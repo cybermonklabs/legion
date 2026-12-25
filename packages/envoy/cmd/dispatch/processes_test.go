@@ -306,8 +306,6 @@ func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStr
 		return info.NumPending == 0 && info.NumAckPending == 0 &&
 			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
 	}
-	// Each poll is a JetStream API request to the servers under test, so it runs every 100 ms, not
-	// at testwait.Poll's 10 ms as testwait.HeldBeforeGiveUp would.
 	if testwait.Holds(testwait.UntilGiveUp(t), 100*time.Millisecond, drained) {
 		return
 	}
