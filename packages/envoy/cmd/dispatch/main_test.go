@@ -1729,6 +1729,34 @@ var twoBuildCLIDir string
 
 const serverTag = "testhooks"
 
+func eagerDispatchTemplates() []storetest.Filled {
+	if flag.Lookup("test.list").Value.String() != "" || flag.Lookup("test.count").Value.String() == "0" {
+		return nil
+	}
+	path := os.Getenv("GO_TEST_SHARD_TESTS")
+	if path == "" {
+		return nil
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		panic(fmt.Sprintf("read the tests of this shard from %s: %v", path, err))
+	}
+	shard := strings.Fields(string(contents))
+	var filled []storetest.Filled
+	for _, template := range []struct {
+		consumer string
+		filled   storetest.Filled
+	}{
+		{"TestDispatchBootFillsIssueSessionsBeforeItStartsAReader", issueSessionsBootTemplate},
+		{"TestKeywordVersionsRestoreWritesEachWholeVectorBack", restoreTemplate},
+	} {
+		if slices.Contains(shard, template.consumer) && selectedTopLevel(template.consumer) {
+			filled = append(filled, template.filled)
+		}
+	}
+	return filled
+}
+
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
@@ -1756,7 +1784,7 @@ func TestMain(m *testing.M) {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, !set, issueSessionsBootTemplate, restoreTemplate)
+			}, !set, eagerDispatchTemplates()...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {

@@ -222,10 +222,11 @@ var _ = declareRoute(routeDecl{
 		"pull request again to prove its credit. A still-unproven head stays a basis and each result placed " +
 		"at it reads unknown for read_failed, as does the head where it is a subject. Its uncertainty changes " +
 		"the aggregate only where it can change the required heads or whether a result stands: an older " +
-		"unproven pass does not hide a definite newer proven before_merge subject. A default_branch " +
-		"comparison accounts for each independently possible newest merge, and an uncertain after_merge " +
-		"selection retains the known branch to rule out commits it does not carry. A read that names a " +
-		"commit (?at=) takes each stored credit as it stands.\n\n" +
+		"unproven pass does not hide a definite newer proven before_merge subject. This relevance follows " +
+		"the result's matched repository-qualified basis, not another repository's row at the same commit. " +
+		"A default_branch comparison accounts for each independently possible newest merge, and an uncertain " +
+		"after_merge selection retains the known branch to rule out commits it does not carry, unless " +
+		"discovery failed in that result's repository. A read that names a commit (?at=) takes each stored credit as it stands.\n\n" +
 		"In event mode, Dispatch reads each check CI proves from its own CI record of each head, written by the CI lane's " +
 		"check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs and the backfill. " +
 		"That read sends GitHub no request for CI; legacy mode can still read CI from GitHub. Each distinct repository and head " +
@@ -301,7 +302,8 @@ var _ = declareRoute(routeDecl{
 		"completed_at. observed has the conclusion, up to " + ciObservedOutputRunesText + " runes of combined output title and summary, " +
 		"and the URL on separate lines. Counts are zero, screenshots is [] and event_seq is absent. Dispatch " +
 		"stores no derived result. The same comparison rules determine commit_stands and pass_stands for " +
-		"recorded and derived results.\n\n" +
+		"recorded and derived results, preferring a proven matching basis in the result's repository " +
+		"without adding required subjects.\n\n" +
 		"A check with ci_check that does not meet the CI rules, or already has a recorded result, reads as an " +
 		"ordinary check.\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +

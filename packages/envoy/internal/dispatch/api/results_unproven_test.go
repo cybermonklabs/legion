@@ -1156,7 +1156,7 @@ func storedStamp(t *testing.T, rig *diagnosticsRig, number int) headStamp {
 		from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&stamp.complete, &stamp.by); err != nil {
 		t.Fatalf("read the stamp of %s#%d: %v", parityRepo, number, err)
 	}
-	heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), pool, rig.issue, delivery.HeadAnswers{}, nil)
+	heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), pool, rig.issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("read the heads of %s: %v", rig.issue, err)
 	}
@@ -1178,8 +1178,9 @@ func TestAnOlderUnprovenPassDoesNotObscureANewerProvenMergedSubject(t *testing.T
 					rig := newDiscoveryRig(t, appKey, "OLDER")
 					rig.upload(t, parityBeforeMergeCheck)
 					rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+					const failure = "failure at the proven head"
 					if failAtProven {
-						rig.record(t, "failure at the proven head", "k1", "fail", headCommit)
+						rig.record(t, failure, "k1", "fail", headCommit)
 					}
 					older, newer := time.Duration(0), time.Hour
 					if newerUnproven {
@@ -1192,18 +1193,33 @@ func TestAnOlderUnprovenPassDoesNotObscureANewerProvenMergedSubject(t *testing.T
 					rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
 					read, _ := rig.read(t, caller, "the read of an unproven pass beside the selected merged subject")
 					check := checkOf(t, read, "k1")
-					want, commit := model.PassStandsNo, headCommit
+					want, commit, reason := model.PassStandsNo, headCommit, model.PassSubjectReasonNoResult
+					var results []string
+					if failAtProven {
+						reason, results = model.PassSubjectReasonFail, []string{rig.ids[failure]}
+					}
 					if newerUnproven {
-						want, commit = model.PassStandsUnknown, unheadedCommit
+						want, commit, reason, results = model.PassStandsUnknown, unheadedCommit, model.PassSubjectReasonReadFailed, nil
 					}
-					if check.PassStands.Answer != want || len(check.PassStands.Subjects) != 1 ||
-						check.PassStands.Subjects[0].Basis.Commit != commit || check.PassStands.Subjects[0].Answer != want {
-						t.Errorf("k1 stands %+v, want %s with sole subject %s", check.PassStands, want, commit)
+					if check.PassStands.Answer != want || len(check.PassStands.Subjects) != 1 {
+						t.Fatalf("k1 stands %+v, want %s with sole subject %s", check.PassStands, want, commit)
 					}
-					for _, result := range check.Results {
-						if result.CommitSHA == unheadedCommit && (result.CommitStands == nil || result.CommitStands.Answer != model.CommitUnknown) {
-							t.Errorf("the unproven pass stands %+v, want its individual uncertainty retained", result.CommitStands)
-						}
+					subject := check.PassStands.Subjects[0]
+					number := 61
+					if newerUnproven {
+						number = 62
+					}
+					if subject.Basis.Kind != model.CheckBasisPullRequest || subject.Basis.Repo != "" ||
+						subject.Basis.PullRequest == nil || *subject.Basis.PullRequest != number || !subject.Basis.Merged ||
+						subject.Basis.Commit != commit || subject.Answer != want || subject.Reason != reason || !slices.Equal(subject.Results, results) {
+						t.Errorf("the merged subject is %+v, want %s at %s for %s with results %v", subject, want, commit, reason, results)
+					}
+					pass := resultRead(t, read, "k1", rig.ids[passAtUnheaded])
+					if pass.CommitStands == nil || pass.CommitStands.Answer != model.CommitUnknown || pass.CommitStands.Reason != model.ReasonReadFailed {
+						t.Errorf("the recorded unproven pass stands %+v, want its individual read_failed uncertainty retained", pass.CommitStands)
+					}
+					if failAtProven {
+						resultRead(t, read, "k1", rig.ids[failure])
 					}
 				})
 			})
@@ -1299,6 +1315,94 @@ func TestALoneUnprovenParentsCIDetailNamesTheParentPullRequest(t *testing.T) {
 		want, wrong := parityParentRepo+"#7", parityRepo+"#7"
 		if !strings.Contains(ci.Detail, want) || strings.Contains(ci.Detail, wrong) {
 			t.Errorf("CI detail %q must name the parent pull request %s, not the fork's %s", ci.Detail, want, wrong)
+		}
+	})
+}
+
+func TestAProvenLinkedHeadAtTheSameCommitDoesNotMakeAnOlderOwnPassRelevant(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, failAtSubject := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail-at-subject=%t", failAtSubject), func(t *testing.T) {
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiscoveryRig(t, appKey, "OWNREL")
+				rig.upload(t, parityBeforeMergeCheck)
+				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				const failure = "failure at the selected own head"
+				if failAtSubject {
+					rig.record(t, failure, "k1", "fail", headCommit)
+				}
+				storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue,
+					issueMerge{62, unheadedCommit, "work/62", "main", unprovenOlderMerge, true, true, 0})
+				storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue,
+					issueMerge{61, headCommit, "work/61", "main", afterMergeM, true, false, time.Hour})
+				rig.stack.github.linksTo(parityLinked{held: []string{linkedUnheadedCommit}, states: map[int]string{9: "merged"}})
+				linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/9")
+				storeIssueMerge(t, rig.stack.rig.database, parityLinkedRepo, "",
+					issueMerge{9, unheadedCommit, "work/9", "main", linkedUnheadedCommit, false, false, -time.Hour})
+				rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+				read, _ := rig.read(t, caller, "the older own pass beside an unrelated proven linked head at the same commit")
+				check := checkOf(t, read, "k1")
+				if check.PassStands.Answer != model.PassStandsNo || len(check.PassStands.Subjects) != 1 {
+					t.Fatalf("k1 stands %+v, want no at the sole newer own subject", check.PassStands)
+				}
+				subject := check.PassStands.Subjects[0]
+				reason := model.PassSubjectReasonNoResult
+				var results []string
+				if failAtSubject {
+					reason, results = model.PassSubjectReasonFail, []string{rig.ids[failure]}
+					resultRead(t, read, "k1", rig.ids[failure])
+				}
+				if subject.Basis.Kind != model.CheckBasisPullRequest || subject.Basis.Repo != "" ||
+					subject.Basis.PullRequest == nil || *subject.Basis.PullRequest != 61 || !subject.Basis.Merged ||
+					subject.Basis.Commit != headCommit || subject.Answer != model.PassStandsNo ||
+					subject.Reason != reason || !slices.Equal(subject.Results, results) {
+					t.Errorf("the selected subject is %+v, want no at %s for %s with results %v", subject, headCommit, reason, results)
+				}
+				pass := resultRead(t, read, "k1", rig.ids[passAtUnheaded])
+				if pass.CommitStands == nil || pass.CommitStands.Answer != model.CommitUnknown || pass.CommitStands.Reason != model.ReasonReadFailed {
+					t.Errorf("the older own pass stands %+v, want unknown for read_failed", pass.CommitStands)
+				}
+			})
+		})
+	}
+}
+
+func TestAnUnreadableLinkedPassIsNotRuledOutByAnOlderOwnHeadAtTheSameCommit(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiscoveryRig(t, appKey, "LINKREL")
+		rig.upload(t, parityBeforeMergeCheck)
+		rig.stack.github.linksTo(parityLinked{held: []string{linkedUnheadedCommit, secondUnheadedCommit}, states: map[int]string{9: "merged"}})
+		linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/9")
+		storeIssueMerge(t, rig.stack.rig.database, parityLinkedRepo, "",
+			issueMerge{9, secondUnheadedCommit, "work/9", "main", unprovenSideMerge, false, false, -time.Hour})
+		rig.recordOfLinked(t, passAtLinked, "k1", linkedUnheadedCommit)
+		storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue,
+			issueMerge{62, linkedUnheadedCommit, "work/62", "main", unprovenOlderMerge, true, true, 0})
+		storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue,
+			issueMerge{61, headCommit, "work/61", "main", afterMergeM, true, false, time.Hour})
+		rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+		rig.github.answer(parityRepository+" of "+parityLinkedRepo,
+			discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+		rig.served.branches = delivery.Branches{}
+		read, _ := rig.read(t, caller, "the unreadable linked pass beside an older own head at the same commit")
+		check := checkOf(t, read, "k1")
+		if check.PassStands.Answer != model.PassStandsUnknown || len(check.PassStands.Subjects) != 1 {
+			t.Fatalf("k1 stands %+v, want unknown while the linked pass cannot be placed", check.PassStands)
+		}
+		subject := check.PassStands.Subjects[0]
+		if subject.Basis.Kind != model.CheckBasisPullRequest || subject.Basis.Repo != "" ||
+			subject.Basis.PullRequest == nil || *subject.Basis.PullRequest != 61 || !subject.Basis.Merged ||
+			subject.Basis.Commit != headCommit || subject.Answer != model.PassStandsNo || subject.Reason != model.PassSubjectReasonNoResult ||
+			len(subject.Results) != 0 {
+			t.Errorf("the selected own subject is %+v, want no_result at %s", subject, headCommit)
+		}
+		pass := resultRead(t, read, "k1", rig.ids[passAtLinked])
+		if pass.CommitStands == nil || pass.CommitStands.Answer != model.CommitUnknown ||
+			pass.CommitStands.Reason != model.ReasonRepositoryUnreadable || pass.CommitStands.Repo != parityLinkedRepo {
+			t.Errorf("the recorded linked pass stands %+v, want unknown for repository_unreadable in %s", pass.CommitStands, parityLinkedRepo)
 		}
 	})
 }

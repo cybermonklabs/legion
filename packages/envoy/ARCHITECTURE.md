@@ -50,10 +50,10 @@ The three share one module, which pins their dependency versions, and one image;
   `facts_at` follows `checked_at`'s rule branch for branch, so a write whose read time the row does not take proves no new facts to the GitHub read proxy, which trusts a row only where both are equal.
 
 - A head row is unproven where it is incomplete, or where its source is one a history can change (any but a branch, an external link or a GitHub issue link) and no whole-read marker proves it.
-  A results read that names no commit reads those rows again, including incomplete rows of sources a history cannot change, and answers not known only where their uncertain credit can change the required heads or a result's standing.
+  A results read that names no commit reads those rows again unless a recent refusal still applies, including incomplete rows of sources a history cannot change, and answers not known only where their uncertain credit can change the required heads or a result's standing.
   It leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
-  A shared CI repository and commit identifies one fetch, not one pull-request basis: a derived result uses a proven matching basis where one is available.
-  The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, before it can close from that answer.
+  A shared CI repository and commit identifies one fetch, not one pull-request basis: recorded and derived results use the same repository-qualified, proven matching basis where one is available, without changing the required subjects.
+  The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, through each proof's original query, issue/repository scope and request-local answers before it can close from that answer.
   The delivery reconcile retries unproven merged parent pull requests through the fork's installation after transient history or pull-request failures.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.

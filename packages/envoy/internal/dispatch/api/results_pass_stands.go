@@ -151,7 +151,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 		stands.Reason = model.PassStandsReasonPassAndFail
 	}
 	placedNowhere := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown && !compared.onlyUnprovenNonSubjects(result.CommitSHA)
+		return result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown && !compared.unprovenNonSubjects[result.ID]
 	})
 	switch {
 	case compared.unread != "" && stands.Reason != model.PassStandsReasonPassAndFail:

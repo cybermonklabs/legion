@@ -8,7 +8,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType string) []map[string]any {
@@ -34,6 +37,9 @@ func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType strin
 func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
+	if err := store.EnsureTextTreePartition(testwait.Context(t), database.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
+		t.Fatalf("prepare the display-tree partition: %v", err)
+	}
 	issue := createInteractionIssue(t, handler, "EVB", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)
@@ -75,6 +81,9 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
+	if err := store.EnsureTextTreePartition(testwait.Context(t), database.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
+		t.Fatalf("prepare the display-tree partition: %v", err)
+	}
 	issue := createInteractionIssue(t, handler, "EVM", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)

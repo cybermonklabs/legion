@@ -48,7 +48,7 @@ func TestASafeSourceProvesACreditOnlyOnACompleteRow(t *testing.T) {
 		}
 	}
 
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("read the heads of %s: %v", issue, err)
 	}

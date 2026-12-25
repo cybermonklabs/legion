@@ -2176,7 +2176,6 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 		{name: "a live socket's upgrade, the token still live", socket: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			fake := clocktest.New(time.Now())
 			rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = fake.Now })
 			caller := newBrokerCaller(t)

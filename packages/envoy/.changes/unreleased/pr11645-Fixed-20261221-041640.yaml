@@ -30,6 +30,14 @@ body: |-
   at a head its own line with its own error and the checks it left unread; a pull request's line
   names its own repository, the parent for a parent's pull request, and a read that cannot name
   the default branch still names each unproven merge behind its answer.
+  Close confirmation rechecks those proofs through the queries and repository scopes that proved
+  them, so stable linked parents and legacy repository spellings do not cause a stale-input refusal.
+  Older unproven passes keep their individual uncertainty without hiding a newer proven subject's
+  answer; that relevance follows the result's repository-qualified basis, not another repository's
+  row at the same commit. Discovery failures retain their existing placement and ordering rules.
+  Diagnostics retain each relevant failed history through joined and stored answers and associate
+  each merge failure only with the checks it can affect. A CI result's explanatory text stays within
+  2,000 runes without dropping its separate failure diagnostics.
 
   A results read ends each of its own GitHub calls 40 s after it starts to wait for its results
   slot, and a call it cut leaves what it read not known; a result's record ends the calls of its
@@ -99,7 +107,8 @@ body: |-
   unread rows and its hourly read of open parent pull requests still find their rows during a
   rolling deploy or an image rollback. On a lasting rollback the down files offer incomplete rows
   of at-risk sources to the earlier release's reconcile and clear the read time of incomplete merged
-  parent rows. A later boot that applies the migrations again reads the rows this build had proved.
+  parent rows. Applying the migrations again offers open or merged rows of history-dependent
+  sources that this build had proved to its reconcile by making them incomplete below its rule.
   Migration `20261224055604` records the read that left an incomplete row or last stamped it, with
   that read's error and time. An older build's write can clear that record.
 time: 2026-12-21T04:16:40Z

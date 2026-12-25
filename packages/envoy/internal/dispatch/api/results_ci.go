@@ -206,8 +206,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				if len(pulls) > 1 {
 					subject = "they are"
 				}
+				detail := fmt.Sprintf("Dispatch could not read the whole history of %s, so it cannot tell whether %s %s's.", joinAnd(pulls), subject, issueKey)
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
-					fmt.Sprintf("Dispatch could not read the whole history of %s, so it cannot tell whether %s %s's.", joinAnd(pulls), subject, issueKey), words)
+					text.HeadRunes(detail, ciUnreadDetailRunes), words)
 				continue
 			}
 			if !event {

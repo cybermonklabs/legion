@@ -68,7 +68,8 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 		t.Fatalf("encode the copy's marker: %v", err)
 	}
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], killCopyGuard,
-		"^TestAKillBetweenTheIntentAndTheCommitDeliversNothing$", killBeforeDeliveryCommitEnv+"="+string(encoded))
+		"^TestAKillBetweenTheIntentAndTheCommitDeliversNothing$",
+		killBeforeDeliveryCommitEnv+"="+string(encoded), "GO_TEST_SHARD_TESTS=")
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || !killedBySIGKILL(exit) {
 		if refused, ok := lineAfter(stdout, killCopyRefused); ok {

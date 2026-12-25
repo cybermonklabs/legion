@@ -2,10 +2,7 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,30 +75,15 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 	return linked, nil
 }
 
-var sharedPullRequestHeadRepoQuery = `
-	with attributed as (` + headsAttributedWriterRead + `)
-	select repo from attributed h
-	where (h.head_sha = $2 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $2
-	)) and (h.head_sha = $3 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $3
-	))
-	order by repo, number
-	limit 1`
-
 // SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
 // that has held both commits as heads. An empty repository means no such pull request is stored.
 func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
-	var repo string
-	err := q.QueryRow(ctx, sharedPullRequestHeadRepoQuery, issue, from, to).Scan(&repo)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+	var a Attributor
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &StoredHeadPair{From: from, To: to})
+	if err != nil || len(heads) == 0 {
+		return "", err
 	}
-	return repo, err
+	return heads[0].Repo, nil
 }
 
 func headAttributedQuery() string {

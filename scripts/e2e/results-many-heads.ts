@@ -74,6 +74,8 @@ import {
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
   middleMergeAnswerProblems,
+  middleMergeCauseProblems,
+  middleMergePrintedProblems,
   namesPullHead,
   normalizeAnswer,
   normalizeText,
@@ -3640,6 +3642,8 @@ function judge(
       const answer = answerOf(first);
       if (answer !== undefined) problems.push(...middleMergeAnswerProblems(answer));
       const lines = serverLinesOf(dir);
+      problems.push(...middleMergePrintedProblems(first.stdout));
+      problems.push(...middleMergeCauseProblems(lines, first.record.request?.log_id ?? ""));
       for (const number of [70, 71]) {
         const read = diagnosedOf(first, `${cell.middleMergeCaller} middle merge #${number}`, {
           names: { dependency: dependencies.pull, number: String(number) },
@@ -4634,6 +4638,50 @@ function negativeControls(
         (problem) => problem.includes("no diagnostic line") && problem.includes(`number=${number}`)
       );
     }
+    for (const [number, checks] of [
+      [70, ["k6", "k7", "k8"]],
+      [71, ["k5", "k6", "k7", "k8"]],
+    ] as const) {
+      const planted = lines?.map((line) =>
+        line.msg === diagnosticFields.causeMessage &&
+        textOf(line.repo) === middleMerge.own &&
+        textOf(line.number) === String(number)
+          ? { ...line, checks: [...checks] }
+          : line
+      );
+      plant(
+        `${caller} middle merge with #${number}'s checks mis-associated`,
+        [id],
+        planted,
+        (value) => middleMergeCauseProblems(objectsOf(value), read?.record.request?.log_id ?? ""),
+        (problem) => problem.startsWith(`#${number}: cause names checks`)
+      );
+    }
+    let wrongPrinted: JsonValue | undefined;
+    if (read !== undefined) {
+      try {
+        wrongPrinted = parsedJson(read.stdout);
+      } catch {
+        wrongPrinted = undefined;
+      }
+    }
+    if (wrongPrinted !== undefined) {
+      checkOf(wrongPrinted, "k8").pass_stands = { answer: "no" };
+    }
+    plant(
+      `${caller} middle merge with a definite no printed for k8`,
+      [id],
+      wrongPrinted === undefined ? undefined : JSON.stringify(wrongPrinted),
+      (value) => middleMergePrintedProblems(textOf(value)),
+      (problem) => problem.includes("the packaged client's JSON: k8: a pass stands no")
+    );
+    plant(
+      `${caller} middle merge with malformed packaged-client JSON`,
+      [id],
+      read === undefined ? undefined : "{",
+      (value) => middleMergePrintedProblems(textOf(value)),
+      (problem) => problem === "the packaged client printed no valid JSON answer"
+    );
   }
   return { controls: out, skipped };
 }

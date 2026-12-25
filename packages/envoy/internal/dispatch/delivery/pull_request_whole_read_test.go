@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -942,7 +943,7 @@ func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
 	}
 	var answers HeadAnswers
 	answers.Add(read)
-	laid, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers, nil)
+	laid, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers, nil, nil)
 	if err != nil {
 		t.Fatalf("the read-only read of %s's heads: %v", issue, err)
 	}
@@ -956,7 +957,7 @@ func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
 	if linkReadOwed(t, ctx, pool, deliveryRepo, 988) {
 		t.Error("the writer's refresh of #988, which its stored keys judged, owes the merge window a read")
 	}
-	stored, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+	stored, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("the writer's read of %s's heads: %v", issue, err)
 	}
@@ -1542,14 +1543,7 @@ func offersOfTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.Poo
 	return heads, parents
 }
 
-// TestALastingRollbackLeavesEachUnprovenRowToTheReleaseBefore: after the down files of a lasting
-// rollback, the release before's selectors, their SQL frozen here (releaseBeforeUnreadArm and
-// releaseBeforeRuleArm of its ListStalePullRequestHeads, releaseBeforeDueParents of its parent
-// pull requests step), take each open or merged row this build left unproven and a read stamped. A
-// row with no read_via is at rule 13, below that release's rule; an incomplete merged row with a
-// read_via, which neither of that release's head selects takes and its parent pull requests step
-// does not while it holds a read time, is left unread.
-func TestALastingRollbackLeavesEachUnprovenRowToTheReleaseBefore(t *testing.T) {
+func TestALastingRollbackOffersTheIncompleteRowsOfHistoryDependentSources(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openBeforeTheWholeCommitList(t, ctx)
@@ -1613,11 +1607,6 @@ func TestALastingRollbackLeavesEachUnprovenRowToTheReleaseBefore(t *testing.T) {
 	}
 }
 
-// TestApplyingTheMigrationsAgainOffersTheRowsThisBuildProved: a row this build proved at rule 20,
-// an open one with no read_via and a merged parent row with one, stays complete through the down
-// files of a lasting rollback; when a later boot applies the migrations again, the one-time update
-// of 20261224055602 makes each incomplete at rule 18, which this build's ListStalePullRequestHeads
-// offers.
 func TestApplyingTheMigrationsAgainOffersTheRowsThisBuildProved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1714,6 +1703,31 @@ func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Stor
 			defer earlier.Pool.Close()
 			return earlier.MigrateThrough(ctx, before)
 		})
+}
+
+func openSingleDatabaseBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	database, err := store.Open(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			database.Pool.Close()
+		}()
+		storetest.AwaitStopped(t, "the test's database pool to close", closed)
+	})
+	before := migrationBeforeWholeCommitList(t)
+	if err := database.MigrateThrough(ctx, before); err != nil {
+		t.Fatalf("migrate through %d: %v", before, err)
+	}
+	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	return database
 }
 
 const (
@@ -1981,7 +1995,7 @@ func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *stor
 func TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the runner", func() error {
 		return database.MigrateThrough(ctx, last)
@@ -1992,7 +2006,7 @@ func TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark(t *tes
 func TestTheWholeCommitListDownFilesRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	if err := database.MigrateThrough(ctx, last); err != nil {
 		t.Fatalf("migrate through %d: %v", last, err)
@@ -2105,7 +2119,7 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 func TestTheWholeCommitListMigrationsRunBesideTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	pool := database.Pool
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	seedWholeCommitListRun(t, ctx, pool)
@@ -2140,7 +2154,7 @@ func TestTheWholeCommitListMigrationsRunBesideTheWalk(t *testing.T) {
 func TestTheWholeCommitListDownFilesRunBesideTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	pool := database.Pool
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	if err := database.MigrateThrough(ctx, last); err != nil {

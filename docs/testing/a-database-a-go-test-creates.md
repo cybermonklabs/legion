@@ -175,6 +175,8 @@ The Dispatch API prepares its shared search-at-a-cut and priority-list corpora f
 It does not interpret `-test.run` or `-test.skip` again: a narrowed run within that shard can prepare a shared corpus it does not use.
 Unsharded runs keep lazy preparation, and a listing builds no template.
 The target deadline and `MainGiveUpAt` still include all preparation.
+The Dispatch command tests also intersect their two filled-template consumers with that shard list, using their existing top-level test selector to exclude consumers a narrowed command does not run.
+They keep filled-template preparation lazy without a shard list and prepare none for a listing.
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.

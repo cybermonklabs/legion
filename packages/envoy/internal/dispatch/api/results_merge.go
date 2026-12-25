@@ -187,9 +187,6 @@ func mergeRepoKey(repo string, linked bool) string {
 func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
-		for _, pull := range set.pulls {
-			c.rememberHeadProof(issueKey, pull.Repo, pull.HeadSHA, pull.Number, pull.Proven)
-		}
 		c.met(set.causes...)
 		return set
 	}
@@ -211,8 +208,12 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 		set.pulls, set.read = pulls, true
 	})
 	c.mergeSets[key] = set
+	scope := headProofScope{issue: issueKey, origin: headProofDirectMerge}
+	if linked {
+		scope.origin, scope.repo = headProofLinkedMerge, strings.ToLower(repo)
+	}
 	for _, pull := range set.pulls {
-		c.rememberHeadProof(issueKey, pull.Repo, pull.HeadSHA, pull.Number, pull.Proven)
+		c.rememberHeadProof(scope, pull.Repo, pull.HeadSHA, pull.Number, pull.Proven)
 	}
 	return set
 }
@@ -286,10 +287,28 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 		c.metUnproven(unproven)
 		return afterMergeSelection{merge: unknown, unread: branchReadReason(read)}
 	}
-	merge := c.newestAfterMerge(ctx, repo, branch, set.pulls)
-	if len(unproven) > 0 && c.newestAfterMerge(ctx, repo, branch, provenMerges(set.pulls)) != merge {
-		c.metUnproven(unproven)
-		return afterMergeSelection{merge: unknown, unread: model.ReasonReadFailed, uncertainOn: branch}
+	merge, _ := c.newestAfterMerge(ctx, repo, branch, set.pulls)
+	if len(unproven) > 0 {
+		proven, latestProven := c.newestAfterMerge(ctx, repo, branch, provenMerges(set.pulls))
+		if proven != merge {
+			for _, pull := range unproven {
+				if !strings.EqualFold(pull.Repo, repo) {
+					continue
+				}
+				candidate := []delivery.MergedPullRequest{pull}
+				answer, latest := mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}, pull.MergeTime()
+				if pull.BaseRef != branch || pull.MergeCommitSHA == "" {
+					answer, latest = c.newestAfterMerge(ctx, repo, branch, candidate)
+				}
+				if answer == proven || answer.state == mergeAbsent ||
+					proven.state == mergeHeld && answer.state == mergeHeld && latest.MergedAt != nil && latestProven.MergedAt != nil &&
+						newerMerge(latest, latestProven) >= 0 {
+					continue
+				}
+				c.metUnproven(candidate)
+			}
+			return afterMergeSelection{merge: unknown, unread: model.ReasonReadFailed, uncertainOn: branch}
+		}
 	}
 	return afterMergeSelection{branch: branch, merge: merge}
 }
@@ -299,7 +318,7 @@ type afterMergeStep struct {
 	depth int
 }
 
-func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch string, pulls []delivery.MergedPullRequest) mergeAnswer {
+func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch string, pulls []delivery.MergedPullRequest) (mergeAnswer, delivery.MergeTime) {
 	unknown := mergeAnswer{state: mergeUnknown}
 	var first [1]delivery.MergedPullRequest
 	candidates := first[:0]
@@ -310,7 +329,7 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		}
 		pull, known := c.afterMergePullBase(ctx, pull)
 		if !known {
-			return unknown
+			return unknown, delivery.MergeTime{}
 		}
 		if pull.BaseRef == branch {
 			candidates = append(candidates, pull)
@@ -322,20 +341,20 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		var complete bool
 		candidates, complete = c.afterMergeLandings(ctx, repo, branch, sideMerges, candidates)
 		if !complete {
-			return unknown
+			return unknown, delivery.MergeTime{}
 		}
 	}
 	if len(candidates) == 0 {
-		return mergeAnswer{state: mergeAbsent}
+		return mergeAnswer{state: mergeAbsent}, delivery.MergeTime{}
 	}
 	if !c.inMergeOrder(ctx, candidates) {
-		return unknown
+		return unknown, delivery.MergeTime{}
 	}
 	commit, learned := c.mergeCommitOf(ctx, candidates[0])
 	if !learned {
-		return unknown
+		return unknown, delivery.MergeTime{}
 	}
-	return mergeAnswer{state: mergeHeld, commit: commit}
+	return mergeAnswer{state: mergeHeld, commit: commit}, candidates[0].MergeTime()
 }
 
 func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
@@ -439,13 +458,22 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 	if len(pulls) == 0 {
 		return mergeAnswer{state: mergeAbsent}
 	}
-	first := c.followMergeAnswer(ctx, repo, branch, pulls[0])
-	if c.at != noCommitNamed || pulls[0].Proven {
+	candidates := pulls
+	if c.at == noCommitNamed {
+		for index, pull := range candidates {
+			if pull.Proven {
+				candidates = candidates[:index+1]
+				break
+			}
+		}
+	}
+	first := c.followMergeAnswer(ctx, repo, branch, candidates[0])
+	if c.at != noCommitNamed || candidates[0].Proven {
 		return first
 	}
-	for index, pull := range pulls[1:] {
+	for _, pull := range candidates[1:] {
 		if c.followMergeAnswer(ctx, repo, branch, pull) != first {
-			c.metUnproven(c.unprovenMerges(pulls[:index+2]))
+			c.metUnproven(c.unprovenMerges(candidates))
 			return unknown
 		}
 		if pull.Proven {
@@ -453,7 +481,7 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 		}
 	}
 	if first != (mergeAnswer{state: mergeAbsent}) {
-		c.metUnproven(c.unprovenMerges(pulls))
+		c.metUnproven(c.unprovenMerges(candidates))
 		return unknown
 	}
 	return first

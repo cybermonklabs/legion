@@ -284,7 +284,7 @@ func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []st
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)
 	var last string
-	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Bounded(t, 15*time.Second, testwait.Margin()), 100*time.Millisecond, func() bool {
 		status, health := p.health(t)
 		if status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || !slices.Equal(*health.MissingStreams, missing) {
 			last = fmt.Sprintf("/healthz: %d %+v", status, health)
@@ -297,7 +297,7 @@ func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []st
 		}
 		return true
 	}) {
-		t.Fatalf("missing_streams = %q and stream metric = %d did not appear within 15 s; last %s:\n%s", missing, gauge, last, p.Output)
+		t.Fatalf("missing_streams = %q and stream metric = %d did not appear before the shared give-up or 15 s ceiling; last %s:\n%s", missing, gauge, last, p.Output)
 	}
 }
 
@@ -335,7 +335,7 @@ func waitForStreamCheckBackoff(t *testing.T, database *store.Store, issue, cause
 func waitForStreamCheckSettlement(t *testing.T, database *store.Store, issue, kind string) streamCheckEvent {
 	t.Helper()
 	var row streamCheckEvent
-	testwait.WithinPolling(t, retry.MaxDelay+15*time.Second, 100*time.Millisecond, kind+" to settle as published", func() bool {
+	testwait.WithinPolling(t, testwait.Bounded(t, retry.MaxDelay+15*time.Second, testwait.Margin()), 100*time.Millisecond, kind+" to settle as published", func() bool {
 		row = readStreamCheckEvent(t, database, issue, kind)
 		return row.published != nil
 	})

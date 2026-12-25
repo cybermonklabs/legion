@@ -240,9 +240,11 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewUnstartedServer(nil)
 	server.Config = newHTTPServer(handler, clock.Now, nil)
-	server.Config.RegisterOnShutdown(func() { close(shutdownBegun) })
+	var release sync.Once
+	server.Config.RegisterOnShutdown(func() { release.Do(func() { close(shutdownBegun) }) })
 	server.Start()
 	t.Cleanup(server.Close)
+	t.Cleanup(func() { release.Do(func() { close(shutdownBegun) }) })
 
 	type result struct {
 		resp *http.Response

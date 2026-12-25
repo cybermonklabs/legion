@@ -104,6 +104,9 @@ Pass `--exact` after changing inputs that can affect the output of `write`.
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
+The API tests that invoke the Dispatch CLI take its built bundle as an input.
+Run `bazel test //packages/envoy/internal/dispatch/api:api_dispatch_cli_test`, or, for direct `go test`, build `//packages/envoy-client:dispatch_cli_bundle` and set `LEGION_TEST_FIXTURE_DISPATCH_CLI` to the absolute path of its `dispatch.js`.
+
 Plain `go vet ./...` runs none of the code rules under `internal/lint`.
 `bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
 The script needs `jq`, `shasum` and Python 3.

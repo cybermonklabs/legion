@@ -641,7 +641,14 @@ func rawAdviceFields(t *testing.T, what, responseBody string) map[string]json.Ra
 
 func TestWriteAdviceAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
+		if query != "session_writes_since_human" {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `set local statement_timeout = 0`)
+		return err
+	}
 	actor := adviceSessionActor("session-owner")
 
 	parent := labelledIssueKey(t, handler, "OWNED", "Split the billing worker", []string{"legion"}, "")

@@ -1216,3 +1216,39 @@ func TestACloseRevalidatesTheHeadProofItsComparisonUsed(t *testing.T) {
 		})
 	}
 }
+
+func TestACloseConfirmsLinkedMergeProofsInTheirOriginalScope(t *testing.T) {
+	t.Parallel()
+	const merge = "1111111111111111111111111111111111111111"
+	const descendant = "2222222222222222222222222222222222222222"
+	for _, throughFork := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-through-fork=%t", throughFork), func(t *testing.T) {
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, parityParentRepo: true}, nil, "main",
+				func(base, head string) (int, string) {
+					if base == "main" && head == descendant || base == descendant && head == merge {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				})
+			issue := issueInRepository(t, handler, "LINKPROOF", closeCheckRepo, "A stable linked merge permits close").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+			recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+			linkPullRequests(t, handler, issue, "https://github.com/"+parityParentRepo+"/pull/5")
+			writeKnownMergeOnBase(t, database, parityParentRepo, 5, unheadedCommit, "", "main", secondUnheadedCommit)
+			if throughFork {
+				if _, err := database.Pool.Exec(t.Context(),
+					`update pull_request_heads set read_via = $1 where repo = $2 and number = 5`, closeCheckRepo, parityParentRepo); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeKnownMergeOnBase(t, database, strings.ToUpper(parityParentRepo), 5, linkedUnheadedCommit, "", "main", unprovenOlderMerge)
+			}
+			if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("the unchanged comparison stands %+v, want yes", stands)
+			}
+			requireTaken(t, "close with stable linked merge proofs", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+		})
+	}
+}

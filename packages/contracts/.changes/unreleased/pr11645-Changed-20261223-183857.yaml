@@ -4,8 +4,10 @@ body: |-
   says that a pull request head or merge whose row is incomplete or whose history-dependent credit
   is unproven reads not known (`read_failed`) where it can change the required heads or whether a
   result stands, that `default_branch` accounts for each independently possible newest merge, that
-  an uncertain `after_merge` selection keeps the known branch to rule out commits it does not carry,
-  and that a read naming a commit (`?at=`) takes each stored credit as it stands. It also says which
+  an uncertain `after_merge` selection keeps the known branch to rule out commits it does not carry
+  without overriding failed discovery in the result's repository, and that a read naming a commit
+  (`?at=`) takes each stored credit as it stands. Recorded and CI-derived results use the same
+  repository-qualified proven-basis selection without changing the required subjects. It also says which
   repository's bases each result uses, which failed GitHub and Dispatch reads leave an answer
   `read_failed`, that a results read waits on no GitHub call past 40 seconds in one of eight results
   slots, and that a Dispatch process keeps at most 88 GitHub calls of its results reads, job intake,

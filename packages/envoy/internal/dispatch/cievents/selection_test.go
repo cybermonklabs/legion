@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -466,5 +467,62 @@ func TestARepeatedSharedSuiteGapNamesOneActualReadAcrossMappedNames(t *testing.T
 	if answer.Case != cichecks.CaseReadFailed || !answer.Mapped || len(answer.FailedReads) != 1 ||
 		answer.FailedReads[0].Kind != "check_suite" || answer.FailedReads[0].ObjectID != 100 {
 		t.Errorf("mapped answer is %+v, want one actual suite read despite two names and explanations", answer)
+	}
+}
+
+func TestARecordedUnnamedSuiteFailureTouchesItsDirectAndMappedChecksOnly(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	const reviewer = 57790
+	sha := strings.Repeat("d", 40)
+	suite := newTestSuite(8001, sha, 2, stamp(40))
+	other := newTestSuite(8002, sha, 2, stamp(40))
+	other.app = reviewer
+	wrongApp := testRun{id: 80021, suite: 8002, sha: sha, repo: testRepo}
+	wrongAppBuild := testRun{id: 80022, suite: 8002, sha: sha, repo: testRepo}
+	applyEach(t, pool,
+		newTestAttempt(9011, 1, 8001, sha, stamp(10)).delivery(t, seq.take()),
+		runDelivery(t, 80011, 8001, sha, "unit", stamp(20), stamp(30), seq.take()),
+		runDelivery(t, 80012, 8001, sha, "lint", stamp(20), stamp(30), seq.take()),
+		suite.delivery(t, seq.take()),
+		delivery(t, recorded(t, "completed", wrongApp, func(_, run map[string]any) {
+			run["name"], run["conclusion"] = "review", "success"
+			run["app"] = map[string]any{"id": reviewer, "slug": "reviewer"}
+			run["check_suite"].(map[string]any)["app"] = run["app"]
+		}), seq.take()),
+		delivery(t, recorded(t, "completed", wrongAppBuild, func(_, run map[string]any) {
+			run["name"], run["conclusion"] = "build", "success"
+			run["app"] = map[string]any{"id": reviewer, "slug": "reviewer"}
+			run["check_suite"].(map[string]any)["app"] = run["app"]
+		}), seq.take()),
+		other.delivery(t, seq.take()),
+		failedRead(t, contracts.GithubCheckSuite, 8001, 0, sha, 404, stamp(50), seq.take()))
+	head := readHead(t, pool, testRepo, sha)
+	gaps := gapsOf(head, GapGone)
+	if len(gaps) != 1 || gaps[0].Name != "" || gaps[0].ObjectKind != contracts.GithubCheckSuite || gaps[0].ObjectID != 8001 {
+		t.Fatalf("the record's failed suite gaps are %+v, want one unnamed check_suite 8001", gaps)
+	}
+	input, _ := SelectionInput(head, DispatchChecks{})
+	mapped, err := cichecks.Parse([]byte("apps:\n  review: 57790\n  review-build: 57790\nchecks:\n  build:\n    - unit\n    - lint\n  review-build:\n    - review\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Map, input.Repo, input.Place = mapped, testRepo, "the recorded head"
+	answers := cichecks.Select(input, []string{"unit", "lint", "build", "review", "review-build"})
+	for _, name := range []string{"unit", "lint", "build"} {
+		answer := answers[name]
+		if answer.Case != cichecks.CaseReadFailed || len(answer.FailedReads) != 1 ||
+			answer.FailedReads[0].Kind != contracts.GithubCheckSuite || answer.FailedReads[0].ObjectID != 8001 {
+			t.Errorf("%s reads %+v, want the one failed read of its shared suite 8001", name, answer)
+		}
+	}
+	if !answers["build"].Mapped || !answers["review-build"].Mapped {
+		t.Errorf("the mapped selections are build=%+v and review-build=%+v, want both to read through their mappings", answers["build"], answers["review-build"])
+	}
+	for _, name := range []string{"review", "review-build"} {
+		if answer := answers[name]; answer.Conclusion != "success" || len(answer.FailedReads) != 0 {
+			t.Errorf("%s reads %+v, want its wrong-App sibling's pass without suite 8001's failure", name, answer)
+		}
 	}
 }

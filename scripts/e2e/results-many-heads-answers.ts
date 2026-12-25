@@ -1569,3 +1569,37 @@ export function middleMergeAnswerProblems(answer: JsonValue): string[] {
   }
   return problems;
 }
+
+export function middleMergePrintedProblems(stdout: string): string[] {
+  try {
+    return middleMergeAnswerProblems(parsedJson(stdout)).map(
+      (problem) => `the packaged client's JSON: ${problem}`
+    );
+  } catch {
+    return ["the packaged client printed no valid JSON answer"];
+  }
+}
+
+export function middleMergeCauseProblems(lines: readonly LogFields[], logId: string): string[] {
+  const problems: string[] = [];
+  for (const [number, checks] of [
+    [70, ["k5", "k6", "k7", "k8"]],
+    [71, ["k6", "k8"]],
+  ] as const) {
+    const target: DiagnosedTarget = {
+      names: { dependency: dependencies.pull, number: String(number) },
+      repo: middleMerge.own,
+      status: 502,
+    };
+    const causes = causeLinesOf(lines, logId).filter((line) => namesTarget(line, target));
+    if (causes.length !== 1) {
+      problems.push(`#${number}: ${causes.length} matching cause lines, want one`);
+      continue;
+    }
+    const named = causeChecksOf(causes[0] ?? {}).sort();
+    if (named.join(",") !== checks.join(",")) {
+      problems.push(`#${number}: cause names checks ${named.join(",")}, want ${checks.join(",")}`);
+    }
+  }
+  return problems;
+}

@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -151,4 +153,36 @@ func TestCIFailedReadIdentityIsIndependentOfItsDisplayReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManyUnprovenPullRequestsBoundCIDetailWithoutDroppingCauses(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newNoAppRig(t, appKey, "CIBOUND")
+		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
+		const multibyteRepo = "acme/widgets-部品"
+		if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `update issues set repo = $2 where key = $1`,
+			rig.issue, multibyteRepo); err != nil {
+			t.Fatal(err)
+		}
+		for number := 100; number < 220; number++ {
+			storeUnprovenHead(t, rig.stack.rig.database, multibyteRepo, number, "open", unheadedCommit, rig.issue)
+		}
+		read, id, lines := rig.readLogged(t, caller, "the CI read of 120 unproven pull requests at one commit")
+		ci := checkOf(t, read, "c1").CI
+		if ci == nil || ci.State != model.CIStateUnread || ci.Case != ciCaseReadFailed {
+			t.Fatalf("CI is %+v, want unread for read_failed", ci)
+		}
+		if length := utf8.RuneCountInString(ci.Detail); length > ciUnreadDetailRunes || !utf8.ValidString(ci.Detail) {
+			t.Errorf("CI detail has %d runes, want at most %d: %q", length, ciUnreadDetailRunes, ci.Detail)
+		}
+		for number := 100; number < 220; number++ {
+			wantCauseOnceFor(t, lines, id, causeWant{dependencyHistory,
+				map[string]any{"repo": multibyteRepo, "number": float64(number)}, ""}, "c1")
+		}
+		if causes := causeLines(lines, id, causeWant{dependencyHistory, map[string]any{"repo": multibyteRepo}, ""}); len(causes) != 120 {
+			t.Errorf("the read wrote %d history causes, want all 120 despite the bounded detail:\n%s", len(causes), fmt.Sprint(causes))
+		}
+	})
 }

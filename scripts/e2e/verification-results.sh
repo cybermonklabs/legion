@@ -82,10 +82,11 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
-  stop_pid "$dispatch_pid"
-  stop_pid "$fake_github_pid"
-  stop_pid "$fake_envoy_pid"
-  stop_pid "$nats_pid"
+  stop_pid "$dispatch_pid" &
+  stop_pid "$fake_github_pid" &
+  stop_pid "$fake_envoy_pid" &
+  stop_pid "$nats_pid" &
+  wait
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"

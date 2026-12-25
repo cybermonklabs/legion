@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -42,7 +43,9 @@ type mentionRetryBehindADelete struct {
 func newMentionRetryBehindADelete(t *testing.T, title string) mentionRetryBehindADelete {
 	t.Helper()
 	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(), relay: true,
+	})
 	issue := createInteractionIssue(t, handler, "TEST", title, "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body":     "The mention a delete withdraws while its Retry is under way.",
@@ -97,10 +100,15 @@ func TestAMentionSendWhoseClaimADeleteSettledSendsNothing(t *testing.T) {
 	retried := mention.retry(t)
 	waitForCommentDeliveries(t, mention.database, mention.comment.ID, "the Retry's claim of attempt 2",
 		func(attempts []model.CommentDelivery) bool { return len(attempts) == 2 })
+	testwait.Until(t, "the Retry's sender to wait in its mention lookup", func() (int, bool) {
+		mention.listener.mu.Lock()
+		defer mention.listener.mu.Unlock()
+		return mention.listener.lookupsHeld, mention.listener.lookupsHeld == 1
+	})
 	deleteThreadComment(t, mention.handler, mention.comment.ID, "alice")
 	letResolve()
 
-	endedByTheDelete(t, <-retried)
+	endedByTheDelete(t, testwait.Receive(t, "the Retry to answer the attempt the delete settled", retried))
 	if sends := mention.framesSent(); sends != 1 {
 		t.Fatalf("the listener took %d frames of the comment, want its first attempt's alone: the Retry sent on a "+
 			"claim the delete had settled", sends)
@@ -121,7 +129,7 @@ func TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete(t *test
 	deleteThreadComment(t, mention.handler, mention.comment.ID, "alice")
 	answer()
 
-	endedByTheDelete(t, <-retried)
+	endedByTheDelete(t, testwait.Receive(t, "the Retry to answer the attempt the delete settled", retried))
 	if sends := mention.framesSent(); sends != 2 {
 		t.Fatalf("the listener took %d frames of the comment, want two: the Retry's left before the delete", sends)
 	}

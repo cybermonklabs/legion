@@ -95,10 +95,23 @@ func (t *corpusFillTB) Logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "corpus %q: %s\n", t.key, fmt.Sprintf(format, args...))
 }
 
+func (t *corpusFillTB) Log(args ...any) { t.Logf("%s", fmt.Sprint(args...)) }
+
 func (t *corpusFillTB) Errorf(format string, args ...any) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.err = errors.Join(t.err, fmt.Errorf(format, args...))
+}
+
+func (t *corpusFillTB) Error(args ...any) { t.Errorf("%s", fmt.Sprint(args...)) }
+
+func (t *corpusFillTB) Fail() { t.Errorf("corpus %q failed", t.key) }
+
+func (t *corpusFillTB) FailNow() {
+	if !t.Failed() {
+		t.Fail()
+	}
+	panic(corpusFillFailure{})
 }
 
 func (t *corpusFillTB) Fatalf(format string, args ...any) {
@@ -112,6 +125,37 @@ func (t *corpusFillTB) Failed() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.err != nil
+}
+
+func (t *corpusFillTB) Skipf(format string, args ...any) {
+	t.Fatalf("corpus %q skipped: %s", t.key, fmt.Sprintf(format, args...))
+}
+
+func (t *corpusFillTB) Skip(args ...any) { t.Skipf("%s", fmt.Sprint(args...)) }
+
+func (t *corpusFillTB) SkipNow() { t.Fatalf("corpus %q skipped", t.key) }
+
+func (*corpusFillTB) Skipped() bool { return false }
+
+func (t *corpusFillTB) TempDir() string {
+	dir, err := os.MkdirTemp("", "corpus-fill-*")
+	if err != nil {
+		t.Fatalf("create temporary directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func (t *corpusFillTB) ArtifactDir() string { return t.TempDir() }
+
+func (t *corpusFillTB) Attr(key, value string) { t.Logf("attribute %s=%s", key, value) }
+
+func (t *corpusFillTB) Setenv(key, _ string) {
+	t.Fatalf("corpus %q cannot set process environment %s", t.key, key)
+}
+
+func (t *corpusFillTB) Chdir(dir string) {
+	t.Fatalf("corpus %q cannot change working directory to %s", t.key, dir)
 }
 
 func (t *corpusFillTB) Cleanup(cleanup func()) {
@@ -213,6 +257,52 @@ func TestCorpusPreparationKeepsFailuresAndRunsCleanup(t *testing.T) {
 		}
 		if !slices.Equal(cleanups, []int{2, 1}) {
 			t.Fatalf("cleanups ran in order %v, want [2 1]", cleanups)
+		}
+	})
+	t.Run("failure methods preserve cleanup", func(t *testing.T) {
+		for _, fail := range []struct {
+			name string
+			run  func(testing.TB)
+		}{
+			{"Error", func(tb testing.TB) { tb.Error("fixture error") }},
+			{"Fail", func(tb testing.TB) { tb.Fail() }},
+			{"FailNow", func(tb testing.TB) { tb.FailNow() }},
+			{"Skip", func(tb testing.TB) { tb.Skip("fixture unavailable") }},
+			{"SkipNow", func(tb testing.TB) { tb.SkipNow() }},
+		} {
+			t.Run(fail.name, func(t *testing.T) {
+				cleaned := false
+				err := writeCorpus(t.Context(), fail.name, func(tb testing.TB) error {
+					tb.Cleanup(func() { cleaned = true })
+					fail.run(tb)
+					return nil
+				})
+				if err == nil || !cleaned {
+					t.Fatalf("preparation returned %v, cleanup=%t; want failure and cleanup", err, cleaned)
+				}
+			})
+		}
+	})
+	t.Run("temporary files last through cleanup", func(t *testing.T) {
+		var dir string
+		err := writeCorpus(t.Context(), "temporary files", func(tb testing.TB) error {
+			dir = tb.TempDir()
+			path := dir + "/fixture"
+			if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+				return err
+			}
+			tb.Cleanup(func() {
+				if contents, err := os.ReadFile(path); err != nil || string(contents) != "fixture" {
+					tb.Errorf("fixture during cleanup = %q, %v", contents, err)
+				}
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("temporary directory after preparation: %v, want removed", err)
 		}
 	})
 	failure := errors.New("write refused")

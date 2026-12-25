@@ -35,8 +35,6 @@ const issueCloseChecksText = " A close of an issue with a merged pull request is
 
 var errStaleCloseChecks = errors.New("close check inputs changed")
 
-type closeCheckProofsKey struct{}
-
 func closeCheckInputsChanged(key string) error {
 	return errorf(apicode.IssueChecksChanged, "%s cannot be done yet: the inputs to its Verification checks changed while Dispatch read them. Retry the close.", key)
 }
@@ -137,7 +135,7 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 	if err != nil {
 		return false, false, err
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
 	if err != nil {
 		return false, false, err
 	}
@@ -150,7 +148,7 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
 	var basis closeCheckBasis
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return basis, err
 	}
@@ -250,7 +248,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(context.WithValue(store.WithoutBeforeCommit(ctx), closeCheckProofsKey{}, true), key, noCommitNamed, nil, nil, nil)
+	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
 	if err != nil {
 		read.refusal = err
 		return read, nil
@@ -287,20 +285,15 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
 	}
-	proofs := make(map[string]map[headProof]struct{})
+	proofs := make(map[headProofScope]map[headProof]struct{})
 	for used := range read.headProofs {
-		current, held := proofs[used.issue]
+		current, held := proofs[used.scope]
 		if !held {
-			heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, used.issue, read.answers, nil)
+			current, err = s.currentHeadProofs(ctx, q, used.scope, read.answers)
 			if err != nil {
 				return false, err
 			}
-			current = make(map[headProof]struct{}, len(heads))
-			for _, head := range heads {
-				current[headProof{issue: used.issue, repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA,
-					number: head.Number, proven: head.Proven}] = struct{}{}
-			}
-			proofs[used.issue] = current
+			proofs[used.scope] = current
 		}
 		if _, holds := current[used]; !holds {
 			return false, errStaleCloseChecks
@@ -337,6 +330,38 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		}
 	}
 	return recheck, read.refusal
+}
+
+func (s *server) currentHeadProofs(ctx context.Context, q queryer, scope headProofScope, answers delivery.HeadAnswers) (map[headProof]struct{}, error) {
+	proofs := map[headProof]struct{}{}
+	if scope.origin == headProofAttributed {
+		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, scope.issue, answers, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, head := range heads {
+			if head.Proven {
+				proofs[headProofKey(scope, head.RowRepo(), head.HeadSHA, head.Number)] = struct{}{}
+			}
+		}
+		return proofs, nil
+	}
+	var pulls []delivery.MergedPullRequest
+	var err error
+	if scope.origin == headProofLinkedMerge {
+		pulls, err = s.deps.Attributor.MergeIn(ctx, q, scope.issue, scope.repo, answers)
+	} else {
+		pulls, err = s.deps.Attributor.MergeOfIssue(ctx, q, scope.issue, answers)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, pull := range pulls {
+		if pull.Proven {
+			proofs[headProofKey(scope, pull.Repo, pull.HeadSHA, pull.Number)] = struct{}{}
+		}
+	}
+	return proofs, nil
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {

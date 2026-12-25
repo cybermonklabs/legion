@@ -1554,6 +1554,19 @@ var (
 	headsAttributedAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(2, "") + "\n" + headsAttributedQuery
 )
 
+var headsAttributedPairRead = "select * from (" + headsAttributedWriterRead + `) h
+	where (h.head_sha = $2 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $2
+	)) and (h.head_sha = $3 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $3
+	))
+	order by repo, number
+	limit 1`
+
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,
 // or linked from it in a repository it does not resolve to (linkedPullRequestTerms) — newest
 // learned first: the whole list HeadAttributedTo answers one commit of, which the results read
@@ -1571,10 +1584,14 @@ var (
 //
 // answers is the caller's request's answers (HeadAnswers), which the read lays on the stored rows.
 // A proposed basis instead previews the edit against stored heads only.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis) ([]AttributedHead, error) {
+// A pair reads stored rows only, taking the first match by repository and number: its attribution
+// and both current-or-former memberships must hold in one database snapshot.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, pair *StoredHeadPair) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
 	switch {
+	case pair != nil:
+		rows, err = q.Query(ctx, headsAttributedPairRead, issueKey, pair.From, pair.To)
 	case proposed != nil:
 		var urls []string
 		if proposed.Links != nil {
@@ -1599,6 +1616,12 @@ var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+stored
 type ProposedHeadBasis struct {
 	Repo  *string
 	Links *[]string
+}
+
+// StoredHeadPair selects a stored pull request that held both commits as current or former heads.
+type StoredHeadPair struct {
+	From string
+	To   string
 }
 
 func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {

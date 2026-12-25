@@ -452,7 +452,13 @@ var storedTextReads = map[string]storedTextRead{
 var variantKeys = []string{"include", "order", "thread", "blocks"}
 
 var shapeVariants = map[string][]readVariant{
-	"GET /api/v1/issues": {{name: "limit=50", query: "limit=50"}},
+	"GET /api/v1/issues": {
+		{name: "limit=50", query: "limit=50"},
+	},
+	"GET /api/v1/issues/{key}/references": {
+		{name: "direction=out", query: "direction=out"},
+		{name: "direction=in", query: "direction=in"},
+	},
 }
 
 type readVariant struct {

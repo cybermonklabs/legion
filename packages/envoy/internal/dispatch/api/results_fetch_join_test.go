@@ -958,6 +958,126 @@ func TestAJoinedPartialAnswerNamesTheLeadersFailedHistoryRead(t *testing.T) {
 	}
 }
 
+func TestAJoinedPartialAnswerKeepsHistoryCausesAfterTheLeaderFailsItsClaim(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newJoinRig(t, appKey, "JPHFAIL", 0)
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		parentPull := fmt.Sprintf(`{"number":22415,"title":"Tidy the popup","body":"","html_url":"https://github.com/%s/pull/22415",
+			"state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
+			"head":{"ref":"fix","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+			parityParentRepo, unheadedCommit, parityRepo, parityParentRepo)
+		pulls := pullsKey(parityRepo, unheadedCommit)
+		rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(62, unheadedCommit, "Tidy the build")+","+parentPull+"]"))
+		rig.github.answer(messagesKey(parityRepo, 62), discoveryBadGateway)
+		rig.github.answer(parityInstallation+" of "+parityParentRepo, discoveryServerError)
+		aClaimed := rig.gates.hold(raceClaimed, raceA)
+		bClaiming := rig.gates.hold(raceClaiming, raceB)
+		aAnswer, _ := rig.startA(t)
+		testwait.Receive(t, "A to take the commit's claim", aClaimed.arrived)
+		aID := rig.gates.id(raceA)
+		mark, before := rig.logged.Len(), rig.github.snapshot()
+		bAnswer := rig.startB(t, rig.diagnosticsRig, t.Context(), caller, 1)
+		testwait.Receive(t, "B to read the empty stored heads before applying its joined answer", bClaiming.arrived)
+		aClaimed.open()
+		testwait.Receive(t, "A to store the head and fail its claim", aAnswer)
+		if failed, held := rig.served.commitPulls.FailedBy(parityRepo, unheadedCommit, rig.clock.now()); !held ||
+			failed.By != aID || !strings.Contains(failed.Cause, "502") || !strings.Contains(failed.Cause, "installed") {
+			t.Errorf("A's failed claim is %+v (held %t), want A and both failures before B applies its joined answer", failed, held)
+		}
+		bClaiming.open()
+		read := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), caller, "B after A failed its claim")
+		lines := logtest.JSONLines(t, rig.logged.String()[mark:])
+		bID := rig.gates.id(raceB)
+		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+		installation := causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, ""}
+		history := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, ""}
+		for _, want := range []causeWant{installation, history} {
+			word := "installed"
+			if want.dependency == dependencyHistory {
+				word = "502"
+			}
+			wantEarlier(t, lines, bID, want, earlierAt(aID, rig.clock.now(), word))
+			wantCauseOnceFor(t, lines, bID, want, "k1")
+		}
+		all := logtest.JSONLines(t, rig.logged.String())
+		wantOwnCause(t, all, aID, history)
+		wantCauseOnceFor(t, all, aID, history, "k1")
+		asked := rig.github.since(before)
+		wantAsked(t, asked, pulls, 0)
+		wantAsked(t, asked, messagesKey(parityRepo, 62), 0)
+	})
+}
+
+func TestAFreshIncompleteHistoryKeepsAnOlderIncompleteParentsCause(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, resolved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stored-parent-resolved=%t", resolved), func(t *testing.T) {
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiagnosticsRig(t, appKey, "MIXHIST", nil)
+				rig.upload(t, parityBeforeMergeCheck)
+				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				database := rig.stack.rig.database
+				storeUnprovenParentHead(t, database, 22415, unheadedCommit, rig.issue)
+				olderAt := rig.clock.now().Add(-time.Hour).Truncate(time.Microsecond)
+				const olderBy, olderCause = "the older parent's read", "the parent's history answered 502"
+				if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+					set issue_key = null, attribution_complete = false, attribution_incomplete_by = $3,
+					    attribution_incomplete_cause = $4, attribution_incomplete_at = $5
+					where repo = $1 and number = $2`, parityParentRepo, 22415, olderBy, olderCause, olderAt); err != nil {
+					t.Fatal(err)
+				}
+				if resolved {
+					rig.served.resultsClaiming = func(ctx context.Context, repo, sha string) {
+						if repo != parityRepo || sha != unheadedCommit {
+							return
+						}
+						if _, err := database.Pool.Exec(ctx, `update pull_request_heads
+							set attribution_complete = true, attribution_source = 'branch'
+							where repo = $1 and number = 22415 and head_sha = $2`, parityParentRepo, unheadedCommit); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				rig.namesUnattributedPull()
+				rig.github.answer(messagesKey(parityRepo, 62), discoveryBadGateway)
+				rig.github.answer(parityInstallation+" of "+parityParentRepo, discoveryServerError)
+				read, id, lines := rig.readLogged(t, caller, "the read with a fresh failure beside an older incomplete parent")
+				rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+				fresh := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "502"}
+				stored := causeWant{dependencyStoredHeads, map[string]any{"repo": parityParentRepo, "number": float64(22415), "commit": unheadedCommit}, ""}
+				wantOwnCause(t, lines, id, fresh)
+				wantCauseOnceFor(t, lines, id, fresh, "k1")
+				if resolved {
+					if causes := causeLines(lines, id, stored); len(causes) != 0 {
+						t.Errorf("the resolved parent still contributes causes %v, want none", causes)
+					}
+				} else {
+					wantEarlier(t, lines, id, stored, earlierAt(olderBy, olderAt, olderCause))
+					wantCauseOnceFor(t, lines, id, stored, "k1")
+				}
+			})
+		})
+	}
+}
+
+func TestAStoredIncompleteHistoryWhoseStoreFailsReleasesTheClaim(t *testing.T) {
+	t.Parallel()
+	row := commitPullsCut{name: "a nondeadline at-head history failure beside a failed store", project: "STOREHIST", refused: 62}
+	row.plant = func(rig *diagnosticsRig) string {
+		rig.namesUnattributedPull()
+		rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+		return ""
+	}
+	row.wants = []causeWant{
+		{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"},
+		{dependencyStore, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "this test refuses the write of pull request 62"},
+	}
+	cutCommitPullsAsks(t, []commitPullsCut{row})
+}
+
 // TestAFailedMarkNamesTheLeaderOnlyForCausesOfItsFlight: the failed mark of a claim names the read
 // whose answer failed it, with that read's error: the leader of the fetch the read joined, with the
 // errors the leader met, where every cause came from that fetch; and the read itself, at its claim,

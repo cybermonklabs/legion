@@ -703,9 +703,6 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo}, log)
 		reader.gateHeads = claims
 		ctx = delivery.WithReadScope(ctx, &reader.scope)
-		if ctx.Value(closeCheckProofsKey{}) == true {
-			reader.headProofs = map[headProof]struct{}{}
-		}
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {

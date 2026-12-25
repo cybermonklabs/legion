@@ -387,7 +387,7 @@ func TestV2RouteTour(t *testing.T) {
 func TestATourDrainKeepsItsRelayAcrossLeafTestsAndAnUnownedHold(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
-	createInteractionIssue(t, handler, "HELD", "A tour drain behind an unowned publisher hold", "A spec")
+	held := createInteractionIssue(t, handler, "HELD", "A tour drain behind an unowned publisher hold", "A spec")
 	holder := uuid.New()
 	var expires time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -397,31 +397,34 @@ func TestATourDrainKeepsItsRelayAcrossLeafTestsAndAnUnownedHold(t *testing.T) {
 	`, holder).Scan(&expires); err != nil {
 		t.Fatalf("write an unowned publisher hold: %v", err)
 	}
-	var unpublished int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
-		t.Fatalf("read the events the drain must publish: %v", err)
-	}
-	if unpublished == 0 {
+	if unpublishedEvents(t, database, held.Key) == 0 {
 		t.Fatal("the drain has no unpublished event, so the unowned hold would prove nothing")
 	}
 	ensureRelayBeside(t, database)
+	awaitRelayAndOutboxIdle(t, database)
+	var afterExpiry, replaced bool
 	var publisher uuid.UUID
+	if err := database.Pool.QueryRow(t.Context(), `
+		select clock_timestamp() >= $1, holder <> $2, holder
+		from duty_holds where name = 'dispatch-outbox'
+	`, expires, holder).Scan(&afterExpiry, &replaced, &publisher); err != nil {
+		t.Fatalf("read the publisher's takeover: %v", err)
+	}
+	heldUnpublished := unpublishedEvents(t, database, held.Key)
 	t.Run("takes over after the unowned hold lapses", func(t *testing.T) {
-		awaitRelayAndOutboxIdle(t, database)
-		var afterExpiry, replaced bool
-		if err := database.Pool.QueryRow(t.Context(), `
-			select clock_timestamp() >= $1, holder <> $2, holder
-			from duty_holds where name = 'dispatch-outbox'
-		`, expires, holder).Scan(&afterExpiry, &replaced, &publisher); err != nil {
-			t.Fatalf("read the publisher's takeover: %v", err)
-		}
 		if !afterExpiry || !replaced {
 			t.Fatalf("the drain ended after the hold lapsed=%t, with another publisher holding=%t, want both", afterExpiry, replaced)
 		}
+		if heldUnpublished != 0 {
+			t.Fatalf("%d events of %s stayed unpublished after the takeover, want 0", heldUnpublished, held.Key)
+		}
 	})
 	t.Run("publishes the next leaf's events on the same relay", func(t *testing.T) {
-		createInteractionIssue(t, handler, "NEXT", "The next tour leaf still has a publisher", "A spec")
+		next := createInteractionIssue(t, handler, "NEXT", "The next tour leaf still has a publisher", "A spec")
 		awaitRelayAndOutboxIdle(t, database)
+		if unpublished := unpublishedEvents(t, database, next.Key); unpublished != 0 {
+			t.Fatalf("%d events of %s stayed unpublished, want 0", unpublished, next.Key)
+		}
 		var current uuid.UUID
 		if err := database.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = 'dispatch-outbox'`).Scan(&current); err != nil {
 			t.Fatalf("read the next leaf's publisher: %v", err)

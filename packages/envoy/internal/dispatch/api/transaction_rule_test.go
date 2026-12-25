@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -244,10 +245,11 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 // TRANSACTION_OUTCOME_UNKNOWN; once Postgres has ended the call's backend the document's rows are
 // as they were, and the delete sent again under the same key removes the document.
 func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.T) {
-	// Not parallel: it holds the answer to a wall-clock bound, serverTransactionBound plus half a
+	// Not parallel: it measures the transaction's wall-clock bound plus half a second.
 	limit := serverTransactionBound + 500*time.Millisecond
 	const key = "keyed-delete"
-	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, tracer: expertPressTracer{}})
+	bound := &transactionBoundTracer{began: make(chan time.Time, 1)}
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, tracer: bound})
 	issue := createInteractionIssue(t, handler, "BOUND", "A keyed delete whose commit step the bound ends", "# Spec\n")
 	document := emptyDocument(t, handler, issue.Key, "Draft notes")
 	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
@@ -272,12 +274,13 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 		defer close(finished)
 		request := newDispatchRequest(t, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		request = request.WithContext(context.WithValue(request.Context(), expertPressTraceKey{}, trace))
+		request = request.WithContext(context.WithValue(testwait.Context(t), expertPressTraceKey{}, trace))
 		response := httptest.NewRecorder()
 		callHandler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	response := answerWithin(t, "a keyed delete whose commit step's answer the proxy drops", started, limit, answered)
+	transactionStarted := testwait.Receive(t, "the keyed delete to start its bounded transaction", bound.began)
+	response := answerWithin(t, "a keyed delete whose commit step's answer the proxy drops", transactionStarted, limit, answered)
 	select {
 	case <-proxy.statementAnswerDropped:
 	default:
@@ -288,7 +291,15 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 		t.Fatalf("a keyed delete the bound stopped in its commit step, before its COMMIT: status=%d body=%s, want 503 TRANSACTION_TIMEOUT: "+
 			"nothing was written", response.Code, response.Body.String())
 	}
-	requireBackendGoneBy(t, database, callPID, started.Add(limit))
+	requireBackendGoneBy(t, database, callPID, transactionStarted.Add(limit))
+	testwait.Receive(t, "the keyed delete to finish before checking for a COMMIT", finished)
+	trace.mu.Lock()
+	for _, event := range trace.events {
+		if event.kind == expertPressQuery && isCommitQuery([]byte(event.sql)) {
+			t.Errorf("the keyed delete sent COMMIT after its commit step's answer was lost")
+		}
+	}
+	trace.mu.Unlock()
 	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
 		t.Fatalf("a keyed delete that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v", before, after)
 	}
@@ -306,6 +317,21 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 		t.Fatalf("the keyed delete and its second send left the document's rows %+v, from %+v: want one change and one event, %+v",
 			after, before, removed)
 	}
+}
+
+type transactionBoundTracer struct {
+	expertPressTracer
+	once  sync.Once
+	began chan time.Time
+}
+
+func (p *transactionBoundTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if expertPressTraceOf(ctx) != nil && underTransactionBound(ctx) {
+		if deadline, ok := ctx.Deadline(); ok {
+			p.once.Do(func() { p.began <- deadline.Add(-serverTransactionBound) })
+		}
+	}
+	return p.expertPressTracer.TraceQueryStart(ctx, conn, data)
 }
 
 const lateLockWaitStart = 3 * time.Second
@@ -347,11 +373,15 @@ func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) 
 
 func answerWithin(t *testing.T, what string, started time.Time, limit time.Duration, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
+	overall := testwait.Context(t)
 	deadline := time.NewTimer(time.Until(started.Add(limit)))
 	defer deadline.Stop()
 	select {
 	case response := <-answered:
 		return response
+	case <-overall.Done():
+		t.Fatalf("%s gave no answer before the test's overall give-up: %v", what, overall.Err())
+		return nil
 	case <-deadline.C:
 		t.Fatalf("%s gave no answer within %s of its start, the bound of one server transaction plus 0.5 s: the answer comes before the bound",
 			what, limit)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -321,7 +322,7 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	if err != nil || len(merges) != 0 {
 		t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("read the heads of %s: %v", linker, err)
 	}
@@ -706,7 +707,7 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 				t.Fatalf("%s: store (%s, %d): %v", tc.name, row.repo, tc.number, err)
 			}
 		}
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatalf("%s: read the heads of %s: %v", tc.name, issue, err)
 		}
@@ -717,6 +718,84 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 		if len(heads) != 2 || ranks[""] != 1 || ranks[parentRepo] != 2 {
 			t.Errorf("%s: the heads of %s = %+v, want the fork's own #%d ranked 1 and the parent's ranked 2", tc.name, issue, heads, tc.number)
 		}
+	}
+}
+
+func TestSharedPullRequestHeadRepoUsesTheParentsFormerHeadsInRepositoryOrder(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 73)
+	at, later := formerHeadsAt(0), formerHeadsAt(10)
+	for _, row := range []struct {
+		repo, readVia string
+		issue         *string
+		checkedAt     time.Time
+		former        []string
+	}{
+		{parentRepo, forkRepo, &issue, at, []string{formerH0, formerH1}},
+		{forkRepo, "", nil, at, []string{formerH0, formerH2}},
+		{"acme/z-widgets", "", &issue, later, []string{formerH0, formerH1}},
+	} {
+		head := foldHead(row.repo, 73, formerH3)
+		head.IssueKey, head.ReadVia, head.CheckedAt = row.issue, row.readVia, &row.checkedAt
+		if row.issue != nil {
+			head.AttributionSource = string(sourceBranch)
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store %s#73: %v", row.repo, err)
+		}
+		for _, commit := range row.former {
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_former_heads (repo, number, head_sha, event_at)
+				values ($1, 73, $2, $3)
+			`, row.repo, commit, at); err != nil {
+				t.Fatalf("store the former head %s of %s#73: %v", commit, row.repo, err)
+			}
+		}
+	}
+	for _, row := range []struct {
+		name, from, to, want string
+	}{
+		{"two former heads", formerH0, formerH1, forkRepo},
+		{"a current and a former head", formerH3, formerH1, forkRepo},
+		{"a former head of the fork's own pull request", formerH0, formerH2, ""},
+	} {
+		got, err := SharedPullRequestHeadRepo(ctx, pool, issue, row.from, row.to)
+		if err != nil || got != row.want {
+			t.Errorf("%s: SharedPullRequestHeadRepo = %q, %v; want %q and no error", row.name, got, err, row.want)
+		}
+	}
+}
+
+func TestSharedPullRequestHeadRepoDoesNotCombineHeadsFromDifferentSnapshots(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 74)
+	at, later := formerHeadsAt(0), formerHeadsAt(10)
+	head := foldHead(forkRepo, 74, formerH0)
+	head.IssueKey, head.AttributionSource, head.EventAt = &issue, string(sourceBranch), &at
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatalf("store the initial head: %v", err)
+	}
+	between := storetest.NewCommitBetweenReads("pull_request_heads")
+	traced := storetest.Traced(t, pool, between, nil)
+	between.Arm(func() {
+		head.HeadSHA, head.Before, head.EventAt, head.FromEvent = formerH2, formerH1, &later, true
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store the push after the first read: %v", err)
+		}
+	})
+	if repo, err := SharedPullRequestHeadRepo(ctx, traced, issue, formerH0, formerH1); err != nil || repo != "" {
+		t.Errorf("the old current head and the new former head share repository %q, %v; want none and no error", repo, err)
+	}
+	if !between.Fired() {
+		t.Fatal("the head write did not run after the first read")
+	}
+	if repo, err := SharedPullRequestHeadRepo(ctx, pool, issue, formerH0, formerH1); err != nil || repo != "" {
+		t.Errorf("the stored heads after the push share repository %q, %v; want none and no error", repo, err)
+	}
+	if repo, err := SharedPullRequestHeadRepo(ctx, pool, issue, formerH1, formerH2); err != nil || repo != forkRepo {
+		t.Errorf("the push's actual before and head share repository %q, %v; want %q and no error", repo, err, forkRepo)
 	}
 }
 

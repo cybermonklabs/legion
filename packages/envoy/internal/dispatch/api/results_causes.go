@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -71,6 +72,25 @@ func (c *comparisonReader) unattributedCauses(ctx context.Context, sha string, h
 		}
 	}
 	return causes
+}
+
+func reconcileIncompleteCauses(sha string, stored, fresh []readCause) []readCause {
+	if len(stored) == 0 || len(fresh) == 0 {
+		return stored
+	}
+	keyOf := func(cause readCause) pullHistoryKey {
+		return pullHistoryKey{repo: strings.ToLower(cause.key.repo), number: cause.key.number, head: sha}
+	}
+	current := make(map[pullHistoryKey]readCause, len(fresh))
+	for _, cause := range fresh {
+		current[keyOf(cause)] = cause
+	}
+	for index, cause := range stored {
+		if read, held := current[keyOf(cause)]; held {
+			stored[index] = read
+		}
+	}
+	return stored
 }
 
 func earlierReadErr(err error, read delivery.EarlierRead) error {

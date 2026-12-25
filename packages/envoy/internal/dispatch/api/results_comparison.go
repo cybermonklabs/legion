@@ -84,25 +84,26 @@ type comparisonKey struct {
 const noCommitNamed = ""
 
 type comparison struct {
-	bases        []model.CheckBasis
-	branchMerge  mergeAnswer
-	linked       []model.CheckBasis
-	reason       string
-	unread       string
-	ruledOutOn   string
-	mergeUnread  string
-	subjects     []headSubject
-	unordered    bool
-	headReadErr  error
-	ci           map[ciHeadKey]*model.CheckCI
-	headRepos    []string
-	unproven     map[basisKey]bool
-	live         bool
-	program      string
-	deploy       *displaymodel.CheckDeploy
-	deployHolds  model.ResultCommitStands
-	deployReason string
-	causes       []readCause
+	bases               []model.CheckBasis
+	branchMerge         mergeAnswer
+	linked              []model.CheckBasis
+	reason              string
+	unread              string
+	ruledOutOn          string
+	mergeUnread         string
+	subjects            []headSubject
+	unordered           bool
+	headReadErr         error
+	ci                  map[ciHeadKey]*model.CheckCI
+	headRepos           []string
+	unproven            map[basisKey]bool
+	unprovenNonSubjects map[string]bool
+	live                bool
+	program             string
+	deploy              *displaymodel.CheckDeploy
+	deployHolds         model.ResultCommitStands
+	deployReason        string
+	causes              []readCause
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -179,6 +180,7 @@ func newComparisonReader(ctx context.Context, s *server, at string, repos map[st
 		spellings:      map[string]string{},
 		unprovenCauses: map[mergeRow]readCause{},
 		ciCauses:       map[string][]readCause{},
+		headProofs:     map[headProof]struct{}{},
 		completionMark: s.commitPulls.Completions(),
 	}
 	reader.messages.Writer, reader.messages.Logger = !reader.readOnly, log
@@ -208,6 +210,16 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 			result := &check.Results[index]
 			stands := c.commitStands(ctx, *check, compared, *result)
 			result.CommitStands = &stands
+			if result.Verdict == "pass" && stands.Answer == model.CommitUnknown && stands.Reason == model.ReasonReadFailed &&
+				compared.unread == "" && compared.mergeUnread == "" {
+				if basis, repo := c.resultBasisAt(ctx, check.IssueKey, compared, *result); basis != nil &&
+					compared.unprovenNonSubject(repo, *basis) && !c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
+					if compared.unprovenNonSubjects == nil {
+						compared.unprovenNonSubjects = map[string]bool{}
+					}
+					compared.unprovenNonSubjects[result.ID] = true
+				}
+			}
 		}
 		markNotCounted(check, compared)
 		check.PassStands = passStandsOf(*check, compared)
@@ -241,7 +253,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	planned := map[[3]string]bool{}
 	for _, result := range check.Results {
 		key := [3]string{repo, basis.Branch, result.CommitSHA}
-		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] {
+		if result.CommitRepo != nil || planned[key] {
 			continue
 		}
 		if _, answered := c.commits[key]; answered {
@@ -843,18 +855,16 @@ func (c *comparisonReader) commitStands(
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 		}
 	}
-	if basis := compared.derivedAt(result); basis != nil {
-		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
-	}
 	if basis, repo := c.resultBasisAt(ctx, check.IssueKey, compared, result); basis != nil {
 		if compared.unprovenAt(repo, *basis) {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
 		}
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
-	if compared.ruledOutOn != "" && compared.unread == "" && compared.reason == model.ReasonReadFailed {
-		if own, answered := c.repositoryOf(ctx, check.IssueKey); answered && own != nil && c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo).linked == "" &&
-			c.onBranch(ctx, *own, compared.ruledOutOn, result.CommitSHA) == delivery.BranchDoesNotCarry {
+	if compared.unread == "" && compared.reason == model.ReasonReadFailed {
+		if own, answered := c.repositoryOf(ctx, check.IssueKey); answered && own != nil &&
+			c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo).linked == "" &&
+			c.rulesOutOnBranch(ctx, check.IssueKey, *own, compared, result.CommitSHA) {
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 		}
 	}
@@ -890,22 +900,6 @@ func (c *comparisonReader) commitStands(
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 	}
 	return c.onNamedBranch(ctx, check, compared, result)
-}
-
-func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
-	var unproven *model.CheckBasis
-	for _, subject := range c.subjects {
-		if read := c.ci[ciHeadKeyOf(subject.repo, subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
-			basis := subject.basis
-			if !c.unprovenAt(subject.repo, subject.basis) {
-				return &basis
-			}
-			if unproven == nil {
-				unproven = &basis
-			}
-		}
-	}
-	return unproven
 }
 
 func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
@@ -968,7 +962,7 @@ func (c *comparisonReader) onNamedBranch(
 		compared = c.linkedBranchBases(ctx, check, owner.linked)
 		if len(compared.bases) == 0 {
 			if compared.reason == model.ReasonNotMerged ||
-				compared.ruledOutOn != "" && c.onBranch(ctx, owner.linked, compared.ruledOutOn, result.CommitSHA) == delivery.BranchDoesNotCarry {
+				c.rulesOutOnBranch(ctx, check.IssueKey, owner.linked, compared, result.CommitSHA) {
 				return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
 			}
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}
@@ -976,7 +970,7 @@ func (c *comparisonReader) onNamedBranch(
 		walked, named = owner.linked, owner.named
 	}
 	if compared.unread != "" {
-		if compared.ruledOutOn != "" && c.onBranch(ctx, walked, compared.ruledOutOn, result.CommitSHA) == delivery.BranchDoesNotCarry {
+		if c.rulesOutOnBranch(ctx, check.IssueKey, walked, compared, result.CommitSHA) {
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
 		}
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread, Repo: named}
@@ -1019,6 +1013,11 @@ func (c *comparisonReader) onNamedBranch(
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason, Repo: named}
 	}
 	return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
+}
+
+func (c *comparisonReader) rulesOutOnBranch(ctx context.Context, issue, repo string, compared comparison, sha string) bool {
+	return compared.ruledOutOn != "" && !c.discoveryFailedFor(issue, strings.ToLower(repo)) &&
+		c.onBranch(ctx, repo, compared.ruledOutOn, sha) == delivery.BranchDoesNotCarry
 }
 
 func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult, fetches commitPullFetches) bool {
@@ -1077,11 +1076,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 		case err != nil:
 			causes = append(causes, storedHeadsCause(repo, sha, err))
 		case len(stillUnattributed) > 0:
-			if len(discovered.incomplete) > 0 {
-				causes = append(causes, discovered.incomplete...)
-			} else {
-				causes = append(causes, stillUnattributed...)
-			}
+			causes = append(causes, reconcileIncompleteCauses(sha, stillUnattributed, discovered.incomplete)...)
 		}
 	}
 	if len(causes) > 0 {
@@ -1114,7 +1109,7 @@ func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string
 		return commitDiscovery{learned: true, recheck: true}
 	case delivery.CommitPullFailed:
 		failed, _ := c.server.commitPulls.FailedBy(repo, sha, now)
-		if read.fetched && failed.By != "" && failed.By == delivery.ReadIDOf(ctx) {
+		if read.fetched {
 			return c.answerAlone(ctx, repo, sha, issue, now, read)
 		}
 		return commitDiscovery{causes: []readCause{{key: causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha}, err: earlierReadErr(errClaimFailed, failed)}}}
@@ -1161,13 +1156,17 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		c.log.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)
 		c.answers.Add(pulls)
-		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
-		if len(causes) > 0 {
+		if len(causes) > 0 || slices.ContainsFunc(incomplete, cutByItsDeadline) {
+			c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
+		} else {
+			claims.Release(repo, sha, claimed)
+		}
+		if len(claimCauses) > 0 {
 			stored := readCause{key: causeKey{dependency: dependencyStore, repo: repo, commit: sha}, err: storeErr}
 			return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), causes: append(causes, stored), incomplete: incomplete}
 		}
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), incomplete: incomplete}
-	case len(claimCauses) > 0:
+	case len(causes) > 0 || slices.ContainsFunc(incomplete, cutByItsDeadline):
 		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
 		if len(causes) > 0 {
 			return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha), causes: causes, incomplete: incomplete}
