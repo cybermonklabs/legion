@@ -397,6 +397,7 @@ go_test(
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
+        "github_rate_hour_cells_test.go",
         "github_rate_test.go",
         "github_repository_ids_test.go",
         "github_use_instant_test.go",
@@ -447,6 +448,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var githubUseDir = filepath.Join("testdata", "github-use")
@@ -426,12 +427,21 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 		query := fmt.Sprintf("SELECT state, sum(calls) FROM events.github_use_hourly WHERE scope_kind = 'installation' AND scope_id = '171974194' AND program = 'dispatch' AND caller = 'planted_caller' AND hour = toDateTime('%s', 'UTC') GROUP BY state", at.UTC().Format("2006-01-02 15:04:05"))
 		return store.Query(t, telemetrytest.Reader, query)
 	}
+	settle := func(messages int) {
+		t.Helper()
+		store.Settle(t)
+		testwait.Until(t, "the store to hold the test's "+strconv.Itoa(messages)+" github_rate messages, its reader's insert done", func() (string, bool) {
+			got := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.github_rate FINAL WHERE scope_id = '171974194'")
+			inserting := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.processes WHERE user = 'legion_connect'")
+			return got, got == strconv.Itoa(messages) && inserting == "0"
+		})
+	}
 	old := hour.Add(10 * time.Minute)
 	other := hour.Add(12 * time.Minute)
 	publish("stopped/1", 1, old, nil, 3, false)
 	publish("running/1", 1, other, nil, 4, false)
 	publish("running/1", 2, now, stamp(other), 0, false)
-	store.Settle(t)
+	settle(3)
 	if got := stateAt(hour); got != "incomplete\t7" {
 		t.Errorf("the last hour of the unclosed process, with another process reporting, is %q; want incomplete and 7 observed calls", got)
 	}
@@ -440,19 +450,19 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 	}
 
 	publish("stopped/1", 2, hour.Add(20*time.Minute), stamp(old), 0, true)
-	store.Settle(t)
+	settle(4)
 	if got := stateAt(hour); got != "collected\t7" {
 		t.Errorf("control: the same process's final leaving message makes its hour %q; want collected and 7 calls", got)
 	}
 
 	delayed := hour.Add(30 * time.Minute)
 	publish("delayed/1", 1, delayed, nil, 5, false)
-	store.Settle(t)
+	settle(5)
 	if got := stateAt(hour); got != "incomplete\t12" {
 		t.Errorf("the delayed process's last hour is %q; want incomplete and 12 observed calls", got)
 	}
 	publish("delayed/1", 2, now, stamp(delayed), 0, false)
-	store.Settle(t)
+	settle(6)
 	if got := stateAt(hour); got != "collected\t12" {
 		t.Errorf("the delayed process's later message makes its earlier hour %q; want collected and 12 calls", got)
 	}
@@ -652,6 +662,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1}}); err != nil {
 		t.Fatalf("mark PUBLIC public: %v", err)
 	}
+	githubRateHourCellsKeepBefore(t, store)
 	publishes, err := telemetrytest.LoadGithubUseFixture(filepath.Join(githubUseDir, "fixture.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -675,6 +686,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 		t.Fatalf("with B's and C's %d messages written twice, the views differ from the hand count:\n%s", copied, difference)
 	}
 	t.Logf("B's and C's %d messages written twice: the views give the hand count", copied)
+	githubRateHourCellsMatchBefore(t, store)
 
 	views := githubUseViews(t)
 	for _, control := range []struct{ view, read, rule, wrong, twice, what string }{
@@ -700,6 +712,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 			t.Fatalf("put events.%s back: %v", control.view, err)
 		}
 	}
+	githubRateHourCellsTakeFullMessagesUnder256MiB(t, store)
 }
 
 var githubUseHistory = struct{ days, streams, leave, restart, copied int }{45, 8, 20 * 1440, 22*1440 + 30, 40}
