@@ -17,8 +17,10 @@ body: >-
   waits while the store does not take that write; an answer's record on its send and the task's
   count, busy answers included, are written only in the write that stores the end of the silent
   run, and the notice goes only after that write lands. If that write fails, the daemon drops the
-  record and the count and keeps the end of the run for the claim's repair, so the store never holds
-  an answer's record without the end of the run, and a replay of the answer counts once.
+  record and the count, so the store never holds an answer's record without the end of the run:
+  after a write the store did not take, the claim's repair writes the end of the run; after a
+  refused write, the claim is rebuilt from its row and the end of the run goes too. A replay of the
+  answer counts once and ends the run.
 time: 2026-12-24T00:38:21Z
 custom:
   Issue: INFRA-3916

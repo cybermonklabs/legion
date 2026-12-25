@@ -1878,8 +1878,10 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   answer reset the count of silent prompt failures; the retirements stay counted until a turn
   starts, the pending task is delivered (a turn took it), or a production check look's report is
   recorded. The answer's record on its send and the task's count are written only in the write that
-  stores that reset; if that write fails, the daemon drops both and keeps the reset for the claim's
-  repair, so a replay of the answer counts once. **`supervise: the far side keeps answering the
+  stores that reset; if that write fails, the daemon drops both. After a write the store did not
+  take, the claim's repair writes the reset; after a refused write, the daemon rebuilds the claim
+  from its row, so the reset goes too and the silent failures before the answer stand again. A
+  replay of the answer counts once and ends the run. **`supervise: the far side keeps answering the
   pending task's sends with a failure; the issue's architect is told`** (WARN) means
   `prompt_failure_limit` sends of one task failed with an answer other than a busy answer since it
   was queued, and the notice's row is written: the issue's architect gets a `worker-stalled` notice
