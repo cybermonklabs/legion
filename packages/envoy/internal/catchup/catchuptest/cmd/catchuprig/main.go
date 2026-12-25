@@ -8,7 +8,7 @@
 // (catchuptest.HubGate), whose rule checks no service, where cmd/catchup takes the hub's own rule;
 // and with its rate slots on a slot clock of its own (catchup.SetSlotClock), which it steps once
 // the service serves until the replica covers a rate slot (coverSlots), as catchuptest.Cover does;
-// and it answers the cluster's auth callout for the service's two users (callout.go), as testnats'
+// and it answers the cluster's auth callout for the service's two users, as testnats'
 // callout answers it in the service's live tests, since the service takes a sending connection
 // only from a user that expires. It builds only with the natslive tag, which SetSlotClock needs.
 // The TypeScript rig of packages/envoy-client runs it against a NATS cluster that rig starts.
@@ -30,6 +30,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -46,12 +47,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const name = "catchuprig"
@@ -454,4 +460,178 @@ func fixtureAction[T any](apply func(context.Context, T) error) http.HandlerFunc
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+const calloutQueue = "catchuprig-callout"
+
+const (
+	calloutServiceSeedSetting = "CATCHUPRIG_CALLOUT_SERVICE_SEED"
+	calloutIssuerSeedSetting  = "CATCHUPRIG_CALLOUT_ISSUER_SEED"
+)
+
+// callout answers the cluster's authorization requests as the auth callout of a catch-up cluster
+// does (testnats.CatchupCallout in its default mode): it admits a CONNECT as
+// natscred.CatchupStoreUser or natscred.CatchupAnswerUser whose password is the token, into
+// testnats.CatchupStoreAccount with the grant Cipher gives that kind (natsgrant.CatchupStore, and
+// natsgrant.CatchupAnswer of the service's identity), and refuses every other request. A storage
+// user expires with the token; an answering user at the earlier of the token's expiry and its
+// request's iat plus contracts.CatchupSendingLife, since the service takes a sending connection only
+// from a user that expires within that life. The cluster's every static user is in the callout's
+// auth_users, so no member asks about one.
+type callout struct {
+	issuer      nkeys.KeyPair
+	token       string
+	tokenExpiry time.Time
+	store       testnats.Grant
+	answering   testnats.Grant
+	conns       []*natsgo.Conn
+}
+
+func signedGrant(p natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
+}
+
+func startCallout(environ []string, urls []string, tokenFile, identity string) (*callout, error) {
+	lookup := func(name string) string {
+		value := ""
+		for _, entry := range environ {
+			if found, ok := strings.CutPrefix(entry, name+"="); ok {
+				value = found
+			}
+		}
+		return value
+	}
+	serviceSeed, issuerSeed := lookup(calloutServiceSeedSetting), lookup(calloutIssuerSeedSetting)
+	if serviceSeed == "" || issuerSeed == "" {
+		return nil, fmt.Errorf("%s and %s are required", calloutServiceSeedSetting, calloutIssuerSeedSetting)
+	}
+	issuer, err := nkeys.FromSeed([]byte(issuerSeed))
+	if err != nil {
+		return nil, fmt.Errorf("read the issuer seed: %w", err)
+	}
+	service, err := nkeys.FromSeed([]byte(serviceSeed))
+	if err != nil {
+		return nil, fmt.Errorf("read the service seed: %w", err)
+	}
+	servicePublic, err := service.PublicKey()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("read the token: %w", err)
+	}
+	token := strings.TrimSpace(string(raw))
+	expiry, err := tokenExpiry(token)
+	if err != nil {
+		return nil, err
+	}
+	answering, err := natsgrant.CatchupAnswer(identity)
+	if err != nil {
+		return nil, fmt.Errorf("the answering grant of %s: %w", identity, err)
+	}
+	c := &callout{
+		issuer:      issuer,
+		token:       token,
+		tokenExpiry: expiry,
+		store:       signedGrant(natsgrant.CatchupStore()),
+		answering:   signedGrant(answering),
+	}
+	for _, url := range urls {
+		conn, err := natsgo.Connect(url,
+			natsgo.Nkey(servicePublic, service.Sign),
+			natsgo.Name("catchuprig-callout"),
+			natsgo.MaxReconnects(-1),
+		)
+		if err != nil {
+			c.close()
+			return nil, fmt.Errorf("connect the callout to %s: %w", url, err)
+		}
+		c.conns = append(c.conns, conn)
+		if _, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", calloutQueue, c.answer); err != nil {
+			c.close()
+			return nil, fmt.Errorf("subscribe the callout on %s: %w", url, err)
+		}
+		if err := conn.Flush(); err != nil {
+			c.close()
+			return nil, fmt.Errorf("flush the callout's subscription on %s: %w", url, err)
+		}
+	}
+	return c, nil
+}
+
+func (c *callout) close() {
+	for _, conn := range c.conns {
+		conn.Close()
+	}
+}
+
+func tokenExpiry(token string) (time.Time, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return time.Time{}, errors.New("the token is no JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, fmt.Errorf("decode the token's payload: %w", err)
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp == 0 {
+		return time.Time{}, errors.New("the token names no exp")
+	}
+	return time.Unix(claims.Exp, 0), nil
+}
+
+func (c *callout) answer(msg *natsgo.Msg) {
+	claims, err := jwt.DecodeAuthorizationRequestClaims(string(msg.Data))
+	if err != nil {
+		return
+	}
+	options := claims.ConnectOptions
+	var (
+		grant   testnats.Grant
+		expires time.Time
+		refusal string
+	)
+	switch {
+	case options.Password != c.token || !time.Now().Before(c.tokenExpiry):
+		refusal = "the password is not the rig's live token"
+	case options.Username == natscred.CatchupStoreUser:
+		grant, expires = c.store, c.tokenExpiry
+	case options.Username == natscred.CatchupAnswerUser:
+		grant, expires = c.answering, c.tokenExpiry
+		if capped := time.Unix(claims.IssuedAt, 0).Add(contracts.CatchupSendingLife); capped.Before(expires) {
+			expires = capped
+		}
+	default:
+		refusal = "the user is no kind of catch-up's"
+	}
+	response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
+	response.Audience = claims.Server.ID
+	if refusal == "" {
+		user := jwt.NewUserClaims(claims.UserNkey)
+		// In configuration mode the account a user's audience names is the account it joins.
+		user.Audience = testnats.CatchupStoreAccount
+		user.Name = options.Username
+		user.Expires = expires.Unix()
+		user.Pub.Allow.Add(grant.Publish.Allow...)
+		user.Pub.Deny.Add(grant.Publish.Deny...)
+		user.Sub.Allow.Add(grant.Subscribe.Allow...)
+		user.Sub.Deny.Add(grant.Subscribe.Deny...)
+		if response.Jwt, err = user.Encode(c.issuer); err != nil {
+			return
+		}
+	} else {
+		response.Error = refusal
+	}
+	encoded, err := response.Encode(c.issuer)
+	if err != nil {
+		return
+	}
+	_ = msg.Respond([]byte(encoded))
 }

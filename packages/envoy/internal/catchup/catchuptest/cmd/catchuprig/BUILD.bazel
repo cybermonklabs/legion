@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "catchuprig_lib",
     srcs = [
-        "callout.go",
         "main.go",
         "plan.go",
     ],

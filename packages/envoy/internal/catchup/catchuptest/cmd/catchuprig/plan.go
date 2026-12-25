@@ -24,7 +24,7 @@ import (
 // plan is what a rig in another process needs to run the service on a cluster it starts itself,
 // each part taken from what the service's own live tests make their cluster with: the auth
 // callout's keys, through which the service's two store-account users are admitted as testnats'
-// callout admits them (callout.go); the stores catchuptest.CreateStores makes, in its order, each
+// callout admits them (startCallout); the stores catchuptest.CreateStores makes, in its order, each
 // with its consumers; the stream that takes atomic batches and the head source of epoch 1, which
 // catchuptest.Create sets once the context records' stream exists; fan-out's readiness entry,
 // which catchuptest.FanoutOwned stores; Dispatch's /healthz body that reports the native removal
