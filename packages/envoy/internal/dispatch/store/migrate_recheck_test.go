@@ -63,7 +63,10 @@ func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *tes
 						recorded, wantVersions, wantThirdSteps = third.RecordedIdentity(), []int{1, 2, 3}, 1
 					}
 					builds := 0
-					store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
+					store.afterMigrationStatement = func(_ context.Context, m pgmigrate.Migration, _ *pgx.Conn) error {
+						if !m.NonTransactional {
+							return nil
+						}
 						builds++
 						if builds > 1 {
 							return nil

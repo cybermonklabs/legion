@@ -62,6 +62,16 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":store"],
+    embedsrcs = glob([
+        "testdata/graph_counters/*",
+        "testdata/graph_matrix/*",
+        "testdata/graph_migration/*",
+        "testdata/graph_migration_census/*",
+        "testdata/graph_observer/*",
+    ]) + [
+        "testdata/graph_migration_history.json",
+        "testdata/graph_migration_main_cut.json",
+    ],  # keep
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
@@ -114,6 +124,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/graphmigrationtest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
