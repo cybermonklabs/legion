@@ -1029,7 +1029,8 @@ export function createLegionTool(deps: {
         "capability, each repository whose last GitHub read failed or that a role App is not installed on, with why " +
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
-        "phase or settings returns the full records it names; " +
+        "phase or settings returns the full records it names. An issue record's top-level `pullRequest` is an issue summary. " +
+        "For a task's pull request, select its row by ID and read `tasks[].pullRequest`. " +
         "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
         "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
