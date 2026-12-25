@@ -314,6 +314,7 @@ func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) 
 		let()
 		testwait.Receive(t, "the close for the delete to return", closed)
 	})
+	started := time.Now()
 	go func() {
 		defer close(closed)
 		closeErr = service.CloseDeletedRoom(closeCtx, artifactID)
@@ -361,6 +362,9 @@ func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) 
 		t.Fatalf("the restored socket opened room %p, want a new room distinct from %p", freshDoc, oldDoc)
 	}
 
+	if elapsed := time.Since(started); elapsed >= 4500*time.Millisecond {
+		t.Fatalf("setup took %s; the parked close must still be within its five-second limit", elapsed)
+	}
 	let()
 	testwait.Receive(t, "the expired delete close to return", closed)
 	if got := service.srv.GetDoc(artifactID); got != freshDoc {

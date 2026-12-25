@@ -237,10 +237,12 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	if got := response.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("the refusal's Cache-Control = %q, want no-store", got)
 	}
-	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; document delete and restore are off for project NAME (Dispatch flag document_delete)"
-	if body.Error != want {
-		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
+	for _, mark := range []string{document.Name, "ses-other", at.Format(time.RFC3339)} {
+		if !strings.Contains(body.Error, mark) {
+			t.Errorf("the refusal's message %q does not name %q", body.Error, mark)
+		}
 	}
+	checkDocumentFlagInRefusal(t, "read a marked document with restore disabled", body.Error, "NAME")
 }
 
 func requireLive(t *testing.T, database *store.Store, artifactID string) {

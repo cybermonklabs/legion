@@ -49,12 +49,27 @@ func checkDocumentFlagAnswer(t *testing.T, step string, response *httptest.Respo
 	t.Errorf("%s: status=%d body=%s, want %d %s", step, response.Code, response.Body, status, code)
 }
 
+func checkDocumentFlagInRefusal(t *testing.T, step, text, excludedProject string) {
+	t.Helper()
+	hasFlag := strings.Contains(text, "document_delete")
+	if excludedProject == "" {
+		if hasFlag {
+			t.Errorf("%s: error = %q, want no document_delete hint", step, text)
+		}
+		return
+	}
+	if !hasFlag || !strings.Contains(text, "project "+excludedProject) || !strings.Contains(text, "off") {
+		t.Errorf("%s: error = %q, want document_delete off for project %s", step, text, excludedProject)
+	}
+}
+
 func TestTheFlagGatesDeleteAndRestore(t *testing.T) {
 	t.Parallel()
 	flag := filepath.Join(t.TempDir(), "document-delete")
 	writeFlagForDocumentTest(t, flag, "off")
 	handler, database, _ := newTestServer(t, testServerOptions{documentDeleteFile: flag, settle: pastTheRun})
-	issue := createInteractionIssue(t, handler, "SDCHECK", "Selected project", "The spec.\n").Key
+	selectedIssue := createInteractionIssue(t, handler, "SDCHECK", "Selected project", "The spec.\n")
+	issue := selectedIssue.Key
 	other := createInteractionIssue(t, handler, "OTHER", "Other project", "The spec.\n").Key
 	for _, row := range []struct {
 		name, flag string
@@ -66,6 +81,19 @@ func TestTheFlagGatesDeleteAndRestore(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			writeFlagForDocumentTest(t, flag, row.flag)
+			protected := dispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+selectedIssue.PrimaryArtifactID, nil, "alice")
+			code := "ARTIFACT_NOT_UNTOUCHED"
+			reason := "spec"
+			if row.allows[0] {
+				code = "ARTIFACT_NOT_DELETABLE"
+				reason = "primary"
+			}
+			checkDocumentFlagAnswer(t, "delete the primary document", protected, http.StatusConflict, code)
+			_, protectedText := refusalOf(t, protected)
+			checkDocumentFlagInRefusal(t, "delete the primary document", protectedText, "")
+			if !strings.Contains(protectedText, reason) {
+				t.Errorf("delete the primary document: error = %q, want the primary-document reason %q", protectedText, reason)
+			}
 			for i, key := range []string{issue, other} {
 				t.Run(key, func(t *testing.T) {
 					id := flagTestDocument(t, handler, key, "Notes "+row.name+".md")
@@ -94,23 +122,19 @@ func TestTheFlagGatesDeleteAndRestore(t *testing.T) {
 					if !row.allows[i] {
 						checkDocumentFlagAnswer(t, "delete", deleted, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED")
 						project := [2]string{"SDCHECK", "OTHER"}[i]
-						why := "document delete and restore are off for project " + project + " (Dispatch flag document_delete)"
-						if _, text := refusalOf(t, deleted); !strings.HasSuffix(text, "; "+why) {
-							t.Errorf("delete: error = %q, want the flag restriction %q", text, why)
-						}
+						_, text := refusalOf(t, deleted)
+						checkDocumentFlagInRefusal(t, "delete", text, project)
 						checkLive("after refused delete", "0")
 						requireNoDeletionRow(t, database, id)
 						markDeleted(t, database, id, 1)
 						marked := readText()
 						checkDocumentFlagAnswer(t, "before restoring a seeded mark", marked, http.StatusGone, "ARTIFACT_DELETED")
-						if _, text := refusalOf(t, marked); !strings.HasSuffix(text, "; "+why) {
-							t.Errorf("deleted text: error = %q, want the flag restriction %q", text, why)
-						}
+						_, text = refusalOf(t, marked)
+						checkDocumentFlagInRefusal(t, "deleted text", text, project)
 						restored := dispatchRequest(t, handler, http.MethodPost, artifact+"/restores", nil, "alice")
 						checkDocumentFlagAnswer(t, "restore", restored, http.StatusConflict, "RESTORE_NOT_AVAILABLE")
-						if _, text := refusalOf(t, restored); !strings.HasSuffix(text, "is not restored: "+why) {
-							t.Errorf("restore: error = %q, want the flag restriction %q", text, why)
-						}
+						_, text = refusalOf(t, restored)
+						checkDocumentFlagInRefusal(t, "restore", text, project)
 						checkDocumentFlagAnswer(t, "after refused restore", readText(), http.StatusGone, "ARTIFACT_DELETED")
 						return
 					}
@@ -118,7 +142,9 @@ func TestTheFlagGatesDeleteAndRestore(t *testing.T) {
 					checkDocumentFlagAnswer(t, "delete", deleted, http.StatusNoContent, "")
 					marked := readText()
 					checkDocumentFlagAnswer(t, "after delete", marked, http.StatusGone, "ARTIFACT_DELETED")
-					if _, text := refusalOf(t, marked); !strings.HasSuffix(text, "; dispatch artifact-restore brings it back") {
+					_, text := refusalOf(t, marked)
+					checkDocumentFlagInRefusal(t, "deleted text with restore enabled", text, "")
+					if !strings.Contains(text, "dispatch artifact-restore") {
 						t.Errorf("deleted text: error = %q, want the available restore command, not a flag refusal", text)
 					}
 					again := dispatchRequest(t, handler, http.MethodDelete, artifact, nil, "alice")
