@@ -2,13 +2,8 @@ package pmdoc
 
 import "testing"
 
-// stepScale is how many times each counted step's input holds the last one's units.
 const stepScale = 16
 
-// runCountedSteps judges a counted leaf again at three sizes, each stepScale times the last, up to
-// leaf.stepsFull, by the verdict of its own two sizes (countedVerdict), and stops at the first step
-// that fails. At a leaf's own small sizes a search over the rest of the text from each opener can
-// stay near the bound; across a step of these sizes it grows about stepScale² times, far past it.
 func runCountedSteps(t *testing.T, row string, leaf countedShape) {
 	t.Helper()
 	t.Parallel()

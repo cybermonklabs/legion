@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// goroot is the GOROOT of the go command on PATH, whose sources the overlays read.
 func goroot(t *testing.T) string {
 	t.Helper()
 	out, err := exec.Command("go", "env", "GOROOT").Output()
@@ -21,8 +20,6 @@ func goroot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// runtimeCalls lists each call of the runtime's copy and clear entries in a Go file, by the
-// function that makes it.
 func runtimeCalls(t *testing.T, name string, src []byte) map[string][]string {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
@@ -47,9 +44,6 @@ func runtimeCalls(t *testing.T, name string, src []byte) map[string][]string {
 	return calls
 }
 
-// The runtime functions whose copy or clear a caller outside the runtime asked for: copy and
-// clear of pointer elements, reflect's Copy and Clear, and the copy into a new slice that
-// make-then-copy compiles to.
 var userWork = map[string]bool{
 	"typedslicecopy": true, "slicecopy": true, "memclrHasPointers": true, "makeslicecopy": true,
 	"reflect_memclrNoHeapPointers": true, "reflect_memmove": true, "reflect_typedarrayclear": true,
@@ -104,8 +98,6 @@ func TestRuntimeOverlaySendsEachRuntimeCopyAndClearToItsOwnEntry(t *testing.T) {
 	}
 }
 
-// fakeRoot is a GOROOT whose src links each listed directory of the real one, except the one
-// copied directory in which the file edited holds what edit returns.
 func fakeRoot(t *testing.T, real string, linked []string, copied, file string, edit func(string) string) string {
 	t.Helper()
 	root := t.TempDir()

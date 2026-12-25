@@ -39,8 +39,6 @@ func (s *runtimeSource) finish() ([]byte, error) {
 	return out, nil
 }
 
-// runtimeOverlay leaves callers and their operand evaluation unchanged. The runtime's own
-// bookkeeping copies use separate entries; allocation already bounds their work.
 func runtimeOverlay(root string) (map[string][]byte, error) {
 	files := map[string]*runtimeSource{}
 	open := func(path string) (*runtimeSource, *token.FileSet, *ast.File, error) {
@@ -102,9 +100,6 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 		return nil, fmt.Errorf("runtime/stubs.go declares %d of memmove, memclrNoHeapPointers, memequal", declarations)
 	}
 
-	// These runtime functions do variable-size work their non-runtime caller asked for, so their
-	// own calls count as that caller's. A copy, append or clear the runtime itself writes reaches
-	// the compiler's entry from a runtime function, which the entry tells by the caller's name.
 	user := map[string]bool{"typedslicecopy": true, "slicecopy": true, "memclrHasPointers": true,
 		"reflect_memclrNoHeapPointers": true, "reflect_memmove": true, "reflect_typedarrayclear": true,
 		"reflect_typedmemclrpartial": true, "makeslicecopy": true}
@@ -147,7 +142,6 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 					return true
 				}
 				if id.Name == "memmove" || id.Name == "memclrNoHeapPointers" {
-					// makeslicecopy's zeroing of the new slice's tail is allocation, not its copy.
 					target := id.Name + "Runtime"
 					if user[fn.Name.Name] && !(fn.Name.Name == "makeslicecopy" && id.Name == "memclrNoHeapPointers") {
 						target = id.Name + "User"

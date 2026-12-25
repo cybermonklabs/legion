@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// The cover subprocess opens GOROOT paths directly rather than applying go's overlay.
-// Changed sources must be real files; untouched subtrees can share the original SDK.
 func writeGOROOT(root, private string, sources map[string][]byte) error {
 	root, err := filepath.Abs(root)
 	if err != nil {

@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The parent selects the input and operation through the child's environment.
 const (
 	countedModeEnv  = "PMDOC_COUNTED_MODE"
 	countedRowEnv   = "PMDOC_COUNTED_ROW"
@@ -40,24 +39,17 @@ const (
 	countedModulesEnv = "PMDOC_COUNTED_MODULES"
 )
 
-// countedMark begins the line that proves the requested child operation ran and reports its result.
 const countedMark = "pmdoc counted run: "
 
-// countedShape pairs a verdict with the operation that builds its readings. prepare reports the
-// actual input units and body length. The operation returns its outcome, including any refusal,
-// encoded length, or failed result check that the parent must judge.
 type countedShape struct {
 	countedLeaf
 	shape, operation string
 	sizes            [2]int
 	prepare          func(t *testing.T, size int) (units, characters int, run func() countedResult)
-	// prepareWalks prepares the ygo comparison using the same input as prepare.
-	prepareWalks func(t *testing.T, size int) (units, characters int, run func() countedResult)
-	// stepsFull, when not zero, is the largest size of the leaf's counted steps (runCountedSteps).
-	stepsFull int
+	prepareWalks     func(t *testing.T, size int) (units, characters int, run func() countedResult)
+	stepsFull        int
 }
 
-// countedResult holds the answer until the allocation measurement ends.
 type countedResult struct {
 	tree     *Node
 	text     string
@@ -80,9 +72,6 @@ func (r countedResult) outcome(t *testing.T) string {
 
 var countedMintedBlockID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// countedTreeDigest walks the tree in test code so its digest calls no covered code.
-// The fixtures supply no UUIDs, so it numbers UUIDs by first appearance to compare
-// the tree without comparing the random bytes the parser assigns to block IDs.
 func countedTreeDigest(t *testing.T, tree *Node) string {
 	t.Helper()
 	digest := sha256.New()
@@ -107,9 +96,6 @@ func countedTreeDigest(t *testing.T, tree *Node) string {
 			}
 			attrs.BlockID = Attr[string]{}
 		}
-		// Go-syntax formatting retains the typed values and sorts map keys without calling
-		// the production encoders. A separate slot keeps generated IDs distinct from literal IDs.
-		// The child count makes the walk unambiguous.
 		if err := encode.Encode([6]any{node.Type, node.Text, fmt.Sprintf("%#v", attrs), fmt.Sprintf("%#v", node.Marks), len(node.Children), number}); err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +107,6 @@ func countedTreeDigest(t *testing.T, tree *Node) string {
 	return fmt.Sprintf("tree; sha256 %x", digest.Sum(nil))
 }
 
-// countedRows lets the child find the same shape and operation that the parent selected.
 var countedRows = map[string]func() []countedShape{
 	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText":                           delimiterAndOpenerShapes,
 	"TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds":                                 runsAndLabelsShapes,
@@ -140,7 +125,6 @@ var countedRows = map[string]func() []countedShape{
 	"TestRenderWritesATextUnderManyMarksInNLogNWork":                                     manyMarksShapes,
 }
 
-// Runtime and builtin stages are goroutine-local; StdStatements is process-wide window growth.
 type countedStages struct {
 	Parse, Render, Update, Scan, Std, Moved, Compared, Cleared, MapSteps, MapHashed, Spawned uint64
 	StdStatements                                                                            uint64
@@ -152,8 +136,6 @@ func readCountedStages() countedStages {
 		Std: work[0], Moved: work[1], Compared: work[2], Cleared: work[3], MapSteps: work[4], MapHashed: work[5], Spawned: work[6]}
 }
 
-// countedMeasurement is what one child's operation reports apart from the coverage snapshots. The
-// child of stdCheckMode also reports the standard-library packages the counted build lists.
 type countedMeasurement struct {
 	Size, Units, Characters int
 	Bytes                   uint64
@@ -165,7 +147,6 @@ type countedMeasurement struct {
 	Buffers                 []countedBufferResult `json:",omitempty"`
 }
 
-// countedBuild keeps the covered binary and the startup baseline for the life of this test binary.
 var countedBuild struct {
 	buildOnce, noneOnce sync.Once
 	dir, binary         string
@@ -187,13 +168,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// countedCommand waits on the test's deadline and keeps the command's output with a failure.
-// Go writes module-download diagnostics to standard error, not to its package-data stream.
 func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	// A subprocess of go can inherit these descriptors. Files let the wait end
-	// when go exits, even if such a subprocess still holds them.
 	scratch := t.TempDir()
 	stdout, err := os.Create(filepath.Join(scratch, "stdout"))
 	if err != nil {
@@ -231,12 +208,6 @@ func countedCommand(t *testing.T, what string, env []string, binary string, args
 	return out, nil
 }
 
-// buildCounted takes the binary and module map Bazel built (pmdoc_counted_binary), or, under go
-// test outside Bazel, builds the same binary itself: count mode over every non-standard dependency
-// and countedStdPackages, with internal/bytealg, the runtime, its map and SHA-256's block from
-// genbytealg's overlay (countedStdToolchain). Either way it refuses a binary whose standard-library
-// or builtin counts are dead or credit another goroutine's work (countedStdLive). The command-line
-// -race=false overrides GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
@@ -309,7 +280,6 @@ func countedPackages(listed []byte) ([]string, map[string]string, error) {
 	return packages, modules, nil
 }
 
-// readCountedProfile reads the text file that testing writes when the child finishes.
 func readCountedProfile(profile, what string) (countedProfile, error) {
 	file, err := os.Open(profile)
 	if err != nil {
@@ -323,11 +293,6 @@ func readCountedProfile(profile, what string) (countedProfile, error) {
 	return result, nil
 }
 
-// runCountedChild requires exactly one measurement, so a child that skipped does not look like a
-// child that measured no work. The log identifies the operation if the shared wait has to kill it.
-// The child runs without asynchronous preemption: its signal handler reads the interrupted
-// function's name with a standard-library search (runtime.isAsyncSafePoint, through findnull), so
-// with it the count of those searches would grow with the time a window takes, not with its work.
 func runCountedChild(t *testing.T, binary, what, profile string, env ...string) (countedMeasurement, error) {
 	t.Helper()
 	t.Logf("starting %s", what)
@@ -374,7 +339,6 @@ func runProfiledCountedChild(t *testing.T, what string, env ...string) (countedM
 	return measured, profile, err
 }
 
-// readCountedNone measures startup once in a child that builds no input.
 func readCountedNone(t *testing.T) (countedStatementRun, error) {
 	t.Helper()
 	_, profile, err := runProfiledCountedChild(t, "the counted none baseline", countedModeEnv+"=none")
@@ -387,7 +351,6 @@ func countedBuildReady(t *testing.T) error {
 	return countedBuild.buildErr
 }
 
-// runCountedLeaf counts and judges one shape and operation in isolation.
 func runCountedLeaf(t *testing.T, row string, leaf countedShape) {
 	t.Helper()
 	t.Parallel()
@@ -409,8 +372,6 @@ func runCountedLeaf(t *testing.T, row string, leaf countedShape) {
 	}
 }
 
-// countedNone is the startup baseline a heavy-body leaf subtracts, read once for every leaf; nil for
-// any other leaf.
 func countedNone(t *testing.T, leaf countedShape) *countedStatementRun {
 	t.Helper()
 	if !leaf.heavyBody {
@@ -423,8 +384,6 @@ func countedNone(t *testing.T, leaf countedShape) *countedStatementRun {
 	return &countedBuild.none
 }
 
-// readCountedLeafSample reads the leaf at size, with its ygo comparison of the same input where it
-// has one.
 func readCountedLeafSample(t *testing.T, row string, leaf countedShape, size int, none *countedStatementRun) countedSample {
 	t.Helper()
 	sample := readCountedSample(t, row, leaf, size, none, false)
@@ -438,10 +397,6 @@ func readCountedLeafSample(t *testing.T, row string, leaf countedShape, size int
 	return sample
 }
 
-// readCountedSample subtracts the prepare-only child's statement total from the whole child's
-// total. It checks that the difference agrees with the sum of statements times the count change
-// in each block. For heavy bodies it also subtracts the startup-only child from the whole child,
-// so that reading includes the work of preparing the input.
 func readCountedSample(t *testing.T, row string, leaf countedShape, size int, none *countedStatementRun, walks bool) countedSample {
 	t.Helper()
 	what := fmt.Sprintf("%s at %d", leaf.name, size)
@@ -568,26 +523,8 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 	t.Fatalf("%s has no counted shape %q with operation %q", row, shape, operation)
 }
 
-// countedWindowMemoryLimit bounds a counted window's memory while its collector is off.
 const countedWindowMemoryLimit = 256 << 20
 
-// measureCountedOperation measures allocation and stage counters only around the operation.
-// A collection inside the window empties pools the operation reads, so the window starts
-// with empty pools and runs without collection up to countedWindowMemoryLimit.
-// The window runs on one P because a pool keeps a private object on the P that puts it.
-//
-// The bytes leave out what the runtime allocates for its own bookkeeping (runtimeBookkeeping),
-// whose amount a fixed input does not fix, so it would make the count vary from run to run:
-//   - It builds a call site's cache of a type assertion or an interface switch on about one miss
-//     in 1024, chosen at random (runtime.typeAssert, runtime.interfaceSwitch).
-//   - It grows a P's timer heap when a timer is added past the heap's capacity
-//     (runtime.(*timers).addHeap), and that capacity is whatever the timers before the window left.
-//     Minting a block ID starts no timer: the ids draw on a buffer that reads crypto/rand once
-//     per blockIDEntropyIDs ids, and crypto/rand starts its one timer only on the process's
-//     first read (crypto/internal/sysrand.Read).
-//
-// The operation asks for none of these bytes. A timer it starts is still counted; only the
-// heap's growth is left out.
 func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
 	if err := countedStatementsPrepare(countedStdPackages); err != nil {
 		t.Fatalf("prepare standard-library statement window: %v", err)
@@ -610,7 +547,6 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	end := readCountedStages()
 	countedBuiltinStop()
 	runtime.ReadMemStats(&after)
-	// The memory profile shows an allocation once a collection has completed after it.
 	runtime.GC()
 	runtime.GC()
 	bookkeeping := runtimeBookkeepingBytes()
@@ -628,20 +564,13 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	return measured
 }
 
-// callCountedOperation marks allocations made by the operation on the profile's
-// stacks. A profile published by GC can include allocation activity before or
-// after the MemStats window, including growth of the runtime's timer heap.
-//
 //go:noinline
 func callCountedOperation(run func() countedResult) countedResult {
 	return run()
 }
 
-// runtimeBookkeeping are the runtime functions whose allocations measureCountedOperation leaves out.
 var runtimeBookkeeping = []string{"runtime.buildTypeAssertCache", "runtime.buildInterfaceSwitchCache", "runtime.(*timers).addHeap"}
 
-// runtimeBookkeepingBytes counts bookkeeping on the operation's stack, not on
-// stacks from the surrounding test or GC. Each child calls the operation once.
 func runtimeBookkeepingBytes() uint64 {
 	var records []runtime.MemProfileRecord
 	for n, _ := runtime.MemProfile(nil, true); ; {
@@ -674,7 +603,6 @@ func runtimeBookkeepingBytes() uint64 {
 	return total
 }
 
-// printCountedMeasurement reports the result before testing writes the coverage profile.
 func printCountedMeasurement(t *testing.T, result countedMeasurement) {
 	t.Helper()
 	encoded, err := json.Marshal(result)
@@ -684,8 +612,6 @@ func printCountedMeasurement(t *testing.T, result countedMeasurement) {
 	fmt.Printf("%s%s\n", countedMark, encoded)
 }
 
-// Exit profiles retain every raw block for package validation and the counter-wrap guard.
-// Only non-standard statements use cross-child subtraction.
 type countedProfile struct {
 	total  uint64
 	blocks []countedProfileBlock
@@ -697,17 +623,12 @@ type countedProfileBlock struct {
 	std                   bool
 }
 
-// countedProfileDifference keeps non-standard work after subtracting preparation, in all and by
-// module. Its busiest raw block includes both children's standard-library and preparation work:
-// the wrap guard must see counters before any subtraction.
 type countedProfileDifference struct {
 	total, busiest uint64
 	byModule       map[string]uint64
 	busiestBlock   string
 }
 
-// countedWorkBetween compares profiles from the same binary. The testing package emits every
-// block in source order, including blocks that never ran, so the positions must match.
 func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifference, error) {
 	if len(prepared.blocks) != len(whole.blocks) {
 		return countedProfileDifference{}, fmt.Errorf("the prepare-only and whole profiles have %d and %d blocks", len(prepared.blocks), len(whole.blocks))
@@ -725,14 +646,12 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 			}
 		}
 		if after.std {
-			// Process-wide standard-library growth comes from the whole child's operation window.
 			continue
 		}
 		if after.count < before.count {
 			return countedProfileDifference{}, fmt.Errorf("the block %s has whole count %d below its prepare-only count %d", after.position, after.count, before.count)
 		}
 		count := after.count - before.count
-		// Neither the product nor the sum can exceed the checked total of the whole profile.
 		work := after.statements * count
 		op.total += work
 		op.byModule[after.module] += work
@@ -740,11 +659,8 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 	return op, nil
 }
 
-// countedPosition matches the start and end positions after a file name in a coverage profile.
 var countedPosition = regexp.MustCompile(`^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$`)
 
-// Standard-library blocks retain raw counts for validation and wrap checks, not exit totals.
-// Unknown packages and counts outside the nonnegative signed 64-bit range are refused.
 func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile, error) {
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() && lines.Err() != nil {

@@ -23,6 +23,5 @@ go_test(
         "goroot_test.go",
     ],
     embed = [":genbytealg"],
-    # The tests read the sources of the GOROOT that the declared go names.
     tools = ["go"],  # keep
 )

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 )
 
-// Source contracts compare syntax rather than comments and spacing.
 func syntax(n ast.Node) string {
 	var out bytes.Buffer
 	if err := printer.Fprint(&out, token.NewFileSet(), n); err != nil {
@@ -20,7 +19,6 @@ func syntax(n ast.Node) string {
 	return out.String()
 }
 
-// A duplicate declaration cannot safely identify a producer or layout contract.
 func declarations(file *ast.File) map[string]ast.Node {
 	named := map[string]ast.Node{}
 	add := func(name string, n ast.Node) {
@@ -53,7 +51,6 @@ func declarations(file *ast.File) map[string]ast.Node {
 	return named
 }
 
-// An unfamiliar producer or runtime layout must fail before the counted binary is built.
 func readKnown(root, path, known string) ([]byte, *token.FileSet, map[string]ast.Node, error) {
 	data, err := os.ReadFile(filepath.Join(root, "src", path))
 	if err != nil {
@@ -77,7 +74,6 @@ func readKnown(root, path, known string) ([]byte, *token.FileSet, map[string]ast
 	return data, set, got, nil
 }
 
-// The allocation expression is the only growSlice operation moved out of bytes.
 const bytesGrowSlice = `package bytes
 
 func growSlice(b []byte, n int) []byte {
@@ -96,8 +92,6 @@ func growSlice(b []byte, n int) []byte {
 }
 `
 
-// The compiler clears append-of-make in its caller even when growslice allocated fresh storage.
-// Keeping only this producer in the runtime leaves the following copy and every user clear counted.
 func bytesOverlay(root string) (map[string][]byte, error) {
 	const path = "bytes/buffer.go"
 	data, set, decls, err := readKnown(root, path, bytesGrowSlice)

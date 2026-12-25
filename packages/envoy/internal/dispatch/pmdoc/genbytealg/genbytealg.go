@@ -47,67 +47,36 @@ import (
 	"strings"
 )
 
-// countedArchitectures are those the counted build runs on: CI's arm64 test legs and amd64
-// machines. On them the overlay builds the Go form of each search in place of its assembly;
-// elsewhere internal/bytealg builds as GOROOT has it.
 var countedArchitectures = []string{"amd64", "arm64"}
 
-// countedFamilies are the searches and comparisons internal/bytealg writes in assembly on a counted
-// architecture: <family>_generic.go holds the Go form, <family>_native.go declares the assembly,
-// and <family>_<arch>.s and <family>_<arch>.go are the assembly and its settings. Without
-// index_<arch>.go, MaxLen stays 0 and the standard library finds a longer separator by IndexByte
-// and Rabin-Karp, as on an architecture with no assembly, so the Go form's Index, which panics, is
-// never called.
 var countedFamilies = []string{"indexbyte", "count", "index", "compare"}
 
-// uncountedFamilies are laid out as countedFamilies are, and this rule leaves them in assembly:
-// equal_<arch>.s is the runtime's memequal, which runtimeOverlay replaces with a Go form that
-// counts the bytes it inspects.
 var uncountedFamilies = []string{"equal"}
 
-// goFiles hold searches written in Go on every architecture: Rabin-Karp's and the backward byte
-// search.
 var goFiles = []string{"bytealg.go", "lastindexbyte_generic.go"}
 
-// otherArchitectures name the files of a family's assembly for an architecture the counted build
-// does not run on, <family>_<arch>.s and <family>_<arch>.go. A name that ends in a GOARCH builds on
-// that GOARCH alone; one in xForms builds where its //go:build line says.
 var otherArchitectures = []string{"386", "arm", "loong64", "mips64x", "mipsx", "ppc64x", "riscv64", "s390x", "wasm"}
 
-// xForms are the architectures a file named for two of them, such as index_ppc64x.go, is for.
 var xForms = map[string][]string{
 	"mips64x": {"mips64", "mips64le"},
 	"mipsx":   {"mips", "mipsle"},
 	"ppc64x":  {"ppc64", "ppc64le"},
 }
 
-// reading is how many bytes of its text a search or comparison read.
 type reading int
 
 const (
-	// throughByte is a forward search for one byte: through its match, or every byte where there
-	// is none.
 	throughByte reading = iota
-	// throughSeparator is a forward search for its second argument: through the end of its match,
-	// or every byte where there is none.
 	throughSeparator
-	// backToMatch is a backward search: from the end back to its match, or every byte where there
-	// is none.
 	backToMatch
-	// everyByte is a count, which reads every byte.
 	everyByte
-	// throughDifference is a comparison of two texts, a search for the first byte where they
-	// differ: through that byte, or every byte of the shorter where there is none.
 	throughDifference
 )
 
-// readsAnswer reports whether the bytes read follow from the search's answer, an index.
 func (r reading) readsAnswer() bool {
 	return r == throughByte || r == throughSeparator || r == backToMatch
 }
 
-// wrapped are the searches and comparisons the overlay counts, by the file of their Go form: each
-// becomes uncounted<name>, and <name> calls it and adds the bytes it read.
 var wrapped = []struct {
 	file, name string
 	reads      reading
@@ -121,15 +90,9 @@ var wrapped = []struct {
 	{"bytealg.go", "IndexRabinKarp", throughSeparator},
 	{"bytealg.go", "LastIndexRabinKarp", backToMatch},
 	{"compare_generic.go", "Compare", throughDifference},
-	// runtime.cmpstring, which the compiler calls for <, <=, > and >= of two strings.
 	{"compare_generic.go", "runtime_cmpstring", throughDifference},
 }
 
-// unwrapped are the other functions of the files the overlay knows, which it leaves uncounted:
-// CompareString, which calls runtime_cmpstring; Equal, whose Go form is the runtime's memequal; the
-// hashes of a separator; an allocation; the Go form of Index, which is never called
-// (countedFamilies); and the assembly's declarations, settings and Go backups, which it leaves out
-// with the assembly.
 var unwrapped = []string{
 	"CompareString", "abigen_runtime_cmpstring",
 	"Equal", "abigen_runtime_memequal", "abigen_runtime_memequal_varlen",
@@ -137,8 +100,6 @@ var unwrapped = []string{
 	"Index", "IndexString", "Cutover", "init", "countGeneric", "countGenericString",
 }
 
-// countedFile is added to internal/bytealg: the count every wrapper adds to, and the function the
-// counted build reads it by.
 const countedFile = "counted.go"
 
 const countedSource = `package bytealg
@@ -190,16 +151,11 @@ func countComparedBytes(a, b []byte) {
 }
 `
 
-// bytealgOverlay is what the counted build compiles in place of GOROOT's internal/bytealg.
 type bytealgOverlay struct {
-	// files are the overlay's files by name: each replaces the file of internal/bytealg of its
-	// name, or is added to it.
-	files map[string][]byte
-	// removed are the files of internal/bytealg the overlay leaves out.
+	files   map[string][]byte
 	removed []string
 }
 
-// generate returns the overlay of dir, a GOROOT's src/internal/bytealg.
 func generate(dir string) (bytealgOverlay, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -208,7 +164,6 @@ func generate(dir string) (bytealgOverlay, error) {
 	sources := map[string][]byte{}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		// Stat, not the entry's type: a Bazel action's sandbox links each file of the SDK it reads.
 		info, err := os.Stat(path)
 		if err != nil {
 			return bytealgOverlay{}, err
@@ -287,14 +242,8 @@ func generate(dir string) (bytealgOverlay, error) {
 	return overlay, nil
 }
 
-// reader is the test file of pmdoc, by its path from pmdoc's directory, that reads the counts.
-// It is testdata, so only a build with the overlay compiles it, which Write adds to pmdoc's tests:
-// no other build has the function it links to.
 const reader = "testdata/bytealgcount/counted_std_search_test.go"
 
-// importsFile is the test file Write adds to pmdoc's tests, whose init sets countedStdImported to
-// the standard-library packages that pmdoc and each non-standard package of its build import, and
-// countedStdImports to those each standard-library package of its build imports.
 const importsFile = "counted_std_imports_test.go"
 
 // Write prepares a private GOROOT beside path and writes go's overlay JSON at path for pmdoc's
@@ -352,8 +301,6 @@ func Write(ctx context.Context, root, pmdoc, path string) error {
 	return os.WriteFile(path, encoded, 0o644)
 }
 
-// listImports is importsFile's source: go list, with root's go command and standard library, of the
-// package in pmdoc and every package it builds with.
 func listImports(ctx context.Context, root, pmdoc string) ([]byte, error) {
 	list := exec.CommandContext(ctx, filepath.Join(root, "bin", "go"), "list", "-race=false", "-deps",
 		"-json=ImportPath,Name,Standard,Imports", ".")
@@ -383,7 +330,6 @@ func listImports(ctx context.Context, root, pmdoc string) ([]byte, error) {
 	if len(packages) == 0 {
 		return nil, errors.New(list.String() + " listed no package")
 	}
-	// -deps lists each package after the packages it imports, so the package in pmdoc last.
 	listedRoot := packages[len(packages)-1]
 	if listedRoot.Standard {
 		return nil, fmt.Errorf("%s listed %s last, a standard-library package, not the package in %s", list, listedRoot.ImportPath, pmdoc)
@@ -417,8 +363,6 @@ func listImports(ctx context.Context, root, pmdoc string) ([]byte, error) {
 	return format.Source(src.Bytes())
 }
 
-// checkLayout refuses a file and a function that the overlay has no rule for, whatever the build
-// constraints of the file: either could hold a search the count would not see.
 func checkLayout(sources map[string][]byte) error {
 	built := map[string]bool{}
 	for _, name := range goFiles {
@@ -467,9 +411,6 @@ func checkLayout(sources map[string][]byte) error {
 	return nil
 }
 
-// checkOtherArchitecture refuses a file named for arch, an architecture the counted build does not
-// run on, that could build on a counted architecture: one named for two architectures (xForms)
-// whose //go:build line names a tag other than theirs, or holds on a counted architecture.
 func checkOtherArchitecture(name, arch string, src []byte) error {
 	pair, ok := xForms[arch]
 	if !ok {
@@ -509,7 +450,6 @@ func checkOtherArchitecture(name, arch string, src []byte) error {
 	return nil
 }
 
-// widen builds a Go form on the counted architectures too.
 func widen(expr constraint.Expr) constraint.Expr {
 	var archs constraint.Expr
 	for _, arch := range countedArchitectures {
@@ -523,7 +463,6 @@ func widen(expr constraint.Expr) constraint.Expr {
 	return &constraint.OrExpr{X: expr, Y: archs}
 }
 
-// narrow leaves the assembly's declarations out on the counted architectures.
 func narrow(expr constraint.Expr) constraint.Expr {
 	for _, arch := range countedArchitectures {
 		expr = &constraint.AndExpr{X: expr, Y: &constraint.NotExpr{X: &constraint.TagExpr{Tag: arch}}}
@@ -531,7 +470,6 @@ func narrow(expr constraint.Expr) constraint.Expr {
 	return expr
 }
 
-// buildLine finds src's one //go:build line and parses it.
 func buildLine(src []byte) (lines [][]byte, found int, expr constraint.Expr, err error) {
 	lines = bytes.Split(src, []byte("\n"))
 	found = -1
@@ -553,7 +491,6 @@ func buildLine(src []byte) (lines [][]byte, found int, expr constraint.Expr, err
 	return lines, found, expr, err
 }
 
-// retag replaces src's one //go:build line with change of its expression.
 func retag(src []byte, change func(constraint.Expr) constraint.Expr) ([]byte, error) {
 	lines, found, expr, err := buildLine(src)
 	if err != nil {
@@ -563,9 +500,6 @@ func retag(src []byte, change func(constraint.Expr) constraint.Expr) ([]byte, er
 	return bytes.Join(lines, []byte("\n")), nil
 }
 
-// wrap renames src's function name to uncounted<name> and adds name, which calls it and counts the
-// bytes it read. The function must take the text and what it searches for or compares the text
-// with, and answer one value: an int where the bytes read follow from it (reading.readsAnswer).
 func wrap(src []byte, name string, reads reading) ([]byte, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.ParseComments)

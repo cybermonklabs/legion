@@ -18,20 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Runtime search and builtin counters belong to the goroutine that runs the operation.
-// Standard-library coverage is process-wide growth during the operation window, not a
-// goroutine-local count. Keeping those statements separate from pmdoc and its modules
-// leaves the recorded ceilings unchanged.
-//
-// Allocation bounds the runtime's own copies and zeroing, including the exact fresh nil
-// append in bytes.growSlice. Its copy of old contents and explicit clears remain counted.
-// Fixed-size work written inline by the compiler is bounded by counted statements.
-
-// countedStdPackages are the standard-library packages whose statements the counted build counts:
-// each that pmdoc or a package it builds with reaches (countedStdReached) with a Go loop over data
-// its caller passes, a text, a slice, a map or a value. pmdoc_counted_binary's std_coverpkg names
-// them again for Bazel's build, and countedStdLive refuses a binary whose coverage holds a
-// different list.
 var countedStdPackages = []string{
 	"bytes",
 	"encoding/base32",
@@ -69,10 +55,6 @@ var countedStdPackages = []string{
 	"unicode/utf8",
 }
 
-// uncountedStd are the standard-library packages pmdoc or a package it builds with reaches that
-// the counted build does not count, each with why: no call of it loops over its caller's data in
-// Go, the build makes no call that does, or the loop is assembly or the runtime's, which the
-// overlay counts instead.
 var uncountedStd = map[string]string{
 	"bufio":                            "goldmark's HTML renderer and difflib write or scan through it; pmdoc parses with goldmark and writes markdown itself, and calls neither",
 	"cmp":                              "compares two values with no loop; two strings it compares with runtime.cmpstring, which genbytealg's overlay counts",
@@ -125,19 +107,11 @@ var uncountedStd = map[string]string{
 	"unsafe":                           "declares the compiler's operations, no code",
 }
 
-// countedStdImported and countedStdImports are the standard-library packages that pmdoc and each
-// package it builds with import, and those each standard-library package of its build imports, as
-// go list read them where the counted binary was built: genbytealg's overlay adds the file that
-// sets them to this package's tests there. In any other build they are empty.
 var (
 	countedStdImported []string
 	countedStdImports  map[string][]string
 )
 
-// countedStdReached is the standard-library packages a call of pmdoc can reach with no package left
-// out in between: those pmdoc and its other packages import, and those each package of
-// countedStdPackages imports, in turn. A package left out ends the walk, as its reason in
-// uncountedStd covers the calls it makes.
 func countedStdReached(imported []string, imports map[string][]string) []string {
 	reached := map[string]bool{}
 	next := slices.Clone(imported)
@@ -155,8 +129,6 @@ func countedStdReached(imported []string, imports map[string][]string) []string 
 	return slices.Sorted(maps.Keys(reached))
 }
 
-// countedStdDecided refuses a counted build in which pmdoc reaches a standard-library package that
-// neither countedStdPackages nor uncountedStd names, or no longer reaches one they name.
 func countedStdDecided(imported []string, imports map[string][]string) error {
 	if len(imported) == 0 {
 		return errors.New("the counted build lists none of the standard-library packages pmdoc imports: its overlay is not genbytealg's")
@@ -194,10 +166,6 @@ func countedStdDecided(imported []string, imports map[string][]string) error {
 	return nil
 }
 
-// countedBuiltinStart, countedBuiltinRead and countedBuiltinStop start, read and stop the count of
-// the calling goroutine's standard-library and builtin work: Std, bytes moved, compared and
-// cleared, map steps, map hashed bytes and goroutines started, in that order. genbytealg's reader
-// file sets them in the counted build; in any other build they count nothing.
 var (
 	countedBuiltinStart      = func() {}
 	countedBuiltinRead       = func() [7]uint64 { return [7]uint64{} }
@@ -206,15 +174,11 @@ var (
 	countedStatementsRead    = func() [2]uint64 { return [2]uint64{} }
 )
 
-// countedToolchain is the go command that builds the counted binary, and the overlay it builds
-// with.
 type countedToolchain struct {
 	binary, overlay string
 	env             []string
 }
 
-// Coverage tools open SDK sources directly, so the counted build must use the private GOROOT
-// that genbytealg materializes rather than the original SDK plus an in-memory overlay.
 func countedStdToolchain(t *testing.T, dir string) (countedToolchain, error) {
 	t.Helper()
 	env, err := countedCommand(t, "read the go command's GOROOT", nil, "go", "env", "GOROOT", "GOVERSION")
@@ -242,23 +206,11 @@ func countedStdToolchain(t *testing.T, dir string) (countedToolchain, error) {
 	return countedToolchain{binary: filepath.Join(root, "bin", "go"), overlay: overlay, env: []string{"GOROOT=" + root, "GOTOOLCHAIN=local"}}, nil
 }
 
-// stdCheckMode is the counted child that runs each kind of work the counted build counts once, in
-// a count of its own, and a strings.LastIndexAny over stdCheckBytes bytes, and reports each count
-// and the standard-library packages the build lists.
 const (
 	stdCheckMode  = "std-check"
 	stdCheckBytes = 1001
 )
 
-// stdCheckCounts is each count stdCheck takes, by the work it does, in the order of
-// countedBuiltinRead. Each is the bytes that work reads, moves, inspects or zeroes, worked out by
-// hand: an ordering comparison or IndexByte reads through the last byte; SHA-256 reads each
-// 64-byte block of the text and its padding; an equality that differs at the first byte reads one
-// 8-byte word; and a lookup that misses a map of strings hashes its key once. The lookup's map
-// steps depend on where the key's hash lands, so the check holds them to at least one. SHA-256's
-// rows hold no bytes moved (stdCheckMovedFree), since its digest's 32-byte append is a copy of a
-// size fixed at compile time, which amd64 sends to memmove and arm64 writes inline, and the copy and
-// append rows already hold bytes moved exactly.
 var stdCheckCounts = map[string][7]uint64{
 	"strings.IndexByte":           {stdCheckBytes},
 	"strings.Compare":             {stdCheckBytes},
@@ -280,18 +232,8 @@ var stdCheckCounts = map[string][7]uint64{
 	"clear of an empty map":      {},
 }
 
-// stdCheckMovedFree are the rows of stdCheckCounts whose bytes moved countedStdLive does not hold.
 var stdCheckMovedFree = []string{"sha256.Sum256 of abc", "sha256.Sum256 of 1024 bytes", "sha256.Sum256 of 4096 bytes"}
 
-// countedStdLive refuses a counted build whose standard-library or builtin counts are dead, credit
-// another goroutine's work, or read other than stdCheckCounts, or whose counted packages are not
-// those pmdoc reaches (countedStdDecided): checkGrowth takes two zero readings for no work, so
-// every counted leaf would then pass work the standard library or a builtin repeats. A second
-// goroutine repeats each kind of work during the counts, so a count that took its work would read
-// more. A strings.LastIndexAny that finds nothing runs a statement of strings for each byte. A
-// profile names every block of each package the build counts, run or not, so it also refuses a
-// binary that leaves out a package of countedStdPackages, as parseCountedProfile refuses one that
-// counts a standard-library package beyond them.
 func countedStdLive(t *testing.T, binary string) error {
 	t.Helper()
 	what := "the counted build's standard-library check"
@@ -358,8 +300,6 @@ func stdCheckEqual(a, b string) bool { return a == b }
 //go:noinline
 func stdCheckLess(a, b string) bool { return a < b }
 
-// stdCheckWork is one goroutine's inputs for stdCheck, so two goroutines can do the same work
-// without sharing what it writes.
 type stdCheckWork struct {
 	text, other, differs, lookup string
 	textBytes, otherBytes, same  []byte
@@ -391,7 +331,6 @@ func newStdCheckWork() *stdCheckWork {
 	return w
 }
 
-// steps are the work of each count, by name, and what each answers, read after the count.
 func (w *stdCheckWork) steps() map[string]struct {
 	do     func()
 	answer func() string
@@ -425,7 +364,6 @@ func (w *stdCheckWork) steps() map[string]struct {
 			clear(w.grown.Bytes())
 		}, func() string { return strconv.Itoa(bytes.Count(w.grown.Bytes(), []byte{0})) }},
 		"clear of reused capacity": {func() {
-			// A runtime-sized clear exercises the entry rather than fixed-size inline zeroing.
 			w.reused = append(w.reused[:0], make([]byte, len(w.reused))...)
 		}, func() string { return strconv.Itoa(bytes.Count(w.reused, []byte{0})) }},
 	}
@@ -436,8 +374,6 @@ func (w *stdCheckWork) steps() map[string]struct {
 	return steps
 }
 
-// stdCheckAnswers are what each step of stdCheck answers, worked out by hand; the digests are
-// SHA-256's of their texts, as sha256sum computes them.
 var stdCheckAnswers = map[string]string{
 	"strings.IndexByte":      "1000",
 	"strings.Compare":        "1",
@@ -459,8 +395,6 @@ var stdCheckAnswers = map[string]string{
 	"sha256.Sum256 of 4096 bytes": "c93eee2d0db02f10acc7460d9576e122dcf8cd53c4bf8dfcae1b3e74ebcfff5a",
 }
 
-// stdCheck is the counted child of stdCheckMode. During each count a second goroutine repeats the
-// same step on inputs of its own; the count holds the first goroutine's work alone.
 func stdCheck(t *testing.T) countedMeasurement {
 	t.Helper()
 	measuredSteps, otherSteps := newStdCheckWork().steps(), newStdCheckWork().steps()

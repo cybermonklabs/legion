@@ -12,10 +12,6 @@ import (
 	"testing"
 )
 
-// tieMarks is a mark of each type, told from the others by a carried attribute naming its position
-// in six digits, which sortMarks reads after the type and no ordering by rank reads: so sortMarks
-// leaves the marks of each type in their positions' order, and only the ordering by rank can
-// reorder them.
 func tieMarks(types []string) []Mark {
 	marks := make([]Mark, len(types))
 	for position, markType := range types {
@@ -24,7 +20,6 @@ func tieMarks(types []string) []Mark {
 	return marks
 }
 
-// tiePositions is the position each mark of marks came from (tieMarks).
 func tiePositions(t *testing.T, marks []Mark) []int {
 	t.Helper()
 	positions := make([]int, len(marks))
@@ -38,8 +33,6 @@ func tiePositions(t *testing.T, marks []Mark) []int {
 	return positions
 }
 
-// exchangeSortOrder is marks in the order the exchange sort by rank leaves them: for each position
-// in turn, every later mark of a lower rank than the one standing there swaps into it.
 func exchangeSortOrder(marks []Mark) []Mark {
 	marks = slices.Clone(marks)
 	for i := range marks {
@@ -151,8 +144,6 @@ func TestVisibleMarksKeepsTheExchangeSortsOrderOfMarksCyclingThreeKinds(t *testi
 	}
 }
 
-// scanOrderMarks is orderMarks with helpers that scan a neighbour's marks for each mark
-// (containsSameMark), the order the lookups must keep.
 func scanOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
 	spelled := spelledAs{wwwBare: wwwBare, bareEmails: spelling.bareEmails}
 	var following []Mark
@@ -253,10 +244,6 @@ func scanClosesOrOpensDelimiterBeside(beside, text *Node) bool {
 	return true
 }
 
-// neighbourMarks is marks that sameMark tells apart in each way it can: by type, by a record
-// mark's id, by a link's address and title, by a marker that is held or not, and by an
-// unrecognized value; and marks it finds equal although their values differ, a mark with no typed
-// fields beside one whose typed fields are all unset.
 var neighbourMarks = []Mark{
 	{Type: "strong"},
 	{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{}}},
@@ -452,13 +439,6 @@ func TestRenderWritesATextUnderManyMarksInNLogNWork(t *testing.T) {
 	runLinearRow(t)
 }
 
-// manyMarksShapes renders texts under marks whose type names sort in another order than their
-// ranks, so the ordering must move them: emphasis and strong, and strong, emphasis and
-// strike_through; paragraphs of two and of three texts under marks alternating emphasis and
-// strong, whose marks the renderer orders against each other's, with no values, with a value of
-// each mark's own, and with values that alternate between a nested int64 1 and a nested float64
-// 1; a paragraph of one-character texts under one strong mark; and orders a staircase of texts by
-// reach.
 func manyMarksShapes() []countedShape {
 	alternating := []string{"emphasis", "strong"}
 	return withLinearReadings([]countedShape{
@@ -478,15 +458,6 @@ func manyMarksShapes() []countedShape {
 	}, manyMarksReadings)
 }
 
-// manyMarksShape is a paragraph of texts, each under size marks whose types cycle through types,
-// mark i carrying value(i) as an unrecognized value where value is given: the tree
-// ReadForRendering reads from live-editor texts whose marks are each its own attribute key, as the
-// editor writes a record mark (`<type>--` and eight characters, which yattrToMarkName reads), with
-// each text's marks sorted as the reader leaves them. With two texts, the second is under one
-// strike_through more; with three, the middle one is under all but its last strong mark. The tree
-// is built here rather than read, because the reader takes a text's keys in Go's map order, and a
-// counted preparation must do the same work in both children. The operation is the server's
-// render; a body character is a character of a key.
 func manyMarksShape(shape string, texts int, value func(int) any, types ...string) countedShape {
 	leaf := linearShape(shape, "RenderWithLayout", "mark")
 	leaf.nLogNGrowth = true
@@ -538,9 +509,6 @@ func manyMarksShape(shape string, texts int, value func(int) any, types ...strin
 	return leaf
 }
 
-// sharedMarkShape renders a paragraph of size one-character texts, each under one strong mark, as
-// the reader leaves the characters of a live-editor text that each carry the mark under a key of
-// their own. A body character is a text's character.
 func sharedMarkShape() countedShape {
 	leaf := linearShape("one-character texts under one strong mark", "RenderWithLayout", "text")
 	leaf.nLogNGrowth = true
@@ -561,13 +529,6 @@ func sharedMarkShape() countedShape {
 	return leaf
 }
 
-// staircaseShape orders under marksByReach the marks of each text of a paragraph of size texts, as
-// the renderer does when that order is the spelling it tries: a first text under k links, k the
-// square root of size, which end one text apart with the innermost first, and a strong mark from
-// the second text to the last. Each link that ends leaves the strong mark outside the marks kept
-// open, so byReach counts again how far it reaches. The sizes are 16 times apart, where counting
-// each text's reach anew grows with the texts to the power 1.5 and n log n's bound is 46.2. A body
-// character is a text's character.
 func staircaseShape() countedShape {
 	leaf := linearShape("a staircase of texts ordered by reach", "orderMarks", "text")
 	leaf.nLogNGrowth = true
@@ -601,7 +562,6 @@ func staircaseShape() countedShape {
 	return leaf
 }
 
-// Many-marks readings (Go 1.27.3).
 var manyMarksReadings = map[string]linearReading{
 	"a text under marks alternating emphasis and strong/RenderWithLayout":                                                  {2048, countedReading{past: 700.3799525669643, most: 693.5208740234375, pastMost: 2801.5198102678572, bytesPastMost: 3050.825892857143, targetC: 8.5, bytesTargetC: 8.5}},
 	"a text under marks cycling strong, emphasis and strike_through/RenderWithLayout":                                      {2048, countedReading{past: 933.8142438616071, most: 919.9650268554688, pastMost: 3735.2569754464284, bytesPastMost: 3251.6071428571428, targetC: 9.66552734375, bytesTargetC: 9.66552734375}},

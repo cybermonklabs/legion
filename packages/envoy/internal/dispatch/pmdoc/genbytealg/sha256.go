@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 )
 
-// sha256Overlay changes only SHA-256's block dispatch, not the digest or any other crypto code.
 func sha256Overlay(root string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	for _, arch := range countedArchitectures {

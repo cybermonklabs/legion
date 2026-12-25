@@ -1,6 +1,5 @@
 package genbytealg
 
-// Counter headers and package-ID encoding must agree with the SDK's own coverage writer.
 var coverageLayout = map[string]string{
 	"internal/coverage/defs.go": `package coverage
 const NumCtrsOffset = 0
@@ -41,7 +40,6 @@ func getCovCounterList() []rtcov.CovCounterBlob
 `,
 }
 
-// Public counter snapshots require atomic mode; this reader must preserve count mode.
 func coverageOverlay(root string) (map[string][]byte, error) {
 	for path, known := range coverageLayout {
 		if _, _, _, err := readKnown(root, path, known); err != nil {
