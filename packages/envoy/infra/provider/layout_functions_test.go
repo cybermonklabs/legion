@@ -26,6 +26,11 @@ func invokeLayout(t *testing.T, token string, args map[string]string) (p.InvokeR
 	t.Helper()
 	prov, err := provider.New()
 	require.NoError(t, err)
+	return invokeOn(t, prov, token, args)
+}
+
+func invokeOn(t *testing.T, prov p.Provider, token string, args map[string]string) (p.InvokeResponse, error) {
+	t.Helper()
 	values := make(map[string]property.Value, len(args))
 	for key, value := range args {
 		values[key] = property.New(value)
@@ -54,11 +59,11 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 	var schema struct {
 		Functions map[string]struct {
 			Inputs struct {
-				Properties map[string]propertySchema `json:"properties"`
+				Properties map[string]schemaProperty `json:"properties"`
 				Required   []string                  `json:"required"`
 			} `json:"inputs"`
 			Outputs struct {
-				Properties map[string]propertySchema `json:"properties"`
+				Properties map[string]schemaProperty `json:"properties"`
 				Required   []string                  `json:"required"`
 			} `json:"outputs"`
 		} `json:"functions"`
@@ -161,22 +166,35 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 		}
 	})
 	t.Run("refused and malformed reads never become absence", func(t *testing.T) {
-		for _, resource := range []string{"configmaps", "statefulsets"} {
-			for _, status := range []int{403, 500, 200} {
-				t.Run(fmt.Sprintf("%s-%d", resource, status), func(t *testing.T) {
+		for _, resource := range []struct{ path, object string }{{"configmaps", "ConfigMap"}, {"statefulsets", "StatefulSet"}} {
+			for _, row := range []struct {
+				status        int
+				body, refusal string
+			}{
+				{http.StatusNotFound, `{"apiVersion":"v1","kind":"Status","reason":"NotFound","code":404}`, ""},
+				{http.StatusForbidden, `{"broken":`, "forbidden"},
+				{http.StatusInternalServerError, `{"broken":`, "failed"},
+				{http.StatusOK, `{"broken":`, "failed"},
+			} {
+				t.Run(fmt.Sprintf("%s-%d", resource.path, row.status), func(t *testing.T) {
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
-						if strings.Contains(r.URL.Path, "/"+resource+"/") {
-							w.WriteHeader(status)
-							_, _ = w.Write([]byte(`{"broken":`))
+						if strings.Contains(r.URL.Path, "/"+resource.path+"/") {
+							w.WriteHeader(row.status)
+							_, _ = w.Write([]byte(row.body))
 							return
 						}
 						w.WriteHeader(http.StatusNotFound)
 						_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","reason":"NotFound","code":404}`))
 					}))
 					defer server.Close()
-					_, err := invokeLayout(t, "envoy-infra:index:readLayoutStep", map[string]string{"kubeconfig": invokeKubeconfig(server.URL), "namespace": "hub", "statefulSetName": "hub"})
-					require.Error(t, err)
+					response, err := invokeLayout(t, "envoy-infra:index:readLayoutStep", map[string]string{"kubeconfig": invokeKubeconfig(server.URL), "namespace": "hub", "statefulSetName": "hub"})
+					if row.refusal == "" {
+						require.NoError(t, err)
+						require.Equal(t, "none", response.Return.Get("step").AsString())
+						return
+					}
+					require.ErrorContains(t, err, "layout "+resource.object+" read "+row.refusal)
 					require.NotContains(t, err.Error(), "private-fixture-token")
 				})
 			}
@@ -204,28 +222,28 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 	t.Run("digest computes the declared graph not credentials or stack rows", func(t *testing.T) {
 		firstHold := renderedDigestFixture(t, natslayout.StepFirstHold, []string{"one", "host.example"})
 		containment := renderedDigestFixture(t, natslayout.StepContainment, []string{"one", "host.example"})
-		graph := `accounts { A {jetstream: enabled, exports: [{service: "api.>", accounts: [B], response_type: stream, response_threshold: "2m"}, {stream: "events.>", accounts: [B]}], mappings: {"input.*": [{destination: "output.$1", weight: 60, cluster: east}, {destination: "backup.$1", weight: 40, cluster: west}]}}, B {imports: [{service: {account: A, subject: "api.>"}, to: "local.>"}, {stream: {account: A, subject: "events.>"}, prefix: local}]}}`
+		graph := `accounts { A {jetstream: enabled, exports: [{service: "api.>", accounts: ["B"], response_type: "stream", response_threshold: "2m"}, {stream: "events.>", accounts: ["B"]}], mappings: {"input.*": [{destination: "output.$1", weight: 60, cluster: "east"}, {destination: "backup.$1", weight: 40, cluster: "west"}]}}, B {imports: [{service: {account: "A", subject: "api.>"}, to: "local.>"}, {stream: {account: "A", subject: "events.>"}, prefix: "local"}]}}`
 		for _, fixture := range []struct{ name, text, want string }{
 			{"one account", `accounts { A {} }`, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"},
 			{"two accounts", `accounts { A {}, B {} }`, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19"},
 			{"first-hold render", firstHold, "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
 			{"first-hold render of other edge machines", renderedDigestFixture(t, natslayout.StepFirstHold, []string{"different", "another.example", "third"}), "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
-			{"first-hold render without JetStream", strings.Replace(firstHold, "jetstream: enabled", "jetstream: disabled", 1), "f243f2e62c1818d96a8f2b738626484f49f077e88da89e0b24e83c5376593491"},
+			{"first-hold render without JetStream", strings.Replace(firstHold, "jetstream: enabled", "jetstream: false", 1), "24de37323e031ff778dfd0af3142f6cce1f48539bc966c78b9164dec124e69f9"},
 			{"containment render", containment, "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
 			{"containment render of other edge machines", renderedDigestFixture(t, natslayout.StepContainment, []string{"different", "another.example", "third"}), "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
-			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: disabled", 1), "8d1aee068a2b40011d91244c1b95fddf75f93f181d0bb2d30d84ec2b3d0e9c52"},
+			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: false", 1), "658ff43857d4ee9812eac53a415930edee42efe57796ddb0f0b0e93ea1449885"},
 			{"graph", graph, "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
-			{"graph with credentials", strings.Replace(graph, "jetstream: enabled", "jetstream: enabled, users: [{user: different, password: private-fixture-token, permissions: {publish: [other]}}]", 1), "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
-			{"JetStream membership", strings.Replace(graph, "jetstream: enabled", "jetstream: disabled", 1), "368cd1f05798401e3da0a3daeb5da44c28189c98f9bec3ecae9cddb35df795f9"},
-			{"service import source", strings.Replace(graph, `account: A, subject: "api.>"`, `account: B, subject: "api.>"`, 1), "15aab29b9310d3d8d49d8962ab34fd0aa0053f471aea61984eb7c98f63e680d3"},
+			{"graph with credentials", strings.Replace(graph, "jetstream: enabled", `jetstream: enabled, users: [{user: "different", password: "pw", permissions: {publish: ["other"]}}]`, 1), "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
+			{"JetStream membership", strings.Replace(graph, "jetstream: enabled", "jetstream: false", 1), "987d9b1a7e62ce22a50d23d4876f0fac26012ee16edab20e42a3c0de6aa4b6e6"},
+			{"service import source", strings.Replace(graph, `account: "A", subject: "api.>"`, `account: "B", subject: "api.>"`, 1), "15aab29b9310d3d8d49d8962ab34fd0aa0053f471aea61984eb7c98f63e680d3"},
 			{"service local mapping", strings.Replace(graph, `to: "local.>"`, `to: "other.>"`, 1), "6a103ee8c9450ac3e24492a700b12b392375f80706e4a24c8863b4b978b4f3a7"},
-			{"stream local prefix", strings.Replace(graph, "prefix: local", "prefix: other", 1), "ab95bae653f98d8a8ddd06dcdd37a6ce66a00ced50786202fcf5fcba79de21ae"},
-			{"approved destinations", strings.Replace(graph, "accounts: [B]", "accounts: [A]", 1), "74c9b02d3865d2317d72a377cea6071de20060ba45b92655e806115288088152"},
-			{"response type", strings.Replace(graph, "response_type: stream", "response_type: singleton", 1), "6fb73eda2a3d25214f495388c492754f6300c80dc157069b50cf48cb70cfef72"},
+			{"stream local prefix", strings.Replace(graph, `prefix: "local"`, `prefix: "other"`, 1), "ab95bae653f98d8a8ddd06dcdd37a6ce66a00ced50786202fcf5fcba79de21ae"},
+			{"approved destinations", strings.Replace(graph, `accounts: ["B"]`, `accounts: ["A"]`, 1), "74c9b02d3865d2317d72a377cea6071de20060ba45b92655e806115288088152"},
+			{"response type", strings.Replace(graph, `response_type: "stream"`, `response_type: "singleton"`, 1), "6fb73eda2a3d25214f495388c492754f6300c80dc157069b50cf48cb70cfef72"},
 			{"response threshold", strings.Replace(graph, `response_threshold: "2m"`, `response_threshold: "3m"`, 1), "00b7967611a6d9d40bac40c77071acb8786781df6595fb6623e98af9db40166c"},
 			{"mapping destination", strings.Replace(graph, "output.$1", "other.$1", 1), "466ce76f387dcb3e6df9f6a8cb03bc8b85bc4a146e276e47700df8080f830381"},
 			{"mapping weight", strings.Replace(graph, "weight: 60", "weight: 59", 1), "7a79ce62669ea5c5783e9283c9de4633184721b214ef57b1c8119d99c83df2f8"},
-			{"mapping cluster", strings.Replace(graph, "cluster: east", "cluster: central", 1), "73a4060ed329c9694d540a0277a8ea7f2dd080164e005183b79e36898daa452c"},
+			{"mapping cluster", strings.Replace(graph, `cluster: "east"`, `cluster: "central"`, 1), "73a4060ed329c9694d540a0277a8ea7f2dd080164e005183b79e36898daa452c"},
 		} {
 			t.Run(fixture.name, func(t *testing.T) {
 				response, err := invokeLayout(t, "envoy-infra:index:declaredGraphDigest", map[string]string{"authConf": fixture.text})
@@ -255,8 +273,34 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 	})
 }
 
-type propertySchema struct {
-	Type   string `json:"type"`
-	Secret bool   `json:"secret"`
-	Plain  bool   `json:"plain"`
+func TestLayoutStepReadsTheConfigMapOnEveryInvokeOfOneProvider(t *testing.T) {
+	for _, row := range []struct{ name, second string }{
+		{"the ConfigMap's step changed between equal invokes", "containment"},
+		{"the ConfigMap's step unchanged between equal invokes", "first-hold"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var step atomic.Value
+			step.Store("first-hold")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/hub/configmaps/envoy-layout-step" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "envoy-layout-step", "resourceVersion": "1"}, "data": map[string]string{"step": step.Load().(string)}})
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","reason":"NotFound","code":404}`))
+			}))
+			defer server.Close()
+			prov, err := provider.New()
+			require.NoError(t, err)
+			args := map[string]string{"kubeconfig": invokeKubeconfig(server.URL), "namespace": "hub", "statefulSetName": "hub"}
+			first, err := invokeOn(t, prov, "envoy-infra:index:readLayoutStep", args)
+			require.NoError(t, err)
+			require.Equal(t, "first-hold", first.Return.Get("step").AsString())
+			step.Store(row.second)
+			second, err := invokeOn(t, prov, "envoy-infra:index:readLayoutStep", args)
+			require.NoError(t, err)
+			require.Equal(t, row.second, second.Return.Get("step").AsString())
+		})
+	}
 }

@@ -65,7 +65,7 @@ func checkGeneratedClosedLimit(t *testing.T, text string, err error, limit strin
 		return
 	}
 	var fault *RenderedHubConfigError
-	if text != "" || !errors.As(err, &fault) {
-		t.Errorf("unsafe generated configuration = %q, %v; want build fault and no text", text, err)
+	if text != "" || !errors.As(err, &fault) || fault.Value != limit || fault.Unreadable != nil {
+		t.Errorf("unsafe generated configuration = %q, %v; want the closed-limit fault naming %s and no text", text, err, limit)
 	}
 }

@@ -4,6 +4,7 @@ package provider_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -63,12 +64,16 @@ func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("complete reading", func(t *testing.T) {
+		_, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit))})
+		require.NoError(t, err)
+	})
 	for _, field := range []string{"guardLookbackNanos", "servers", "startedAt", "finishedAt"} {
 		t.Run("partial reading missing "+field, func(t *testing.T) {
 			reading := censusLiteralReading(nil)
 			delete(reading, field)
 			_, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(censusLiteralEnvelope(t, reading, nil, "9007199254740993", "2", censusCommit))})
-			require.Error(t, err)
+			require.ErrorContains(t, err, "census_output: censusOutput is not a valid census envelope")
 		})
 	}
 	for _, field := range []string{"runId", "attempt", "commit"} {
@@ -220,7 +225,10 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 			fixture.SetLayoutDuringJob(map[string]string{"step": "none", "hold": "backup"}, map[string]string{"step": "none"})
 		}},
 		{"broker hold prepared and released during the job", "hold_changed", func(fixture *censusfixturetest.Fixture) {
-			fixture.SetHoldDuringJob(200, json.RawMessage(`{"gen":3,"phase":"released","hold_id":"backup","reason":"backup finished","updated_at":"2026-12-01T11:55:00Z","updated_by":"backup","signed_at":"2026-12-01T11:55:00Z","sig":"fixture-verified-by-route","now":"2026-12-01T12:00:00Z","effective_phase":"released","effective_reason":"","effective_at":"2026-12-01T11:55:00Z"}`))
+			fixture.SetHoldDuringJob(200, censusHoldRow(2, "prepare", "2026-12-01T11:57:30Z", "2026-12-01T11:57:40Z"), censusHoldRow(3, "released", "2026-12-01T11:58:30Z", "2026-12-01T12:00:00Z"))
+		}},
+		{"broker hold unchanged during the job", "", func(fixture *censusfixturetest.Fixture) {
+			fixture.SetHoldDuringJob(200, censusHoldRow(1, "released", "2026-12-01T11:58:30Z", "2026-12-01T12:00:00Z"), censusHoldRow(1, "released", "2026-12-01T11:58:30Z", "2026-12-01T12:00:00Z"))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -233,4 +241,8 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 			require.Equal(t, 1, held.Effects().Deletes)
 		})
 	}
+}
+
+func censusHoldRow(generation int, phase, updated, now string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"gen":%d,"phase":%q,"hold_id":"backup","reason":"backup","updated_at":%q,"updated_by":"backup","signed_at":%q,"sig":"fixture-verified-by-route","now":%q,"effective_phase":%q,"effective_reason":"","effective_at":%q}`, generation, phase, updated, updated, now, phase, updated))
 }

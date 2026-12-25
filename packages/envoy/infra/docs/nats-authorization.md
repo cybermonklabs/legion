@@ -117,9 +117,9 @@ block:
 `issuer` and `xkey` are the callout's. `auth_users` is the key of every keyed user, in order, and
 is never given: the server sends a keyed user it does not list to the auth service, even one whose
 nkey signature is valid, and the auth service knows no static client.
-The authorization block sets `timeout: 2`, so the auth service must answer within 2 s.
-The explicit value keeps that budget when the client port uses TLS, whose implicit authorization timeout is the TLS timeout plus one second.
-The auth service must answer within 1.5 s.
+The authorization block sets `timeout: 2`, so the server waits at most 2 s for the auth service's answer to a client.
+The explicit value keeps that bound when the client port uses TLS, whose implicit authorization timeout is the TLS timeout plus one second.
+Within that bound the auth service must answer within 1.5 s.
 A longer timeout would not give older Go clients longer: the server sends a client its
 first PING after 2 s plus up to 20% (nats-server's server/client.go `setFirstPingTimer`), even
 while the client's CONNECT still waits for the callout, and a Go client (nats.go) reads anything
@@ -283,11 +283,13 @@ so a server argument's `-m` or `--http_port` opens monitoring on its port, on `1
 and port 0 opens no listener where no argument opens one (nats-server v2.15.1 `server/opts.go`
 1278-1286, 5987-5989 and 6068-6070; `server/server.go` 3060 and 3150). The hubs write no such line,
 since their monitoring answers health checks from outside the server, which their own rules bound.
-Each of its refusals is a `core.InputError` naming the input it refuses: `authorization`,
+Each of its refusals of an input is a `core.InputError` naming the input it refuses: `authorization`,
 `configPath`, `serverArgs` or `configHeader`.
+A generated text that the closed-limit check below refuses is a `core.RenderedHubConfigError` instead.
 
 Every generated hub configuration must keep `max_closed_clients` at 10000, the pinned server's default.
 The final authorization render, start script and clustered chart ConfigMap data are checked before use.
-An explicit different value or an unreadable setting is a generated-configuration fault, not a refused user input.
+An explicit different value or an unreadable setting is a generated-configuration fault, not a refused user input: a `core.RenderedHubConfigError`.
+The check reads the text through `natslayout.PrepareConf`, which accepts only the forms the renders and the bundled chart write and refuses any other construct, naming it and its line.
 The check resolves only the chart's fixed `auth.conf` include in memory and uses local validation bindings for its generated server-name and route references.
 It reads no included file or process environment and never changes the configuration sent to the server.

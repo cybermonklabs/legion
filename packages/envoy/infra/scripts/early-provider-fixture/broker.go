@@ -35,8 +35,6 @@ type brokerEvidence struct {
 	Probes          []brokerProbe `json:"probes"`
 }
 
-// issuerProcess adapts oidctest's test interface to this command. Fatalf panics, and the
-// caller recovers it, so the deferred container removals still run.
 type issuerProcess struct{ cleanups []func() }
 
 type issuerFailure struct{ err error }
@@ -115,8 +113,6 @@ func runBroker(ctx context.Context, image, postgresImage, work, out string, obs 
 		return evidence, err
 	}
 	brokerURL := fmt.Sprintf("http://127.0.0.1:%d", port)
-	// The image runs as an unprivileged user, so the mounted store must be readable by others
-	// whatever this process's umask.
 	store := filepath.Join(work, "store")
 	if err := os.Mkdir(store, 0o755); err != nil {
 		return evidence, err
@@ -143,7 +139,6 @@ func runBroker(ctx context.Context, image, postgresImage, work, out string, obs 
 	if err := os.WriteFile(brokerEnv, []byte(strings.Join(settings, "\n")+"\n"), 0o600); err != nil {
 		return evidence, err
 	}
-	// Host networking lets the container reach this run's loopback issuer and database.
 	if _, err := docker(ctx, "run", "-d", "--name", broker, "--network", "host",
 		"--entrypoint", "/usr/local/bin/envoy-broker", "-v", store+":/fixture:ro",
 		"--env-file", brokerEnv, image); err != nil {

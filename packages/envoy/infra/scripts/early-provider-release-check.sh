@@ -17,7 +17,6 @@ repo=cybermonklabs/legion
 repo_url="https://github.com/$repo"
 infra_signer="$repo_url/.github/workflows/release-envoy-infra.yaml@refs/heads/main"
 image_signer="$repo_url/.github/workflows/release-envoy-listener.yaml@refs/heads/main"
-# The image ci.yaml's Postgres service runs, which the broker's own tests migrate.
 postgres_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 
 out=""
@@ -119,7 +118,6 @@ else
 fi
 [ -n "$out" ] || refuse "--out <new directory> is required"
 [ ! -e "$out" ] && [ ! -L "$out" ] || refuse "--out $out exists: each run writes a new evidence directory"
-# The broker runs with host networking to reach this run's loopback issuer and database.
 [ "$(uname -s)" = Linux ] || refuse "the check runs on Linux"
 case "$(uname -m)" in
 x86_64) arch=amd64 ;;
@@ -132,7 +130,6 @@ for tool in "${tools[@]}"; do
 	command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
 
-# No ambient credential or test rule reaches gh, git, pulumi or the released binaries.
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST GH_REPO
 unset ENVOY_TEST_HUB_RULE KUBECONFIG GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_CONFIG NATS_URL NATS_URLS
 scratch=$(mktemp -d)
@@ -159,8 +156,6 @@ say "mode: $([ -z "$staged" ] && echo published || echo 'staged, which never qua
 	[ -n "$staged" ] || gh --version | sed -n 1p
 } >>"$scratch/versions" 2>&1 || fail "could not read the tools' versions"
 
-# The driver is test fixture code; the plugin, the command and the broker are only ever the
-# release's own.
 fixture="$scratch/early-provider-fixture"
 infra=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 if ! go -C "$infra" build -o "$fixture" ./scripts/early-provider-fixture >"$scratch/fixture-build.log" 2>&1; then
@@ -198,8 +193,6 @@ cli_digest=$("$fixture" check-checksum --archive "$release/$cli_name" --sums "$r
 say "plugin archive sha256: $plugin_digest"
 say "command archive sha256: $cli_digest"
 
-# GitHub answers each attestation inline or as a bundle_url of raw Snappy, and gh attestation
-# verify fetches only with a token, so the bundles are fetched here with none.
 snappy_decoder='
 import sys
 
@@ -261,9 +254,6 @@ except ValueError as error:
     sys.exit("raw Snappy: " + str(error))
 '
 
-# verify <subject> <sha256 digest> <signer> <name> [<source commit>]: sets verified_commit to the
-# one commit the subject's verified attestations name, and keeps gh's verified output as
-# <name>-provenance.json.
 verify() {
 	local subject=$1 digest=$2 signer=$3 name=$4 source=${5:-}
 	local bundles="$scratch/$name-bundles.jsonl" attestation bundle url verified=0
@@ -309,7 +299,6 @@ verify() {
 	verified_commit=$("$fixture" check-provenance "${policy[@]}") || fail "the verified attestations of $name break the release policy"
 }
 
-# contains <commit> <name>: holds <commit> to having the merge commit in its history.
 contains() {
 	local ancestor=0
 	git -C "$scratch/history" merge-base --is-ancestor "$merge_commit" "$1" 2>"$scratch/merge-base.stderr" || ancestor=$?
@@ -343,7 +332,6 @@ if [ -z "$staged" ]; then
 	contains "$image_commit" "the image's source commit"
 fi
 
-# As packages/envoy/infra/docs/install.md installs it; a staged archive has no release to name.
 if [ -z "$staged" ]; then
 	# shellcheck disable=SC2016 # ${VERSION} is Pulumi's own placeholder
 	install=(--server 'https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}' --checksum "$plugin_digest")

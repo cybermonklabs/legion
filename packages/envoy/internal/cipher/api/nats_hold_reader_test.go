@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -124,10 +126,19 @@ func TestHoldReaderReadsOnlyAVerifiedSnapshot(t *testing.T) {
 		writes.move(2, "held", "hold-w")
 		refusedThenAccepted(http.MethodPut, "/v1/nats-hold/cutover", writes.cutoverBody("session", "done", "hold-w", 3), http.StatusOK)
 	})
-	secret := newTestServer(t)
-	secretRefusal := bearerCall(t, secret.URL, http.MethodPost, "/v1/requests", token)
-	if secretRefusal.status != http.StatusUnauthorized {
-		t.Fatalf("reader token acquired secret-request authority: %d %s", secretRefusal.status, secretRefusal.body)
+	appOperation := map[string]any{"operation": "getApp"}
+	t.Run("the same call from a reader BROKER_API_ACCOUNTS lists", func(t *testing.T) {
+		listed := newHoldRig(t)
+		issuer, key := listed.withGoogleReader()
+		listed.deps.APIAccounts = map[identity.Account]api.Account{ofGoogle(holdGoogleReader): ciphertest.Caller(t, "legion-daemond")}
+		listed.restart()
+		got := listed.do(http.MethodPost, "/v1/github/app-operations", issuer.Mint(t, key, holdReaderClaims(issuer)), appOperation)
+		if got.status != http.StatusServiceUnavailable || got.str("code") != "APP_OPERATIONS_UNBOUND" {
+			t.Fatalf("listed reader POST /v1/github/app-operations = %d %s, want 503 APP_OPERATIONS_UNBOUND, the route's own answer on a rig that binds no App", got.status, got.body)
+		}
+	})
+	if got := rig.do(http.MethodPost, "/v1/github/app-operations", token, appOperation); got.status != http.StatusForbidden || got.str("code") != "ACCOUNT_NOT_LISTED" {
+		t.Fatalf("reader POST /v1/github/app-operations = %d %s, want 403 ACCOUNT_NOT_LISTED: a hold reader is no BROKER_API_ACCOUNTS caller", got.status, got.body)
 	}
 	if _, err := rig.pool.Exec(context.Background(), `update nats_hold set sig = ''`); err != nil {
 		t.Fatal(err)

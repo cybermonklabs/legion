@@ -7,7 +7,10 @@ body: |-
   Hub renders keep the closed-connection ring at 10000 and make the callout's two-second timeout
   explicit without changing the clustered hub's callout pod-roll digest. On an `aws:NatsService`
   with `callout`, the `timeout: 2` line changes the start script, which is its task's command, so
-  ECS deploys a new task once at that stack's next apply.
+  ECS deploys a new task once at that stack's next apply. A `gcp:NatsHub` with `callout` embeds the
+  line in its VM's user data, so its instance template is replaced once at that stack's next apply.
+  The legacy-subjects gate reads a callout hub's `timeout: 2` line and a private-projects hub's
+  tag line, which it refused before.
 time: 2026-12-23T20:24:00Z
 custom:
   Issue: early-provider

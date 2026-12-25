@@ -6,11 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nats-io/nats-server/v2/conf"
 
@@ -20,12 +19,11 @@ import (
 var errGraphConfiguration = errors.New("natslayout: auth.conf has an invalid declared graph")
 
 func DeclaredGraphDigestOf(authConf []byte) (string, error) {
-	text := string(authConf)
-	guard := graphText{input: text}
-	if !guard.object(0) {
-		return "", errors.New("natslayout: auth.conf must contain only literal configuration, without includes or variables")
+	text, err := PrepareConf(authConf, ConfAllowance{})
+	if err != nil {
+		return "", fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
 	}
-	parsed, err := conf.Parse(text)
+	parsed, err := conf.Parse(string(text))
 	if err != nil {
 		return "", errGraphConfiguration
 	}
@@ -359,161 +357,4 @@ func stackCrossingSubject(kind perStackRowKind, step Step, account, subject stri
 		}
 	}
 	return false
-}
-
-// The parser resolves includes and unquoted variables while parsing. This guard visits
-// value positions first, so neither operation can run even in an otherwise invalid text.
-type graphText struct {
-	input string
-	pos   int
-}
-
-func (s *graphText) whitespace() {
-	for s.pos < len(s.input) {
-		r, width := utf8.DecodeRuneInString(s.input[s.pos:])
-		if !unicode.IsSpace(r) {
-			return
-		}
-		s.pos += width
-	}
-}
-
-func (s *graphText) trivia() {
-	for {
-		s.whitespace()
-		if s.pos == len(s.input) {
-			return
-		}
-		if s.input[s.pos] == '#' || strings.HasPrefix(s.input[s.pos:], "//") {
-			if end := strings.IndexAny(s.input[s.pos:], "\r\n"); end >= 0 {
-				s.pos += end
-				continue
-			}
-			s.pos = len(s.input)
-			return
-		}
-		return
-	}
-}
-
-func (s *graphText) object(end byte) bool {
-	for {
-		s.trivia()
-		if s.pos == len(s.input) {
-			return end == 0
-		}
-		if end != 0 && s.input[s.pos] == end {
-			s.pos++
-			return true
-		}
-		if s.input[s.pos] == ',' || s.input[s.pos] == ';' {
-			s.pos++
-			continue
-		}
-		if end == 0 && s.input[s.pos] == '{' {
-			s.pos++
-			if !s.object('}') {
-				return false
-			}
-			continue
-		}
-		start := s.pos
-		if quote := s.input[s.pos]; quote == '\'' || quote == '"' {
-			s.pos++
-			for s.pos < len(s.input) && s.input[s.pos] != quote {
-				s.pos++
-			}
-			if s.pos == len(s.input) {
-				return false
-			}
-			s.pos++
-		} else {
-			for s.pos < len(s.input) {
-				r, width := utf8.DecodeRuneInString(s.input[s.pos:])
-				if unicode.IsSpace(r) || r == ':' || r == '=' {
-					break
-				}
-				if strings.ContainsRune("{}[];,\\", r) {
-					return false
-				}
-				s.pos += width
-			}
-			if strings.EqualFold(s.input[start:s.pos], "include") {
-				return false
-			}
-		}
-		if s.pos == start {
-			return false
-		}
-		s.whitespace()
-		if s.pos < len(s.input) && (s.input[s.pos] == ':' || s.input[s.pos] == '=') {
-			s.pos++
-			s.whitespace()
-		}
-		if !s.value() {
-			return false
-		}
-	}
-}
-
-func (s *graphText) value() bool {
-	if s.pos == len(s.input) {
-		return false
-	}
-	switch s.input[s.pos] {
-	case '$', '(', '}', ']', ',', ';':
-		return false
-	case '{':
-		s.pos++
-		return s.object('}')
-	case '[':
-		s.pos++
-		for {
-			s.trivia()
-			if s.pos == len(s.input) {
-				return false
-			}
-			if s.input[s.pos] == ']' {
-				s.pos++
-				return true
-			}
-			if s.input[s.pos] == ',' {
-				s.pos++
-				continue
-			}
-			if !s.value() {
-				return false
-			}
-		}
-	case '\'', '"':
-		quote := s.input[s.pos]
-		s.pos++
-		for s.pos < len(s.input) {
-			c := s.input[s.pos]
-			s.pos++
-			if c == quote {
-				return true
-			}
-			if c == '\\' && quote == '"' {
-				if s.pos == len(s.input) {
-					return false
-				}
-				s.pos++
-			}
-		}
-		return false
-	default:
-		start := s.pos
-		for s.pos < len(s.input) {
-			r, width := utf8.DecodeRuneInString(s.input[s.pos:])
-			if unicode.IsSpace(r) || strings.ContainsRune(",;}]", r) {
-				break
-			}
-			if r == '\\' || r == '\'' {
-				return false
-			}
-			s.pos += width
-		}
-		return s.pos > start
-	}
 }

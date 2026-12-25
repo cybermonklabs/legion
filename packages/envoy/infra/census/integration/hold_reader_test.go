@@ -27,12 +27,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	iamcredentials "google.golang.org/api/iamcredentials/v1"
 
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -44,6 +49,20 @@ import (
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+
+const (
+	readerAudience    = "https://broker.example/census"
+	reader            = "census-reader@example.iam.gserviceaccount.com"
+	natsAudience      = "envoy-nats"
+	operatorNamespace = "operators"
+	operatorName      = "envoy-operator"
+	runID             = "9007199254740993"
+	attempt           = "2"
+)
+
+var commit = strings.Repeat("a", 40)
+
+var t0 = time.Now().UTC()
 
 type holdAnswer struct {
 	status int
@@ -92,13 +111,31 @@ func (h *observedHoldHandler) responses() []holdAnswer {
 
 func integrationCLI(t *testing.T, flags ...string) string {
 	t.Helper()
-	require.NotEmpty(t, os.Getenv("ENVOY_TEST_BINARIES"), "this integration requires declared prebuilt CLI runfiles, not a runtime build")
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../cmd/envoy-infra", Flags: flags})
+	return integrationBinary(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../cmd/envoy-infra", Flags: flags})
 }
 
-func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
-	tagged := integrationCLI(t, "-tags", "hubruletest")
-	untagged := integrationCLI(t)
+func integrationBinary(t *testing.T, command cmdtest.Command) string {
+	t.Helper()
+	require.NotEmpty(t, os.Getenv("ENVOY_TEST_BINARIES"), "this integration requires declared prebuilt CLI runfiles, not a runtime build")
+	return cmdtest.BuildCommand(t, command)
+}
+
+type rig struct {
+	pool          *pgxpool.Pool
+	schema, table string
+	holdPublic    ed25519.PublicKey
+	holdKey       ed25519.PrivateKey
+	googleIssuer  *oidctest.Issuer
+	googleKey     *oidctest.Key
+	cluster       *oidctest.Issuer
+	clusterKey    *oidctest.Key
+	apiCallers    []identity.CallerVerifier
+	natsTokens    natscallout.PlatformTokens
+	operator      config.NATSService
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
 	require.NotEmpty(t, os.Getenv(storetest.DatabaseURLEnv), "the real-handler integration requires its isolated PostgreSQL service; a skipped database test is not evidence")
 	dsn := storetest.URL(t)
 	parsed, err := url.Parse(dsn)
@@ -108,146 +145,297 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 	t.Cleanup(pool.Close)
 	schema := parsed.Query().Get("search_path")
 	require.NotEmpty(t, schema)
-	table := pgx.Identifier{schema, "nats_hold"}.Sanitize()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 
-	issuer := oidctest.New(t)
-	tokenKey := issuer.PublishKey(t, "census-reader")
-	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	googleIssuer := oidctest.New(t)
+	googleKey := googleIssuer.PublishKey(t, "census-reader")
+	keys, err := oidc.NewKeys(testwait.Context(t), googleIssuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	require.NoError(t, err)
-	const audience = "https://broker.example/census"
-	const reader = "census-reader@example.iam.gserviceaccount.com"
-	provider, err := google.New(google.Config{Issuer: issuer.URL(), Keys: keys, Audience: audience})
+	googleProvider, err := google.New(google.Config{Issuer: googleIssuer.URL(), Keys: keys, Audience: readerAudience})
 	require.NoError(t, err)
-	verifier := provider.CallerVerifier([]string{audience})
-	require.NotNil(t, verifier)
+	readerTokens := googleProvider.CallerVerifier([]string{readerAudience})
+	require.NotNil(t, readerTokens)
 
+	cluster := oidctest.New(t)
+	clusterKey := cluster.PublishKey(t, "cluster")
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: cluster.URL()}}, WaitArm: testwait.BoundArm(t)})
+	require.NoError(t, err)
+	operatorTokens := pods.CallerVerifier([]string{natsAudience})
+	require.NotNil(t, operatorTokens)
+	services, err := config.ParseNATSServices("operator/-/*=system:serviceaccount:"+operatorNamespace+":"+operatorName, boot.Settings{})
+	require.NoError(t, err)
+	entry := slices.IndexFunc(services, func(service config.NATSService) bool { return service.Kind == config.NATSOperator })
+	require.GreaterOrEqual(t, entry, 0, "BROKER_NATS_SERVICES lists no operator entry")
+
+	return &rig{
+		pool: pool, schema: schema, table: pgx.Identifier{schema, "nats_hold"}.Sanitize(),
+		holdPublic: public, holdKey: private,
+		googleIssuer: googleIssuer, googleKey: googleKey, cluster: cluster, clusterKey: clusterKey,
+		apiCallers: []identity.CallerVerifier{readerTokens},
+		natsTokens: natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{operatorTokens}},
+		operator:   services[entry],
+	}
+}
+
+func (r *rig) broker(t *testing.T, holdRead bool, mutate func(map[string]json.RawMessage)) (*observedHoldHandler, string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	api.Register(mux, api.Deps{Callers: r.apiCallers, NATSHold: api.NATSHold{
+		Store: natshold.Store{Pool: r.pool, Schema: r.schema}, Keys: []ed25519.PublicKey{r.holdPublic},
+		Readers: []identity.Account{{Kind: google.Kind, Address: reader}}, HoldRead: holdRead,
+		ReaderToken:   natscallout.PlatformTokens{Verifiers: r.apiCallers}.Verify,
+		OperatorToken: r.natsTokens.Verify, OperatorAccount: r.operator.Account, OperatorIssuers: r.operator.Issuers,
+	}})
+	handler := &observedHoldHandler{handler: mux, mutate: mutate}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return handler, server.URL
+}
+
+type storedRow struct {
+	phase, signature    string
+	updatedAt, signedAt time.Time
+}
+
+func (r *rig) clearRows(t *testing.T) {
+	t.Helper()
+	_, err := r.pool.Exec(testwait.Context(t), "delete from "+r.table)
+	require.NoError(t, err)
+}
+
+func (r *rig) storeRow(t *testing.T, phase string, age time.Duration, key ed25519.PrivateKey) storedRow {
+	t.Helper()
+	r.clearRows(t)
+	row := storedRow{phase: phase}
+	require.NoError(t, r.pool.QueryRow(testwait.Context(t), "select now()").Scan(&row.signedAt))
+	row.signedAt = row.signedAt.UTC().Truncate(time.Microsecond)
+	var err error
+	row.signature, err = signedrecord.Sign(key, signedrecord.HoldRow(7, phase, "previous-hold", row.signedAt))
+	require.NoError(t, err)
+	require.NoError(t, r.pool.QueryRow(testwait.Context(t), "insert into "+r.table+` (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
+		values (1, 7, $1, 'previous-hold', 'ordinary release', now() - ($2::bigint * interval '1 microsecond'), 'operator', $3, $4) returning updated_at`,
+		phase, age.Microseconds(), row.signedAt, row.signature).Scan(&row.updatedAt))
+	return row
+}
+
+func (r *rig) fixture(t *testing.T, spoil func(map[string]any)) *censusfixturetest.Fixture {
+	t.Helper()
+	fixture, err := censusfixturetest.New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(fixture.Close)
+	fixture.BrokerAudience = readerAudience
+	require.Equal(t, reader, fixture.ReaderServiceAccount)
+	fixture.SetClock(func() time.Time { return t0 })
+	fixture.SetIDTokenSigner(func(claims map[string]any) string {
+		claims["iss"] = r.googleIssuer.URL()
+		if spoil != nil {
+			spoil(claims)
+		}
+		return r.googleIssuer.Mint(t, r.googleKey, claims)
+	})
+	fixture.SetServiceAccountTokenSigner(func(claims map[string]any) string {
+		claims["iss"] = r.cluster.URL()
+		return r.cluster.Mint(t, r.clusterKey, claims)
+	})
+	connections := json.RawMessage(fmt.Sprintf(`[{"cid":"9007199254740993","state":"open","authorizedUser":"daemon/system:serviceaccount:example:daemon","class":"auth-service","kind":"daemon","user":"","lang":"go","type":"CLIENT","start":%q,"stop":"","reason":""}]`, t0.Add(-time.Hour).Format(time.RFC3339Nano)))
+	require.NoError(t, fixture.SetConnectionsJSON(connections))
+	return fixture
+}
+
+func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
+	t.Parallel()
+	tagged := integrationCLI(t, "-tags", "hubruletest")
+	untagged := integrationCLI(t)
+	r := newRig(t)
+	gate := gateServer(t)
 	for _, tc := range []struct {
 		name         string
 		noRow        bool
+		phase        string
 		holdRead     bool
 		age          time.Duration
 		claims       func(map[string]any)
-		badSignature bool
+		readerFlag   string
+		audienceFlag string
+		statefulSet  int
 		mutate       func(map[string]json.RawMessage)
 		recentClock  bool
 		untagged     bool
 		wantReason   string
+		wantMessage  string
 		wantStatus   int
+		wantRefusal  string
 		wantReads    int
 		wantJobs     int
 	}{
 		{name: "released row yields the observed reading", age: 2 * time.Hour, holdRead: true, wantStatus: http.StatusOK, wantReads: 2, wantJobs: 1},
 		{name: "no row without callout reads yields a reading", noRow: true, wantStatus: http.StatusNotFound, wantReads: 2, wantJobs: 1},
-		{name: "no row with callout reads yields no reading", noRow: true, holdRead: true, wantReason: "hold_unreadable", wantStatus: http.StatusNotFound, wantReads: 1},
-		{name: "unlisted verified Google reader yields no reading", age: 2 * time.Hour, claims: func(claims map[string]any) { claims["email"] = "foreign-reader@example.iam.gserviceaccount.com" }, wantReason: "hold_unreadable", wantStatus: http.StatusForbidden, wantReads: 1},
-		{name: "wrong token audience yields no reading", age: 2 * time.Hour, claims: func(claims map[string]any) { claims["aud"] = "https://another.example" }, wantReason: "hold_unreadable", wantStatus: http.StatusForbidden, wantReads: 1},
-		{name: "unverified Google email yields no reading", age: 2 * time.Hour, claims: func(claims map[string]any) { claims["email_verified"] = false }, wantReason: "hold_unreadable", wantStatus: http.StatusForbidden, wantReads: 1},
-		{name: "unverified stored signature yields no reading", age: 2 * time.Hour, badSignature: true, wantReason: "hold_unreadable", wantStatus: http.StatusConflict, wantReads: 1},
-		{name: "database release thirty seconds old yields no reading", age: 30 * time.Second, wantReason: "hold_recent_release", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "future stored release yields no reading", age: -10 * time.Minute, wantReason: "hold_unreadable", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "fixture database clock overrides local release age", age: 2 * time.Hour, recentClock: true, wantReason: "hold_recent_release", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "missing handler clock yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { delete(fields, "now") }, wantReason: "hold_unreadable", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "malformed handler clock yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["now"] = json.RawMessage(`"not-a-time"`) }, wantReason: "hold_unreadable", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "handler-only clock field rename yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["database_now"] = fields["now"]; delete(fields, "now") }, wantReason: "hold_unreadable", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "inconsistent handler effective phase yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["effective_phase"] = json.RawMessage(`"held"`) }, wantReason: "hold_unreadable", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "malformed handler effective timestamp yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["effective_at"] = json.RawMessage(`"not-a-time"`) }, wantReason: "hold_unreadable", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "release CLI ignores synthetic marked build environment", age: 2 * time.Hour, untagged: true, wantReason: "server_build", wantStatus: http.StatusOK, wantReads: 2, wantJobs: 1},
+		{name: "no row with callout reads yields no reading", noRow: true, holdRead: true, wantReason: "hold_unreadable", wantMessage: "broker no_row does not explicitly disable hold reads", wantStatus: http.StatusNotFound, wantReads: 1},
+		{name: "unlisted verified Google reader yields no reading", age: 2 * time.Hour, claims: func(claims map[string]any) { claims["email"] = "foreign-reader@example.iam.gserviceaccount.com" }, wantReason: "hold_unreadable", wantMessage: "broker hold read was refused with HTTP 403", wantStatus: http.StatusForbidden, wantRefusal: "not_operator", wantReads: 1},
+		{name: "token for another audience yields no reading", age: 2 * time.Hour, audienceFlag: "https://another.example", wantReason: "hold_unreadable", wantMessage: "broker hold read was refused with HTTP 403", wantStatus: http.StatusForbidden, wantRefusal: "not_operator", wantReads: 1},
+		{name: "unverified Google email yields no reading", age: 2 * time.Hour, claims: func(claims map[string]any) { claims["email_verified"] = false }, wantReason: "hold_unreadable", wantMessage: "broker hold read was refused with HTTP 403", wantStatus: http.StatusForbidden, wantRefusal: "not_operator", wantReads: 1},
+		{name: "reader account the workload may not impersonate yields no reading", age: 2 * time.Hour, readerFlag: "foreign-reader@example.iam.gserviceaccount.com", wantReason: "token_mint", wantMessage: "IAM credential mint was refused with HTTP 403"},
+		{name: "held row yields no reading", phase: "held", age: 30 * time.Second, wantReason: "hold_active", wantMessage: "broker hold is active for another caller", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "unreadable hub StatefulSet yields no reading", age: 2 * time.Hour, statefulSet: http.StatusInternalServerError, wantReason: "read_failed", wantMessage: "cannot read declared hub StatefulSet", wantStatus: http.StatusOK, wantReads: 2, wantJobs: 1},
+		{name: "database release thirty seconds old yields no reading", age: 30 * time.Second, wantReason: "hold_recent_release", wantMessage: "broker hold was released less than one database minute before its read", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "future stored release yields no reading", age: -10 * time.Minute, wantReason: "hold_unreadable", wantMessage: "broker hold update is later than its database transaction clock", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "fixture database clock overrides local release age", age: 2 * time.Hour, recentClock: true, wantReason: "hold_recent_release", wantMessage: "broker hold was released less than one database minute before its read", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "missing handler clock yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { delete(fields, "now") }, wantReason: "hold_unreadable", wantMessage: "broker hold answer is invalid", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "malformed handler clock yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["now"] = json.RawMessage(`"not-a-time"`) }, wantReason: "hold_unreadable", wantMessage: "broker hold answer has no database transaction clock", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "handler-only clock field rename yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["database_now"] = fields["now"]; delete(fields, "now") }, wantReason: "hold_unreadable", wantMessage: "broker hold answer is invalid", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "inconsistent handler effective phase yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["effective_phase"] = json.RawMessage(`"held"`) }, wantReason: "hold_unreadable", wantMessage: "broker effective hold metadata is inconsistent with the stored row", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "malformed handler effective timestamp yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["effective_at"] = json.RawMessage(`"not-a-time"`) }, wantReason: "hold_unreadable", wantMessage: "broker effective hold instant is outside its database transaction", wantStatus: http.StatusOK, wantReads: 1},
+		{name: "release CLI ignores synthetic marked build environment", age: 2 * time.Hour, untagged: true, wantReason: "server_build", wantMessage: "does not carry fix-closed-client-teardown", wantStatus: http.StatusOK, wantReads: 2, wantJobs: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := pool.Exec(testwait.Context(t), "delete from "+table)
-			require.NoError(t, err)
-			var storedAt, signedAt time.Time
-			var signature string
-			if !tc.noRow {
-				require.NoError(t, pool.QueryRow(testwait.Context(t), "select now()").Scan(&signedAt))
-				signedAt = signedAt.UTC().Truncate(time.Microsecond)
-				signature, err = signedrecord.Sign(private, signedrecord.HoldRow(7, "released", "previous-hold", signedAt))
-				require.NoError(t, err)
-				if tc.badSignature {
-					signature = "unverified-signature"
+			var row storedRow
+			if tc.noRow {
+				r.clearRows(t)
+			} else {
+				phase := tc.phase
+				if phase == "" {
+					phase = "released"
 				}
-				err = pool.QueryRow(testwait.Context(t), "insert into "+table+` (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
-					values (1, 7, 'released', 'previous-hold', 'ordinary release', now() - ($1::bigint * interval '1 microsecond'), 'operator', $2, $3) returning updated_at`, tc.age.Microseconds(), signedAt, signature).Scan(&storedAt)
-				require.NoError(t, err)
+				row = r.storeRow(t, phase, tc.age, r.holdKey)
 			}
-
-			fixture, err := censusfixturetest.New(t.TempDir())
-			require.NoError(t, err)
-			t.Cleanup(fixture.Close)
-			fixture.BrokerAudience = audience
-			require.Equal(t, reader, fixture.ReaderServiceAccount)
-			claims := issuer.Claims("1234567890", audience)
-			claims["email"], claims["email_verified"] = reader, true
-			claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(50*time.Minute).Unix()
-			if tc.claims != nil {
-				tc.claims(claims)
+			fixture := r.fixture(t, tc.claims)
+			if tc.statefulSet != 0 {
+				fixture.SetKubernetesReadStatus("statefulset", tc.statefulSet)
 			}
-			token := issuer.Mint(t, tokenKey, claims)
-			fixture.SetIDToken(token)
-			connections := json.RawMessage(fmt.Sprintf(`[{"cid":"9007199254740993","state":"open","authorizedUser":"daemon/system:serviceaccount:example:daemon","class":"auth-service","kind":"daemon","user":"","lang":"go","type":"CLIENT","start":%q,"stop":"","reason":""}]`, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)))
-			require.NoError(t, fixture.SetConnectionsJSON(connections))
-
-			mux := http.NewServeMux()
-			api.Register(mux, api.Deps{Callers: []identity.CallerVerifier{verifier}, NATSHold: api.NATSHold{
-				Store: natshold.Store{Pool: pool, Schema: schema}, Keys: []ed25519.PublicKey{public},
-				Readers: []identity.Account{{Kind: google.Kind, Address: reader}}, ReaderToken: verifier.VerifyCaller, HoldRead: tc.holdRead,
-			}})
 			mutation := tc.mutate
 			if tc.recentClock {
 				mutation = func(fields map[string]json.RawMessage) {
-					fields["now"] = json.RawMessage(strconv.Quote(storedAt.Add(30 * time.Second).UTC().Format(time.RFC3339Nano)))
+					fields["now"] = json.RawMessage(strconv.Quote(row.updatedAt.Add(30 * time.Second).UTC().Format(time.RFC3339Nano)))
 				}
 			}
-			handler := &observedHoldHandler{handler: mux, mutate: mutation}
-			broker := httptest.NewServer(handler)
-			t.Cleanup(broker.Close)
-			before := databaseNow(t, pool)
+			handler, brokerURL := r.broker(t, tc.holdRead, mutation)
+			before := databaseNow(t, r.pool)
 			binary := tagged
 			if tc.untagged {
 				binary = untagged
 			}
-			envelope, stdout, stderr := readCensus(t, binary, fixture, broker.URL)
-			after := databaseNow(t, pool)
-			require.NotContains(t, stdout+stderr, token)
-			if tc.wantReason == "" {
-				require.Equal(t, "null", string(envelope["reason"]), "consumer refused real handler response: %s", stdout)
-				require.NotEqual(t, "null", string(envelope["reading"]))
-				requireObservedConnection(t, envelope["reading"])
-			} else {
-				require.Equal(t, "null", string(envelope["reading"]), "unsafe handler answer produced a reading: %s", stdout)
-				var reason struct{ Code, Message string }
-				require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
-				require.Equal(t, tc.wantReason, reason.Code)
-				require.NotEmpty(t, reason.Message)
+			readerAccount, audience := fixture.ReaderServiceAccount, fixture.BrokerAudience
+			if tc.readerFlag != "" {
+				readerAccount = tc.readerFlag
 			}
-			require.Equal(t, censusfixturetest.Effects{Jobs: tc.wantJobs, Mints: tc.wantReads, Deletes: tc.wantJobs}, fixture.Effects())
+			if tc.audienceFlag != "" {
+				audience = tc.audienceFlag
+			}
+			stdout := readCensus(t, binary, fixture, brokerURL, readerAccount, audience)
+			after := databaseNow(t, r.pool)
 			answers := handler.responses()
+
+			requireRouteAnswer(t, answers, tc.wantReads, tc.wantStatus, tc.wantRefusal)
+			reason := requireCensusReason(t, stdout, tc.wantReason, tc.wantMessage)
+			requireCLIOutputConsumers(t, gate, tc.name, stdout, reason)
+
 			require.Len(t, answers, tc.wantReads)
 			for _, answer := range answers {
 				require.NoError(t, answer.err)
 				require.Equal(t, tc.wantStatus, answer.status, "%s", answer.body)
-				if answer.status == http.StatusOK {
-					requireReleasedWire(t, answer.body, storedAt, signedAt, signature, before, after)
-				} else if answer.status == http.StatusNotFound {
-					var fields map[string]json.RawMessage
-					require.NoError(t, json.Unmarshal(answer.body, &fields))
-					require.Equal(t, `"no_row"`, string(fields["error"]))
-					require.Equal(t, strconv.FormatBool(tc.holdRead), string(fields["hold_read"]))
-					var decoded natsholdwire.NoRow
-					require.NoError(t, json.Unmarshal(answer.body, &decoded))
-					require.NotNil(t, decoded.HoldRead)
-					require.Equal(t, tc.holdRead, *decoded.HoldRead)
-				} else {
+				switch answer.status {
+				case http.StatusOK:
+					requireStoredWire(t, answer.body, row, before, after)
+				case http.StatusNotFound:
+					absent, err := natsholdwire.DecodeNoRow(answer.body)
+					require.NoError(t, err, "%s", answer.body)
+					require.Equal(t, "no_row", absent.Error)
+					require.NotNil(t, absent.HoldRead)
+					require.Equal(t, tc.holdRead, *absent.HoldRead)
+				default:
 					var fields map[string]json.RawMessage
 					require.NoError(t, json.Unmarshal(answer.body, &fields))
 					require.NotContains(t, fields, "gen")
 					require.NotContains(t, fields, "current")
 				}
 			}
+			require.Equal(t, censusfixturetest.Effects{Jobs: tc.wantJobs, Mints: tc.wantReads, Deletes: tc.wantJobs}, fixture.Effects())
+			for _, token := range fixture.MintedTokens() {
+				require.NotContains(t, string(stdout), token)
+			}
 		})
 	}
+}
+
+func TestTheRouteRefusesAReaderTokenMintedWithoutItsEmail(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	row := r.storeRow(t, "released", 2*time.Hour, r.holdKey)
+	for _, tc := range []struct {
+		name         string
+		includeEmail bool
+		wantStatus   int
+		wantRefusal  string
+	}{
+		{name: "minted with includeEmail", includeEmail: true, wantStatus: http.StatusOK},
+		{name: "minted without includeEmail", includeEmail: false, wantStatus: http.StatusForbidden, wantRefusal: "not_operator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := r.fixture(t, nil)
+			_, brokerURL := r.broker(t, true, nil)
+			token := mintReaderToken(t, fixture, iamcredentials.GenerateIdTokenRequest{Audience: readerAudience, IncludeEmail: tc.includeEmail})
+			require.Equal(t, censusfixturetest.Effects{Mints: 1}, fixture.Effects(), "the fixture IAM mints the token the request asks for")
+			before := databaseNow(t, r.pool)
+			status, body := readHoldRoute(t, brokerURL, token)
+			after := databaseNow(t, r.pool)
+			requireRouteAnswer(t, []holdAnswer{{status: status, body: body}}, 1, tc.wantStatus, tc.wantRefusal)
+			if tc.wantStatus == http.StatusOK {
+				requireStoredWire(t, body, row, before, after)
+			}
+		})
+	}
+}
+
+func mintReaderToken(t *testing.T, fixture *censusfixturetest.Fixture, request iamcredentials.GenerateIdTokenRequest) string {
+	t.Helper()
+	var credentials struct {
+		TokenURL         string `json:"token_url"`
+		CredentialSource struct {
+			File string `json:"file"`
+		} `json:"credential_source"`
+	}
+	raw, err := os.ReadFile(fixture.CredentialsFile)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &credentials))
+	subject, err := os.ReadFile(credentials.CredentialSource.File)
+	require.NoError(t, err)
+	response, err := fixture.Client().PostForm(credentials.TokenURL, url.Values{"subject_token": {string(subject)}})
+	require.NoError(t, err)
+	var exchanged struct {
+		AccessToken string `json:"access_token"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&exchanged))
+	require.NoError(t, response.Body.Close())
+	body, err := json.Marshal(request)
+	require.NoError(t, err)
+	mint, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"+fixture.ReaderServiceAccount+":generateIdToken", bytes.NewReader(body))
+	require.NoError(t, err)
+	mint.Header.Set("Authorization", "Bearer "+exchanged.AccessToken)
+	mint.Header.Set("Content-Type", "application/json")
+	response, err = fixture.Client().Do(mint)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	var minted struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&minted))
+	require.NotEmpty(t, minted.Token)
+	return minted.Token
+}
+
+func readHoldRoute(t *testing.T, brokerURL, token string) (int, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, brokerURL+"/v1/nats-hold", nil)
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	return response.StatusCode, body
 }
 
 func databaseNow(t *testing.T, pool *pgxpool.Pool) time.Time {
@@ -257,55 +445,83 @@ func databaseNow(t *testing.T, pool *pgxpool.Pool) time.Time {
 	return now
 }
 
-func requireReleasedWire(t *testing.T, body []byte, updatedAt, signedAt time.Time, signature string, before, after time.Time) {
+func requireRouteAnswer(t *testing.T, answers []holdAnswer, reads, status int, refusal string) {
 	t.Helper()
-	var fields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(body, &fields))
-	require.ElementsMatch(t, []string{"gen", "phase", "hold_id", "reason", "updated_at", "updated_by", "signed_at", "sig", "now", "effective_phase", "effective_reason", "effective_at"}, slices.Collect(maps.Keys(fields)))
-	require.Equal(t, "7", string(fields["gen"]))
-	require.Equal(t, `"released"`, string(fields["phase"]))
-	require.Equal(t, `"previous-hold"`, string(fields["hold_id"]))
-	require.Equal(t, `"ordinary release"`, string(fields["reason"]))
-	require.Equal(t, `"operator"`, string(fields["updated_by"]))
-	require.Equal(t, `"released"`, string(fields["effective_phase"]))
-	require.Equal(t, `""`, string(fields["effective_reason"]))
-	require.Equal(t, string(fields["updated_at"]), string(fields["effective_at"]))
-	var decoded natsholdwire.Read
-	require.NoError(t, json.Unmarshal(body, &decoded))
+	if reads == 0 {
+		require.Empty(t, answers, "the census reached the hold route")
+		return
+	}
+	require.NotEmpty(t, answers, "the census never reached the hold route")
+	first := answers[0]
+	require.Equal(t, status, first.status, "the real hold route answered %s", first.body)
+	if refusal != "" {
+		var fields struct {
+			Error string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(first.body, &fields), "%s", first.body)
+		require.Equal(t, refusal, fields.Error, "the real hold route answered %s", first.body)
+	}
+}
+
+func requireStoredWire(t *testing.T, body []byte, row storedRow, before, after time.Time) {
+	t.Helper()
+	decoded, effective, err := natsholdwire.DecodeRead(body)
+	require.NoError(t, err, "%s", body)
+	require.True(t, effective, "%s", body)
 	require.EqualValues(t, 7, decoded.Gen)
-	require.Equal(t, "released", decoded.Row.Phase)
-	require.Equal(t, "released", decoded.Effective.Phase)
-	require.Equal(t, updatedAt.UTC().Format(time.RFC3339Nano), decoded.UpdatedAt)
-	require.Equal(t, signedAt.UTC().Format(time.RFC3339Nano), decoded.SignedAt)
-	require.Equal(t, signature, decoded.Sig)
+	require.Equal(t, row.phase, decoded.Row.Phase)
+	require.Equal(t, "previous-hold", decoded.HoldID)
+	require.Equal(t, "ordinary release", decoded.Row.Reason)
+	require.Equal(t, "operator", decoded.UpdatedBy)
+	require.Equal(t, row.updatedAt.UTC().Format(time.RFC3339Nano), decoded.UpdatedAt)
+	require.Equal(t, row.signedAt.UTC().Format(time.RFC3339Nano), decoded.SignedAt)
+	require.Equal(t, row.signature, decoded.Sig)
+	require.Equal(t, row.phase, decoded.Effective.Phase)
+	require.Empty(t, decoded.Effective.Reason)
+	require.Equal(t, decoded.UpdatedAt, decoded.Effective.At)
 	now, err := time.Parse(time.RFC3339Nano, decoded.Now)
 	require.NoError(t, err)
 	require.False(t, now.Before(before), "handler clock %s precedes DB bracket %s", now, before)
 	require.False(t, now.After(after), "handler clock %s follows DB bracket %s", now, after)
 }
 
-func readCensus(t *testing.T, binary string, fixture *censusfixturetest.Fixture, brokerURL string) (map[string]json.RawMessage, string, string) {
+type censusReason struct{ Code, Message string }
+
+func requireCensusReason(t *testing.T, stdout []byte, code, message string) censusReason {
+	t.Helper()
+	var envelope struct {
+		Reading json.RawMessage `json:"reading"`
+		Reason  *censusReason   `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal(stdout, &envelope), "%s", stdout)
+	var reason censusReason
+	if envelope.Reason != nil {
+		reason = *envelope.Reason
+	}
+	require.Equal(t, code, reason.Code, "the census answered %s", stdout)
+	if code == "" {
+		requireObservedConnection(t, envelope.Reading)
+		return reason
+	}
+	require.Equal(t, "null", string(envelope.Reading), "unsafe handler answer produced a reading: %s", stdout)
+	require.Contains(t, reason.Message, message)
+	return reason
+}
+
+func readCensus(t *testing.T, binary string, fixture *censusfixturetest.Fixture, brokerURL, readerAccount, audience string) []byte {
 	t.Helper()
 	command := exec.CommandContext(testwait.Context(t), binary, "census", "read",
 		"--kubeconfig", fixture.KubeconfigFile, "--hub-namespace", "hub", "--census-namespace", "census", "--statefulset", "hub",
-		"--broker-url", brokerURL, "--credentials-file", fixture.CredentialsFile, "--reader-service-account", fixture.ReaderServiceAccount,
-		"--broker-audience", fixture.BrokerAudience, "--run-id", "9007199254740993", "--attempt", "2", "--commit", strings.Repeat("a", 40))
+		"--broker-url", brokerURL, "--credentials-file", fixture.CredentialsFile, "--reader-service-account", readerAccount,
+		"--broker-audience", audience, "--run-id", runID, "--attempt", attempt, "--commit", commit)
 	command.Env = childEnvironment(fixture.Env())
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
-	decoder := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
-	var envelope map[string]json.RawMessage
-	require.NoError(t, decoder.Decode(&envelope), "%s", stdout.String())
-	require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
-	require.ElementsMatch(t, []string{"schemaVersion", "runId", "attempt", "commit", "reading", "reason"}, slices.Collect(maps.Keys(envelope)))
-	require.Equal(t, "1", string(envelope["schemaVersion"]))
-	require.Equal(t, `"9007199254740993"`, string(envelope["runId"]))
-	require.Equal(t, `"2"`, string(envelope["attempt"]))
-	require.Equal(t, strconv.Quote(strings.Repeat("a", 40)), string(envelope["commit"]))
-	require.Equal(t, 1, bytes.Count(stdout.Bytes(), []byte("\n")))
-	require.NotEqual(t, string(envelope["reading"]) == "null", string(envelope["reason"]) == "null")
-	return envelope, stdout.String(), stderr.String()
+	for _, token := range fixture.MintedTokens() {
+		require.NotContains(t, stderr.String(), token)
+	}
+	return stdout.Bytes()
 }
 
 func requireObservedConnection(t *testing.T, encoded json.RawMessage) {

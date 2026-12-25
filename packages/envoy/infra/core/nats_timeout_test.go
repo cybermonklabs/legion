@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/nats-io/nats-server/v2/conf"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
@@ -50,8 +50,11 @@ func TestCalloutTimeoutIsReloadableWithoutPodRoll(t *testing.T) {
 			require.NoError(t, err)
 			require.NotContains(t, text, "write_deadline")
 			require.NotContains(t, text, "write_timeout")
-			require.Equal(t, 2.0, parsedHubOptions(t, text).AuthTimeout)
-			require.Equal(t, 10*time.Second, parsedHubOptions(t, text).WriteDeadline)
+			parsed, err := conf.Parse(text)
+			require.NoError(t, err)
+			authorization, ok := parsed["authorization"].(map[string]any)
+			require.True(t, ok, "the render declares no authorization block")
+			require.Equal(t, int64(2), authorization["timeout"], "the render writes the authorization timeout, which nats-server would otherwise take as its default of 2 s")
 			require.Contains(t, text, "  timeout: 2\n")
 			require.Equal(t, before, strings.Replace(text, "  timeout: 2\n", "", 1))
 			require.NotContains(t, row.a.CalloutLines(), "timeout")

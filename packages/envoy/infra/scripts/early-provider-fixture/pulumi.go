@@ -25,8 +25,6 @@ type processResult struct {
 	Exit    int    `json:"exit"`
 }
 
-// releasedPlugin runs Pulumi YAML programs on a file backend of their own against the installed
-// plugin, as a consumer does, and records each process's exit.
 type releasedPlugin struct {
 	plugin, home, work, out string
 	processes               []processResult
@@ -38,8 +36,6 @@ func (p *releasedPlugin) run(ctx context.Context, dir string, env []string, labe
 	return stdout, stderr, err
 }
 
-// stack writes program as Pulumi.yaml, which loads the plugin by path so no other envoy-infra
-// build can answer, and initializes its stack.
 func (p *releasedPlugin) stack(ctx context.Context, name string, program map[string]any) (string, []string, error) {
 	dir := filepath.Join(p.work, name)
 	if err := os.MkdirAll(filepath.Join(dir, "backend"), 0o700); err != nil {
@@ -240,8 +236,6 @@ func refusedLayoutReads(trace []censusfixturetest.Request) int {
 	return count
 }
 
-// commandEnv gives the released command the fixture's IAM proxy and trust root but never its
-// synthetic hub rule: a qualifying run judges the command as released.
 func commandEnv(fixture []string) []string {
 	var env []string
 	for _, entry := range append(os.Environ(), fixture...) {

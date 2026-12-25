@@ -3,6 +3,7 @@ package census
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -11,10 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/internal/strictjson"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -26,6 +30,7 @@ import (
 type Credential struct {
 	file, account, namespace, name, audience string
 	operator                                 bool
+	verifyKeys                               []ed25519.PublicKey
 }
 type mintedToken struct {
 	value   string
@@ -38,7 +43,11 @@ func GoogleReader(credentialsFile, serviceAccount, audience string) (Credential,
 	}
 	return Credential{file: credentialsFile, account: serviceAccount, audience: audience}, nil
 }
-func OperatorReader(credentialsFile, googleServiceAccount, serviceAccountNamespace, serviceAccountName, audience string) (Credential, error) {
+
+// OperatorReader reads the hold row as the operator's Kubernetes ServiceAccount. The route answers
+// the operator the stored row without verifying it, so the census verifies the row with
+// verifyKeys, the hold verify keys holdrecord.Client.VerifyKeys holds; an empty list is refused.
+func OperatorReader(credentialsFile, googleServiceAccount, serviceAccountNamespace, serviceAccountName, audience string, verifyKeys []ed25519.PublicKey) (Credential, error) {
 	credential, err := GoogleReader(credentialsFile, googleServiceAccount, audience)
 	if err != nil {
 		return Credential{}, err
@@ -46,13 +55,17 @@ func OperatorReader(credentialsFile, googleServiceAccount, serviceAccountNamespa
 	if strings.TrimSpace(serviceAccountNamespace) == "" || strings.TrimSpace(serviceAccountName) == "" {
 		return Credential{}, errors.New("operator ServiceAccount namespace and name are required")
 	}
+	if len(verifyKeys) == 0 {
+		return Credential{}, errors.New("the operator's hold verify keys are required")
+	}
 	credential.operator = true
 	credential.namespace = serviceAccountNamespace
 	credential.name = serviceAccountName
+	credential.verifyKeys = slices.Clone(verifyKeys)
 	return credential, nil
 }
 func (credential Credential) valid() bool {
-	return credential.file != "" && credential.account != "" && credential.audience != "" && (!credential.operator || credential.namespace != "" && credential.name != "")
+	return credential.file != "" && credential.account != "" && credential.audience != "" && (!credential.operator || credential.namespace != "" && credential.name != "" && len(credential.verifyKeys) > 0)
 }
 func mint(ctx context.Context, credential Credential, kubeconfig string, client *http.Client) (mintedToken, error) {
 	var empty mintedToken
@@ -61,21 +74,25 @@ func mint(ctx context.Context, credential Credential, kubeconfig string, client 
 		return empty, errors.New("cannot read explicit external-account credentials file")
 	}
 	var source struct {
-		Type                     string                            `json:"type"`
-		Audience                 string                            `json:"audience"`
-		SubjectTokenType         string                            `json:"subject_token_type"`
-		TokenURL                 string                            `json:"token_url"`
-		TokenInfoURL             string                            `json:"token_info_url"`
-		ImpersonationURL         string                            `json:"service_account_impersonation_url"`
-		CredentialSource         *externalaccount.CredentialSource `json:"credential_source"`
-		WorkforcePoolUserProject string                            `json:"workforce_pool_user_project"`
-		QuotaProjectID           string                            `json:"quota_project_id"`
+		Type                     string          `json:"type"`
+		Audience                 string          `json:"audience"`
+		SubjectTokenType         string          `json:"subject_token_type"`
+		TokenURL                 string          `json:"token_url"`
+		TokenInfoURL             string          `json:"token_info_url"`
+		ImpersonationURL         string          `json:"service_account_impersonation_url"`
+		CredentialSource         json.RawMessage `json:"credential_source"`
+		WorkforcePoolUserProject string          `json:"workforce_pool_user_project"`
+		QuotaProjectID           string          `json:"quota_project_id"`
 	}
-	if uniqueJSON(contents) != nil || json.Unmarshal(contents, &source) != nil || source.Type != "external_account" || source.ImpersonationURL != "" {
+	if strictjson.Unique(contents) != nil || json.Unmarshal(contents, &source) != nil || source.Type != "external_account" || source.ImpersonationURL != "" {
 		return empty, errors.New("credentials file must hold non-impersonating external-account credentials")
 	}
+	credentialSource, err := fileOrURLSource(source.CredentialSource)
+	if err != nil {
+		return empty, err
+	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
-	tokens, err := externalaccount.NewTokenSource(ctx, externalaccount.Config{Audience: source.Audience, SubjectTokenType: source.SubjectTokenType, TokenURL: source.TokenURL, TokenInfoURL: source.TokenInfoURL, CredentialSource: source.CredentialSource, WorkforcePoolUserProject: source.WorkforcePoolUserProject, QuotaProjectID: source.QuotaProjectID, Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"}})
+	tokens, err := externalaccount.NewTokenSource(ctx, externalaccount.Config{Audience: source.Audience, SubjectTokenType: source.SubjectTokenType, TokenURL: source.TokenURL, TokenInfoURL: source.TokenInfoURL, CredentialSource: &credentialSource, WorkforcePoolUserProject: source.WorkforcePoolUserProject, QuotaProjectID: source.QuotaProjectID, Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"}})
 	if err != nil {
 		return empty, errors.New("cannot initialize explicit external-account credential exchange")
 	}
@@ -107,7 +124,6 @@ func mint(ctx context.Context, credential Credential, kubeconfig string, client 
 	if err != nil {
 		return empty, errors.New("operator TokenRequest requires a usable explicit kubeconfig")
 	}
-	// Only the explicit cluster and trust cross into the operator's token client.
 	operatorConfig := &rest.Config{Host: config.Host, APIPath: config.APIPath, TLSClientConfig: rest.TLSClientConfig{CAFile: config.CAFile, CAData: config.CAData, ServerName: config.ServerName, Insecure: config.Insecure}, BearerToken: answer.AccessToken, Proxy: config.Proxy}
 	operatorClient, err := kubernetes.NewForConfig(operatorConfig)
 	if err != nil {
@@ -150,14 +166,22 @@ func iam(ctx context.Context, client *http.Client, endpoint, access string, inpu
 		return fmt.Errorf("IAM credential mint was refused with HTTP %d", response.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))
-	if err != nil || len(raw) > 1024*1024 || uniqueJSON(raw) != nil || json.Unmarshal(raw, output) != nil {
+	if err != nil || len(raw) > 1024*1024 || strictjson.Unique(raw) != nil || json.Unmarshal(raw, output) != nil {
 		return errors.New("IAM credential mint returned an invalid response")
 	}
 	return nil
 }
-
-// tokenWithExpiry reads only exp: a Kubernetes TokenRequest token carries aud as a list, which
-// idtoken.ParsePayload refuses.
+func fileOrURLSource(raw json.RawMessage) (externalaccount.CredentialSource, error) {
+	var source externalaccount.CredentialSource
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(&source)
+	kind := externalaccount.CredentialSource{File: source.File, URL: source.URL, Headers: source.Headers, Format: source.Format}
+	if err != nil || (source.File == "") == (source.URL == "") || !reflect.DeepEqual(source, kind) {
+		return externalaccount.CredentialSource{}, errors.New("credential_source must be a file or a url source, the kinds that read no ambient credential and run no program")
+	}
+	return source, nil
+}
 func tokenWithExpiry(token string) (mintedToken, error) {
 	parts := strings.Split(token, ".")
 	var claims struct {

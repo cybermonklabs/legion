@@ -90,12 +90,8 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return invalid("--"+input.flag+" is required and has no default", false)
 		}
 	}
-	for _, input := range []struct{ field, value string }{
-		{"runId", provenance.RunID}, {"attempt", provenance.Attempt}, {"commit", provenance.Commit},
-	} {
-		if !provenanceFieldValid(input.field, input.value) {
-			return invalid(provenanceFieldMessage(input.field), false)
-		}
+	if refusal := ProvenanceRefusal(provenance, true); refusal != nil {
+		return invalid(refusal.Message, false)
 	}
 	kubeconfig, err := os.ReadFile(kubeconfigFile)
 	if err != nil {

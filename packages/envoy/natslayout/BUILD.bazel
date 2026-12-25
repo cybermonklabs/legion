@@ -7,6 +7,7 @@ go_library(
         "declared.go",
         "graph_digest.go",
         "layout.go",
+        "prepare_conf.go",
         "step.go",
     ],
     importpath = "github.com/sjawhar/envoy/natslayout",
@@ -32,11 +33,18 @@ go_test(
     srcs = [
         "graph_digest_test.go",
         "layout_test.go",
+        "prepare_conf_test.go",
         "step_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-containment.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",  # keep
     ],
     embed = [":natslayout"],
     deps = [

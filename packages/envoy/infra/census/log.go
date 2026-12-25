@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/strictjson"
 )
 
 type machineRecord struct {
@@ -65,7 +67,7 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 		return fail()
 	}
 	var record machineRecord
-	if err := decodeStrict(machine, &record, []string{"schemaVersion", "startedAt", "finishedAt", "servers", "unknown"}); err != nil {
+	if err := strictjson.Decode(machine, &record, []string{"schemaVersion", "startedAt", "finishedAt", "servers", "unknown"}); err != nil {
 		return fail()
 	}
 	var object map[string]json.RawMessage

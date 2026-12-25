@@ -2,13 +2,13 @@ package census
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/natsholdwire"
 )
 
@@ -43,8 +43,8 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 		return refuse(ReasonHoldUnreadable, "broker hold answer exceeds the read bound")
 	}
 	if response.StatusCode == http.StatusNotFound {
-		var absent natsholdwire.NoRow
-		if decodeStrict(raw, &absent, []string{"error", "message", "hold_read"}) != nil || absent.Error != "no_row" || absent.HoldRead == nil || *absent.HoldRead {
+		absent, err := natsholdwire.DecodeNoRow(raw)
+		if err != nil || absent.Error != "no_row" || absent.HoldRead == nil || *absent.HoldRead {
 			return refuse(ReasonHoldUnreadable, "broker no_row does not explicitly disable hold reads")
 		}
 		return holdObservation{}, nil
@@ -52,33 +52,11 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 	if response.StatusCode != http.StatusOK {
 		return refuse(ReasonHoldUnreadable, fmt.Sprintf("broker hold read was refused with HTTP %d", response.StatusCode))
 	}
-	if uniqueJSON(raw) != nil {
-		return refuse(ReasonHoldUnreadable, "broker hold answer is not a unique JSON object")
+	answer, effective, err := natsholdwire.DecodeRead(raw)
+	if err != nil {
+		return refuse(ReasonHoldUnreadable, "broker hold answer is invalid: "+err.Error())
 	}
-	var object map[string]json.RawMessage
-	if json.Unmarshal(raw, &object) != nil {
-		return refuse(ReasonHoldUnreadable, "broker hold answer is invalid")
-	}
-	base := []string{"gen", "phase", "hold_id", "reason", "updated_at", "updated_by", "signed_at", "sig", "now"}
-	effective := []string{"effective_phase", "effective_reason", "effective_at"}
-	effectiveCount := 0
-	for _, field := range effective {
-		if _, ok := object[field]; ok {
-			effectiveCount++
-		}
-	}
-	if effectiveCount != 0 && effectiveCount != 3 {
-		return refuse(ReasonHoldUnreadable, "broker effective hold metadata is incomplete")
-	}
-	keys := base
-	if effectiveCount == 3 {
-		keys = append(append([]string{}, base...), effective...)
-	}
-	if _, err := fields(raw, keys); err != nil {
-		return refuse(ReasonHoldUnreadable, "broker hold answer omits required fields")
-	}
-	var answer natsholdwire.Read
-	if json.Unmarshal(raw, &answer) != nil || answer.Gen < 0 || answer.Sig == "" || answer.UpdatedBy == "" {
+	if answer.Gen < 0 || answer.Sig == "" || answer.UpdatedBy == "" {
 		return refuse(ReasonHoldUnreadable, "broker hold answer has invalid stored fields")
 	}
 	now, err := utc(answer.Now)
@@ -89,14 +67,20 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 	if err != nil || updated.After(now) {
 		return refuse(ReasonHoldUnreadable, "broker hold update is later than its database transaction clock")
 	}
-	if _, err := utc(answer.SignedAt); err != nil {
+	signedAt, err := utc(answer.SignedAt)
+	if err != nil {
 		return refuse(ReasonHoldUnreadable, "broker hold signature time is invalid")
+	}
+	if req.Credential.operator {
+		if err := signedrecord.Verify(req.Credential.verifyKeys, answer.Sig, signedrecord.HoldRow(uint64(answer.Gen), answer.Row.Phase, answer.HoldID, signedAt)); err != nil {
+			return refuse(ReasonHoldUnreadable, "broker hold row does not verify against the operator's hold verify keys: "+err.Error())
+		}
 	}
 	if answer.Row.Phase != "released" && answer.Row.Phase != "prepare" && answer.Row.Phase != "held" {
 		return refuse(ReasonHoldUnreadable, "broker stored hold phase is invalid")
 	}
 	phase, at := answer.Row.Phase, updated
-	if effectiveCount == 3 {
+	if effective {
 		at, err = utc(answer.Effective.At)
 		if err != nil || at.After(now) || at.Before(updated) {
 			return refuse(ReasonHoldUnreadable, "broker effective hold instant is outside its database transaction")

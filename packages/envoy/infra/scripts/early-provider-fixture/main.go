@@ -28,15 +28,15 @@ const (
 )
 
 type fixtureRecord struct {
-	Verdict      string                  `json:"verdict"`
-	Qualifying   bool                    `json:"qualifying"`
-	Image        string                  `json:"image"`
-	Version      string                  `json:"version"`
-	Processes    []processResult         `json:"processes"`
-	Observations observations            `json:"observations"`
+	Verdict      string                      `json:"verdict"`
+	Qualifying   bool                        `json:"qualifying"`
+	Image        string                      `json:"image"`
+	Version      string                      `json:"version"`
+	Processes    []processResult             `json:"processes"`
+	Observations observations                `json:"observations"`
 	FixtureTrace []censusfixturetest.Request `json:"fixtureTrace"`
-	Broker       brokerEvidence          `json:"broker"`
-	Problems     string                  `json:"problems,omitempty"`
+	Broker       brokerEvidence              `json:"broker"`
+	Problems     string                      `json:"problems,omitempty"`
 }
 
 func main() {

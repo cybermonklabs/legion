@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -262,11 +263,11 @@ func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
 			}
 			config, ok := stringMapValue(values[1], "nats.conf")
 			if !ok {
-				return nil, &core.RenderedHubConfigError{Value: "is unreadable"}
+				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no nats.conf text")}
 			}
 			auth, ok := stringMapValue(values[1], clusteredHubAuthConf)
 			if !ok {
-				return nil, &core.RenderedHubConfigError{Value: "is unreadable"}
+				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
 			}
 			if err := core.RenderedHubConfigRefusal(config, map[string]string{clusteredHubAuthConf: auth}); err != nil {
 				return nil, err

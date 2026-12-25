@@ -78,4 +78,19 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 			}))
 		})
 	}
+
+	t.Run("data-without-nats-conf", func(t *testing.T) {
+		m := newMocks()
+		require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
+			props := pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-config")}, "data": pulumi.Map{"auth.conf": pulumi.String("")}}
+			got := transform(context.Background(), &pulumi.ResourceTransformArgs{Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config", Props: props})
+			require.NotNil(t, got)
+			_, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
+			var fault *core.RenderedHubConfigError
+			require.ErrorAs(t, err, &fault)
+			require.ErrorContains(t, err, "generated hub configuration is unreadable: the chart's ConfigMap data holds no nats.conf text")
+			require.NotContains(t, err.Error(), "max_closed_clients")
+			return nil
+		}))
+	})
 }

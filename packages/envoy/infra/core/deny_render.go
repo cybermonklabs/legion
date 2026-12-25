@@ -256,7 +256,8 @@ func DenyRenderDigestOf(authConf []byte) (string, error) {
 
 // PodTemplateAnnotations are the pod-template annotations a's render calls for: the fallback
 // user's key (NoAuthUserAnnotation) with a noAuthUser, the callout lines' digest
-// (AuthCalloutAnnotation) with a callout, HeldRenderAnnotation with Held, whose render alone writes
+// (AuthCalloutAnnotation) with a callout, the layout step's name (natslayout.StepAnnotation) with a
+// Layout other than none, HeldRenderAnnotation with Held, whose render alone writes
 // HeldRenderMarker, and always the deny digest of its text (DenyRenderAnnotation). It refuses an
 // authorization Validate refuses. A component adds the annotations of its own values beside them.
 func PodTemplateAnnotations(a Authorization) (map[string]string, error) {

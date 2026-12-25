@@ -51,16 +51,6 @@ type schema struct {
 			ImportBasePath string `json:"importBasePath"`
 		} `json:"go"`
 	} `json:"language"`
-	Functions map[string]struct {
-		Inputs struct {
-			Properties map[string]schemaProperty `json:"properties"`
-			Required   []string                  `json:"required"`
-		} `json:"inputs"`
-		Outputs struct {
-			Properties map[string]schemaProperty `json:"properties"`
-			Required   []string                  `json:"required"`
-		} `json:"outputs"`
-	} `json:"functions"`
 	Resources map[string]struct {
 		IsComponent     bool                      `json:"isComponent"`
 		InputProperties map[string]schemaProperty `json:"inputProperties"`

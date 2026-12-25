@@ -83,3 +83,33 @@ func TestStartMeasuresGuardThroughJobEndedBeforeLogRead(t *testing.T) {
 	require.NotNil(t, reason)
 	require.Equal(t, ReasonClosedRecent, reason.Code)
 }
+
+func TestStartRefusesADroppedClientALameDuckServerMovedToAServerAlreadyRead(t *testing.T) {
+	const moved = `,{"cid":"8","state":"closed","authorizedUser":"session/moved","class":"auth-service","kind":"session","user":"","lang":"python3","type":"client","start":"2026-12-23T11:00:00Z","stop":"2026-12-23T11:59:59Z","reason":"Server Shutdown"}`
+	for _, row := range []struct {
+		name         string
+		sessionMoved bool
+	}{
+		{"lame duck moved no client of a dropped kind", false},
+		{"lame duck moved a session client to the server already read", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newStartWorld(t)
+			w.req.DropKinds = []string{"session"}
+			w.hook = twoDeclaredServers
+			body := startBody(t, "start-lame-duck-move.txt")
+			if !row.sessionMoved {
+				body = replaced(t, body, moved, "")
+			}
+			w.fixture.SetLog(framed(body))
+			result := w.run(t)
+			if !row.sessionMoved {
+				require.NotNil(t, result.Reading)
+				require.Equal(t, []string{"SERVER2", "SERVER3"}, []string{result.Reading.Servers[0].ID, result.Reading.Servers[1].ID})
+				return
+			}
+			noReading(t, result, ReasonClosedRecent)
+			require.Equal(t, "server hub-3 connection 8 authorized as session/moved (kind=session user=) is closed inside the guarded interval", result.NoReading.Message)
+		})
+	}
+}

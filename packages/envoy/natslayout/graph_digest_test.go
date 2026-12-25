@@ -17,17 +17,17 @@ import (
 const digestGraph = `accounts {
   JETSTREAM {
     jetstream: enabled
-    users: [{user: user-one, password: secret-one, permissions: {publish: {allow: [foo], deny: [bar]}}}]
+    users: [{"user": "user-one", "password": "pw-1", "permissions": {"publish": {"allow": ["foo"], "deny": ["bar"]}}}]
     exports: [
-      {service: "service.>", accounts: [CLIENTS, OTHER], response_type: stream, response_threshold: "2m"}
-      {stream: "events.>", accounts: [CLIENTS]}
+      {"service": "service.>", "accounts": ["CLIENTS", "OTHER"], "response_type": "stream", "response_threshold": "2m"}
+      {"stream": "events.>", "accounts": ["CLIENTS"]}
     ]
-    mappings: {"source.*": [{destination: "dest.$1", weight: 60, cluster: east}, {destination: "backup.$1", weight: 40, cluster: west}]}
+    mappings: {"source.*": [{"destination": "dest.$1", "weight": 60, "cluster": "east"}, {"destination": "backup.$1", "weight": 40, "cluster": "west"}]}
   }
   CLIENTS {
     imports: [
-      {service: {account: JETSTREAM, subject: "service.>"}, to: "local.>"}
-      {stream: {account: JETSTREAM, subject: "events.>"}, prefix: local}
+      {"service": {"account": "JETSTREAM", "subject": "service.>"}, "to": "local.>"}
+      {"stream": {"account": "JETSTREAM", "subject": "events.>"}, "prefix": "local"}
     ]
   }
   OTHER {}
@@ -70,11 +70,12 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 		}
 	})
 	t.Run("users credentials and permissions are not graph", func(t *testing.T) {
-		changed := strings.NewReplacer("user-one", "another-user", "secret-one", "another-secret", "[foo]", "[different]", "[bar]", "[other]").Replace(digestGraph)
+		changed := strings.NewReplacer("user-one", "another-user", "pw-1", "pw-2", `["foo"]`, `["different"]`, `["bar"]`, `["other"]`).Replace(digestGraph)
 		require.Equal(t, baseline, graphDigest(t, changed))
-		withDefaults := strings.Replace(digestGraph, "jetstream: enabled", "jetstream: enabled\n default_permissions: {publish: [one], subscribe: [two]}", 1)
+		withDefaults := strings.Replace(digestGraph, "jetstream: enabled", `jetstream: enabled
+ default_permissions: {"publish": ["one"], "subscribe": ["two"]}`, 1)
 		require.Equal(t, baseline, graphDigest(t, withDefaults))
-		require.Equal(t, baseline, graphDigest(t, strings.Replace(withDefaults, "publish: [one]", "publish: [different]", 1)))
+		require.Equal(t, baseline, graphDigest(t, strings.Replace(withDefaults, `"publish": ["one"]`, `"publish": ["different"]`, 1)))
 	})
 	t.Run("row order account order comments and formatting", func(t *testing.T) {
 		parsed := parsedGraph(t, digestGraph)
@@ -101,23 +102,23 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 	})
 	for _, row := range []struct{ name, old, replacement string }{
 		{"account membership", "OTHER {}", "OTHER {}\n NEW {}"},
-		{"JetStream membership", "jetstream: enabled", "jetstream: disabled"},
-		{"service import source", "account: JETSTREAM, subject: \"service.>\"", "account: OTHER, subject: \"service.>\""},
-		{"service import subject", "subject: \"service.>\"", "subject: \"service.changed.>\""},
-		{"service local mapping", "to: \"local.>\"", "to: \"other.>\""},
-		{"stream import source", "account: JETSTREAM, subject: \"events.>\"", "account: OTHER, subject: \"events.>\""},
-		{"stream import subject", "subject: \"events.>\"", "subject: \"events.changed.>\""},
-		{"stream local prefix", "prefix: local", "prefix: different"},
-		{"stream local mapping", "prefix: local", "to: \"mapped.>\""},
-		{"service export subject", "service: \"service.>\"", "service: \"service.changed.>\""},
-		{"stream export subject", "stream: \"events.>\"", "stream: \"other.>\""},
-		{"approved destinations", "[CLIENTS, OTHER]", "[CLIENTS]"},
-		{"response type", "response_type: stream", "response_type: singleton"},
-		{"response threshold", "response_threshold: \"2m\"", "response_threshold: \"3m\""},
-		{"mapping source", "\"source.*\"", "\"other-source.*\""},
+		{"JetStream membership", "jetstream: enabled", "jetstream: false"},
+		{"service import source", `"account": "JETSTREAM", "subject": "service.>"`, `"account": "OTHER", "subject": "service.>"`},
+		{"service import subject", `"subject": "service.>"`, `"subject": "service.changed.>"`},
+		{"service local mapping", `"to": "local.>"`, `"to": "other.>"`},
+		{"stream import source", `"account": "JETSTREAM", "subject": "events.>"`, `"account": "OTHER", "subject": "events.>"`},
+		{"stream import subject", `"subject": "events.>"`, `"subject": "events.changed.>"`},
+		{"stream local prefix", `"prefix": "local"`, `"prefix": "different"`},
+		{"stream local mapping", `"prefix": "local"`, `"to": "mapped.>"`},
+		{"service export subject", `"service": "service.>"`, `"service": "service.changed.>"`},
+		{"stream export subject", `"stream": "events.>"`, `"stream": "other.>"`},
+		{"approved destinations", `["CLIENTS", "OTHER"]`, `["CLIENTS"]`},
+		{"response type", `"response_type": "stream"`, `"response_type": "singleton"`},
+		{"response threshold", `"response_threshold": "2m"`, `"response_threshold": "3m"`},
+		{"mapping source", `"source.*"`, `"other-source.*"`},
 		{"mapping destination", "dest.$1", "other.$1"},
-		{"mapping weight", "weight: 60", "weight: 59"},
-		{"mapping cluster", "cluster: east", "cluster: central"},
+		{"mapping weight", `"weight": 60`, `"weight": 59`},
+		{"mapping cluster", `"cluster": "east"`, `"cluster": "central"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			changed := strings.Replace(digestGraph, row.old, row.replacement, 1)
@@ -208,12 +209,12 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 	}
 	t.Run("unknown graph fields are preserved or refused", func(t *testing.T) {
 		for _, text := range []string{
-			strings.Replace(digestGraph, "jetstream: enabled", "jetstream: enabled\n future_graph: {enabled:true}", 1),
-			strings.Replace(digestGraph, "response_type: stream", "future_export:true, response_type: stream", 1),
-			strings.Replace(digestGraph, "prefix: local", "prefix: local, future_import:true", 1),
-			digestGraph + "future_graph: {enabled:true}\n",
-			strings.Replace(digestGraph, "account: JETSTREAM, subject: \"events.>\"", "account: JETSTREAM, subject: \"events.>\", future_reference:true", 1),
-			strings.Replace(digestGraph, "cluster: east", "cluster: east, future_mapping:true", 1),
+			strings.Replace(digestGraph, "jetstream: enabled", "jetstream: enabled\n future_graph: {\"enabled\": true}", 1),
+			strings.Replace(digestGraph, `"response_type": "stream"`, `"future_export": true, "response_type": "stream"`, 1),
+			strings.Replace(digestGraph, `"prefix": "local"`, `"prefix": "local", "future_import": true`, 1),
+			digestGraph + "future_graph: {\"enabled\": true}\n",
+			strings.Replace(digestGraph, `"account": "JETSTREAM", "subject": "events.>"`, `"account": "JETSTREAM", "subject": "events.>", "future_reference": true`, 1),
+			strings.Replace(digestGraph, `"cluster": "east"`, `"cluster": "east", "future_mapping": true`, 1),
 		} {
 			digest, err := natslayout.DeclaredGraphDigestOf([]byte(text))
 			if err == nil {
@@ -238,6 +239,9 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 			{`accounts { include "graph.conf" }`, "FROM_FILE"},
 			{"accounts: $ENVOY_DIGEST_GRAPH_TEST", "FROM_ENV"},
 			{"accounts { A { imports: $ENVOY_DIGEST_GRAPH_TEST } }", "FROM_ENV"},
+			{"ping_max: -1# x \"\ninclude graph.conf\n# \"", "FROM_FILE"},
+			{"ping_max: -1# x \"\naccounts: $ENVOY_DIGEST_GRAPH_TEST\n# \"", "FROM_ENV"},
+			{"# x\rinclude graph.conf", "FROM_FILE"},
 		} {
 			t.Run(row.text, func(t *testing.T) {
 				require.Contains(t, graphJSON(t, parsedGraph(t, row.text)), row.followed)
@@ -247,5 +251,8 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 				require.NotContains(t, err.Error(), "ENVOY_DIGEST_GRAPH_TEST")
 			})
 		}
+		t.Run("the review's probe with its comment on a line of its own", func(t *testing.T) {
+			require.Equal(t, graphDigest(t, "ping_max: -1\n"), graphDigest(t, "ping_max: -1\n# x \"\n# include graph.conf\n# \""))
+		})
 	})
 }

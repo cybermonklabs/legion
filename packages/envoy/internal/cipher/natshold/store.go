@@ -128,10 +128,10 @@ func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) 
 	return tx.Commit(ctx)
 }
 
-func scanRow(row pgx.Row) (Row, error) {
+func scanRow(row pgx.Row, extra ...any) (Row, error) {
 	var out Row
 	var gen int64
-	if err := row.Scan(&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig); err != nil {
+	if err := row.Scan(append([]any{&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig}, extra...)...); err != nil {
 		return Row{}, err
 	}
 	if gen < 0 {
@@ -147,20 +147,14 @@ func (s Store) currentRow(ctx context.Context, tx pgx.Tx, lock string) (Row, boo
 }
 
 func (s Store) selectedRow(ctx context.Context, tx pgx.Tx, lock string) (Row, time.Time, bool, error) {
-	var row Row
-	var gen int64
 	var now time.Time
-	err := tx.QueryRow(ctx, `select `+rowColumns+`, now() from `+s.table("nats_hold")+` where id = 1 `+lock).
-		Scan(&gen, &row.Phase, &row.HoldID, &row.Reason, &row.UpdatedAt, &row.UpdatedBy, &row.SignedAt, &row.Sig, &now)
+	row, err := scanRow(tx.QueryRow(ctx, `select `+rowColumns+`, now() from `+s.table("nats_hold")+` where id = 1 `+lock), &now)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Row{}, time.Time{}, false, nil
 	case err != nil:
 		return Row{}, time.Time{}, false, fmt.Errorf("natshold: read the hold row: %w", err)
-	case gen < 0:
-		return Row{}, time.Time{}, false, fmt.Errorf("natshold: the hold row's gen is %d", gen)
 	}
-	row.Gen = uint64(gen)
 	return row, now, true, nil
 }
 

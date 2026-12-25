@@ -97,6 +97,8 @@ The command clones the live `nats-census` CronJob into the fixed Job `nats-censu
 It waits for conflicting runs and deletes only a Job whose observed UID still matches.
 It checks the layout ConfigMap and the broker's verified hold-row response before and after its run.
 The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
+The broker URL must be `https`, or `http` on a loopback host, and the command follows no redirect, since it sends the minted token there.
+The credentials file's `credential_source` must be a `file` or a `url` source: a source that reads an ambient cloud credential or runs a program is refused before any exchange.
 No ambient kubeconfig, cloud identity, bearer token or hold ID is selected.
 
 Every command outcome exits zero, including a refused read and a failed stdout write.

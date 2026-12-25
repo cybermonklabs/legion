@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/natsversion"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -65,10 +66,12 @@ type safety struct {
 	gated   map[string]corev1.Pod
 }
 
+var (
+	errReadBound = errors.New("census read reached its fifteen-minute bound")
+	errCancelled = errors.New("census read was cancelled")
+)
+
 func start(ctx context.Context, req Request, deps dependencies) (Result, error) {
-	if reason := requestRefusal(req); reason != nil {
-		return Result{NoReading: reason}, nil
-	}
 	if deps.mint == nil {
 		deps.mint = mint
 	}
@@ -76,19 +79,27 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 		deps.http = &http.Client{}
 	}
 	deps.http = redirects.Refused(deps.http)
-	ctx, cancel := deps.clock.WithTimeout(ctx, readBound)
+	bounded, cancel := deps.clock.WithTimeoutCause(ctx, readBound, errReadBound)
 	defer cancel()
-	deadline := deps.clock.Now().Add(readBound)
-	lastRunning := jobName
+	awaited := ""
+	result, err := claim(bounded, req, deps, &awaited)
+	if result.Reading == nil && errors.Is(context.Cause(bounded), errReadBound) {
+		return boundReached(awaited), nil
+	}
+	return result, err
+}
+
+func boundReached(awaited string) Result {
+	if awaited == "" {
+		return Refused(ReasonReadFailed, "census read reached its fifteen-minute bound before any census Job ran")
+	}
+	return Refused(ReasonRunningCensus, "census read reached its fifteen-minute bound waiting on "+awaited)
+}
+
+func claim(ctx context.Context, req Request, deps dependencies, awaited *string) (Result, error) {
 	for {
-		if err := ctx.Err(); err != nil {
-			if !deps.clock.Now().Before(deadline) {
-				return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+lastRunning+" was running"), nil
-			}
-			return Result{}, errors.New("census read was cancelled")
-		}
-		if !deps.clock.Now().Before(deadline) {
-			return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+lastRunning+" was running"), nil
+		if ctx.Err() != nil {
+			return Result{}, errCancelled
 		}
 		jobs, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=nats-census"})
 		if err != nil {
@@ -97,32 +108,22 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 		waiting := false
 		for i := range jobs.Items {
 			job := &jobs.Items[i]
-			ended, _ := terminal(job)
+			ended, transition := terminal(job)
 			remove := req.HoldID != "" && ((!ended && job.Annotations[holdAnnotation] != req.HoldID) || (ended && job.Name == jobName))
 			if ended && job.Name == jobName && req.HoldID == "" {
-				_, transition := terminal(job)
 				remove = !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
 			}
 			if remove {
-				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) {
-					if !apierrors.IsConflict(err) {
-						return operationFailure(ctx, "cannot delete the census Job by its UID")
-					}
-					waiting = true
-					lastRunning = job.Name
-				} else {
-					waiting = true
-					lastRunning = job.Name
+				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+					return operationFailure(ctx, "cannot delete the census Job by its UID")
 				}
+				waiting, *awaited = true, job.Name
 			} else if !ended || job.Name == jobName {
-				waiting = true
-				lastRunning = job.Name
+				waiting, *awaited = true, job.Name
 			}
 		}
 		if waiting {
-			if err := deps.clock.Sleep(ctx, pollInterval); err != nil {
-				continue
-			}
+			_ = deps.clock.Sleep(ctx, pollInterval)
 			continue
 		}
 		cron, err := deps.kube.BatchV1().CronJobs(req.CensusNamespace).Get(ctx, cronJobName, metav1.GetOptions{})
@@ -138,15 +139,14 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 		zero, limit := int32(0), int64(600)
 		job.Spec.BackoffLimit = &zero
 		job.Spec.ActiveDeadlineSeconds = &limit
+		job.Spec.TTLSecondsAfterFinished = nil
 		before, reason := observeSafety(ctx, req, deps)
 		if reason != nil {
 			return Result{NoReading: reason}, nil
 		}
 		created, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).Create(ctx, job, metav1.CreateOptions{})
 		if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
-			if err := deps.clock.Sleep(ctx, pollInterval); err != nil {
-				continue
-			}
+			_ = deps.clock.Sleep(ctx, pollInterval)
 			continue
 		}
 		if err != nil {
@@ -155,6 +155,7 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 		if created.UID == "" {
 			return Refused(ReasonCensusOutput, "created census Job has no UID"), nil
 		}
+		*awaited = jobName
 		post, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=nats-census"})
 		if err != nil {
 			_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
@@ -179,15 +180,14 @@ func start(ctx context.Context, req Request, deps dependencies) (Result, error) 
 			if err := deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return operationFailure(ctx, "cannot release overlapping census claim by UID")
 			}
-			lastRunning = overlap
-			if err := deps.clock.Sleep(ctx, pollInterval); err != nil {
-				continue
-			}
+			*awaited = overlap
+			_ = deps.clock.Sleep(ctx, pollInterval)
 			continue
 		}
-		return finish(ctx, req, deps, before, created, deadline)
+		return finish(ctx, req, deps, before, created)
 	}
 }
+
 func observeSafety(ctx context.Context, req Request, deps dependencies) (safety, *Reason) {
 	observation := safety{started: deps.clock.Now()}
 	layout, err := layoutstep.Observe(ctx, deps.kube, req.HubNamespace)
@@ -212,7 +212,7 @@ func observeSafety(ctx context.Context, req Request, deps dependencies) (safety,
 	if req.HoldID != "" && layout.Hold == req.HoldID && len(layout.Gated) > 0 {
 		pods, err := deps.kube.CoreV1().Pods(req.HubNamespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			return observation, &Reason{Code: ReasonGateChanged, Message: "cannot observe own-hold gated hub pods"}
+			return observation, &Reason{Code: ReasonReadFailed, Message: "cannot list the hub pods for the own-hold gate"}
 		}
 		observation.gated = make(map[string]corev1.Pod, len(pods.Items))
 		for _, pod := range pods.Items {
@@ -221,31 +221,10 @@ func observeSafety(ctx context.Context, req Request, deps dependencies) (safety,
 	}
 	return observation, nil
 }
-func finish(ctx context.Context, req Request, deps dependencies, before safety, created *batchv1.Job, deadline time.Time) (Result, error) {
-	var ended *batchv1.Job
-	var endedAt time.Time
-	for {
-		if !deps.clock.Now().Before(deadline) {
-			return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+jobName+" was running"), nil
-		}
-		current, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).Get(ctx, jobName, metav1.GetOptions{})
-		if err != nil {
-			return operationFailure(ctx, "cannot observe the claimed census Job")
-		}
-		if current.UID != created.UID {
-			return Refused(ReasonRunningCensus, "claimed census Job UID was replaced"), nil
-		}
-		if done, _ := terminal(current); done {
-			ended = current
-			endedAt = deps.clock.Now()
-			break
-		}
-		if err := deps.clock.Sleep(ctx, pollInterval); err != nil {
-			if !deps.clock.Now().Before(deadline) {
-				return Refused(ReasonRunningCensus, "census wait reached fifteen minutes while "+jobName+" was running"), nil
-			}
-			return Result{}, errors.New("census read was cancelled")
-		}
+func finish(ctx context.Context, req Request, deps dependencies, before safety, created *batchv1.Job) (Result, error) {
+	ended, endedAt, reason, err := awaitOwnJob(ctx, req, deps, created)
+	if reason != nil || err != nil {
+		return Result{NoReading: reason}, err
 	}
 	cleanup := func() error { return deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID) }
 	for _, condition := range ended.Status.Conditions {
@@ -275,49 +254,15 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		_ = cleanup()
 		return operationFailure(ctx, "cannot read declared hub StatefulSet")
 	}
-	pods, err := deps.kube.CoreV1().Pods(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "controller-uid=" + string(created.UID)})
-	if err != nil {
+	pod, reason, err := claimedPod(ctx, req, deps, created)
+	if reason != nil || err != nil {
 		_ = cleanup()
-		return operationFailure(ctx, "cannot list the claimed census Job pods")
+		return Result{NoReading: reason}, err
 	}
-	var selected *corev1.Pod
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		label := pod.Labels["controller-uid"]
-		if label == "" {
-			label = pod.Labels["batch.kubernetes.io/controller-uid"]
-		}
-		if label != string(created.UID) {
-			continue
-		}
-		for _, owner := range pod.OwnerReferences {
-			if owner.Controller != nil && *owner.Controller && owner.Kind == "Job" && owner.UID == created.UID {
-				if selected != nil {
-					_ = cleanup()
-					return Refused(ReasonCensusOutput, "claimed census Job has multiple log pods"), nil
-				}
-				selected = pod
-			}
-		}
-	}
-	if selected == nil {
-		_ = cleanup()
-		return Refused(ReasonCensusOutput, "no pod is controlled by the claimed census Job UID"), nil
-	}
-	container := ""
-	if len(created.Spec.Template.Spec.Containers) == 1 {
-		container = created.Spec.Template.Spec.Containers[0].Name
-	}
-	stream, err := deps.kube.CoreV1().Pods(req.CensusNamespace).GetLogs(selected.Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
-	if err != nil {
-		_ = cleanup()
-		return operationFailure(ctx, "cannot read the claimed census pod log")
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(stream, maxExpandedBytes+1))
-	closeErr := stream.Close()
+	raw, reason, err := readClaimedLog(ctx, req, deps, created, pod)
 	deleteErr := cleanup()
-	if readErr != nil || closeErr != nil {
-		return operationFailure(ctx, "cannot finish reading the census pod log")
+	if reason != nil || err != nil {
+		return Result{NoReading: reason}, err
 	}
 	if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
 		return Refused(ReasonCensusOutput, "finished census Job could not be deleted by its original UID"), nil
@@ -332,7 +277,98 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		return result, nil
 	}
 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
-	refuse := func(reason *Reason) (Result, error) { return Result{NoReading: reason, Health: health}, nil }
+	running, allExempt, reason := judgeDeclaredServers(req, statefulSet, reading, before, after)
+	if reason == nil {
+		reading.Servers = running
+		reason = evaluateServers(reading, req.DropKinds, req.DropUsers, deps.rule, allExempt)
+	}
+	if reason != nil {
+		return Result{NoReading: reason, Health: health}, nil
+	}
+	result := Success(retainRecent(reading))
+	result.Health = health
+	return result, nil
+}
+
+func awaitOwnJob(ctx context.Context, req Request, deps dependencies, created *batchv1.Job) (*batchv1.Job, time.Time, *Reason, error) {
+	for {
+		if ctx.Err() != nil {
+			return nil, time.Time{}, nil, errCancelled
+		}
+		current, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).Get(ctx, jobName, metav1.GetOptions{})
+		if err != nil {
+			return nil, time.Time{}, nil, operationError(ctx, "cannot observe the claimed census Job")
+		}
+		if current.UID != created.UID {
+			return nil, time.Time{}, &Reason{Code: ReasonRunningCensus, Message: "claimed census Job UID was replaced"}, nil
+		}
+		if done, _ := terminal(current); done {
+			return current, deps.clock.Now(), nil, nil
+		}
+		_ = deps.clock.Sleep(ctx, pollInterval)
+	}
+}
+
+func claimedPod(ctx context.Context, req Request, deps dependencies, created *batchv1.Job) (*corev1.Pod, *Reason, error) {
+	pods, err := deps.kube.CoreV1().Pods(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: batchv1.ControllerUidLabel + "=" + string(created.UID)})
+	if err != nil {
+		return nil, nil, operationError(ctx, "cannot list the claimed census Job pods")
+	}
+	var selected *corev1.Pod
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		owner := metav1.GetControllerOf(pod)
+		if pod.Labels[batchv1.ControllerUidLabel] != string(created.UID) || owner == nil || owner.Kind != "Job" || owner.UID != created.UID {
+			continue
+		}
+		if selected != nil {
+			return nil, &Reason{Code: ReasonCensusOutput, Message: "claimed census Job has multiple log pods"}, nil
+		}
+		selected = pod
+	}
+	if selected == nil {
+		return nil, &Reason{Code: ReasonCensusOutput, Message: "no pod is controlled by the claimed census Job UID"}, nil
+	}
+	return selected, nil, nil
+}
+
+func readClaimedLog(ctx context.Context, req Request, deps dependencies, created *batchv1.Job, pod *corev1.Pod) ([]byte, *Reason, error) {
+	if reason, err := samePod(ctx, req, deps, pod, "before its log was read"); reason != nil || err != nil {
+		return nil, reason, err
+	}
+	container := ""
+	if len(created.Spec.Template.Spec.Containers) == 1 {
+		container = created.Spec.Template.Spec.Containers[0].Name
+	}
+	stream, err := deps.kube.CoreV1().Pods(req.CensusNamespace).GetLogs(pod.Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
+	if err != nil {
+		return nil, nil, operationError(ctx, "cannot read the claimed census pod log")
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(stream, maxExpandedBytes+1))
+	if closeErr := stream.Close(); readErr != nil || closeErr != nil {
+		return nil, nil, operationError(ctx, "cannot finish reading the census pod log")
+	}
+	if reason, err := samePod(ctx, req, deps, pod, "while its log was read"); reason != nil || err != nil {
+		return nil, reason, err
+	}
+	return raw, nil, nil
+}
+
+func samePod(ctx context.Context, req Request, deps dependencies, pod *corev1.Pod, when string) (*Reason, error) {
+	current, err := deps.kube.CoreV1().Pods(req.CensusNamespace).Get(ctx, pod.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || err == nil && current.UID != pod.UID {
+		return &Reason{Code: ReasonCensusOutput, Message: "claimed census pod " + pod.Name + " was replaced or deleted " + when}, nil
+	}
+	if err != nil {
+		return nil, operationError(ctx, "cannot read the claimed census pod")
+	}
+	return nil, nil
+}
+
+func judgeDeclaredServers(req Request, statefulSet *appsv1.StatefulSet, reading Reading, before, after safety) ([]ServerReading, bool, *Reason) {
+	refuse := func(code ReasonCode, message string) ([]ServerReading, bool, *Reason) {
+		return nil, false, &Reason{Code: code, Message: message}
+	}
 	count := int32(1)
 	if statefulSet.Spec.Replicas != nil {
 		count = *statefulSet.Spec.Replicas
@@ -342,7 +378,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		ordinal = statefulSet.Spec.Ordinals.Start
 	}
 	if count <= 0 {
-		return refuse(&Reason{Code: ReasonServerMissing, Message: "declared StatefulSet has no servers"})
+		return refuse(ReasonServerMissing, "declared StatefulSet has no servers")
 	}
 	declared := make(map[string]bool, count)
 	for i := int32(0); i < count; i++ {
@@ -353,28 +389,26 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	exempt := 0
 	for _, server := range reading.Servers {
 		if !declared[server.Name] || observed[server.Name] {
-			return refuse(&Reason{Code: ReasonServerMissing, Message: "census server inventory differs from the declared StatefulSet"})
+			return refuse(ReasonServerMissing, "census server inventory differs from the declared StatefulSet")
 		}
 		observed[server.Name] = true
-		if server.VarzBefore == nil || server.VarzAfter == nil {
-			if server.VarzBefore == nil && server.VarzAfter == nil && req.HoldID != "" && before.layout.Hold == req.HoldID && contains(before.layout.Gated, server.Name) && stableGate(before.gated[server.Name], after.gated[server.Name]) {
-				exempt++
-				continue
-			}
-			return refuse(&Reason{Code: ReasonServerMissing, Message: "declared server " + server.Name + " has missing varz and no stable own-hold init gate"})
+		if server.VarzBefore != nil && server.VarzAfter != nil {
+			running = append(running, server)
+			continue
 		}
-		running = append(running, server)
+		ownGate := server.VarzBefore == nil && server.VarzAfter == nil && req.HoldID != "" && before.layout.Hold == req.HoldID && contains(before.layout.Gated, server.Name)
+		if !ownGate || !gateHeld(before.gated[server.Name]) {
+			return refuse(ReasonServerMissing, "declared server "+server.Name+" has missing varz and no stable own-hold init gate")
+		}
+		if !gateUnchanged(before.gated[server.Name], after.gated[server.Name]) {
+			return refuse(ReasonGateChanged, "own-hold gated server "+server.Name+" passed, restarted or was replaced between the two pod lists")
+		}
+		exempt++
 	}
 	if len(observed) != len(declared) {
-		return refuse(&Reason{Code: ReasonServerMissing, Message: "census omitted a declared StatefulSet server"})
+		return refuse(ReasonServerMissing, "census omitted a declared StatefulSet server")
 	}
-	reading.Servers = running
-	if reason := evaluateServers(reading, req.DropKinds, req.DropUsers, deps.rule, exempt == len(declared)); reason != nil {
-		return refuse(reason)
-	}
-	result := Success(retainRecent(reading))
-	result.Health = health
-	return result, nil
+	return running, exempt == len(declared), nil
 }
 func contains(values []string, value string) bool {
 	for _, candidate := range values {
@@ -407,31 +441,28 @@ func copyStrings(source map[string]string) map[string]string {
 	return result
 }
 func operationFailure(ctx context.Context, message string) (Result, error) {
-	if ctx.Err() != nil {
-		return Result{}, errors.New("census read was cancelled")
-	}
-	return Result{}, errors.New(message)
+	return Result{}, operationError(ctx, message)
 }
-func stableGate(before, after corev1.Pod) bool {
-	if before.UID == "" || before.UID != after.UID {
-		return false
+func operationError(ctx context.Context, message string) error {
+	if ctx.Err() != nil {
+		return errCancelled
 	}
-	for _, pod := range []corev1.Pod{before, after} {
-		plain := false
-		for _, container := range pod.Spec.InitContainers {
-			if container.Name == "start-gate" && container.RestartPolicy == nil {
-				plain = true
-			}
-		}
-		if !plain {
-			return false
-		}
-		init, nats := containerStatus(pod.Status.InitContainerStatuses, "start-gate"), containerStatus(pod.Status.ContainerStatuses, "nats")
-		if init == nil || init.State.Running == nil || nats == nil || nats.State.Waiting == nil || nats.State.Waiting.Reason != "PodInitializing" {
-			return false
+	return errors.New(message)
+}
+func gateHeld(pod corev1.Pod) bool {
+	plain := false
+	for _, container := range pod.Spec.InitContainers {
+		if container.Name == "start-gate" && container.RestartPolicy == nil {
+			plain = true
 		}
 	}
-	return containerStatus(before.Status.InitContainerStatuses, "start-gate").RestartCount == containerStatus(after.Status.InitContainerStatuses, "start-gate").RestartCount && containerStatus(before.Status.ContainerStatuses, "nats").RestartCount == containerStatus(after.Status.ContainerStatuses, "nats").RestartCount
+	init, nats := containerStatus(pod.Status.InitContainerStatuses, "start-gate"), containerStatus(pod.Status.ContainerStatuses, "nats")
+	return pod.UID != "" && plain && init != nil && init.State.Running != nil && nats != nil && nats.State.Waiting != nil && nats.State.Waiting.Reason == "PodInitializing"
+}
+func gateUnchanged(before, after corev1.Pod) bool {
+	return after.UID == before.UID && gateHeld(after) &&
+		containerStatus(before.Status.InitContainerStatuses, "start-gate").RestartCount == containerStatus(after.Status.InitContainerStatuses, "start-gate").RestartCount &&
+		containerStatus(before.Status.ContainerStatuses, "nats").RestartCount == containerStatus(after.Status.ContainerStatuses, "nats").RestartCount
 }
 func containerStatus(statuses []corev1.ContainerStatus, name string) *corev1.ContainerStatus {
 	for i := range statuses {

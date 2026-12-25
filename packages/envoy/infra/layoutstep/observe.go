@@ -67,7 +67,7 @@ func Observe(ctx context.Context, client kubernetes.Interface, namespace string)
 		return Observation{}, fmt.Errorf("ConfigMap/%s data.step: %w", configMapName, err)
 	}
 	if released := cm.Data[releasedAtKey]; released != "" {
-		if !utcTimestamp(released) {
+		if !UTCTimestamp(released) {
 			return Observation{}, fmt.Errorf("ConfigMap/%s data.releasedAt must be RFC3339Nano UTC with trailing Z", configMapName)
 		}
 		observation.ReleasedAt, err = time.Parse(time.RFC3339Nano, released)
@@ -86,7 +86,9 @@ func Observe(ctx context.Context, client kubernetes.Interface, namespace string)
 	return observation, nil
 }
 
-func utcTimestamp(value string) bool {
+// UTCTimestamp reports whether value is an RFC3339Nano time in UTC: a zero-padded date and time,
+// an optional dot with one to nine fraction digits, and a trailing Z.
+func UTCTimestamp(value string) bool {
 	if len(value) < 20 || !strings.HasSuffix(value, "Z") {
 		return false
 	}

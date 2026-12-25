@@ -406,9 +406,6 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 	}}
 }
 
-// holdReadAuth admits the operator or, on literal GET, a Google reader listed in
-// BROKER_NATS_HOLD_READERS. Go ServeMux matches HEAD on a GET pattern, so reader verification
-// checks the method explicitly and refuses HEAD.
 func holdReadAuth(h func(*server, http.ResponseWriter, *http.Request, bool)) routeHandler {
 	return routeHandler{auth: authHoldRead, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.holdReader != "")

@@ -23,7 +23,13 @@ import (
 	"github.com/sjawhar/envoy/natsholdwire"
 )
 
-// NATSHold keeps reader admission separate from the operator's authority to write signed rows.
+// NATSHold is what the NATS writer hold's routes need: the store of the tables they write
+// (internal/cipher/natshold, migration 0044_nats_hold), the operator's public keys every write
+// must be signed by, the one writer they admit, the operator entry of BROKER_NATS_SERVICES, and
+// the Google callers of BROKER_NATS_HOLD_READERS, which they admit on GET /v1/nats-hold alone.
+// The routes are the only writer of those tables a deployment runs: the operator's commands
+// (envoy-infra hold, through internal/holdrecord) call them, and the auth service reads the hold
+// row they write at every decision while BROKER_NATS_HOLD_READ is true.
 type NATSHold struct {
 	Store   natshold.Store
 	Readers []identity.Account
@@ -87,7 +93,6 @@ func (s *server) verifyHoldOperator(r *http.Request) (identity.Caller, error) {
 	return verified, nil
 }
 
-// refuseHoldCaller answers err, whose text verifyHoldOperator fixes so that it repeats no token.
 func (s *server) refuseHoldCaller(w http.ResponseWriter, what string, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		noteIssuerUnavailable(w, what, err)

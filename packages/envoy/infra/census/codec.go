@@ -10,6 +10,8 @@ import (
 	"io"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/strictjson"
 )
 
 type encodedReading struct {
@@ -101,7 +103,7 @@ func DecodeEnvelope(output string) (Provenance, Result, error) {
 		}
 	}
 	raw := []byte(output)
-	if err := decodeStrict(raw, &value, []string{"schemaVersion", "runId", "attempt", "commit", "reading", "reason"}, "reading", "reason"); err != nil {
+	if err := strictjson.Decode(raw, &value, []string{"schemaVersion", "runId", "attempt", "commit", "reading", "reason"}, "reading", "reason"); err != nil {
 		return fail()
 	}
 	provenance = Provenance{RunID: value.RunID, Attempt: value.Attempt, Commit: value.Commit}
@@ -111,7 +113,7 @@ func DecodeEnvelope(output string) (Provenance, Result, error) {
 	var object map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &object)
 	if value.Reason != nil {
-		if _, err := fields(object["reason"], []string{"code", "message"}); err != nil {
+		if _, err := strictjson.Fields(object["reason"], []string{"code", "message"}); err != nil {
 			return fail()
 		}
 		result := Result{NoReading: value.Reason}
@@ -120,7 +122,7 @@ func DecodeEnvelope(output string) (Provenance, Result, error) {
 		}
 		return provenance, result, nil
 	}
-	if _, err := fields(object["reading"], []string{"encoding", "data"}); err != nil {
+	if _, err := strictjson.Fields(object["reading"], []string{"encoding", "data"}); err != nil {
 		return fail()
 	}
 	if value.Reading.Encoding != "gzip+base64" {

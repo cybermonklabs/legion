@@ -18,8 +18,6 @@ import (
 )
 
 const (
-	// Reviewed literals whose digests were taken with sha256sum over the canonical graph JSON,
-	// so a wrong released computation cannot also move its expectation.
 	baseGraphFixture    = "accounts { A {} }"
 	baseGraphDigest     = "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"
 	mutatedGraphFixture = "accounts { A {}, B {} }"
@@ -43,8 +41,6 @@ var requiredBrokerRefusals = []string{
 	"GET /v1/nats-hold (wrong-audience)",
 }
 
-// pendingArtifact is a release asset GitHub does not serve yet, which leaves the check pending
-// rather than failed.
 type pendingArtifact struct{ url string }
 
 func (e *pendingArtifact) Error() string { return e.url + " is not published yet (HTTP 404)" }
@@ -102,9 +98,6 @@ func checkArchiveChecksum(archive string, sums []byte) (string, error) {
 	return actual, nil
 }
 
-// checkProvenance holds every certificate gh verified to the release policy and answers the one
-// source commit they share. gh prints only attestations that passed its flags, so this also
-// refuses a verify run whose flags were dropped, and an image whose attestations name two commits.
 func checkProvenance(verified []byte, identity, sourceDigest string) (string, error) {
 	var entries []struct {
 		VerificationResult struct {
@@ -212,8 +205,6 @@ func checkRefusedEnvelope(output []byte, runID, attempt, commit string) error {
 	return nil
 }
 
-// observations is what the fixture saw the released artifacts do; checkObservations alone decides
-// whether that passes.
 type observations struct {
 	Digest                string          `json:"digest"`
 	MutatedDigest         string          `json:"mutatedDigest"`

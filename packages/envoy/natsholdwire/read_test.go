@@ -2,6 +2,8 @@ package natsholdwire_test
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/natsholdwire"
@@ -68,4 +70,92 @@ func TestNoRowNeverReadsAMissingHoldReadAsFalse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecodeReadAcceptsTheFieldsTheBrokerWritesAndNoOthers(t *testing.T) {
+	t.Parallel()
+	written := natsholdwire.Read{
+		Row:       natsholdwire.Row{Gen: 7, Phase: "held", HoldID: "hold-r", Reason: "stored", UpdatedAt: "2026-11-20T01:02:03Z", UpdatedBy: "operator", SignedAt: "2026-11-20T01:02:03Z", Sig: "fixture"},
+		Now:       "2026-11-20T01:04:03Z",
+		Effective: natsholdwire.Effective{Phase: "released", Reason: "bound", At: "2026-11-20T01:03:03Z"},
+	}
+	encoded, err := json.Marshal(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, effective, err := natsholdwire.DecodeRead(encoded)
+	if err != nil || !effective || read != written {
+		t.Fatalf("DecodeRead(%s) = %+v, %v, %v, want %+v with its effective fields", encoded, read, effective, err, written)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatal(err)
+	}
+	stored := maps.Clone(members)
+	for _, name := range []string{"effective_phase", "effective_reason", "effective_at"} {
+		delete(stored, name)
+	}
+	read, effective, err = natsholdwire.DecodeRead(encode(t, stored))
+	if want := (natsholdwire.Read{Row: written.Row, Now: written.Now}); err != nil || effective || read != want {
+		t.Fatalf("DecodeRead without effective metadata = %+v, %v, %v, want %+v and no effective metadata", read, effective, err, want)
+	}
+	refused := map[string][]byte{
+		"an added field":  encode(t, with(members, "served_by", `"broker-1"`)),
+		"a repeated name": append(encoded[:len(encoded)-1:len(encoded)-1], []byte(`,"gen":8}`)...),
+		"trailing text":   append(slices.Clone(encoded), []byte(` {}`)...),
+		"a string gen":    encode(t, with(members, "gen", `"7"`)),
+	}
+	for name := range members {
+		missing := maps.Clone(members)
+		delete(missing, name)
+		refused["no "+name] = encode(t, missing)
+		refused[name+" renamed"] = encode(t, with(missing, name+"_renamed", string(members[name])))
+		refused["null "+name] = encode(t, with(members, name, "null"))
+	}
+	for name, answer := range refused {
+		if read, _, err := natsholdwire.DecodeRead(answer); err == nil {
+			t.Errorf("DecodeRead accepted %s, %s, as %+v", name, answer, read)
+		}
+	}
+}
+
+func TestDecodeNoRowAcceptsTheFieldsTheBrokerWritesAndNoOthers(t *testing.T) {
+	t.Parallel()
+	holdRead := false
+	written := natsholdwire.NoRow{Error: "no_row", Message: "absent", HoldRead: &holdRead}
+	encoded, err := json.Marshal(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := natsholdwire.DecodeNoRow(encoded)
+	if err != nil || answer.Error != "no_row" || answer.Message != "absent" || answer.HoldRead == nil || *answer.HoldRead {
+		t.Fatalf("DecodeNoRow(%s) = %+v, %v, want the answer the broker wrote", encoded, answer, err)
+	}
+	for _, refused := range []string{
+		`{"error":"no_row","message":"absent"}`,
+		`{"error":"no_row","message":"absent","hold_read":null}`,
+		`{"error":"no_row","message":"absent","hold_read":"false"}`,
+		`{"error":"no_row","message":"absent","hold_read":false,"retry":true}`,
+		`{"error":"no_row","message":"absent","hold_read":false,"hold_read":true}`,
+		`{"error":"no_row","message":"absent","holdRead":false}`,
+	} {
+		if answer, err := natsholdwire.DecodeNoRow([]byte(refused)); err == nil {
+			t.Errorf("DecodeNoRow accepted %s as %+v", refused, answer)
+		}
+	}
+}
+
+func with(members map[string]json.RawMessage, name, value string) map[string]json.RawMessage {
+	changed := maps.Clone(members)
+	changed[name] = json.RawMessage(value)
+	return changed
+}
+
+func encode(t *testing.T, members map[string]json.RawMessage) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }

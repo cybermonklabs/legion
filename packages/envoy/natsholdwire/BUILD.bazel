@@ -5,6 +5,7 @@ go_library(
     srcs = ["read.go"],
     importpath = "github.com/sjawhar/envoy/natsholdwire",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/strictjson"],
 )
 
 go_test(

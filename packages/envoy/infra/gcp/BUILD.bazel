@@ -93,6 +93,7 @@ go_test(
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_callout_live_test.go",
+        "clusteredhub_closed_limit_live_test.go",
         "clusteredhub_config_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
@@ -263,6 +264,7 @@ _ROUTE_CHECK_SHARED_PARTS = {
 
 _NATSLIVE_PARTS = {
     "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
+    "gcp_natslive_closed_limit_test": "TestClusteredHubChartPassesTheClosedLimitCheck",
     "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
     "gcp_natslive_route_ping_test": "TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
     "gcp_natslive_websocket_roll_test": "TestClusteredNatsHubWebsocketSequentialRollDurability",

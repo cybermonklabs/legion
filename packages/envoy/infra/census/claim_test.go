@@ -117,7 +117,6 @@ func TestStartSimultaneousClaimsLeaveOneJob(t *testing.T) {
 	w := newStartWorld(t)
 	var mu sync.Mutex
 	active, maxActive, conflicts, creates := 0, 0, 0, 0
-	// The first create waits for the second, so both starters have listed no Job before either claims.
 	bothCreating := make(chan struct{})
 	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") {
