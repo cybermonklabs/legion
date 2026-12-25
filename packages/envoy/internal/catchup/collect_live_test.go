@@ -5342,7 +5342,7 @@ func TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds(t
 func case26i(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
 	timers := newPassTimers()
-	edges := newPassEdges(timers, testnats.Context(t))
+	edges := newPassEdges(timers, t.Context())
 	first, second, third := contextIDOf(t, rigSession, 0), contextIDOf(t, rigSession, 1), contextIDOf(t, rigSession, 2)
 	a := s.start("a", 0, replicaConfig{hooks: catchup.Hooks{PassTimer: timers.hook, PassEntered: edges.entered, PassExited: edges.exited}})
 	unfinished := func() int64 { return scrape(t, a.service).values[catchup.CollectionPassesUnfinishedSeries] }
@@ -5359,7 +5359,7 @@ func case26i(t *testing.T, scale time.Duration) {
 	justBefore := float64(s.c.shortest) / float64(time.Hour)
 	s.at(written, s.deleteHours()-justBefore)
 	var requests atomic.Int64
-	ctx, cancel := context.WithCancel(context.WithValue(testnats.Context(t), scaledPassRequests{}, &requests))
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), scaledPassRequests{}, &requests))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- s.collector(a).Run(ctx) }()
