@@ -197,9 +197,6 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err != nil {
 		return "", err
 	}
-	if err := compareFreshNames(ctx, tools, checkout, m, moved, current, gazelle); err != nil {
-		return "", err
-	}
 	return out, nil
 }
 
