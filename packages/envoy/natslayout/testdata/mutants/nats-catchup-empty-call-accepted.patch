@@ -1,0 +1,14 @@
+# nats-catchup-empty-call-accepted: a catch-up storage row with no call is judged as a publish, so its refusal no longer says it names no call.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-call
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -106,8 +106,6 @@
+ 	for _, c := range in.CatchupStorageCalls {
+ 		target, ok := targets[c.Target]
+ 		switch {
+-		case c.Call == "":
+-			return fmt.Errorf("natslayout: a catch-up storage row of %s names no call", c.Target)
+ 		case !ok:
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores and durables", c.Call, c.Target)
+ 		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:

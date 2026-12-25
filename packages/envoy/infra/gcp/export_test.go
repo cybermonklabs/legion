@@ -1,6 +1,11 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+)
 
 type CloudConfig = cloudConfig
 
@@ -32,6 +37,31 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 	return s.vm.natsConf, nil
 }
 
+// HubAuthorization is the authorization both hubs build from users, a seeded listener of
+// listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
+// tests of each user's kind and of how the refusal names the hub's own users.
+func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
+	protected := &ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{listenerMachineID}}
+	for _, user := range users {
+		for _, id := range []*string{user.ListenerMachineID, user.DispatchMachineID} {
+			if id != nil {
+				protected.ListenerMachineIDs = append(protected.ListenerMachineIDs, *id)
+			}
+		}
+	}
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil, protected)
+}
+
+// RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a
+// protected subject, with the seeded listener declared at listenerPath, for the test of how it
+// names the hub's own listener's user and the session user.
+func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error {
+	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
+}
+
+// AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
+var AuthorizationRefusal = authorizationRefusal
+
 type ClusteredNatsHubSettings struct {
 	Name, Namespace, ServiceName, ServiceURL    string
 	NatsImage, ReloaderImage, ExporterImage     string
@@ -43,6 +73,7 @@ type ClusteredNatsHubSettings struct {
 	MonitorNamespaces                           []string
 	MetricsNamespaces                           []string
 	AuthConf                                    string
+	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings
 	Listener                                    *ClusteredHubListenerSettings
@@ -78,8 +109,9 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
-		AuthConf:    s.authConf,
-		PodSelector: clusteredHubSelector(s.name),
+		AuthConf:       s.authConf,
+		PodAnnotations: s.podAnnotations,
+		PodSelector:    clusteredHubSelector(s.name),
 	}
 	if t := s.tailnet; t != nil {
 		settings.Tailnet = &ClusteredHubTailnetSettings{
@@ -123,6 +155,19 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
 
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
+
+// RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
+// newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
+// changed them, for the test of the chart's JetStream domain check.
+func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map)) error {
+	s, err := newClusteredHubSettings(args)
+	if err != nil {
+		return err
+	}
+	values := clusteredHubChartValues(s)
+	edit(values)
+	return newClusteredHubChart(ctx, s, values)
+}
 
 const (
 	TailnetShutdownSeconds              = tailnetShutdownSeconds

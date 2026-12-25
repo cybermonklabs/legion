@@ -33,8 +33,8 @@ func earlyFamilyRows() []earlyFamilyRow {
 		return slices.Concat(all, listeners, last, statics)
 	}
 	return []earlyFamilyRow{
-		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", false, []string{"kind:role-service", "kind:fanout", "Operator(held)"}},
-		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", false, []string{"Operator(held)"}},
+		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", false, []string{"kind:role-service", "kind:fanout", "Operator(held)", "OperatorHeldIn"}},
+		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", false, []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.context.>", "notifications.envoy.context.>", false, nil},
 		{"notifications.envoy.retire.*", "notifications.envoy.retire.>", false, []string{"kind:fanout"}},
 		{"notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", false, []string{"kind:fanout"}},
@@ -43,7 +43,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.deadletter.r.*.*", "notifications.envoy.deadletter.r.*.*", false, []string{"kind:role-service"}},
 		{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.visibility", false, []string{"kind:catchup-store"}},
 		{"notifications.envoy.catchup.witness", "notifications.envoy.catchup.witness", false, []string{"kind:catchup-store"}},
-		{"notifications.envoy.hold.barrier", "notifications.envoy.hold.barrier", false, []string{"Operator(held)"}},
+		{"notifications.envoy.hold.barrier", "notifications.envoy.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.brokerwake.>", "notifications.envoy.brokerwake.>", false, []string{"kind:broker-wake"}},
 		{"notifications.envoy.mark.owner.>", "notifications.envoy.mark.owner.>", false, []string{"kind:owner"}},
 		{"notifications.envoy.mark.*.*", "notifications.envoy.mark.*.*", false, nil},
@@ -64,6 +64,17 @@ func earlyFamilyCaptures() []string {
 		captures = append(captures, row.capture)
 	}
 	return captures
+}
+
+func earlyFamilyName(label string) string {
+	switch label {
+	case "Operator(released)", "Operator(prepare)", "Operator(held)":
+		return label
+	case "HeldAPI(Measure())", "HeldAPI(JSRead())", "HeldAPI(StepDown())", "WithFlowControlDeny(HoldProbe())", "WithRoleLeaseKeyDeny(HoldProbe())":
+		return strings.Replace(label, "())", ")", 1)
+	}
+	name, _, _ := strings.Cut(label, "(")
+	return name
 }
 
 func earlyFamilyBuilder(t *testing.T, name string) natsgrant.Permissions {
@@ -111,23 +122,24 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		PublishDeny []string `json:"publish_deny"`
 	}
 	require.NoError(t, json.Unmarshal(golden, &pinned))
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, pinned.PublishDeny)
+	require.Equal(t, []string{
+		"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>",
+		"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
+	}, pinned.PublishDeny)
 	built, err := natsgrant.Edge(machine, []string{"PRIV"})
 	require.NoError(t, err)
 	require.Equal(t, pinned.PublishDeny, built.PublishDeny)
 	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
 	require.Equal(t, pinned.PublishDeny, earlyFamilyBuilder(t, "Edge").PublishDeny)
 	for _, row := range earlyFamilyRows() {
-		require.NotContains(t, natsgrant.Dispatch(machine).PublishDeny, row.deny, "the builder's own list")
+		require.Equal(t, row.deny == "notifications.envoy.hold.barrier", slices.Contains(natsgrant.Dispatch(machine).PublishDeny, row.deny),
+			"%s in the builder's own list", row.deny)
 	}
 
 	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"PRIV"})
 	require.NoError(t, err)
 	for label, grant := range grants {
-		name := label
-		if !strings.HasPrefix(label, "Operator(") {
-			name, _, _ = strings.Cut(label, "(")
-		}
+		name := earlyFamilyName(label)
 		issued := earlyFamilyBuilder(t, name)
 		if _, listener := listeners[name]; listener || name == "Host" {
 			requireEarlyFamilyDenies(t, name, grant, issued, name == "Host")
@@ -141,6 +153,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 func requireEarlyFamilyDenies(t *testing.T, name string, built, issued natsgrant.Permissions, host bool) {
 	t.Helper()
 	require.Equal(t, built.PublishDeny, issued.PublishDeny[:len(built.PublishDeny)], "%s keeps its own denies", name)
+	added := 0
 	for _, row := range earlyFamilyRows() {
 		count := 0
 		for _, deny := range issued.PublishDeny {
@@ -153,10 +166,9 @@ func requireEarlyFamilyDenies(t *testing.T, name string, built, issued natsgrant
 			want = 0
 		}
 		require.Equal(t, want, count, "%s's deny of %s", name, row.deny)
-	}
-	added := len(earlyFamilyRows()) - 2
-	if !host {
-		added -= 2
+		if want == 1 && !slices.Contains(built.PublishDeny, row.deny) {
+			added++
+		}
 	}
 	require.Len(t, issued.PublishDeny, len(built.PublishDeny)+added, "%s", name)
 }
@@ -177,10 +189,11 @@ func TestEarlyFamilyExports(t *testing.T) {
 		names = append(names, builder.Name)
 	}
 	require.Equal(t, []string{
-		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon", "Dispatch", "Edge", "HoldProbe", "Host",
+		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon", "Dispatch", "Edge",
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
-		"Operator(held)", "Operator(prepare)", "Operator(released)", "ProofFrontier", "Session", "SessionPattern",
-		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
+		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {

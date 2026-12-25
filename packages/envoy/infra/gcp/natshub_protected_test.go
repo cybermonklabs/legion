@@ -62,7 +62,7 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	_, sessionKey := testnats.User(t)
 	users := []NATSUserArgs{listener, plainListener, daemon, dispatch, host, clickhouse, explicit}
 	auth, err := authorization(users, &listenerUser{path: "listener", machineID: "envoy-hub", nkey: seedKey},
-		&SessionUserArgs{Name: "sessions", NKey: sessionKey}, nil, false, protectedHubArgs())
+		&SessionUserArgs{Name: "sessions", NKey: sessionKey}, nil, false, nil, protectedHubArgs())
 	require.NoError(t, err)
 	_, err = auth.Render(nil)
 	require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 			if own != nil {
 				users = nil
 			}
-			_, err := authorization(users, own, nil, nil, false, nil)
+			_, err := authorization(users, own, nil, nil, false, nil, nil)
 			requireProtectedHubInput(t, err, "protectedConsumers")
 		})
 	}
@@ -147,7 +147,7 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 				user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
 				want = core.Permissions{Publish: *user.Permissions.Publish.Core(), Subscribe: *user.Permissions.Subscribe.Core()}
 			}
-			auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil)
+			auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, nil)
 			require.NoError(t, err)
 			require.Equal(t, want, protectedHubRules(t, auth, "example"))
 		})
@@ -155,7 +155,7 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 	t.Run("a token listener adds no static wildcard grant", func(t *testing.T) {
 		user := protectedHubUser(t, "clickhouse")
 		user.ClickHouse = true
-		auth, err := authorization([]NATSUserArgs{user}, &listenerUser{path: "listener", machineID: "envoy-hub", byToken: true}, nil, nil, false, nil)
+		auth, err := authorization([]NATSUserArgs{user}, &listenerUser{path: "listener", machineID: "envoy-hub", byToken: true}, nil, nil, false, nil, nil)
 		require.NoError(t, err)
 		require.Len(t, auth.Users, 1)
 		require.Equal(t, core.ClickHousePermissions(), protectedHubRules(t, auth, user.Name))
@@ -190,7 +190,7 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			user := protectedHubUser(t, "explicit")
 			user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
-			_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, &ProtectedConsumersArgs{Projects: row.projects, ListenerMachineIDs: row.machines})
+			_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, &ProtectedConsumersArgs{Projects: row.projects, ListenerMachineIDs: row.machines})
 			requireProtectedHubInput(t, err, row.input)
 		})
 	}
@@ -207,14 +207,14 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 				own = &listenerUser{path: "listener", machineID: "hub-b", nkey: user.NKey, byToken: kind == "token listener"}
 				user.ClickHouse = true
 			}
-			_, err := authorization([]NATSUserArgs{user}, own, nil, nil, false, protectedHubArgs())
+			_, err := authorization([]NATSUserArgs{user}, own, nil, nil, false, nil, protectedHubArgs())
 			requireProtectedHubInput(t, err, "protectedConsumers.listenerMachineIds")
 		})
 	}
 	t.Run("an unlisted host is exempt", func(t *testing.T) {
 		user := protectedHubUser(t, "host-b")
 		user.MachineID = pulumi.StringRef("host-b")
-		auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, protectedHubArgs())
+		auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, protectedHubArgs())
 		require.NoError(t, err)
 		require.Equal(t, core.WithFamilyDenies(core.HostPermissions("host-b"), natsgrant.FamilyGrantHost), protectedHubRules(t, auth, "host-b"))
 	})

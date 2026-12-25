@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -193,6 +194,29 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			}
 			check(t, Request{}, decision, denied, kept, phase == natsgrant.OperatorPhaseReleased)
 		})
+	}
+	storeOperators := newPlacementRig(t, config.NATSOperator)
+	storeOperators.setPhase(t, natsgrant.OperatorPhaseHeld)
+	for step, users := range storeOperatorUsers {
+		for user, account := range users {
+			t.Run("operator/held/"+step+"/"+user, func(t *testing.T) {
+				occupant := natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}
+				decision, _, refused := storeOperators.placed(t, occupant, stepTags[step])
+				require.Nil(t, refused)
+				require.Equal(t, account, decision.Account)
+				require.Equal(t, natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), decision.Owner)
+				check(t, Request{}, decision, []string{
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
+					"$JS.API.CONSUMER.DELETE.ENVOY_CATCHUP_REQUESTS.envoy-catchup",
+					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + bus.RetentionDurable,
+				}, []string{
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1",
+				}, false)
+			})
+		}
 	}
 	t.Run("session", func(t *testing.T) {
 		s := newSession(t, "ses_protected", time.Hour)

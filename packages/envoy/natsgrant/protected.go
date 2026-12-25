@@ -25,6 +25,7 @@ const (
 	consumerCIRepairs
 	consumerClickHouse
 	consumerOSSVFind
+	consumerCatchup
 	consumerRetention
 	consumerListener
 	consumerDaemon
@@ -178,7 +179,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 46+2*len(listenerMachineIDs)+13*len(projects)),
+		names:              make([]protectedConsumer, 0, 48+2*len(listenerMachineIDs)+13*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
@@ -191,6 +192,8 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
+	pc.add(topology.CatchupRetirementsDurable, consumerCatchup, "", 0)
+	pc.addOn(topology.CatchupRequestsStream, topology.CatchupRequestsDurable, consumerCatchup, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
 		name := bus.RetentionDurableName(generation)
 		pc.add(name, consumerRetention, "", generation)
@@ -365,7 +368,7 @@ func (pc *ProtectedConsumers) Deny(p Permissions, owner ConsumerOwner) Permissio
 			matches := len(p.Publish) == 0
 			for _, allow := range allows {
 				for _, form := range name.forms[call.first:call.end] {
-					if bus.SubjectsOverlap(allow, form) {
+					if SubjectsOverlap(allow, form) {
 						matches = true
 						break
 					}

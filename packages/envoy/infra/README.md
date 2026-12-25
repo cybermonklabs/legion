@@ -28,6 +28,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
+- [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.

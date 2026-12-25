@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
@@ -95,7 +96,9 @@ go_test(
         "clusteredhub_callout_live_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
+        "clusteredhub_held_render_test.go",
         "clusteredhub_kube_test.go",
+        "clusteredhub_layout_test.go",
         "clusteredhub_listener_live_test.go",
         "clusteredhub_listener_livez_live_test.go",
         "clusteredhub_listener_livez_test.go",
@@ -180,6 +183,7 @@ go_test(
         "shell_test.go",
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
+        "user_kind_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -213,6 +217,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
@@ -249,9 +254,14 @@ go_test(
 
 _ROUTE_CHECK_PEERS = "TestRouteCheckPeers"
 
-_ROUTE_CHECK_LOGS = "TestRouteCheckLogs"
-
-_ROUTE_CHECK_CONNECTIONS = "TestRouteCheckConnections"
+_ROUTE_CHECK_SHARED_PARTS = {
+    "gcp_natslive_routecheck_log_test": ["TestRouteCheckLogs"],
+    "gcp_natslive_routecheck_connections_test": [
+        "TestRouteCheckConnections",
+        "-test.parallel=4",
+    ],
+    "gcp_natslive_routecheck_bare_connection_test": ["TestRouteCheckBareConnection"],
+}
 
 _NATSLIVE_PARTS = {
     "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
@@ -267,11 +277,7 @@ go_tagged_test(
     of = "gcp_test",
     args = [
         "-test.skip",
-        anchored(_NATSLIVE_PARTS.values() + [
-            _ROUTE_CHECK_PEERS,
-            _ROUTE_CHECK_LOGS,
-            _ROUTE_CHECK_CONNECTIONS,
-        ]),
+        anchored(_NATSLIVE_PARTS.values() + [_ROUTE_CHECK_PEERS] + [part[0] for part in _ROUTE_CHECK_SHARED_PARTS.values()]),
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
@@ -317,28 +323,19 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "gcp_natslive_routecheck_log_test",
-    of = "gcp_natslive_routecheck_test",
-    args = [
-        "-test.run",
-        anchored([_ROUTE_CHECK_LOGS]),
-    ],
-    shared = True,
-    tools = ["clustered_hub"],
-)
-
-# keep
-go_test_part(
-    name = "gcp_natslive_routecheck_connections_test",
-    of = "gcp_natslive_routecheck_test",
-    args = [
-        "-test.run",
-        anchored([_ROUTE_CHECK_CONNECTIONS]),
-    ],
-    shared = True,
-    tools = ["clustered_hub"],
-)
+[
+    go_test_part(
+        name = name,
+        of = "gcp_natslive_routecheck_test",
+        args = [
+            "-test.run",
+            anchored([part[0]]),
+        ] + part[1:],
+        shared = True,
+        tools = ["clustered_hub"],
+    )
+    for name, part in _ROUTE_CHECK_SHARED_PARTS.items()
+]
 
 # keep
 exports_files(

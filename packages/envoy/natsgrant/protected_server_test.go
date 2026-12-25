@@ -294,7 +294,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 func publishAnswer(t *testing.T, conn *nats.Conn, errs <-chan error, subject, value string) *nats.Msg {
 	t.Helper()
 	answers := make(chan *nats.Msg, 1)
-	inbox, err := conn.ChanSubscribe(nats.NewInbox(), answers)
+	inbox, err := conn.ChanSubscribe(conn.NewInbox(), answers)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, inbox.Unsubscribe()) }()
 	require.NoError(t, conn.PublishRequest(subject, inbox.Subject, []byte(value)))
@@ -306,6 +306,9 @@ func publishAnswer(t *testing.T, conn *nats.Conn, errs <-chan error, subject, va
 		case err := <-errs:
 			if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
 				return nil
+			}
+			if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), "Subscription to") {
+				t.Fatalf("%s cannot hear its answers: %v", value, err)
 			}
 		case <-give.Done():
 			t.Fatalf("%s publishes %s with no refusal and no answer: %v", value, subject, context.Cause(give))

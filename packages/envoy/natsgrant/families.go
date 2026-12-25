@@ -10,17 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const envoyLane = bus.NotificationTopicPrefix + "envoy."
 
 const (
-	writerBrokerWake   = "kind:broker-wake"
-	writerCatchupStore = "kind:catchup-store"
-	writerFanout       = "kind:fanout"
-	writerOwner        = "kind:owner"
-	writerRoleService  = "kind:role-service"
-	writerHeldOperator = "Operator(" + string(OperatorPhaseHeld) + ")"
+	writerBrokerWake    = "kind:broker-wake"
+	writerCatchupStore  = "kind:" + KindCatchupStore
+	writerFanout        = "kind:" + KindFanout
+	writerOwner         = "kind:owner"
+	writerRoleService   = "kind:role-service"
+	writerHeldOperator  = "Operator(" + string(OperatorPhaseHeld) + ")"
+	writerStoreOperator = "OperatorHeldIn"
 )
 
 // ProtectedFamily is a set of subjects that only its Writers publish. Capture is the pattern a store
@@ -51,24 +53,23 @@ func protectedFamilies() []protectedFamily {
 		return protectedFamily{hostOnly: true, deny: pattern, ProtectedFamily: ProtectedFamily{Capture: pattern, Writers: slices.Concat(before,
 			listenerFamilyBuilders(), after, []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"})}}
 	}
-	parent := func(subject, child string) string { return strings.TrimSuffix(subject, child) + ">" }
 	return []protectedFamily{
-		family(parent(native.SessionMailboxPrefix, "session."), writerRoleService, writerFanout, writerHeldOperator),
-		family(native.AgentInputCutSubject, writerHeldOperator),
+		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleService, writerFanout, writerHeldOperator, writerStoreOperator),
+		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
-		captured(native.CopyFencePrefix+">", parent(native.CopyFencePrefix, "owner."), writerFanout),
-		family(parent(native.AuthorityPassSubject, "pass"), writerFanout),
+		captured(native.CopyFencePrefix+">", bus.FanoutTopicPrefix+">", writerFanout),
+		family(bus.AuthorityTopicPrefix+">", writerFanout),
 		family(native.DeadLetterPrefix+"*.*", writerCatchupStore),
-		family(native.RoleDeadLetterPrefix+"*.*", writerRoleService),
+		family(bus.RoleDeadLetterSubjects, writerRoleService),
 		family(native.CatchupVisibilitySubject, writerCatchupStore),
 		family(envoyLane+"catchup.witness", writerCatchupStore),
-		family(envoyLane+"hold.barrier", writerHeldOperator),
+		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(envoyLane+"brokerwake.>", writerBrokerWake),
 		family(envoyLane+"mark.owner.>", writerOwner),
 		family(envoyLane + "mark.*.*"),
 		family(envoyLane+"ownerwake.>", writerFanout, writerRoleService),
-		family(envoyLane+"control.>", writerCatchupStore, writerFanout),
+		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 		family(bus.KeptTopicPrefix+"session.>", writerRoleService),
 		family(bus.KeptTopicPrefix+"daemon.>", writerRoleService),
 		listenerWritten(bus.KeptTopicPrefix+"fence.>", []string{writerRoleService}, nil),
@@ -116,7 +117,8 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 }
 
 // Builder is one entry of Grants as the auth service issues it or a hub renders it, by its builder's
-// name without arguments. Each phase of Operator is an entry of its own.
+// name without arguments. Each phase of Operator is an entry of its own, and so is each grant that a
+// builder makes of another builder's grant, such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
@@ -130,7 +132,9 @@ func Builders() []Builder {
 	builders := make([]Builder, 0, len(grants))
 	for label, grant := range grants {
 		name, arguments, _ := strings.Cut(label, "(")
-		if name == "Operator" {
+		if built, wraps := strings.CutSuffix(arguments, "())"); wraps {
+			name += "(" + built + ")"
+		} else if name == "Operator" {
 			name += "(" + arguments
 		}
 		family := FamilyGrantNone
@@ -155,12 +159,12 @@ func PassesFamily(p Permissions, capture string) bool {
 	}
 	var denies []subjectPattern
 	for _, deny := range p.PublishDeny {
-		if bus.SubjectsOverlap(deny, capture) {
+		if SubjectsOverlap(deny, capture) {
 			denies = append(denies, patternOf(deny))
 		}
 	}
 	for _, allow := range allows {
-		if bus.SubjectsOverlap(allow, capture) && admitsSubject(patternOf(capture), patternOf(allow), denies) {
+		if SubjectsOverlap(allow, capture) && admitsSubject(patternOf(capture), patternOf(allow), denies) {
 			return false
 		}
 	}

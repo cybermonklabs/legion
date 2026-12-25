@@ -131,6 +131,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	}
 
 	samples := map[string][]string{
+		"notifications.envoy.mailbox.>":         {"notifications.envoy.mailbox.hold.barrier"},
 		"notifications.envoy.kept.fence.>":      {fence},
 		"notifications.envoy.notice.>":          {notice},
 		"notifications.legion.*.wake":           {"notifications.legion.INFRA.wake"},
@@ -153,13 +154,25 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if index < 0 {
 				continue
 			}
-			conn, errs := intakeSeedConnection(t, server.URL(), seeds["issued "+name])
+			var options []nats.Option
+			if strings.HasPrefix(name, "Operator") {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+			}
+			conn, errs := intakeSeedConnection(t, server.URL(), seeds["issued "+name], options...)
 			publish(conn, errs, "issued "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
 		}
 	}
 	for _, name := range six[:5] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake"} {
+			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
+		}
+	}
+	for name, held := range map[string][]string{
+		"Operator(held)": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
+		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
+	} {
+		for _, subject := range held {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}

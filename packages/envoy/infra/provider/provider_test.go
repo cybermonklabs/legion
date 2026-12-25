@@ -191,7 +191,8 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
+		"tailnet", "tailnetAuthKey", "tailnetIdentity",
 		"staticPublishDeny", "protectedConsumers",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
@@ -219,6 +220,10 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", websocket.Properties["hostname"].Type)
 	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
+	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
+	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
+	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
+	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
 	tailnet := s.Types["envoy-infra:gcp:ClusteredHubTailnet"]

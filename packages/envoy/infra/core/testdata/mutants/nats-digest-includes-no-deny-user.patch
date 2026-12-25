@@ -1,0 +1,14 @@
+# nats-digest-includes-no-deny-user: the digest takes every user, one with no deny too, so adding such a user rolls the pods.
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/no-deny-user-added
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -240,7 +240,7 @@
+ 		if u.Subscribe != nil {
+ 			denied.SubscribeDeny = u.Subscribe.Deny
+ 		}
+-		if len(denied.PublishDeny) > 0 || len(denied.SubscribeDeny) > 0 {
++		if true {
+ 			digest = append(digest, denied)
+ 		}
+ 	}

@@ -44,6 +44,8 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "listener-ci-repairs", family: "ci-repairs"},
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
+		protectedTestName{name: "catchup-retirements", family: "catchup"},
+		protectedTestName{name: "envoy-catchup", family: "catchup", stream: "ENVOY_CATCHUP_REQUESTS"},
 	)
 	for generation := 1; generation <= 32; generation++ {
 		names = append(names, protectedTestName{name: fmt.Sprintf("keep-to-max-age-g%d", generation), family: "retention", generation: generation})
@@ -218,7 +220,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.TopologyOwner(), "topology"
 			case "ProofFrontier(AB2, INFRA)":
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
-			case "Operator(held)":
+			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
 				owner, kind = natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), "held"
 			case "Operator(prepare)":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhasePrepare)

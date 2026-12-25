@@ -1,0 +1,23 @@
+# nats-live-listener-held-silent: the held render treats a listener, which has a stop path, as an explicit permissions user and gives it HeldAPI of its grant, which denies $JS.API.>, so the listener's stream info in the held render gets no answer.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/listener
+--- a/packages/envoy/infra/core/permissions.go
++++ b/packages/envoy/infra/core/permissions.go
+@@ -128,7 +128,7 @@
+ 		return rules(natsgrant.HeldSession()), true
+ 	case KindDaemon:
+ 		return rules(natsgrant.HeldDaemon()), true
+-	case KindPermissions:
++	case KindPermissions, KindListener:
+ 		if !slices.ContainsFunc(u.Publish.Allow, overlapsJetStream) {
+ 			return kept, true
+ 		}
+@@ -136,7 +136,7 @@
+ 			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
+ 			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
+ 		})), true
+-	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
++	case KindListenerHost, KindHost, KindDispatch, KindClickHouse:
+ 		return kept, true
+ 	}
+ 	return Permissions{}, false

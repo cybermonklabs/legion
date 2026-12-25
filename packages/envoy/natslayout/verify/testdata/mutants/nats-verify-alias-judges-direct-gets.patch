@@ -1,0 +1,14 @@
+# nats-verify-alias-judges-direct-gets: jsapi-alias requires an alias of a direct get too, which a store account's own $JS.API.> import drops, so a same-name direct-get import into a JetStream-enabled account is refused.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/direct-get-and-next-same-name-alias-rule
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -967,7 +967,7 @@
+ 		}
+ 		for k, i := range a.ServiceImports {
+ 			if i.From == a.Name || !natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") ||
+-				subjectUnder(i.Subject, jsAPI+"DIRECT.GET.>") || subjectUnder(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.>") {
++				subjectUnder(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.>") {
+ 				continue
+ 			}
+ 			alias := i.Alias

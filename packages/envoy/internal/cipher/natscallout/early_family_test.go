@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -68,8 +69,12 @@ func TestEarlyFamilyCallout(t *testing.T) {
 				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
 					require.Subset(t, denied, families)
 				default:
+					var own []string
+					if kind == config.NATSEdgeListener {
+						own = []string{"notifications.envoy.hold.barrier"}
+					}
 					for _, family := range families {
-						require.NotContains(t, denied, family)
+						require.Equal(t, slices.Contains(own, family), slices.Contains(denied, family), "%s's deny of %s", kind, family)
 					}
 				}
 				for _, family := range listenerWritten {

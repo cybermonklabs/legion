@@ -1,0 +1,14 @@
+# nats-snapshot-role-lease-gates: the snapshot comparison refuses a static user that admits a role-lease key, in place of reporting it.
+# package: ./infra/core/
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/role-lease-key-reported
+--- a/packages/envoy/infra/core/layout_helpers_test.go
++++ b/packages/envoy/infra/core/layout_helpers_test.go
+@@ -227,7 +227,7 @@
+ 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotAdmitsRequired, Entry: k, Subjects: admitted})
+ 		}
+ 		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {
+-			reports = append(reports, snapshotFinding{Stack: index, Fault: snapshotAdmitsRoleLeaseKey, Entry: k, Subjects: admitted})
++			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotAdmitsRoleLeaseKey, Entry: k, Subjects: admitted})
+ 		}
+ 	}
+ 	return refusals, reports

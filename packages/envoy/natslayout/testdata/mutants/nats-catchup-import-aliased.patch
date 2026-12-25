@@ -1,0 +1,21 @@
+# nats-catchup-import-aliased: each literal catch-up storage call crosses into CATCHUP_STORE under an alias, a local subject other than its call, so its client's call on the call itself gets no responders.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -346,7 +346,11 @@
+ 	// store it targets, a durable's stream for a durable.
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
+-		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
++		alias := ""
++		if !strings.ContainsAny(c.Call, "*>") {
++			alias = "aliased." + c.Call
++		}
++		b.serviceAs(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, alias, catchupResponse(c))
+ 	}
+ 
+ 	var disjoint []DisjointPair

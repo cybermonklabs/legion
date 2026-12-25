@@ -27,13 +27,35 @@ type protectedUserKind struct {
 	explicit bool
 }
 
-var protectedUserKinds = map[string]protectedUserKind{
-	"machineId":         {families: natsgrant.FamilyGrantHost},
-	"listenerMachineId": {families: natsgrant.FamilyGrantListener, required: true, listed: true},
-	"dispatchMachineId": {families: natsgrant.FamilyGrantListener, listed: true},
-	"daemon":            {required: true},
-	"clickHouse":        {},
-	"permissions":       {explicit: true},
+var protectedUserKinds = map[core.UserKind]protectedUserKind{
+	core.KindHost:         {families: natsgrant.FamilyGrantHost},
+	core.KindListenerHost: {families: natsgrant.FamilyGrantListener, required: true, listed: true},
+	core.KindListener:     {families: natsgrant.FamilyGrantListener, required: true, listed: true},
+	core.KindDispatch:     {families: natsgrant.FamilyGrantListener, listed: true},
+	core.KindDaemon:       {required: true},
+	core.KindClickHouse:   {},
+	core.KindPermissions:  {explicit: true},
+}
+
+func kindOwner(kind core.UserKind, machineID string, githubWebhook bool) natsgrant.ConsumerOwner {
+	switch kind {
+	case core.KindHost:
+		return natsgrant.ListenerPairOwner(machineID)
+	case core.KindListenerHost:
+		if githubWebhook {
+			return natsgrant.WebhookListenerOwner(machineID)
+		}
+		return natsgrant.SessionListenerOwner(machineID)
+	case core.KindListener:
+		return natsgrant.SessionListenerOwner(machineID)
+	case core.KindDispatch:
+		return natsgrant.DispatchOwner(machineID)
+	case core.KindDaemon:
+		return natsgrant.DaemonOwner()
+	case core.KindClickHouse:
+		return natsgrant.ClickHouseOwner()
+	}
+	return natsgrant.ConsumerOwner{}
 }
 
 func protectedConsumers(args *ProtectedConsumersArgs) (*natsgrant.ProtectedConsumers, error) {
@@ -55,7 +77,7 @@ func protectedConsumers(args *ProtectedConsumersArgs) (*natsgrant.ProtectedConsu
 }
 
 func protectedUserPermissions(kind userKind, id string, pc *natsgrant.ProtectedConsumers) (core.Permissions, error) {
-	policy, known := protectedUserKinds[kind.input]
+	policy, known := protectedUserKinds[kind.kind]
 	if policy.explicit {
 		return kind.grant(id), nil
 	}
