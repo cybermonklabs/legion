@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "verify_test",
+    size = "small",
     srcs = [
         "scan_test.go",
         "verify_test.go",

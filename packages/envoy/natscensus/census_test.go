@@ -165,3 +165,14 @@ func TestTheCensusRefusesAnOverlapAsLargeAsAPage(t *testing.T) {
 		})
 	}
 }
+
+// A server that answers with an error in place of data leaves the census partial, and that refusal
+// is no silent server's: the server answered.
+func TestAnErrorAnswerRefusesAsNoSilentServer(t *testing.T) {
+	t.Parallel()
+	a, err := decodeAnswer([]byte(`{"server":{"name":"n-1","id":"` + capturedServerID + `"},"error":{"code":500,"description":"no account list"}}`))
+	require.NoError(t, err)
+	_, err = decodeAccountList(a)
+	require.ErrorIs(t, err, ErrPartial)
+	require.NotErrorIs(t, err, ErrServerSilent)
+}

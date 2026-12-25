@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "natslayout_test",
+    size = "small",
     srcs = [
         "layout_test.go",
         "step_test.go",
