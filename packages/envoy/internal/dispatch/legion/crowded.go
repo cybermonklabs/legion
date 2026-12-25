@@ -6,8 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 const stateMaxWaiting = 16
@@ -44,7 +42,7 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	message := attempt.message
 	project := message.Project
-	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
+	tx, err := in.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return outcomeDone, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}
