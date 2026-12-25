@@ -51,6 +51,7 @@ type buildTimeRecord struct {
 type timeStaging struct {
 	ID        string     `json:"id"`
 	Tester    string     `json:"tester"`
+	SHA       string     `json:"sha"`
 	StartedAt time.Time  `json:"started_at"`
 	EndedAt   *time.Time `json:"ended_at"`
 	Verdict   string     `json:"verdict"`
@@ -62,14 +63,11 @@ type timePush struct {
 	Ref        string       `json:"ref"`
 	Reason     string       `json:"reason"`
 	IntendedAt time.Time    `json:"intended_at"`
+	SentAt     *time.Time   `json:"sent_at"`
 	Build      *buildLaunch `json:"build,omitempty"`
 }
 
 type buildLaunch struct {
-	Launch struct {
-		IntendedAt time.Time  `json:"intended_at"`
-		PushedAt   *time.Time `json:"pushed_at"`
-	} `json:"launch"`
 	Jobs   []timeJob   `json:"jobs"`
 	Result *timeResult `json:"result"`
 }
@@ -90,7 +88,16 @@ type timeResult struct {
 func (r *buildTimeRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) * 24 * time.Hour) }
 
 func (p timePush) pushedBy(end time.Time) bool {
-	return p.Build != nil && p.Build.Launch.PushedAt != nil && p.Build.Launch.PushedAt.Before(end)
+	return p.Build != nil && p.SentAt != nil && p.SentAt.Before(end)
+}
+
+type refPush struct {
+	staging, commit string
+	push            timePush
+}
+
+func (p refPush) made(a repoActivity) bool {
+	return a.After == p.commit && !a.Timestamp.Before(p.push.IntendedAt.Truncate(time.Second)) && !a.Timestamp.After(*p.push.SentAt)
 }
 
 func collectBuildTime(ctx context.Context, c *apiClient, o options, r *buildTimeRecord) error {
@@ -122,7 +129,7 @@ func collectBuildTime(ctx context.Context, c *apiClient, o options, r *buildTime
 		`resource.type="k8s_cluster"`,
 		"resource.labels.cluster_name=" + strconv.Quote(r.Cluster),
 		"protoPayload.methodName=" + strconv.Quote(jobCreate),
-		"protoPayload.resourceName=~" + strconv.Quote("^"+regexp.QuoteMeta(jobResource(r.Namespace, ""))+"[^/]+-plan$"),
+		"(protoPayload.resourceName=~" + strconv.Quote("^"+regexp.QuoteMeta(jobResource(r.Namespace, ""))+"[^/]+-plan(-[a-z0-9]{5})?$") + " OR " + truncatedCreates(r.Namespace) + ")",
 		"timestamp>=" + strconv.Quote(r.From.Format(time.RFC3339)),
 		"timestamp<" + strconv.Quote(end.Format(time.RFC3339)),
 	}, "\n")
@@ -178,32 +185,57 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 			out.unread("staging %s names tester %q, neither github nor build", s.ID, s.Tester)
 		}
 	}
-	pushedRefs, sent := map[string]bool{}, map[string]bool{}
+	pushedRefs, sent, planned := map[string][]refPush{}, map[string]bool{}, 0
 	for _, s := range build {
+		if s.SHA == "" {
+			out.unread("build-service staging %s names no commit", s.ID)
+		}
 		for _, p := range s.Pushes {
 			if p.Build == nil {
 				out.unread("push %d of build-service staging %s carries no build record", p.N, s.ID)
 				continue
 			}
-			if p.Build.Launch.PushedAt != nil {
-				pushedRefs[strings.TrimPrefix(p.Ref, "refs/heads/")] = true
+			if p.SentAt != nil {
+				ref := strings.TrimPrefix(p.Ref, "refs/heads/")
+				pushedRefs[ref] = append(pushedRefs[ref], refPush{s.ID, s.SHA, p})
 			}
 			for _, job := range p.Build.Jobs {
+				if !buildJobName.MatchString(job.Name) {
+					out.unread("push %d of staging %s names Job %q, which is not named as the build service names its Jobs, %s", p.N, s.ID, job.Name, buildJobScheme)
+				}
 				sent[job.Name] = true
+				if planJobName.MatchString(job.Name) && p.pushedBy(end) && within(*p.SentAt, r.From, end) {
+					planned++
+				}
 			}
 		}
 	}
 	if len(out.unknown) > 0 {
 		return out
 	}
+	githubAt := map[string]time.Time{}
 	for _, a := range r.Activity {
 		ref := strings.TrimPrefix(a.Ref, "refs/heads/")
-		if strings.HasPrefix(ref, buildRefPrefix) && within(a.Timestamp, r.From, end) && a.ActivityType != "branch_deletion" && !pushedRefs[ref] {
+		if !strings.HasPrefix(ref, buildRefPrefix) || !within(a.Timestamp, r.From, end) || a.ActivityType == "branch_deletion" {
+			continue
+		}
+		launches := pushedRefs[ref]
+		switch {
+		case len(launches) == 0:
 			out.fail("GitHub's activity shows %s pushed at %s (activity %d), and no launch in the journal pushed it", ref, a.Timestamp.UTC().Format(time.RFC3339), a.ID)
+		case !slices.ContainsFunc(launches, func(p refPush) bool { return p.made(a) }):
+			p := launches[0]
+			out.fail("GitHub's activity shows %s pushed with commit %s at %s (activity %d), not as launch %d of staging %s pushed it: commit %s, between %s and %s",
+				ref, a.After, a.Timestamp.UTC().Format(time.RFC3339), a.ID, p.push.N, p.staging, p.commit,
+				p.push.IntendedAt.UTC().Format(time.RFC3339Nano), p.push.SentAt.UTC().Format(time.RFC3339Nano))
+		default:
+			if at, ok := githubAt[ref]; !ok || a.Timestamp.Before(at) {
+				githubAt[ref] = a.Timestamp
+			}
 		}
 	}
-	r.checkPlanJobs(sent, end, &out)
-	samples, listed := r.samples(build, end, &out)
+	r.checkPlanJobs(sent, planned, end, &out)
+	samples, listed := r.samples(build, githubAt, end, &out)
 	out.summary = append(out.summary, listed...)
 	if len(out.unknown) > 0 {
 		return out
@@ -212,13 +244,17 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 	return out
 }
 
-func (r *buildTimeRecord) checkPlanJobs(sent map[string]bool, end time.Time, out *result) {
+func (r *buildTimeRecord) checkPlanJobs(sent map[string]bool, planned int, end time.Time, out *result) {
 	prefix := jobResource(r.Namespace, "")
 	var dispatch []string
 	var created []auditEntry
-	for _, e := range r.PlanJobs {
+	var entries []auditEntry
+	if !out.judged(func() { entries = jobRows(r.PlanJobs, r.Namespace, out) }) {
+		return
+	}
+	for _, e := range entries {
 		job, ok := strings.CutPrefix(e.Resource, prefix)
-		if e.Method != jobCreate || !ok || !strings.HasSuffix(job, "-plan") || !e.succeeded() {
+		if e.Method != jobCreate || !ok || !planJobName.MatchString(job) || !e.succeeded() {
 			continue
 		}
 		if sent[job] && !slices.Contains(dispatch, e.Principal) {
@@ -229,7 +265,10 @@ func (r *buildTimeRecord) checkPlanJobs(sent map[string]bool, end time.Time, out
 		}
 	}
 	switch {
+	case len(created) == 0 && planned == 0:
+		return
 	case len(created) == 0:
+		out.unread("the audit log shows no plan Job created in the week, and the journal records %d plan Jobs of launches pushed in it", planned)
 		return
 	case len(dispatch) == 0:
 		out.unread("the audit log shows %d plan Jobs created in the week and no create of a Job the journal names, so Dispatch's principal is unread", len(created))
@@ -245,7 +284,7 @@ func (r *buildTimeRecord) checkPlanJobs(sent map[string]bool, end time.Time, out
 	}
 }
 
-func (r *buildTimeRecord) samples(build []timeStaging, end time.Time, out *result) ([]buildSample, []string) {
+func (r *buildTimeRecord) samples(build []timeStaging, githubAt map[string]time.Time, end time.Time, out *result) ([]buildSample, []string) {
 	var samples []buildSample
 	var listed []string
 	for _, s := range build {
@@ -254,13 +293,21 @@ func (r *buildTimeRecord) samples(build []timeStaging, end time.Time, out *resul
 		for i, p := range s.Pushes {
 			switch {
 			case p.Build == nil:
-			case p.Build.Launch.PushedAt == nil:
-				if within(p.Build.Launch.IntendedAt, r.From, end) {
+			case p.SentAt == nil:
+				if within(p.IntendedAt, r.From, end) {
 					listed = append(listed, fmt.Sprintf("launch %d of staging %s never pushed (intended at %s); it is out of the samples",
-						p.N, s.ID, p.Build.Launch.IntendedAt.UTC().Format(time.RFC3339)))
+						p.N, s.ID, p.IntendedAt.UTC().Format(time.RFC3339)))
 				}
 			case p.pushedBy(end):
-				if at := *p.Build.Launch.PushedAt; first.IsZero() || at.Before(first) {
+				if res := p.Build.Result; res != nil && res.RecordedAt != nil && res.RecordedAt.Before(*p.SentAt) {
+					out.unread("push %d of staging %s has a %s result recorded at %s, before its push at %s",
+						p.N, s.ID, res.Outcome, res.RecordedAt.UTC().Format(time.RFC3339Nano), p.SentAt.UTC().Format(time.RFC3339Nano))
+				}
+				at := *p.SentAt
+				if pushed, ok := githubAt[strings.TrimPrefix(p.Ref, "refs/heads/")]; ok && pushed.Before(at) {
+					at = pushed
+				}
+				if first.IsZero() || at.Before(first) {
 					first = at
 				}
 				if last == nil || p.N > last.N {
@@ -275,8 +322,11 @@ func (r *buildTimeRecord) samples(build []timeStaging, end time.Time, out *resul
 		res := last.Build.Result
 		switch {
 		case res != nil && (res.Outcome == "passed" || res.Outcome == "failed"):
-			if res.RecordedAt == nil || res.RecordedAt.Before(first) {
-				out.unread("push %d of staging %s has a %s result with no time, or one before its first push", last.N, s.ID, res.Outcome)
+			if res.RecordedAt == nil {
+				out.unread("push %d of staging %s has a %s result with no time", last.N, s.ID, res.Outcome)
+				continue
+			}
+			if res.RecordedAt.Before(*last.SentAt) {
 				continue
 			}
 			if !res.RecordedAt.After(end) {

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `merge-bot-check verdict-time` and `merge-bot-check build-time` no longer follow a next-page link
+  of GitHub's repository activity that leaves the `--github-api` origin, so the GitHub token goes to
+  no other host. Such a link now gives UNKNOWN.
+time: 2026-12-25T14:49:24Z
+custom:
+  Issue: INFRA-7964

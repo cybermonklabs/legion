@@ -1,7 +1,8 @@
 {
-  "cluster": "theorem-multikueue",
-  "project": "theorem-agent-infra",
-  "namespace": "builds",
+  "cluster": "build-cluster",
+  "project": "build-project",
+  "namespace": "builds-ns",
+  "principal": "dispatch@example-project.iam.gserviceaccount.com",
   "foreign_job": "probe-foreign-k3j9x2",
   "own_job": "mbb-1a2b3c4d-1-q8w7e6-plan",
   "own_job_to_cancel": "mbb-1a2b3c4d-1-q8w7e6-p1",
@@ -9,28 +10,30 @@
     {
       "timestamp": "2026-12-25T13:10:00.120Z",
       "method": "io.k8s.batch.v1.jobs.delete",
-      "resource": "batch/v1/namespaces/builds/jobs/probe-foreign-k3j9x2",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/probe-foreign-k3j9x2",
       "principal": "person@example.com",
       "status_code": 0
     },
     {
       "timestamp": "2026-12-25T13:05:02.310Z",
       "method": "io.k8s.batch.v1.jobs.delete",
-      "resource": "batch/v1/namespaces/builds/jobs/mbb-1a2b3c4d-1-q8w7e6-p1",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-1a2b3c4d-1-q8w7e6-p1",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
-      "status_code": 0
+      "status_code": 0,
+      "uid": "5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e40"
     },
     {
       "timestamp": "2026-12-25T13:05:01.004Z",
       "method": "io.k8s.batch.v1.jobs.delete",
-      "resource": "batch/v1/namespaces/builds/jobs/mbb-1a2b3c4d-1-q8w7e6-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-1a2b3c4d-1-q8w7e6-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
-      "status_code": 0
+      "status_code": 0,
+      "uid": "5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e41"
     },
     {
       "timestamp": "2026-12-25T13:02:00.870Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds/jobs/mbb-1a2b3c4d-1-q8w7e6-p1",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-1a2b3c4d-1-q8w7e6-p1",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
       "uid": "5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e40"
@@ -38,7 +41,7 @@
     {
       "timestamp": "2026-12-25T13:01:59.512Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds/jobs/mbb-1a2b3c4d-1-q8w7e6-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-1a2b3c4d-1-q8w7e6-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
       "uid": "5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e41"
@@ -46,7 +49,7 @@
     {
       "timestamp": "2026-12-25T13:00:00.004Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds/jobs/probe-foreign-k3j9x2",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/probe-foreign-k3j9x2",
       "principal": "person@example.com",
       "status_code": 0,
       "uid": "5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e42"

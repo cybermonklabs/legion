@@ -247,17 +247,9 @@ func (c *apiClient) activitySince(ctx context.Context, repo string, since time.T
 		if page[len(page)-1].Timestamp.Before(since) {
 			return all, nil
 		}
-		next = nextPage(headers.Get("Link"))
-	}
-	return nil, fmt.Errorf("GitHub %s activity ends before %s", repo, since.Format(time.RFC3339))
-}
-
-func nextPage(link string) string {
-	for part := range strings.SplitSeq(link, ",") {
-		target, params, ok := strings.Cut(strings.TrimSpace(part), ";")
-		if ok && strings.Contains(params, `rel="next"`) {
-			return strings.Trim(strings.TrimSpace(target), "<>")
+		if next, err = nextLink(headers.Get("Link"), c.github); err != nil {
+			return nil, err
 		}
 	}
-	return ""
+	return nil, fmt.Errorf("GitHub %s activity ends before %s", repo, since.Format(time.RFC3339))
 }
