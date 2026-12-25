@@ -58,17 +58,21 @@ case "${1:-}" in
   ;;
 esac
 dsn=${LEGION_TEST_PG_DSN:?the test server is LEGION_TEST_PG_DSN, which legion-remote-test sets}
-root=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
-
 build_cache=${DISPATCH_BUILD_CACHE-}
-unset "${!DISPATCH_@}" "${!ENVOY_TEST_@}" "${!TEST_@}" LEGION_TEST_CHECKOUT GOFLAGS
-[[ -z "$build_cache" ]] || export DISPATCH_BUILD_CACHE=$build_cache
+allowed=(HOME USER LOGNAME LANG LC_ALL PATH TMPDIR GOPATH GOCACHE GOMODCACHE GOPROXY GOTOOLCHAIN
+  XDG_CACHE_HOME BUN_INSTALL_CACHE_DIR BUN_RUNTIME_TRANSPILER_CACHE_PATH)
+
+clean() {
+  local name kept=(GOENV=off)
+  for name in "${allowed[@]}"; do
+    [[ -z "${!name+set}" ]] || kept+=("$name=${!name}")
+  done
+  env -i "${kept[@]}" "$@"
+}
+
+root=$(clean git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 
 command -v bun > /dev/null || fail "no bun on PATH: the tests run each build's dispatch command with it"
-
-env_goflags=$(cd "$root/packages/envoy" && go env GOFLAGS) || fail "go env GOFLAGS failed"
-[[ -z "$env_goflags" ]] ||
-  fail "the Go environment file $(cd "$root/packages/envoy" && go env GOENV) sets GOFLAGS=$env_goflags, which both builds and go test would take, and a -skip there leaves out a subtest with no --- SKIP line: clear it"
 
 major() {
   local printed
@@ -100,9 +104,9 @@ if ! pair_fits PATH; then
   command -v bazel > /dev/null ||
     fail "no pg_dump and pg_restore of the test server's major version or later, and no bazel to build the PostgreSQL tree: ${tried[*]}"
   note "PATH gives no pair (${tried[*]}); building @postgresql//:psql, the PostgreSQL tree the Bazel targets take"
-  (cd "$root" && bazel build @postgresql//:psql) >&2 || fail "bazel build @postgresql//:psql failed"
-  execution_root=$(cd "$root" && bazel info execution_root)
-  psql_file=$(cd "$root" && bazel cquery --output=files @postgresql//:psql)
+  (cd "$root" && clean bazel build @postgresql//:psql) >&2 || fail "bazel build @postgresql//:psql failed"
+  execution_root=$(cd "$root" && clean bazel info execution_root)
+  psql_file=$(cd "$root" && clean bazel cquery --output=files @postgresql//:psql)
   bin=$(dirname "$execution_root/$psql_file")
   [[ -x "$bin/pg_dump" && -x "$bin/pg_restore" ]] || fail "the tree of @postgresql//:psql holds no pg_dump and pg_restore in $bin"
   PATH="$bin:$PATH"
@@ -112,19 +116,20 @@ if ! pair_fits PATH; then
 fi
 [[ -z "$tools_only" ]] || exit 0
 
-(cd "$root" && bun install --frozen-lockfile)
+(cd "$root" && clean bun install --frozen-lockfile)
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 build=$work/dispatch-previous
-TWO_BUILDS_PREVIOUS=$commit "$root/packages/envoy/scripts/dispatch-build-prepare.sh" prepare previous "$build"
+prepare_env=(TWO_BUILDS_PREVIOUS="$commit")
+[[ -z "$build_cache" ]] || prepare_env+=(DISPATCH_BUILD_CACHE="$build_cache")
+clean "${prepare_env[@]}" "$root/packages/envoy/scripts/dispatch-build-prepare.sh" prepare previous "$build"
 
 log=$(mktemp "${TMPDIR:-/tmp}/version-pass-beside.XXXXXX")
 note "go test's whole output goes to $log"
 status=0
 (cd "$root/packages/envoy" &&
-  unset DISPATCH_BUILD_CACHE &&
-  DISPATCH_TEST_DATABASE_URL=$dsn DISPATCH_PREVIOUS_BUILD=$build \
+  clean DISPATCH_TEST_DATABASE_URL="$dsn" DISPATCH_PREVIOUS_BUILD="$build" \
     go test -tags twobuild -v -count=1 -timeout 1800s -run "$pattern" ./cmd/dispatch) 2>&1 |
   tee "$log" || status=$?
 

@@ -722,5 +722,6 @@ harness_test(
     data = [
         "version-pass-beside.sh",
         "//bazel/sh:test-lib.sh",
+        "//packages/envoy/cmd/dispatch:twobuild_versions_test.go",
     ],
 )

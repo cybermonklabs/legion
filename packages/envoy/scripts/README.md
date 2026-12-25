@@ -2275,20 +2275,25 @@ previous` builds: the read-back test beside a build of the merge base, and a con
 before the reading build. `<test pattern>` is `go test`'s `-run`: `^<Test>$` or `^(<Test>|<Test>...)$`,
 naming only tests the script holds a list of subtests for (`subtests`: each test's control subtests,
 and the read-back test's restore subtest), and it refuses any other test before any build.
+`version-pass-beside.test.sh` checks that the list's controls are the `control:` and `restore control:`
+subtests that `twobuild_versions_test.go` names.
 Run it with agent-infra's `legion-remote-test` (`--script packages/envoy/scripts/version-pass-beside.sh
 <commit> '<test pattern>'`) with `--mem 16Gi` and `--work-disk 64Gi`: it builds `<commit>`'s server,
 web app and CLI beside this checkout's, the read-back test runs three servers at once, and it reads
 the test server from `LEGION_TEST_PG_DSN`, which the route sets.
 
-Before any build it unsets every variable of the caller whose name starts `DISPATCH_`, `ENVOY_TEST_`
-or `TEST_`, but `DISPATCH_BUILD_CACHE`, and `LEGION_TEST_CHECKOUT` and `GOFLAGS`, so the caller's
-environment reaches neither build nor `go test`: it can neither skip the read-back's restore or a
-control nor put another build, binary, CLI bundle or source in place of this checkout's and
-`<commit>`'s. It then checks that `bun` is on `PATH`, that no Go environment file that `go` reads in
-`packages/envoy` sets `GOFLAGS`, and that a `pg_dump` and a `pg_restore` of the test server's major
-version or later run: `PATH`'s, else those of `@postgresql//:psql`, which it builds and puts first
-on `PATH`. `--tools` makes those checks alone and stops. It runs `go test` with
-`DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD` set and `DISPATCH_BUILD_CACHE` unset. It
+It starts `git`, each build and `go test` under `env -i`, with only the variables of its allow-list
+(`allowed`: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `PATH`, `TMPDIR`, the route's Go module and
+cache settings `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOPROXY` and `GOTOOLCHAIN`, and the route's caches
+`XDG_CACHE_HOME`, `BUN_INSTALL_CACHE_DIR` and `BUN_RUNTIME_TRANSPILER_CACHE_PATH`) and `GOENV=off`, so
+go reads no Go environment file. No other variable of the caller (`GOFLAGS`, `GOWORK`, `GOEXPERIMENT`,
+`GOENV`, a `DISPATCH_`, `ENVOY_TEST_` or `TEST_` variable, `LEGION_TEST_CHECKOUT`) reaches a build or
+`go test`: the caller can neither skip the read-back's restore or a control nor put another build,
+binary, CLI bundle or source in place of this checkout's and `<commit>`'s. It checks that `bun` is on
+`PATH`, and that a `pg_dump` and a `pg_restore` of the test server's major version or later run:
+`PATH`'s, else those of `@postgresql//:psql`, which it builds and puts first on `PATH`. `--tools` makes
+those checks alone and stops. `dispatch-build-prepare.sh` takes `TWO_BUILDS_PREVIOUS` and the caller's
+`DISPATCH_BUILD_CACHE`, and `go test` takes `DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD`. It
 keeps `go test`'s whole output in a file it names, and fails unless `go test` passed, each test the
 pattern names and each subtest on that test's list printed its `--- PASS` line, no `control` or
 `restore_control` subtest ran that the list lacks, and no `--- SKIP` line appears, so a control left
