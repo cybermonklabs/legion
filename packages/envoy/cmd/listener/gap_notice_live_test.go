@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ type pacedBeat struct {
 	t     *testing.T
 	mu    sync.Mutex
 	beats map[string]pacedRegistration
+	noGap map[string]bool
 	done  chan struct{}
 	end   func()
 }
@@ -39,7 +41,7 @@ type pacedRegistration struct {
 func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	t.Helper()
 	ctx, stop := context.WithCancel(testwait.Context(t))
-	b := &pacedBeat{t: t, beats: map[string]pacedRegistration{}, done: make(chan struct{})}
+	b := &pacedBeat{t: t, beats: map[string]pacedRegistration{}, noGap: map[string]bool{}, done: make(chan struct{})}
 	b.end = sync.OnceFunc(func() {
 		stop()
 		testwait.Receive(t, "the paced heartbeats to end", b.done)
@@ -57,8 +59,23 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 			}
 			b.mu.Lock()
 			for sessionID, beat := range b.beats {
-				if status, err := beatRegistration(ctx, client, beat.port, beat.body); (err != nil || status != http.StatusOK) && ctx.Err() == nil {
+				answer, err := beatRegistration(ctx, client, beat.port, beat.body)
+				var status int
+				var raw []byte
+				if err == nil {
+					status = answer.StatusCode
+					raw, err = io.ReadAll(answer.Body)
+					_ = answer.Body.Close()
+				}
+				if ctx.Err() != nil {
+					continue
+				}
+				if err != nil || status != http.StatusOK {
 					t.Errorf("a heartbeat of %s to port %d answered %d: %v", sessionID, beat.port, status, err)
+					continue
+				}
+				if b.noGap[sessionID] {
+					checkBeatNoGap(t, sessionID, beat.port, raw)
 				}
 			}
 			b.mu.Unlock()
@@ -143,11 +160,30 @@ func (b *pacedBeat) move(from, to int) {
 	}
 }
 
+func (b *pacedBeat) expectNoGap(sessionID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.noGap[sessionID] = true
+}
+
 func (b *pacedBeat) drop(sessionIDs ...string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, sessionID := range sessionIDs {
 		delete(b.beats, sessionID)
+		delete(b.noGap, sessionID)
+	}
+}
+
+func checkBeatNoGap(t *testing.T, sessionID string, port int, raw []byte) {
+	t.Helper()
+	var answer subscribeAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Delivery == nil || answer.Delivery.Gap == nil {
+		t.Errorf("a heartbeat of %s to port %d answered %s, with no delivery gap (%v)", sessionID, port, raw, err)
+		return
+	}
+	if *answer.Delivery.Gap {
+		t.Errorf("a heartbeat of %s to port %d answered delivery.gap true, want false: %s", sessionID, port, raw)
 	}
 }
 
@@ -432,11 +468,17 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForAPurgeAndAnInteri
 	}
 	g1.comesBack(t, listener, uri, streamID, beat)
 	g2.comesBack(t, listener, uri, streamID, beat)
+	g6Gaps := processSeries(t, listener, outcomeSeries(outcomeGap))
+	beat.expectNoGap(g6.id)
 	g6.comesBack(t, listener, uri, streamID, beat)
 	g6.answer, g6.count = false, 0
 	g6.comesBack(t, listener, uri, streamID, beat)
 
 	gapPresenceCycle(t, listener)
+	beat.drop(g6.id)
+	if got := processSeries(t, listener, outcomeSeries(outcomeGap)) - g6Gaps; got != 1 {
+		t.Errorf("%s: %s's registrations counted %g gaps in total, want 1", g6.name, g6.id, got)
+	}
 	if frames := g6.standIn.Frames(); frames != 0 {
 		t.Errorf("G6's session was sent %d frames, want none: the purge removed every message owed to it", frames)
 	}
