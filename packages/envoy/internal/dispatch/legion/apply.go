@@ -205,7 +205,7 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 	if dropped {
 		attempt.reason = ""
 	}
-	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
+	tx, err := in.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return outcomeDone, fmt.Errorf("open the transaction of the whole read %s owes: %w", setting.Project, err)
 	}
