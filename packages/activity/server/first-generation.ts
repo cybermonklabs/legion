@@ -97,11 +97,15 @@ export function firstGenerationWatch(now: () => number = Date.now): FirstGenerat
 /** Whether the read model has published a generation, and its recorded refresh failure. */
 export type FirstGenerationState = { published: boolean; failure: string | null };
 
-/** Reads only the generation row: no activity points are loaded. */
+/** Reads only the generation row: no activity points are loaded. `failure` is the recorded reason
+ * as the writer wrote it, not the fixed words a receipt shows. */
 export function readFirstGeneration(path: string): FirstGenerationState {
   const model = openReadModel(path, { preload: false });
   try {
-    return { published: model.current() !== null, failure: model.failure() };
+    const recorded = model.db
+      .query<{ reason: string | null }, []>("SELECT refresh_error AS reason FROM generation")
+      .get();
+    return { published: model.current() !== null, failure: recorded?.reason ?? null };
   } finally {
     model.close();
   }

@@ -227,17 +227,18 @@ test("a failed first refresh shows as failed, with its reason and when the next 
   });
 });
 
-test("a failure recorded before the service started shows the recorded words", async () => {
+test("a failure the writer has not reported, or one from before the service started, shows its recorded reason", async () => {
   const gate = firstGenerationGate(service(recordedFailure), firstGenerationWatch(), () => ({
     published: false,
-    failure: "The activity data refresh failed.",
+    failure: "Activity refresh failed while reading issues.",
   }));
   const read = await gate(
     new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
   );
   expect(errorSchema.parse(await read.json()).error).toEqual({
     code: "model_unavailable",
-    message: "Activity could not prepare its first data set. The activity data refresh failed.",
+    message:
+      "Activity could not prepare its first data set. Activity refresh failed while reading issues.",
   });
 });
 
@@ -350,7 +351,32 @@ test("the publication check reads only the generation row, not the activity poin
   expect(() => openReadModel(path).close()).toThrow("activity_index");
   expect(readFirstGeneration(path)).toEqual({
     published: true,
-    failure: "The activity data refresh failed.",
+    failure: "The Activity writer stopped.",
+  });
+});
+
+test("a failed refresh records its reason, which the check reads before the writer reports it", async () => {
+  const path = join(await temp(), "model.sqlite");
+  const model = openModel(path);
+  const refused: Sources = {
+    ...source(),
+    // biome-ignore lint/correctness/useYield: the store refuses before any row.
+    async *issues() {
+      throw new Error("The store refused the read.");
+    },
+  };
+  try {
+    await expect(
+      model.refresh(refused, { from: 0, to: 100, observedAt: 200 }, new AbortController().signal)
+    ).rejects.toThrow("Activity refresh failed while reading issues.");
+    // A receipt keeps the fixed words; a read worker's answer too.
+    expect(model.failure()).toBe("The activity data refresh failed.");
+  } finally {
+    model.close();
+  }
+  expect(readFirstGeneration(path)).toEqual({
+    published: false,
+    failure: "Activity refresh failed while reading issues.",
   });
 });
 
@@ -380,7 +406,7 @@ test("a stopped writer reports its recorded reason and when the next writer star
   expect(stops.map(([reason]) => reason)).toEqual(["The Activity writer stopped."]);
   expect(stops[0]?.[1]).toBeGreaterThanOrEqual(before + 60_000);
   expect(stops[0]?.[1]).toBeLessThanOrEqual(Date.now() + 60_000);
-  expect(readFirstGeneration(path).failure).toBe("The activity data refresh failed.");
+  expect(readFirstGeneration(path).failure).toBe("The Activity writer stopped.");
 });
 
 test("one minute reads as a minute", () => {

@@ -75,17 +75,21 @@ test("while the first refresh runs, health and data reads say warming with the w
 
 test("once the first refresh fails, health and data reads say so, with the reason and the next try", async () => {
   failFirst.resolve();
-  const failed = await until("health to say the refresh failed", async () => {
-    const answer = await health();
-    return state(answer.body) === "unavailable" && answer;
-  });
   const reason =
     "Activity could not prepare its first data set. Activity refresh failed while reading issues.";
-  expect(failed.status).toBe(503);
-  // The next try starts 1 s later, so the words name its time or say that it runs.
-  expect(detail(failed.body)).toMatch(
-    /^Activity could not prepare its first data set\. Activity refresh failed while reading issues\. (The next try starts at \d\d:\d\d UTC|A new try is running: step \d+ of \d+: [a-z ]+)\.$/
+  // The read model records the reason before the writer's report of the next try arrives, so the
+  // words gain the next try a moment later. The next try starts 1 s after the failure, so they
+  // name its time or say that it runs.
+  const words =
+    /^Activity could not prepare its first data set\. Activity refresh failed while reading issues\. (The next try starts at \d\d:\d\d UTC|A new try is running: step \d+ of \d+: [a-z ]+)\.$/;
+  const failed = await until(
+    "health to say the refresh failed and when it runs again",
+    async () => {
+      const answer = await health();
+      return state(answer.body) === "unavailable" && words.test(detail(answer.body)) && answer;
+    }
   );
+  expect(failed.status).toBe(503);
   const data = await read();
   expect(data.status).toBe(503);
   expect(error(data.body)?.code).toBe("model_unavailable");

@@ -700,14 +700,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
         return published;
       } catch (error) {
-        writeFailure.run(refreshFailure, previous?.id ?? null);
         const code =
           error instanceof SQLiteError &&
           typeof error.code === "string" &&
           /^SQLITE_[A-Z0-9_]+$/.test(error.code)
             ? ` (${error.code})`
             : "";
-        throw new Error(`Activity refresh failed while ${operation}${code}.`);
+        const reason = `Activity refresh failed while ${operation}${code}.`;
+        // Receipts show fixed words for any recorded failure; the service shows this reason until
+        // the first generation, also before the writer's own report reaches it.
+        writeFailure.run(reason, previous?.id ?? null);
+        throw new Error(reason);
       } finally {
         refreshing = false;
       }
