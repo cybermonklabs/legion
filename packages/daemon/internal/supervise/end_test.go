@@ -99,30 +99,25 @@ func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
 
 func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 	t.Parallel()
-	for _, cuts := range []bool{true, false} {
-		t.Run(map[bool]string{true: "a backlog's end", false: "control: another end"}[cuts], func(t *testing.T) {
+	for _, release := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a stop's end", false: "control: a close's end"}[release], func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateWorking)
 			stops, releases := len(h.calls("Stop")), len(h.calls("Release"))
 
-			err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: cuts})
+			if err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: true, Release: release}); err != nil {
+				t.Fatalf("an end that cuts the turn of a claim in it = %v, want the session ended now", err)
+			}
 
-			if !cuts {
-				if !errors.Is(err, ErrInTurn) {
-					t.Fatalf("an end that keeps the turn = %v, want ErrInTurn", err)
-				}
-				h.wantState(StateWorking)
-				h.wantCalls("Stop", stops)
-				h.wantCalls("Release", releases)
-				return
-			}
-			if err != nil {
-				t.Fatalf("a backlog's end of a claim in a turn = %v, want the session ended now", err)
-			}
 			h.wantState(StateQueued)
-			h.wantCalls("Stop", stops)
-			h.wantCalls("Release", releases+1)
+			if release {
+				h.wantCalls("Stop", stops)
+				h.wantCalls("Release", releases+1)
+			} else {
+				h.wantCalls("Stop", stops+1)
+				h.wantCalls("Release", releases)
+			}
 			got := h.claim()
 			if got.Session != session || got.Locator != nil {
 				t.Fatalf("the ended claim records session %q and process %+v, want the session kept and no process", got.Session, got.Locator)
@@ -135,24 +130,36 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 			}
 		})
 	}
+	t.Run("control: an end that keeps the turn", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.reach(StateWorking)
+		stops, releases := len(h.calls("Stop")), len(h.calls("Release"))
+		if err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"}); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("an end that keeps the turn = %v, want ErrInTurn", err)
+		}
+		h.wantState(StateWorking)
+		h.wantCalls("Stop", stops)
+		h.wantCalls("Release", releases)
+	})
 }
 
-func TestABacklogsEndOfAClaimBetweenTurnsReleasesItsProcess(t *testing.T) {
+func TestAStopsEndOfAClaimBetweenTurnsReleasesItsProcess(t *testing.T) {
 	t.Parallel()
-	for _, cuts := range []bool{true, false} {
-		t.Run(map[bool]string{true: "a backlog's end", false: "control: another end"}[cuts], func(t *testing.T) {
+	for _, release := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a stop's end", false: "control: a close's end"}[release], func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateIdle)
 			stops, releases := len(h.calls("Stop")), len(h.calls("Release"))
 
-			h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: cuts})
+			h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: true, Release: release})
 
 			h.wantState(StateQueued)
 			if got := h.claim(); got.Session != session || got.Locator != nil {
 				t.Fatalf("the ended claim records session %q and process %+v, want the session kept and no process", got.Session, got.Locator)
 			}
-			if cuts {
+			if release {
 				h.wantCalls("Stop", stops)
 				h.wantCalls("Release", releases+1)
 				return

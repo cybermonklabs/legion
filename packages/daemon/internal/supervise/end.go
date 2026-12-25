@@ -24,7 +24,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	if request.ProjectRelease {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
 	}
-	release := request.CutsTurn && !request.ProjectRelease
+	release := request.Release && !request.ProjectRelease
 	if m.claim.State == StateWorking {
 		if !m.deadTurn() && request.CutsTurn {
 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)

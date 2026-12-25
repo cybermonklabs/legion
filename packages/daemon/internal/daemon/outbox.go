@@ -3259,7 +3259,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "turn-start", turned, "check-turn-start", *fence)
 			return nil
 		}
-		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, CutsTurn: payload.CutsTurn}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, CutsTurn: payload.CutsTurn, Release: payload.Release}); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
 			}

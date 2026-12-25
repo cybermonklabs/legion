@@ -182,7 +182,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
-	if err := e.everyClaim(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	stops := cutsTurn && status != record.DoneStatus
+	if err := e.everyClaimReleasing(ctx, tx, issue, op, stops, stops && op == "end_session", fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
@@ -870,7 +871,8 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				return err
 			}
 		}
-		if err := e.everyClaim(ctx, tx, member, "end_session", cutsTurn, reason, spared[member.Key]...); err != nil {
+		stops := cutsTurn && status != record.DoneStatus
+		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, stops, reason, spared[member.Key]...); err != nil {
 			return err
 		}
 		if len(spared[member.Key]) > 0 {

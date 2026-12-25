@@ -261,6 +261,7 @@ type RequestEnd struct {
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
+	Release        bool
 	ProjectRelease bool
 }
 
