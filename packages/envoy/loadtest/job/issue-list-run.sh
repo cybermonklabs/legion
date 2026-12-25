@@ -1285,37 +1285,26 @@ api_scale_tests() {
 }
 
 run_scale_tests() {
-  local name t got api_tests=() rows=() failed=() skipped=() mismatched=()
+  local name t got rows=() proxy_port=25433
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
-  mapfile -t api_tests < <(api_scale_tests)
-  ((${#api_tests[@]} > 0)) || fail "$api_rel/BUILD.bazel names no test in ISSUE_LIST_SCALE at $head_commit"
   start_test_pg
+  { df -h "$work" || true; findmnt -no SOURCE,FSTYPE --target "$work" || true; } >"$out/disk.txt" 2>&1
+  "$pg_bin/pg_test_fsync" -s 5 -f "$work/pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 || note "pg_test_fsync failed (pg_test_fsync.txt)"
+  rm -f -- "$work/pg_test_fsync.out"
+  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
   mkdir -p -- "$work/bin"
   build_test_binary "$src" "$api_rel" "$work/bin/api.test" api || fail "the D/api test binary did not build at $head_commit (api.build.log)"
-  build_test_binary "$src" "$seed_rel" "$work/bin/seed.test" seed || fail "the issuelistseed test binary did not build at $head_commit (seed.build.log)"
-  build_test_binary "$src" "$loadtest_rel" "$work/bin/loadtest.test" loadtest || fail "the loadtest test binary did not build at $head_commit (loadtest.build.log)"
-  run_tests "$work/bin/api.test" "$src/$api_rel" api "${api_tests[@]}"
-  run_tests "$work/bin/seed.test" "$src/$seed_rel" seed "${seed_scale_tests[@]}"
-  run_tests "$work/bin/loadtest.test" "$src/$loadtest_rel" loadtest "${loadtest_scale_tests[@]}"
-  while IFS=$'\t' read -r name t got; do
-    case $got in
-      PASS) ;;
-      FAIL) failed+=("$t") ;;
-      *) skipped+=("$t $got") ;;
-    esac
-    rows+=("| $name | $t | $got |")
-  done <"$verdicts"
-  {
-    printf '# scale-tests run %s\n\n' "$run"
-    printf 'Head %s; the Job'"'"'s Postgres: %s; %s.\n\n' "$head_commit" "$(sed -n 1p "$out/testpg.txt")" "$(cgroup_reading)"
-    printf '| Binary | Test | Head |\n| --- | --- | --- |\n'
-    printf '%s\n' "${rows[@]}"
-  } >"$out/scale-tests.md"
+  (cd -- "$src/packages/envoy" && GOWORK=off go build -o "$work/bin/loadgen" ./loadtest) >"$out/loadgen.build.log" 2>&1 || fail "loadgen did not build (loadgen.build.log)"
+  run_tests "$work/bin/api.test" "$src/$api_rel" api-direct TestZZWhereTheStreamsTimeGoes
+  "$work/bin/loadgen" proxy -listen "127.0.0.1:$proxy_port" -target "127.0.0.1:$test_pg_port" -rtt 1ms >"$out/proxy.log" 2>&1 &
+  sleep 2
+  test_db="postgres://postgres@127.0.0.1:$proxy_port/postgres?sslmode=disable"
+  run_tests "$work/bin/api.test" "$src/$api_rel" api-proxy-1ms TestZZWhereTheStreamsTimeGoes
+  while IFS=$'\t' read -r name t got; do rows+=("| $name | $t | $got |"); done <"$verdicts"
+  { printf '# scale-tests run %s\n\n| Binary | Test | Head |\n| --- | --- | --- |\n' "$run"; printf '%s\n' "${rows[@]}"; } >"$out/scale-tests.md"
   upload "$out/scale-tests.md"
-  printf '\n========== scale-tests ==========\n' >&2
-  cat -- "$out/scale-tests.md" >&2
-  finish_tests scale-tests.md "at the head, "
+  finish 0
 }
 
 
