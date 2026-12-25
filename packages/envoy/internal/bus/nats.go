@@ -1671,6 +1671,9 @@ func (c *Client) Drain(timeout time.Duration) error {
 	} else {
 		undelivered = c.drainDeliveries(deliveriesDeadline)
 	}
+	if os.Getenv("ENVOY_PERIOD_CAP") != "" {
+		time.Sleep(4 * time.Second)
+	}
 	c.runDrainHooks(conn, deadline)
 	siterecord.Closing(conn)
 	if undelivered != nil {
