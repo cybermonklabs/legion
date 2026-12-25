@@ -373,12 +373,10 @@ session such a listener deregistered holds its rebuilds on a listener of this bu
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
 `<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
 finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
-`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`; a pass whose
-check for mail did not finish in time logs the line too, with `mail_check` `did not finish`, since
-mail may wait; a subject too long to read in time logs that line at every pass until the handover
-record ends, whether or not it holds mail. Find why `envoy_known_sessions` lost the
-replaced session's record, and write no known-session record by hand: nothing verifies that a
-written copy is the session's last registration.
+`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`.
+A pass whose check cannot finish, including a persistent stored-read miss, logs the line too, with `mail_check` `did not finish`, since mail may wait.
+It repeats the line on each pass while the check remains unfinished, whether or not the subject holds mail.
+Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged

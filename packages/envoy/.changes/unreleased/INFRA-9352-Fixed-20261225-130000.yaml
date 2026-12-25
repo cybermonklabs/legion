@@ -5,6 +5,11 @@ body: |-
   An unreadable takeover record or sweep mark does not stop another readable handover's recurring
   pending-mail alert. End checks reject replies that do not establish leader authority.
   Each persistent miss logs one ERROR with its subject, owner and available read coordinates.
+  Shared kept-copy and wake reads preserve the caller's role or session, and exact Legion handoff
+  subjects identify their target session. Swept-role wake misses count as role reads, without
+  adding owner labels or changing another service's writer or the caller's retry policy.
+  The rendered AWS handover-pending alarm and operator guides no longer describe an unfinished
+  mail check as timeout-only; an immediately unreadable stored message also keeps it unfinished.
   All listener clients export the miss counter and matching `envoy_unreadable_subjects` gauge,
   including the relay-sockets connection, with separate session-read and role-read writer labels.
   Recovered reads and genuine subject ends raise neither. Direct-send proof waits still see

@@ -178,11 +178,10 @@ var ListenerLogSignals = []LogSignal{
 			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
 			"principal, so the messages wait until the handover record ends or the replaced session " +
 			"registers again as the successor's principal; the successor was told once. Each five-minute " +
-			"pass that finds mail logs it again, so the alarm stays raised; mail_check \"did not finish\" " +
-			"means the pass could not read the subject in time: mail may wait, or a long subject with none " +
-			"repeats it until the record ends. Find why envoy_known_sessions lost the record, and write no " +
-			"known-session record by hand: nothing verifies that a written copy is the session's last " +
-			"registration. Read %s for the line's role, session ids, record_ends_at and mail_check.",
+			"pass that finds mail logs it again, so the alarm stays raised. Find why envoy_known_sessions " +
+			"lost the record, and write no known-session record by hand: nothing verifies that a written " +
+			"copy is the session's last registration. Read %s for the line's role, session ids, " +
+			"record_ends_at and mail_check.",
 	},
 }
 

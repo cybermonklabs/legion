@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -328,5 +329,95 @@ func TestPersistentUnreadableReadUsesDefaultLoggerAndSilencesRecoveredOrEndedRea
 	}
 	if count, _ := unreadableReadsCounted(t, registry); count != 2 {
 		t.Fatalf("recovered, empty and aged-out reads moved counter to %d; want 2", count)
+	}
+}
+
+func TestCallerKnownStoredReadOwnerReachesEveryEndReaderWithoutChangingOtherWriters(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, writer, wantWriter, kind, role, session string
+		owner                                         bus.StoredReadOwnerKind
+		id                                            string
+	}{
+		{"listener role wake", "listener", "listener_role", "legion wake", "known-role", "", bus.RoleWakeReadOwner, "known-role"},
+		{"other writer kept role", unreadableReadsWriter, unreadableReadsWriter, "kept role lane", "known-role", "", bus.KeptRoleReadOwner, "known-role"},
+		{"other writer role wake", unreadableReadsWriter, unreadableReadsWriter, "legion wake", "known-role", "", bus.RoleWakeReadOwner, "known-role"},
+		{"other writer session wake", unreadableReadsWriter, unreadableReadsWriter, "legion wake", "", "ses_known", bus.SessionWakeReadOwner, "ses_known"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			registry := metrics.New()
+			logs := &loggedLines{}
+			s := newUnreadableStream(t, bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), row.writer),
+				bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+			subject := bus.LegionWakeTopic
+			seq := s.store(t, subject, 1)[0]
+			parent := testwait.Context(t)
+			ctx, cancel := context.WithCancel(bus.WithStoredReadOwner(parent, row.owner, row.id))
+			defer cancel()
+			for i, read := range storedReads {
+				s.reads.Fail(read.kind, subject, -1)
+				_, err := read.read(ctx, s.client, subject, seq, time.Now().Add(-time.Minute))
+				requireUnreadable(t, read.name, 0, err, subject)
+				s.reads.Heal()
+				lines := logs.unreadable(t)
+				if len(lines) != i+1 {
+					t.Fatalf("%s produced %d ERROR lines; want %d", read.name, len(lines), i+1)
+				}
+				line := lines[i]
+				if line.Level != "ERROR" || line.Subject != subject || line.Kind != row.kind ||
+					line.Role != row.role || line.SessionID != row.session || line.Writer != row.wantWriter {
+					t.Errorf("%s logged %+v; want owner kind %s, role %q, session %q, writer %s",
+						read.name, line, row.kind, row.role, row.session, row.wantWriter)
+				}
+				if got := bus.UnreadableCount(t, registry, bus.Stream, row.wantWriter); got != int64(i+1) {
+					t.Errorf("%s count = %d; want %d", read.name, got, i+1)
+				}
+			}
+			scrape := string(registry.Text("envoy_unreadable_subject_total"))
+			if row.writer != "listener" && strings.Contains(scrape, `writer="listener_`) {
+				t.Errorf("caller identity created a listener series on another writer:\n%s", scrape)
+			}
+			s.reads.Fail(bustest.NextRead, subject, -1)
+			_, err := s.client.NextStoredMessage(parent, subject, seq)
+			requireUnreadable(t, "the unannotated parent", 0, err, subject)
+			lines := logs.unreadable(t)
+			if last := lines[len(lines)-1]; last.Kind != "subject" || last.Role != "" || last.SessionID != "" {
+				t.Errorf("the child context changed its parent's identity: %+v", last)
+			}
+		})
+	}
+}
+
+func TestStoredHandoffOwnerRequiresAnExactSubjectAndNeverInfersWildcardIdentity(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, stored, query, kind, session, writer string
+	}{
+		{"exact handoff", "notifications.legion.infra.agents.ses_exact", "notifications.legion.infra.agents.ses_exact", "legion handoff", "ses_exact", "listener_session"},
+		{"extra project token", "notifications.legion.infra.more.agents.ses_exact", "notifications.legion.infra.more.agents.ses_exact", "subject", "", "listener_session"},
+		{"extra session token", "notifications.legion.infra.agents.ses_exact.more", "notifications.legion.infra.agents.ses_exact.more", "subject", "", "listener_session"},
+		{"wildcard project", "notifications.legion.infra.agents.ses_exact", "notifications.legion.*.agents.ses_exact", "subject", "", "listener_session"},
+		{"wildcard session", "notifications.legion.infra.agents.ses_exact", "notifications.legion.infra.agents.*", "subject", "", "listener_session"},
+		{"tail session", "notifications.legion.infra.agents.ses_exact", "notifications.legion.infra.agents.>", "subject", "", "listener_session"},
+		{"shared wake", bus.LegionWakeTopic, bus.LegionWakeTopic, "subject", "", "listener_session"},
+		{"wildcard agent", "notifications.agent.ses_exact", "notifications.agent.*", "subject", "", "listener_session"},
+		{"wildcard kept cursor", "notifications.envoy.kept.cursor.known-role", "notifications.envoy.kept.cursor.*", "subject", "", "listener_role"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logs := &loggedLines{}
+			s := newUnreadableStream(t,
+				bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(metrics.New()), "listener"),
+				bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+			seq := s.store(t, row.stored, 1)[0]
+			s.reads.Fail(bustest.NextRead, row.query, -1)
+			_, err := s.client.NextStoredMessage(testwait.Context(t), row.query, seq)
+			requireUnreadable(t, row.name, 0, err, row.query)
+			lines := logs.unreadable(t)
+			if len(lines) != 1 || lines[0].Kind != row.kind || lines[0].SessionID != row.session ||
+				lines[0].Role != "" || lines[0].Writer != row.writer {
+				t.Errorf("%s logged %+v; want one %s ERROR, session %q, no role, writer %s",
+					row.query, lines, row.kind, row.session, row.writer)
+			}
+		})
 	}
 }

@@ -359,6 +359,9 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 	if writeErr := testwait.Receive(t, "the records' writes", landed); writeErr != nil {
 		t.Fatalf("write the records: %v", writeErr)
 	}
+	if !landedAfterEndRead.Load() {
+		t.Fatalf("the records landed only through the main-only near-deadline fallback, before any end read; that fallback cannot satisfy the corrective head's required after-end-read ordering")
+	}
 	if err != nil || !at.Equal(handledAt) || eventID != pub.EventID {
 		t.Fatalf("the wait whose records landed after its end read (%t) answered %v, %q, %v; want %v and %q", landedAfterEndRead.Load(), at, eventID, err, handledAt, pub.EventID)
 	}

@@ -34,6 +34,28 @@ type StoredMessage struct {
 	serverWritten bool
 }
 
+// StoredReadOwnerKind distinguishes owners that a shared stored-read filter cannot identify.
+type StoredReadOwnerKind uint8
+
+const (
+	KeptRoleReadOwner StoredReadOwnerKind = iota + 1
+	RoleWakeReadOwner
+	SessionWakeReadOwner
+)
+
+type storedReadOwner struct {
+	kind StoredReadOwnerKind
+	id   string
+}
+
+type storedReadOwnerKey struct{}
+
+// WithStoredReadOwner carries caller-known identity through stored-read retries without changing
+// the query. Only writer "listener" uses it to choose a metric family; other writers keep theirs.
+func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id string) context.Context {
+	return context.WithValue(ctx, storedReadOwnerKey{}, storedReadOwner{kind: kind, id: id})
+}
+
 // NextStoredMessage reads the first message on subject at or after stream sequence seq. It answers
 // nats.ErrMsgNotFound only at the subject's end: where the stream's leader finds no message, the
 // read asks the leader for the subject's end and, where the leader lists a message at or after
@@ -96,7 +118,7 @@ func (c *Client) storedPastMiss(ctx context.Context, asked storedRead, read func
 		case !listed(end):
 			return StoredMessage{}, err
 		case reread:
-			return StoredMessage{}, c.unreadableSubject(asked, end.seq)
+			return StoredMessage{}, c.unreadableSubject(ctx, asked, end.seq)
 		}
 		stored, err = read()
 	}
@@ -110,7 +132,7 @@ func (c *Client) storedEnd(ctx context.Context, asked storedRead) (storedEnd, er
 	}
 	end, err = c.storedEndOnce(ctx, asked.subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return storedEnd{}, c.unreadableSubject(asked, 0)
+		return storedEnd{}, c.unreadableSubject(ctx, asked, 0)
 	}
 	return end, err
 }
@@ -167,13 +189,31 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 
 const unreadableSubjectLine = "envoy nats the stream's leader lists a message on the subject but cannot read it"
 
-func (c *Client) unreadableSubject(asked storedRead, newest uint64) error {
-	writer := c.unreadable.count(asked.subject)
-	attrs := append([]slog.Attr{
+func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest uint64) error {
+	owner, _ := ctx.Value(storedReadOwnerKey{}).(storedReadOwner)
+	listenerWriter := listenerUnreadableWriter(asked.subject)
+	kind, identityKey := "", ""
+	if owner.id != "" {
+		switch owner.kind {
+		case KeptRoleReadOwner:
+			kind, identityKey, listenerWriter = "kept role lane", "role", listenerRoleUnreadableWriter
+		case RoleWakeReadOwner:
+			kind, identityKey, listenerWriter = "legion wake", "role", listenerRoleUnreadableWriter
+		case SessionWakeReadOwner:
+			kind, identityKey, listenerWriter = "legion wake", "session_id", listenerSessionUnreadableWriter
+		}
+	}
+	writer := c.unreadable.count(listenerWriter)
+	attrs := []slog.Attr{
 		slog.String("name", c.name),
 		slog.String("stream", Stream),
 		slog.String("subject", asked.subject),
-	}, storedSubjectOwner(asked.subject)...)
+	}
+	if kind != "" {
+		attrs = append(attrs, slog.String("kind", kind), slog.String(identityKey, owner.id))
+	} else {
+		attrs = append(attrs, storedSubjectOwner(asked.subject)...)
+	}
 	attrs = append(attrs, slog.String("read", asked.read))
 	if asked.read == "next" {
 		attrs = append(attrs, slog.Uint64("from_sequence", asked.from))
@@ -199,6 +239,15 @@ func listenerUnreadableWriter(subject string) string {
 }
 
 func storedSubjectOwner(subject string) []slog.Attr {
+	if strings.ContainsAny(subject, "*>") {
+		return []slog.Attr{slog.String("kind", "subject")}
+	}
+	if rest, legion := strings.CutPrefix(subject, contracts.LegionNoticeTopicPrefix); legion {
+		project, session, handoff := strings.Cut(rest, ".agents.")
+		if handoff && project != "" && session != "" && !strings.Contains(project, ".") && !strings.Contains(session, ".") {
+			return []slog.Attr{slog.String("kind", "legion handoff"), slog.String("session_id", session)}
+		}
+	}
 	if role, _, ok := ParseKeptRoleSubject(subject); ok {
 		return []slog.Attr{slog.String("kind", "kept role lane"), slog.String("role", role)}
 	}

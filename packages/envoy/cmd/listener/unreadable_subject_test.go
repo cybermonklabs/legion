@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -18,8 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func unreadableHarness(t *testing.T) (*bustest.UnreadableReads, listenerDeliveryHarness) {
@@ -630,5 +639,322 @@ func TestTheProductionMainClientSeparatesSessionAndRoleUnreadableReads(t *testin
 			requireMetrics(0, 1)
 		}
 		reads.Heal()
+	}
+}
+
+func unreadableOwnerHarness(t *testing.T) (*bustest.UnreadableReads, listenerDeliveryHarness, *metrics.Registry, *cmdtest.LockedBuffer) {
+	t.Helper()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	met := metrics.New()
+	logs := &cmdtest.LockedBuffer{}
+	client := setupPublishTestClientOn(t, reads.URL(),
+		bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
+		bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(met), "listener"))
+	return reads, newListenerDeliveryHarnessOn(t, client), met, logs
+}
+
+func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions, roles int) {
+	t.Helper()
+	reply := httptest.NewRecorder()
+	met.Handler().ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := reply.Body.String()
+	for _, name := range []string{"envoy_unreadable_subject_total", "envoy_unreadable_subjects"} {
+		series := 0
+		for line := range strings.Lines(body) {
+			if strings.HasPrefix(line, name+"{") {
+				series++
+			}
+		}
+		if series != 2 {
+			t.Errorf("%s exports %d series; want only the two bounded stream/writer series:\n%s", name, series, body)
+		}
+		for writer, want := range map[string]int{"listener_session": sessions, "listener_role": roles} {
+			key := name + `{stream="ENVOY_NOTIFICATIONS",writer="` + writer + `"}`
+			if got, present := bodySeriesValue(body, key); !present || got != float64(want) {
+				t.Errorf("%s = %g (present %t); want %d:\n%s", key, got, present, want, body)
+			}
+		}
+	}
+}
+
+func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, from, newest uint64) {
+	t.Helper()
+	const line = "envoy nats the stream's leader lists a message on the subject but cannot read it"
+	lines := linesIn(output, line, nil)
+	if len(lines) != 1 {
+		t.Errorf("the production caller logged %d persistent-miss lines; want exactly one:\n%s", len(lines), output)
+		return
+	}
+	for key, want := range map[string]any{
+		"level": "ERROR", "stream": "ENVOY_NOTIFICATIONS", "subject": subject,
+		"kind": kind, ownerKey: owner, "writer": writer, "read": "next",
+		"from_sequence": float64(from), "newest_sequence": float64(newest),
+	} {
+		if got := lines[0][key]; got != want {
+			t.Errorf("the production caller's persistent-miss ERROR has %s=%v; want %v:\n%s", key, got, want, output)
+		}
+	}
+	otherOwner := "session_id"
+	if ownerKey == "session_id" {
+		otherOwner = "role"
+	}
+	if got, present := lines[0][otherOwner]; present {
+		t.Errorf("the production caller's persistent-miss ERROR invents %s=%v:\n%s", otherOwner, got, output)
+	}
+}
+
+func requireNoUnreadableOwnerLine(t *testing.T, output string) {
+	t.Helper()
+	const line = "envoy nats the stream's leader lists a message on the subject but cannot read it"
+	if found := linesIn(output, line, nil); len(found) != 0 {
+		t.Errorf("a transient, healed or genuine-end read logged %d persistent-miss lines; want none:\n%s", len(found), output)
+	}
+}
+
+func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
+	t.Parallel()
+	reads, harness, met, logs := unreadableOwnerHarness(t)
+	const role = "caller-known-kept-role"
+	filter := bus.KeptTopicPrefix + ">"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "caller-known-keep."+id.New())
+	requireUnreadableOwnerMetrics(t, met, 0, 0)
+
+	before := logs.Len()
+	reads.Fail(bustest.NextRead, filter, -1)
+	kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+	if err != nil || kept.sequence == 0 || kept.repeat || kept.until == 0 {
+		t.Fatalf("the first keep whose store-time read fails = %+v, %v; want its acknowledged copy and existing keep-window fallback", kept, err)
+	}
+	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableOwnerMetrics(t, met, 0, 1)
+
+	before = logs.Len()
+	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("duplicate keep = %v; want the stored-copy validation to remain unfinished", err)
+	}
+	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableOwnerMetrics(t, met, 0, 2)
+
+	before = logs.Len()
+	if _, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the late-forward withdrawal mark read = %v; want bus.ErrUnreadableSubject", err)
+	}
+	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableOwnerMetrics(t, met, 0, 3)
+
+	reads.Heal()
+	before = logs.Len()
+	reads.Fail(bustest.NextRead, filter, 1)
+	if repeat, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil || !repeat.repeat || repeat.sequence != kept.sequence {
+		t.Fatalf("duplicate keep after one transient miss = %+v, %v; want the original acknowledged copy", repeat, err)
+	}
+	requireNoUnreadableOwnerLine(t, logs.String()[before:])
+	requireUnreadableOwnerMetrics(t, met, 0, 3)
+
+	reads.Heal()
+	before = logs.Len()
+	if repeat, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil || !repeat.repeat || repeat.sequence != kept.sequence {
+		t.Fatalf("the healed duplicate keep = %+v, %v; want the original acknowledged copy", repeat, err)
+	}
+	if mark, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); err != nil || mark {
+		t.Fatalf("the healed ordinary kept-copy mark = %t, %v; want no withdrawal mark", mark, err)
+	}
+	reads.Fail(bustest.NextRead, filter, -1)
+	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, role, kept.sequence+1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("the real end past the kept copy = %v; want nats.ErrMsgNotFound", err)
+	}
+	requireNoUnreadableOwnerLine(t, logs.String()[before:])
+	reads.Heal()
+	otherRole := "caller-known-unrelated-kept-role"
+	other := listenerTestEnvelope(contracts.RoleTopicPrefix+otherRole, "caller-known-other."+id.New())
+	if _, err := keepRoleMessage(harness.config, otherRole, other, bus.Keep{}); err != nil {
+		t.Fatalf("keep the other role's copy: %v", err)
+	}
+	before = logs.Len()
+	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, otherRole, kept.sequence); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("read the first role's sequence as another role = %v; want nats.ErrMsgNotFound", err)
+	}
+	requireNoUnreadableOwnerLine(t, logs.String()[before:])
+	requireUnreadableOwnerMetrics(t, met, 0, 3)
+}
+
+func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {
+	t.Parallel()
+	reads, harness, met, logs := unreadableOwnerHarness(t)
+	rig := newHandoffRigWithClient(t, 0, harness.client)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
+	rig.register(t, handoffArchitect, "INFRA-204", "architect", "2026-10-26T03:00:00Z")
+	rig.beat(t, true, time.Now())
+	withPublishRoute(t, rig.deps)
+	holdDeliveryBounds(rig.deps.delivery)
+	rig.deps.delivery.handoff = rig.handoff
+	send := func(target, role, key string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"target_session":%q,"role":%q,"source":"dispatch","message":"read the stored handoff","idempotency_key":%q}`, target, role, key)
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body))
+		request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, request)
+		return recorder
+	}
+	for i, row := range []struct {
+		name, session string
+		request       func(string) *httptest.ResponseRecorder
+	}{
+		{"session send", handoffAgent, func(key string) *httptest.ResponseRecorder {
+			return send(handoffAgent, "", key)
+		}},
+		{"role-marked send", handoffArchitect, func(key string) *httptest.ResponseRecorder {
+			return send(handoffArchitect, handoffRoleToken, key)
+		}},
+		{"role publish", handoffArchitect, func(key string) *httptest.ResponseRecorder {
+			recorder, _ := publishThrough(rig.deps, fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":"ses_handoff_owner_sender","message":"read the stored handoff","idempotency_key":%q}`, contracts.RoleTopicPrefix+handoffRoleToken, key))
+			return recorder
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reads.Heal()
+			key := "owner-handoff-" + strconv.Itoa(i) + "-" + id.New()
+			requireUnreadableOwnerMetrics(t, met, i, 0)
+			answered := func(reply *httptest.ResponseRecorder, duplicate bool) {
+				t.Helper()
+				var answer struct {
+					Recipient string `json:"recipient"`
+					EventID   string `json:"event_id"`
+					Duplicate bool   `json:"duplicate"`
+				}
+				if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &answer) != nil ||
+					answer.Recipient != row.session || answer.Duplicate != duplicate || answer.EventID == "" {
+					t.Fatalf("the handoff answered %d %s; want 200, recipient %s, duplicate %t", reply.Code, reply.Body.String(), row.session, duplicate)
+				}
+			}
+			before := logs.Len()
+			answered(row.request(key), false)
+			requireNoUnreadableOwnerLine(t, logs.String()[before:])
+			subject := listenerwire.LegionHandoffSubject("infra", row.session)
+			stored, err := harness.client.JS().GetLastMsg(bus.Stream, subject, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the first handoff's stored sequence: %v", err)
+			}
+			before = logs.Len()
+			reads.Fail(bustest.NextRead, subject, -1)
+			refused := row.request(key)
+			var refusal listenerwire.APIError
+			if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") != "1" ||
+				json.Unmarshal(refused.Body.Bytes(), &refusal) != nil || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix) {
+				t.Fatalf("the unreadable duplicate handoff answered %d, Retry-After %q, %s; want the unchanged retryable stored-copy refusal", refused.Code, refused.Header().Get("Retry-After"), refused.Body.String())
+			}
+			requireUnreadableOwnerLine(t, logs.String()[before:], subject, "legion handoff", "session_id", row.session, "listener_session", stored.Sequence, stored.Sequence)
+			requireUnreadableOwnerMetrics(t, met, i+1, 0)
+
+			reads.Heal()
+			before = logs.Len()
+			reads.Fail(bustest.NextRead, subject, 1)
+			answered(row.request(key), true)
+			reads.Heal()
+			answered(row.request(key), true)
+			requireNoUnreadableOwnerLine(t, logs.String()[before:])
+			requireUnreadableOwnerMetrics(t, met, i+1, 0)
+		})
+	}
+}
+
+func TestADuplicateSweptWakeReadKeepsItsRoleAndWarningPolicy(t *testing.T) {
+	t.Parallel()
+	reads, harness, met, logs := unreadableOwnerHarness(t)
+	const role = "legion-acme-acme-903-reviewer"
+	cfg := harness.config
+	now := time.Now().Truncate(roleWakeInterval).Add(time.Second)
+	cfg.now = func() time.Time { return now }
+	keepWakingCopy(t, cfg, role)
+	waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}
+	raise := func() { raiseKeptRoleWake(testwait.Context(t), cfg, role, waiting) }
+	copies := func() wakeCopy {
+		t.Helper()
+		return requireOneWakeOnEachSubject(t, "the swept-role wake", storedWakeCopies(t, harness.client, wakeKindRole, role),
+			wakeRaised{kind: wakeKindRole, name: role, key: sweptRoleWakeID(role, now)}, wakeRowProjectSubject)
+	}
+	raise()
+	shared := copies()
+	requireUnreadableOwnerMetrics(t, met, 0, 0)
+	before, policyBefore := logs.Len(), harness.logs.Len()
+	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, -1)
+	raise()
+	requireUnreadableOwnerLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "role", role, "listener_role", shared.seq, shared.seq)
+	requireUnreadableOwnerMetrics(t, met, 0, 1)
+	policy := harness.logs.String()[policyBefore:]
+	warnings := linesIn(policy, "legion wake report not published", map[string]any{"level": "WARN", "role": role})
+	if len(warnings) != 1 || warnings[0]["attempts"] != float64(1) ||
+		len(linesIn(policy, "legion wake report not published; retrying until the bus takes it", nil)) != 0 {
+		t.Errorf("the duplicate swept wake changed its one-warning/return policy:\n%s", policy)
+	}
+	if again := copies(); again.seq != shared.seq {
+		t.Errorf("the failed duplicate wake replaced shared sequence %d with %d", shared.seq, again.seq)
+	}
+	reads.Heal()
+	before = logs.Len()
+	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, 1)
+	raise()
+	reads.Heal()
+	raise()
+	requireNoUnreadableOwnerLine(t, logs.String()[before:])
+	requireUnreadableOwnerMetrics(t, met, 0, 1)
+	if again := copies(); again.seq != shared.seq {
+		t.Errorf("the recovered duplicate wake replaced shared sequence %d with %d", shared.seq, again.seq)
+	}
+}
+
+func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
+	t.Parallel()
+	reads, harness, met, logs := unreadableOwnerHarness(t)
+	const sessionID = "ses_caller_known_wake"
+	project := wakeProject{token: wakeRowProject}
+	key := agentWakeID(sessionID, id.New())
+	report := wakeReport{Kind: wakeKindAgent, Session: sessionID}
+	reportLogs := &lockedBuffer{}
+	logger := logging.NewWithWriter("wake-owner-test", reportLogs)
+	reportClock := clocktest.New(time.Now())
+	lifetime, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
+	shared := requireOneWakeOnEachSubject(t, "the original agent wake", storedWakeCopies(t, harness.client, wakeKindAgent, sessionID),
+		wakeRaised{kind: wakeKindAgent, name: sessionID, key: key}, wakeRowProjectSubject)
+	requireUnreadableOwnerMetrics(t, met, 0, 0)
+	before, policyBefore := logs.Len(), reportLogs.Len()
+	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, -1)
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
+	}()
+	retry := reportClock.Now().Add(wakeReportRetry)
+	reportClock.AwaitArmedAt(t, "the unreadable duplicate report's retry", retry)
+	requireUnreadableOwnerLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "session_id", sessionID, "listener_session", shared.seq, shared.seq)
+	requireUnreadableOwnerMetrics(t, met, 1, 0)
+	policy := reportLogs.String()[policyBefore:]
+	warnings := linesIn(policy, "legion wake report not published; retrying until the bus takes it", map[string]any{"level": "WARN"})
+	if len(warnings) != 1 || warnings[0]["attempts"] != float64(1) {
+		t.Errorf("the report did not keep its retry policy after the unreadable copy:\n%s", policy)
+	}
+	reads.Heal()
+	reportClock.Advance(wakeReportRetry)
+	testwait.Receive(t, "the healed report to finish its retry", reported)
+	published := linesIn(reportLogs.String()[policyBefore:], "legion wake report was already stored", nil)
+	if len(published) != 1 || published[0]["attempts"] != float64(2) {
+		t.Errorf("the healed report did not finish on its second attempt:\n%s", reportLogs.String()[policyBefore:])
+	}
+	requireUnreadableOwnerLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "session_id", sessionID, "listener_session", shared.seq, shared.seq)
+	requireUnreadableOwnerMetrics(t, met, 1, 0)
+	before = logs.Len()
+	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, 1)
+	publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
+	reads.Heal()
+	publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
+	requireNoUnreadableOwnerLine(t, logs.String()[before:])
+	requireUnreadableOwnerMetrics(t, met, 1, 0)
+	again := requireOneWakeOnEachSubject(t, "the recovered agent wake", storedWakeCopies(t, harness.client, wakeKindAgent, sessionID),
+		wakeRaised{kind: wakeKindAgent, name: sessionID, key: key}, wakeRowProjectSubject)
+	if again.seq != shared.seq {
+		t.Errorf("the recovered duplicate report replaced shared sequence %d with %d", shared.seq, again.seq)
 	}
 }

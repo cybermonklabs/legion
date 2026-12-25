@@ -74,10 +74,10 @@ type unreadableSeries struct {
 	writer  string
 }
 
-func (s unreadableSeries) count(subject string) string {
+func (s unreadableSeries) count(listenerWriter string) string {
 	writer := s.writer
 	if writer == "listener" {
-		writer = listenerUnreadableWriter(subject)
+		writer = listenerWriter
 	}
 	if s.counter != nil {
 		s.counter.Inc(unreadableLabels(Stream, writer)...)
@@ -86,8 +86,8 @@ func (s unreadableSeries) count(subject string) string {
 }
 
 // WithUnreadableSubjects counts each persistent stored-message miss on counter and its gauge.
-// Writer "listener" separates role and session subjects on every connection, using the bounded
-// writer labels listener_role and listener_session; other writers retain their given label.
+// Writer "listener" uses bounded listener_role and listener_session values; caller-known identity
+// refines a shared read's family. Other writers retain their configured label.
 func WithUnreadableSubjects(counter *metrics.Counter, writer string) ConnectOption {
 	return clientOption(func(o *connectOpts) {
 		if writer == "listener" {
