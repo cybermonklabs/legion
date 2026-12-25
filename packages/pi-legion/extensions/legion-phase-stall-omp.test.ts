@@ -319,7 +319,7 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
     const task = "Implement task a of STALL-2's plan.";
-    const carried = new Set<unknown>();
+    const carried: unknown[] = [];
     let asks = 0;
     const turnsSinceTask = (progress: LegionPaneProgress): Request[] => {
       const given = progress.requests.findIndex((request) => request.path === TASK_ROUTE);
@@ -339,7 +339,7 @@ test.skipIf(skip)(
         env: { LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: {
           what: "a turn after the daemon gave the task, and the card's delivery named to the daemon as carried",
-          done: (progress) => carried.size > 0 && turnsSinceTask(progress).length > 0,
+          done: (progress) => carried.length > 0 && turnsSinceTask(progress).length > 0,
         },
         answer: (url, body) => {
           if (url.pathname === OWED_ROUTE) {
@@ -348,7 +348,7 @@ test.skipIf(skip)(
           if (url.pathname !== TASK_ROUTE) return undefined;
           const fields = typeof body === "object" && body !== null ? body : {};
           if ("carried" in fields) {
-            carried.add(fields.carried);
+            carried.push(fields.carried);
             return Response.json({ task: "" });
           }
           if ("forget" in fields) return Response.json({ task: "" });
@@ -358,7 +358,7 @@ test.skipIf(skip)(
       }
     );
 
-    expect([...carried]).toEqual(["outbox:card"]);
+    expect(carried).toBeOneOf([["outbox:card"], ["outbox:card", "outbox:card"]]);
     const turns = turnsSinceTask(pane);
     expect(turns).toHaveLength(1);
     expect(userText(turns[0] as Request)).toContain(task);

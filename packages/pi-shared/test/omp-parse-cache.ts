@@ -2,12 +2,12 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { chmod, copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
-import { holdLock, nativesCache } from "./omp-natives";
+import { holdLock, nativesCache, parseCachePath } from "./omp-natives";
 
 const PARSE_CACHE = path.join(".omp", "cache", "legacy-pi-extension-cache.db");
 
 export async function keptParseCache(binary: string): Promise<string> {
-  return `${await nativesCache(binary)}.parse-cache.db`;
+  return parseCachePath(await nativesCache(binary));
 }
 
 export async function seedParseCache(kept: string, home: string): Promise<void> {

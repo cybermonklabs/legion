@@ -179,7 +179,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
 
 - A label can take Oh My Pi's native modules, and the parse cache Oh My Pi keeps of the sources of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from `//packages/pi-legion:omp_test_cache`, a build action that runs outside the label's deadline:
-  it names the action's runfiles path in `LEGION_TEST_OMP_CACHE`, as `bun_test_plugin` does, and `nativesCache` in `packages/pi-shared/test/omp-natives.ts` puts a link to them in the cache of the rule above instead of extracting them.
+  it names the action's runfiles path in `LEGION_TEST_OMP_CACHE`, and again in `BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE`, which keeps the output out of the runner's copy, as `bun_test_plugin` does.
+  `nativesCache` in `packages/pi-shared/test/omp-natives.ts` then extracts nothing: it links the natives, and copies the parse cache beside the link, in `built`, a directory of its own in the cache of the rule above.
   `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes each HOME's copy of the parse cache writable:
   Bazel leaves an action's output read-only and the copy keeps that mode, and Oh My Pi turns its parse cache off for the whole process when it cannot write the file, so every start would parse both plugins again.
 

@@ -29,7 +29,9 @@ export function nativesCache(binary: string): Promise<string> {
     const root = nativesCacheRoot();
     const built = builtCacheRoot();
     cache =
-      built === undefined ? fillNativesCache(root, binary) : takeBuiltCache(built, root, binary);
+      built === undefined
+        ? fillNativesCache(root, binary)
+        : takeBuiltCache(built, path.join(root, "built"), binary);
     caches.set(binary, cache);
   }
   return cache;
@@ -133,6 +135,10 @@ function builtCacheRoot(): string | undefined {
   return path.join(runfiles, built);
 }
 
+export function parseCachePath(cache: string): string {
+  return `${cache}.parse-cache.db`;
+}
+
 export async function writeBuiltSize(cache: string, binary: string): Promise<void> {
   await writeFile(`${cache}.size`, await binarySize(binary));
 }
@@ -165,10 +171,10 @@ async function takeBuiltCache(built: string, root: string, binary: string): Prom
   const release = await lockCache(root, digest);
   try {
     if (!(await exists(cache))) {
-      const kept = `${cache}.parse-cache.db`;
+      const kept = parseCachePath(cache);
       await rm(cache, { force: true });
       await rm(kept, { force: true });
-      await copyFile(path.join(built, `${digest}.parse-cache.db`), kept);
+      await copyFile(parseCachePath(path.join(built, digest)), kept);
       await symlink(path.join(built, digest), cache);
     }
     return cache;

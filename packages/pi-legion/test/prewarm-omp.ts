@@ -2,7 +2,12 @@ import { Database } from "bun:sqlite";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fillNativesCache, linkTree, writeBuiltSize } from "@legion/pi-shared/test/omp-natives";
+import {
+  fillNativesCache,
+  linkTree,
+  parseCachePath,
+  writeBuiltSize,
+} from "@legion/pi-shared/test/omp-natives";
 import { keepParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
 const [output] = process.argv.slice(2);
@@ -48,7 +53,7 @@ try {
   );
   const [code, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()]);
   if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
-  const kept = `${cache}.parse-cache.db`;
+  const kept = parseCachePath(cache);
   await keepParseCache(kept, home);
   if (!(await Bun.file(kept).exists())) {
     throw new Error(
