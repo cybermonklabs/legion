@@ -220,22 +220,38 @@ done
 				t.Fatal(err)
 			}
 		}
+		// The collector's share of the CPU the process's Go code took, from the runtime's estimates
+		// over its whole run: a soft memory limit that made the collector thrash would show here.
+		var gcSeconds, userSeconds float64
+		gcPath := filepath.Join(probeDir, fmt.Sprintf("%d.gccpu", r.proc(role).pid()))
+		if data, err := os.ReadFile(gcPath); err != nil {
+			t.Fatal(err)
+		} else if _, err := fmt.Sscanf(string(data), "%f %f", &gcSeconds, &userSeconds); err != nil {
+			t.Fatalf("%s: %v", gcPath, err)
+		}
+		t.Logf("A40 gc_cpu role=%s turns=%d gcSeconds=%.3f userSeconds=%.3f gcShare=%.4f", role, n, gcSeconds, userSeconds,
+			gcSeconds/max(gcSeconds+userSeconds, 1e-9))
 		if budget != "0" && (role == "run" || role == "driver") {
-			// The per-turn figures divide by every turn; this says how many ran at once.
+			// The per-turn figures divide by every turn; this says how many ran at once: each turn the
+			// budget could not hold logged once that it waits.
 			logged, err := os.ReadFile(r.proc(role).log)
 			if err != nil {
 				t.Fatal(err)
 			}
-			line, ok := "", false
+			line, ok, waited := "", false, 0
 			for l := range strings.SplitSeq(string(logged), "\n") {
 				if strings.Contains(l, "driver: memory budget") {
 					line, ok = l, true
+				}
+				if strings.Contains(l, "the memory budget holds no more turns") {
+					waited++
 				}
 			}
 			if !ok {
 				t.Fatalf("%s logged no memory budget", role)
 			}
 			t.Logf("A40 admission role=%s turns=%d %s", role, n, line)
+			t.Logf("A40 admission_waits role=%s requested=%d waited=%d", role, n, waited)
 		}
 	}
 }

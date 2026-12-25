@@ -84,6 +84,8 @@ func init() {
 			{Name: "/memory/classes/total:bytes"},
 			{Name: "/gc/cycles/total:gc-cycles"},
 			{Name: "/gc/heap/allocs:bytes"},
+			{Name: "/cpu/classes/gc/total:cpu-seconds"},
+			{Name: "/cpu/classes/user:cpu-seconds"},
 		}
 		// With a cpu-profile file, profile the CPU from the first busy phase to "settled".
 		_, cpu := os.Stat(filepath.Join(dir, "cpu-profile"))
@@ -133,6 +135,11 @@ func init() {
 				panic(err)
 			}
 			cpuMicros := (ticks.Utime.Nano() + ticks.Stime.Nano()) / 1000
+			// The collector's CPU and user Go code's, from the runtime's estimates, so far.
+			if err := os.WriteFile(filepath.Join(dir, pid+".gccpu"), fmt.Appendf(nil, "%f %f", samples[10].Value.Float64(),
+				samples[11].Value.Float64()), 0o600); err != nil {
+				panic(err)
+			}
 			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
 				inUse, released, objects, samples[3].Value.Uint64(), free, stacks, other, samples[8].Value.Uint64(),
 				samples[9].Value.Uint64(), cpuMicros); err != nil {
