@@ -168,6 +168,11 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	}
 }
 
+// TestKeepTimeLanesDrainAndSweepEachLane drains a role's other keep-time lanes on a claim while one
+// is busy, then that lane in order; and runs a pass whose read past the default lane's first copy
+// closes the pass's client. The hook closes the client, not only its connection: the client dials a
+// replacement for a lost connection at once and its later reads wait for it, so they would get
+// answers.
 func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	t.Parallel()
 	t.Run("claim drains other lanes while one is busy, then drains that lane in order", func(t *testing.T) {
@@ -238,8 +243,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
 		t.Cleanup(func() { faulty.Close() })
-		// The hook closes the client, not only its connection: the client dials a replacement for a
-		// lost connection at once and its later reads wait for it, so they would get answers.
 		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.`, before.sequence+1), 1, faulty.Close)
 		cfg := listener.cfg
 		cfg.client = faulty
