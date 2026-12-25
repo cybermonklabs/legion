@@ -162,7 +162,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				headIndex[key] = len(heads)
 				heads = append(heads, head)
 			}
-			if !hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) && !isWholeCIJob(p.name) {
+			if !hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) && !cichecks.IsWholeSuiteJob(p.name) {
 				ordinaryHeads[key] = true
 			}
 		}
@@ -222,7 +222,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				continue
 			}
 			fallback := hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA)
-			if !fallback && isWholeCIJob(p.name) {
+			if !fallback && cichecks.IsWholeSuiteJob(p.name) {
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
 					wholeCIJobAbsentText, words)
 				continue
@@ -230,7 +230,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			if !event {
 				at := legacy[headIndex[key]]
 				run := at.runs[p.name]
-				blocksFallback := gate != nil && run != nil && !isWholeCIJob(p.name) &&
+				blocksFallback := gate != nil && run != nil && !cichecks.IsWholeSuiteJob(p.name) &&
 					(run.status != ciRunCompleted || delivery.ProofOfCheckRun(run.conclusion).Verdict == model.CIStateFail)
 				if fallback && !blocksFallback {
 					subject, found := bridgeSubjects[key]

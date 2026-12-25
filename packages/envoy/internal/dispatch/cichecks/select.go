@@ -85,6 +85,10 @@ type Answer struct {
 	CIOKProvesNothing  bool
 }
 
+func IsWholeSuiteJob(name string) bool {
+	return name == "ci"
+}
+
 // Select decides each of names at head, by name.
 func Select(head Head, names []string) map[string]Answer {
 	s := selection{head: head, runs: make(map[string][]Run)}
@@ -330,13 +334,18 @@ func attemptOf(run Run, attempts []Attempt) int {
 
 func (s *selection) throughMap(name string, own choice, mapped []string) Answer {
 	answer := Answer{Mapped: true}
-	states := make([]string, len(mapped))
+	states := make([]string, 0, len(mapped))
 	var notes []string
 	var failed, unproved string
-	var ambiguous, unrecorded, unread, pending, absent bool
-	for index, mappedName := range mapped {
+	var ambiguous, unrecorded, unread, pending, absent, hasJob bool
+	for _, mappedName := range mapped {
+		if IsWholeSuiteJob(mappedName) {
+			states = append(states, mappedName+" (whole-suite job; proves no individual check)")
+			continue
+		}
+		hasJob = true
 		sub := s.choose(mappedName)
-		states[index] = mappedState(mappedName, sub)
+		states = append(states, mappedState(mappedName, sub))
 		switch sub.answer.Case {
 		case CaseAmbiguous:
 			ambiguous = true
@@ -392,7 +401,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 		answer.Case = CaseReadFailed
 	case pending:
 		answer.Case = CaseNotCompleted
-	case absent:
+	case absent || !hasJob:
 		answer.Case = CaseAbsent
 	case unproved != "":
 		answer.Conclusion = unproved

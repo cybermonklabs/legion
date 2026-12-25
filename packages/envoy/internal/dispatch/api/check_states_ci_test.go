@@ -723,6 +723,65 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a failed rollup while its suite is still running", func(t *testing.T) {
+		t.Parallel()
+		const rollup = "ci"
+		rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="ci"`, "Run the individual check.")+
+			"\n"+checkStatesBlock("k4", ciCheckOrdinary+` ci_check="`+checkStatesJobB+`"`, "Run integration."))
+		writeHead(t, rig.database, ciLaneFedRepo, ciLaneFedNumber, ciLaneFedHead, "open", rig.issue)
+		lane := newCILaneFedRig(t, rig.database.Pool)
+		workflow := ciLaneFedWorkflowRun()
+		workflow["action"] = "in_progress"
+		run := workflow["workflow_run"].(map[string]any)
+		run["status"], run["conclusion"] = "in_progress", nil
+		suite := ciLaneFedSuite()
+		suite["action"] = "requested"
+		fields := suite["check_suite"].(map[string]any)
+		fields["status"], fields["conclusion"], fields["latest_check_runs_count"] = "in_progress", nil, 2
+		lane.deliver("check_suite", suite)
+		lane.deliver("workflow_run", workflow)
+		job := func(id int64, name, status string) {
+			t.Helper()
+			data := ciLaneFedFailedRun()
+			fields := data["check_run"].(map[string]any)
+			fields["id"], fields["name"], fields["status"] = id, name, status
+			if status == "in_progress" {
+				data["action"] = "created"
+				fields["conclusion"], fields["completed_at"] = nil, nil
+			}
+			lane.deliver("check_run", data)
+		}
+		job(ciLaneFedRunID+1, checkStatesJobB, "in_progress")
+		job(ciLaneFedRunID, rollup, "in_progress")
+		lane.settle("the two running jobs")
+		for _, event := range settleOwed(t, rig) {
+			if event.Payload.CICase == ciCaseFailure {
+				t.Fatalf("the running jobs published a failure: %+v", event.Payload)
+			}
+		}
+		job(ciLaneFedRunID, rollup, "completed")
+		lane.settle("the rollup job failure")
+		recorded := lane.read()
+		var siblingRunning, rollupFailed bool
+		for _, run := range recorded.Runs {
+			siblingRunning = siblingRunning || run.Name == checkStatesJobB && string(run.Status) == "in_progress"
+			rollupFailed = rollupFailed || run.ID == ciLaneFedRunID && string(run.Conclusion) == "failure"
+		}
+		if recorded.Whole() || !siblingRunning || !rollupFailed {
+			t.Fatalf("CI intake did not record one failure and one running job in an unsettled suite: %+v", recorded)
+		}
+		events := eventsOfCheck(settleOwed(t, rig), "k3", ciLaneFedHead)
+		if len(events) != 1 || events[0].Payload.CICase != ciCaseFailure ||
+			!slices.Contains(events[0].Payload.Results, fmt.Sprintf("ci-run:%d", ciLaneFedRunID)) ||
+			events[0].Payload.Reason == model.PassSubjectReasonFail {
+			t.Errorf("the failed rollup published %v; want one failure with its run ID, without deciding the individual check", eventLines(events))
+		}
+		job(ciLaneFedRunID, rollup, "completed")
+		lane.settle("a repeat of the same rollup failure")
+		if events := eventsOfCheck(settleOwed(t, rig), "k3", ciLaneFedHead); len(events) != 0 {
+			t.Errorf("the repeated rollup failure published %v, want no new event", eventLines(events))
+		}
+	})
 }
 
 // TestTheSettlerTakesCIResultsFromDispatchsRecordAlone: the settler reads each CI job's result
@@ -983,7 +1042,7 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 
 func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *checkStatesRig) string {
 	t.Helper()
-	response := recordResult(t, handler, rig.issue, resultBody("k4", "pass", eachHeadH1, nil))
+	response := recordResult(t, handler, rig.issue, resultBody("k4", "pass", eachHeadH1, map[string]any{"role": "tester"}))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record the result while job B is absent: %d %s", response.Code, response.Body.String())
 	}

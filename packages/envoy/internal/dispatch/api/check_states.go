@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -659,6 +660,13 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
+	}
+	if run := read.failedJob; run != nil {
+		at.ciCase = run.Conclusion
+		if !cicase.Ended(at.ciCase) {
+			at.ciCase = ciCaseFailure
+		}
+		at.results = append(at.results, ciResultIDPrefix+strconv.FormatInt(run.ID, 10))
 	}
 	return at
 }

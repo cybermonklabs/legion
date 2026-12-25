@@ -136,13 +136,15 @@ func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T)
 		t.Fatalf("a pending check or a former head sent %v, want no message", messages)
 	}
 	event.Head = headOne
+	event.State, event.Reason = "unknown", "read_failed"
 	event.Mark.Seq++
 	applyRefusingNothing(t, pool, engine, event)
 	messages := roleMessagesOf(t, pool, issue)
 	if len(messages) != 1 || messages[0].Role != roleToken(t, claim.RoleImplementer) ||
 		!strings.Contains(messages[0].Body, headOne) || !strings.Contains(messages[0].Body, "k1") {
-		t.Fatalf("the failure at the current head before settlement sent %+v, want one message naming the check and head to the implementer", messages)
+		t.Errorf("the failure with undecided check standing before settlement sent %+v, want one message naming the check and head to the implementer", messages)
 	}
+	event.State, event.Reason = "no", "fail"
 	event.Mark.Seq++
 	applyRefusingNothing(t, pool, engine, event)
 	if again := roleMessagesOf(t, pool, issue); len(again) != 1 {

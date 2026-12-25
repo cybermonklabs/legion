@@ -1,4 +1,6 @@
 kind: Added
 body: |-
-  Dispatch counts the assigned tester's or attesting reviewer's result when its CI evidence verifies no runs or only skipped runs for the named job at the tested repository and commit. The whole-suite job named `ci` proves no individual check.
+  When the named job is absent or all its runs were skipped, Dispatch counts the assigned tester's result at the tested repository and commit. It counts a reviewer's result only if no testing step attests the task. A testing role defined in the selected plan takes precedence even before its step starts. The whole-suite job named `ci` proves no individual check, even when the CI checks map names it.
+  In a step-form plan, an unstarted role of unknown type can delay the reviewer's pass. Roles known not to be testing do not delay it.
   A counted run supersedes the agent's result. Its verdict survives expiration of a former head's listener record.
+  The CI event record can report a completed job failure before the suite settles, even when that job does not decide the individual check.

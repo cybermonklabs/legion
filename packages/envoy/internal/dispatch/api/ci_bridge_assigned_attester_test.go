@@ -56,25 +56,67 @@ func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
 
 func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing.T) {
 	t.Parallel()
-	const repo = "acme/widgets"
-	const project = "CIPLAN"
-	f := &listenerBridgeFixture{}
-	f.set(settledBridgeFixture(""), true, nil)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
-	issue := issueInRepository(t, handler, project, repo, "The selected plan assigns the absent-job check to its tester")
-	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
-	putPlanRecordOK(t, handler, issue.Key, uuid.NewString(), defaultPlanBody(daemonSessionOf(project), 1))
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-	response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "reviewer"}))
-	if response.Code != http.StatusCreated {
-		t.Fatalf("write the reviewer's result: %d %s", response.Code, response.Body.String())
-	}
-	result := checkOf(t, readResults(t, handler, issue.Key), "fixture")
-	if result.PassStands.Answer != model.PassStandsNo || len(result.Results) != 1 || result.Results[0].Role != "reviewer" ||
-		result.Results[0].NotCounted == "" {
-		t.Fatalf("reviewer's pass before the tester starts: standing=%+v results=%+v, want recorded but not counted",
-			result.PassStands, result.Results)
+	for _, row := range []struct{ name, roleType, startedType, want, afterStart string }{
+		{"default tester", "", "", model.PassStandsNo, ""},
+		{"custom tester", "testing", "", model.PassStandsNo, ""},
+		{"custom non-tester", "implementation", "", model.PassStandsYes, ""},
+		{"reviewer with owner acceptance", "", "", model.PassStandsYes, ""},
+		{"untyped checker starts as testing", "", "testing", model.PassStandsNo, model.PassStandsNo},
+		{"untyped checker starts as review", "", "review", model.PassStandsNo, model.PassStandsYes},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const repo = "acme/widgets"
+			const project = "CIPLAN"
+			f := &listenerBridgeFixture{}
+			f.set(settledBridgeFixture(""), true, nil)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
+			issue := issueInRepository(t, handler, project, repo, "The selected plan assigns the absent-job check")
+			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
+			body := defaultPlanBody(daemonSessionOf(project), 1)
+			if row.roleType != "" {
+				plan := createIssueDocument(t, handler, issue.Key, "plan.md",
+					":::plan_role{#checker type=\""+row.roleType+"\"}\nCheck this change.\n:::\n\n"+
+						":::plan_task{#default steps=\"implementer checker reviewer\"}\nVerify the change.\n:::\n")
+				body["source"], body["artifact_id"], body["version"] = "owner", plan.ID, 1
+				body["tasks"] = []map[string]any{{"id": "default", "block_id": "default", "steps": []string{"implementer", "checker", "reviewer"}}}
+			} else if row.startedType != "" {
+				body["tasks"] = []map[string]any{{"id": "default", "steps": []string{"implementer", "checker+reviewer"}}}
+			} else if row.name == "reviewer with owner acceptance" {
+				body["tasks"] = []map[string]any{{"id": "default", "steps": []string{"implementer", "reviewer", "acceptance:owner"}}}
+			}
+			putPlanRecordOK(t, handler, issue.Key, uuid.NewString(), body)
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+			response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "reviewer"}))
+			if response.Code != http.StatusCreated {
+				t.Fatalf("write the reviewer's result: %d %s", response.Code, response.Body.String())
+			}
+			result := checkOf(t, readResults(t, handler, issue.Key), "fixture")
+			if len(result.Results) != 1 || result.Results[0].Role != "reviewer" {
+				t.Fatalf("the reviewer's result was not recorded: %+v", result.Results)
+			}
+			if got := result.PassStands.Answer; got != row.want || (result.Results[0].NotCounted != "") != (row.want == model.PassStandsNo) {
+				t.Errorf("reviewer's pass before the custom step starts: standing=%s not_counted=%q, want standing=%s", got, result.Results[0].NotCounted, row.want)
+			}
+			gate, err := readBridgeGateChecks(t, served, repo, gatePullRequest(issue.Key, headCommit, 70))
+			if err != nil || len(gate.Checks) != 1 || gate.Checks[0].PassStands.Answer != row.want {
+				t.Errorf("legacy gate before the custom step starts: %+v (%v), want standing=%s", gate.Checks, err, row.want)
+			}
+			if row.startedType != "" {
+				step := putStepOK(t, handler, issue.Key, uuid.NewString(), map[string]any{
+					"actor": daemonSessionOf(project), "generation": 1, "task": "default", "step": 2, "kind": "step",
+					"role": "checker", "type": row.startedType, "started_at": databaseClock(t, database),
+				})
+				if step.Type != row.startedType || step.StartedAt == nil {
+					t.Fatalf("the checker did not start as %s: %+v", row.startedType, step)
+				}
+				got := checkOf(t, readResults(t, handler, issue.Key), "fixture").PassStands.Answer
+				if got != row.afterStart {
+					t.Errorf("reviewer's result after the checker starts as %s: standing=%s, want %s", row.startedType, got, row.afterStart)
+				}
+			}
+		})
 	}
 }
 

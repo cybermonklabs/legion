@@ -6,19 +6,23 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
-	reviewerHasTester = "The task's assigned tester records this check when its CI job does not run."
-	notCIResultRole   = "Only the testing step or its fallback attesting review step can decide this check when its CI job does not run."
+	reviewerHasTester    = "The task's assigned tester records this check when its CI job does not run."
+	reviewerAwaitingType = "The reviewer's pass does not count until the planned step of unknown type starts."
+	notCIResultRole      = "Only the testing step or its fallback attesting review step can decide this check when its CI job does not run."
 )
 
 type ciAttesterPlan struct {
-	plan     *workflowstore.Plan
-	readPlan bool
-	runs     []workflowstore.StepRead
-	holders  []issueRoleHolderSetRecord
+	plan      *workflowstore.Plan
+	readPlan  bool
+	roleTypes map[string]string
+	runs      []workflowstore.StepRead
+	holders   []issueRoleHolderSetRecord
 }
 
 func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]displaymodel.CheckResult) error {
@@ -82,12 +86,18 @@ func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]di
 				if err != nil {
 					return err
 				}
+				if basis.plan != nil && basis.plan.Document != nil {
+					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, *basis.plan.Document)
+					if err != nil {
+						return err
+					}
+				}
 				basis.readPlan = true
 				plans[result.IssueKey] = basis
 			}
 			var assigned bool
 			if task := basis.taskOf(step); task != nil {
-				assigned = basis.hasTester(task)
+				result.NotCounted = basis.reviewerCIReason(task, result.Verdict == "pass")
 			} else {
 				var seq *int64
 				if result.IssueKey == result.CheckIssueKey {
@@ -112,6 +122,30 @@ func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]di
 		}
 	}
 	return nil
+}
+
+func ciPlanRoleTypes(ctx context.Context, q queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
+	stored, err := versions.Text(ctx, q, doc.ArtifactID, doc.Version)
+	if err != nil {
+		return nil, fmt.Errorf("read the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
+	}
+	tree, err := stored.Tree()
+	if err != nil {
+		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
+	}
+	var roles map[string]string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "plan_role" {
+			if roleType, ok := node.Attrs.Block["type"].(string); ok {
+				if roles == nil {
+					roles = make(map[string]string)
+				}
+				roles[node.ID()] = roleType
+			}
+		}
+		return true
+	})
+	return roles, nil
 }
 
 func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.PlanTask {
@@ -167,22 +201,25 @@ func (b ciAttesterPlan) task(id string) *workflowstore.PlanTask {
 	return nil
 }
 
-func (b ciAttesterPlan) hasTester(task *workflowstore.PlanTask) bool {
-	if b.testsAt(task, 0) {
-		return true
+func (b ciAttesterPlan) reviewerCIReason(task *workflowstore.PlanTask, passing bool) string {
+	if reason := b.reviewerCIReasonAt(task, 0, passing); reason != "" {
+		return reason
 	}
 	if task.Attesters != nil {
 		for _, attester := range *task.Attesters {
-			if also := b.task(attester.Task); also != nil && b.testsAt(also, attester.Place) {
-				return true
+			if also := b.task(attester.Task); also != nil {
+				if reason := b.reviewerCIReasonAt(also, attester.Place, passing); reason != "" {
+					return reason
+				}
 			}
 		}
 	}
-	return false
+	return ""
 }
 
-func (b ciAttesterPlan) testsAt(task *workflowstore.PlanTask, at int) bool {
+func (b ciAttesterPlan) reviewerCIReasonAt(task *workflowstore.PlanTask, at int, passing bool) string {
 	place := 0
+	var waiting bool
 	for _, word := range task.Steps {
 		for _, step := range workflowstore.JoinedSteps(word) {
 			place++
@@ -191,16 +228,33 @@ func (b ciAttesterPlan) testsAt(task *workflowstore.PlanTask, at int) bool {
 			}
 			role, _, _ := strings.Cut(step, ":")
 			if role == "tester" {
-				return true
+				return reviewerHasTester
 			}
+			if kind, declared := b.roleTypes[role]; declared {
+				if kind == "testing" {
+					return reviewerHasTester
+				}
+				continue
+			}
+			started := false
 			for i := range b.runs {
 				run := &b.runs[i]
-				if run.Generation == b.plan.Generation && run.Kind == workflowstore.StepKindStep &&
-					run.Task == task.ID && run.Place == place && run.Role == role && run.Type == "testing" {
-					return true
+				if run.Generation != b.plan.Generation || run.Kind != workflowstore.StepKindStep ||
+					run.Task != task.ID || run.Place != place || run.Role != role {
+					continue
 				}
+				if run.Type == "testing" {
+					return reviewerHasTester
+				}
+				started = started || run.StartedAt != nil
+			}
+			if passing && !started && role != "implementer" && role != "reviewer" && role != workflowstore.RoleAcceptance {
+				waiting = true
 			}
 		}
 	}
-	return false
+	if waiting {
+		return reviewerAwaitingType
+	}
+	return ""
 }

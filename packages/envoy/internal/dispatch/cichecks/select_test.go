@@ -1186,6 +1186,24 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 	unitPass, racePass, raceFail := ran(12, "go / unit", 100, "success", 0), ran(11, "go / race", 100, "success", 0), ran(11, "go / race", 100, "failure", 0)
 	unitUnread, raceUnread := ran(12, "go / unit", 400, "success", 0), ran(11, "go / race", 400, "success", 0)
 	unitRunning := running(12, "go / unit", 100, 0)
+	t.Run("a mapped whole-suite pass does not prove an individual check", func(t *testing.T) {
+		t.Parallel()
+		rollup := ran(10, "ci", 100, "success", 0)
+		checkRows(t, []selectRow{
+			{
+				name: "the map names only the rollup",
+				ask:  "unit",
+				head: openHead(t, "checks:\n  unit: [ci]\n", suites, rollup),
+				want: answerWant{ciCase: CaseAbsent, mapped: true},
+			},
+			{
+				name: "the map also names an individual run",
+				ask:  "unit",
+				head: openHead(t, "checks:\n  unit: [ci, go / unit]\n", suites, rollup, unitPass),
+				want: answerWant{runs: []int64{12}, conclusion: "success", mapped: true},
+			},
+		})
+	})
 	at := func(runs ...Run) Head { return openHead(t, mapText, suites, runs...) }
 	checkRows(t, []selectRow{
 		{

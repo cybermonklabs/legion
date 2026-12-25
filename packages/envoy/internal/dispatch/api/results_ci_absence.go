@@ -82,7 +82,7 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 		head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
 		answers, runs := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
 		selected := answers[name]
-		ignored := isWholeCIJob(name)
+		ignored := cichecks.IsWholeSuiteJob(name)
 		if !ignored && eventBridgeMarker(selected).id != 0 {
 			return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
 		}
@@ -92,7 +92,7 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 		return nil
 	}
 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
-	decision := bucket.job(name, isWholeCIJob(name))
+	decision := bucket.job(name, cichecks.IsWholeSuiteJob(name))
 	if decision.problem != "" {
 		return refused(decision.problem)
 	}
@@ -107,7 +107,7 @@ func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {
 }
 
 func refuseSupersededCIResult(ctx context.Context, q queryer, check resolvedCheck, repo, sha string) error {
-	if isWholeCIJob(check.Attributes.CICheck) {
+	if cichecks.IsWholeSuiteJob(check.Attributes.CICheck) {
 		return nil
 	}
 	words := resultCheckWords(check)
@@ -177,10 +177,6 @@ const ciResultSuperseded = "the named CI job has authority at this repository an
 
 const wholeCIJobAbsentText = "Dispatch treats the whole-suite job named ci as absent for individual checks. "
 
-func isWholeCIJob(name string) bool {
-	return name == "ci"
-}
-
 func eventAbsenceVerified(recorded cievents.Head) bool {
 	return recorded.Known && !recorded.StatusOnly && recorded.Whole() &&
 		slices.ContainsFunc(recorded.Suites, func(suite cievents.Suite) bool {
@@ -235,7 +231,7 @@ func eventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
 func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, selected cichecks.Answer, runs map[int64]*ciRun,
 	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, words lineWords,
 ) (checkStateCI, error) {
-	if isWholeCIJob(name) {
+	if cichecks.IsWholeSuiteJob(name) {
 		if verified {
 			return checkStateCI{}, nil
 		}
@@ -271,7 +267,7 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
 	name string, at delivery.NewestHead, keepExpired, rememberCI bool, words lineWords,
 ) (checkStateCI, error) {
-	if isWholeCIJob(name) {
+	if cichecks.IsWholeSuiteJob(name) {
 		if problem := bucket.job(name, true).problem; problem != "" && !(keepExpired && bucket.expired) {
 			return bridgeUnread(check, name, at, problem, words), nil
 		}

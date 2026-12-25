@@ -32,8 +32,7 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 			return intake.Result{}, err
 		}
 		changed = changed || stateChanged
-		if conclusion := cievidence.Conclusion(fact.CICase); stateChanged && fact.State == "no" && fact.Reason == "fail" &&
-			conclusion.Ended() && conclusion.Class() == cievidence.ClassFail {
+		if conclusion := cievidence.Conclusion(fact.CICase); stateChanged && conclusion.Ended() && conclusion.Class() == cievidence.ClassFail {
 			if err := e.tellCheckFailure(ctx, tx, *issue, fact); err != nil {
 				return intake.Result{}, err
 			}
@@ -103,7 +102,7 @@ func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.I
 			return err
 		}
 		if first {
-			body := fmt.Sprintf("CI check %q failed for %s at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
+			body := fmt.Sprintf("The CI job for check %q failed for %s at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
 				fact.Check, prName(pr.Repo, pr.Number), fact.Head, issue.Key, fact.Check)
 			if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: recipient, Body: body}); err != nil {
 				return err

@@ -226,7 +226,23 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if _, _, got := read(); got == model.PassStandsYes {
 		t.Errorf("a same-head running check in the merge snapshot must not count the tester's pass: %s", got)
 	}
+	pr.StatusContexts = []string{"runme"}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: "runme"}}
+	if _, _, got := read(); got == model.PassStandsYes {
+		t.Errorf("a same-named status hid the running check in the merge snapshot: %s", got)
+	}
 	pr.RunningChecks = nil
+	pr.FailedChecks = []string{"other", "runme"}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: "runme", Conclusion: "failure", Failed: true}}
+	if _, _, got := read(); got != model.PassStandsNo {
+		t.Errorf("a same-named status hid the failed check in the merge snapshot: %s", got)
+	}
+	pr.CheckRuns = nil
+	if _, _, got := read(); got != model.PassStandsYes {
+		t.Errorf("a failed commit status without the job displaced the tester's pass: %s", got)
+	}
+	pr.StatusContexts = nil
+	pr.FailedChecks = []string{"other"}
 	check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
 	if _, err := database.Pool.Exec(t.Context(), `update document_blocks set text_sha256 = repeat('a', 64)
 		where artifact_id = $1::uuid and block_id='fixture'`, check.ArtifactID); err != nil {
