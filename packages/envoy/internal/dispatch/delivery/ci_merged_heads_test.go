@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -21,11 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// keptAppID is the App id every run of these rows names, so a row that drops it reads as a change.
 const keptAppID = "15368"
 
-// keptRun is one row of ci_merged_head_runs. writtenAt is its written_at in microseconds, so two
-// reads of an unchanged row compare equal.
 type keptRun struct {
 	name, status, conclusion, url, appID, observedAt, source string
 	id                                                       int64
@@ -33,7 +31,6 @@ type keptRun struct {
 	writtenAt                                                int64
 }
 
-// keptRuns is every row ci_merged_head_runs holds at sha, by check key.
 func keptRuns(t *testing.T, ctx context.Context, pool *store.Pool, sha string) map[string]keptRun {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -60,8 +57,6 @@ func keptRuns(t *testing.T, ctx context.Context, pool *store.Pool, sha string) m
 	return kept
 }
 
-// wantKept fails unless kept holds one row for each check of record, and nothing else, each the
-// record's run as written by pull request number through source.
 func wantKept(t *testing.T, what string, kept map[string]keptRun, record cistore.State, number int, source string) {
 	t.Helper()
 	if len(kept) != len(record.Checks) {
@@ -77,22 +72,19 @@ func wantKept(t *testing.T, what string, kept map[string]keptRun, record cistore
 	}
 }
 
-// recordRun writes a run of pull request number of owner/repo at sha as the listener's webhook
-// route does, naming keptAppID and completed (or started) at a time its id orders.
 func (r *recordWatchRig) recordRun(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(id) * time.Second).Format(time.RFC3339)
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
-		AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
-		URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
+	if err := writeRecord(r.t, func() error {
+		return r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+			AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+			URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+			Status: status, Conclusion: conclusion, ObservedAt: observed})
+	}); err != nil {
 		r.t.Fatalf("record run %d of %s/%s#%d at %.7s: %v", id, owner, repo, number, sha, err)
 	}
 }
 
-// settlerRecord is the record of acme/tools' pull request number at sha as Dispatch's check states
-// settler reads it: every key of the head, in any case of the repository's name, folded
-// (cistore.WithSettlerLookup).
 func (r *recordWatchRig) settlerRecord(number int, sha string) cistore.State {
 	r.t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
@@ -110,8 +102,6 @@ func (r *recordWatchRig) settlerRecord(number int, sha string) cistore.State {
 	return record
 }
 
-// expireRecord removes the record of owner/repo's pull request number at sha from the bucket as the
-// bucket's MaxAge does: every message of its key leaves the stream with no marker.
 func (r *recordWatchRig) expireRecord(owner, repo string, number int, sha string) {
 	r.t.Helper()
 	js, err := jetstream.New(r.conn)
@@ -128,8 +118,6 @@ func (r *recordWatchRig) expireRecord(owner, repo string, number int, sha string
 	}
 }
 
-// closeEnvelope is the `pull_request` envelope of acme/tools' pull request number closing at sha,
-// merged or not.
 func closeEnvelope(number int, sha string, merged bool) map[string]string {
 	return map[string]string{
 		"kind": "pr", "action": "closed", "repo": marksRepo, "number": strconv.Itoa(number), "author": "octocat",
@@ -139,21 +127,16 @@ func closeEnvelope(number int, sha string, merged bool) map[string]string {
 	}
 }
 
-// toolsPullRequest is the subject of acme/tools' pull request number's `pull_request` envelopes.
 func toolsPullRequest(number int) string {
 	return contracts.GithubResourceSubject("acme", "tools", "pr", strconv.Itoa(number))
 }
 
-// deliverClose publishes GitHub delivery delivery of acme/tools' pull request number closing at sha
-// (closeEnvelope) and waits for the intake to acknowledge it.
 func deliverClose(t *testing.T, client *bus.Client, number int, delivery, sha string, merged bool) {
 	t.Helper()
 	publishDelivery(t, client, toolsPullRequest(number), delivery, closeEnvelope(number, sha, merged))
 	awaitAcknowledged(t, client)
 }
 
-// settleChecks publishes the listener's settlement of acme/tools' pull request number at sha and
-// waits for the intake to acknowledge it.
 func settleChecks(t *testing.T, client *bus.Client, number int, sha string) {
 	t.Helper()
 	publishGitHubEnvelope(t, client, contracts.GithubSubject("acme", "tools", fmt.Sprintf("pr.%d.checks", number)),
@@ -161,7 +144,6 @@ func settleChecks(t *testing.T, client *bus.Client, number int, sha string) {
 	awaitAcknowledged(t, client)
 }
 
-// headState is the state of acme/tools' pull request number and the head it is stored at.
 func headState(t *testing.T, ctx context.Context, pool *store.Pool, number int) (state, head string) {
 	t.Helper()
 	if err := pool.QueryRow(ctx, `select state, head_sha from pull_request_heads where repo = $1 and number = $2`, marksRepo, number).
@@ -171,11 +153,6 @@ func headState(t *testing.T, ctx context.Context, pool *store.Pool, number int) 
 	return state, head
 }
 
-// TestAMergeKeepsTheCIRunsOfItsFinalHead: a `closed` envelope of a merged pull request has the
-// intake keep, in ci_merged_head_runs, each run the listener's record holds of its final head under
-// any case spelling of the repository, folded as the settler folds them. The same delivery again
-// changes no row, and the close of a pull request that was not merged keeps nothing, though its head
-// has a record.
 func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -213,11 +190,6 @@ func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 	}
 }
 
-// TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing: the merge of a pull request whose final head
-// the bucket holds no record of keeps nothing and is acknowledged; so is one where NATS has no CI
-// bucket at all, which is no read that a redelivery mends, and the intake logs a WARN naming the
-// bucket and the pull request. One whose record overflowed keeps nothing, and the intake logs a
-// WARN naming the head.
 func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("no CI bucket", func(t *testing.T) {
@@ -284,8 +256,6 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	})
 }
 
-// failingFirstRecords answers its first read through first, after calling atFirst, and every
-// later one through then.
 type failingFirstRecords struct {
 	first, then CIRecords
 	atFirst     func()
@@ -300,12 +270,6 @@ func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha
 	return f.then.Head(ctx, owner, repo, number, sha)
 }
 
-// TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery: the intake's first read of the
-// record of a merged head goes through a NATS client that is closed, the read a lost connection
-// makes, so the merge keeps nothing and is handed back with its WARN; its redelivery reads the
-// record through the intake's own client and keeps the runs. The first delivery's head write pages
-// the pull request's commits, its head being a branch of its own repository; the redelivery, whose
-// head write that delivery made, asks GitHub nothing.
 func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -346,6 +310,8 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 
 	merge := closeEnvelope(105, head, true)
 	merge["head_repo"] = marksRepo
+	merge["title"] = "A change"
+	merge["body"] = "Follows ACME-1."
 	publishDelivery(t, client, toolsPullRequest(105), testID(t), merge)
 	awaitAcknowledged(t, client)
 	handBacks := 0
@@ -362,6 +328,161 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 			pages, first, all-first)
 	}
 	wantKept(t, "after the redelivery of the merge of #105", keptRuns(t, r.ctx, r.pool, head), r.settlerRecord(105, head), 105, "merge")
+}
+
+func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, table string
+		configured  bool
+	}{
+		{"head write without delivery settings", "pull_request_heads", false},
+		{"head write with delivery settings", "pull_request_heads", true},
+		{"CI write with delivery settings", "ci_merged_head_runs", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRecordWatchRig(t, testnats.URL(t))
+			rig.openBucket()
+			if tc.configured {
+				seedDeliverySettings(t, rig.ctx, rig.pool)
+			}
+			const number = 106
+			head := sha("e")
+			rig.recordRun("acme", "tools", number, head, "unit", 1301, "completed", "success")
+			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
+				t.Fatal(err)
+			}
+			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			answerToolsMerge(t, fake, number)
+			github := fake.newTestClient()
+			tuning := tuningFor(t)
+			tuning.headWriteMaxDeliveries = 1
+			startIntake(t, newIntake(tuning, client, rig.pool, deliveryTestLeases(t, rig.pool), github,
+				events.NewBroker(), loadedSettingsCache(t, rig.ctx, rig.pool), NewAttributor()))
+			awaitBoundDurable(t, client)
+
+			guid := testID(t)
+			merge := closeEnvelope(number, head, true)
+			merge["head_repo"] = "acme/fork"
+			publishDelivery(t, client, toolsPullRequest(number), guid, merge)
+			awaitAcknowledged(t, client)
+			owed := func() bool {
+				t.Helper()
+				var got bool
+				if err := rig.pool.QueryRow(rig.ctx, `select exists (select from delivery_owed_envelopes where delivery_guid = $1)`, guid).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if !owed() {
+				t.Fatal("intake acknowledged without retaining the envelope")
+			}
+			if tc.configured {
+				var stored bool
+				if err := rig.pool.QueryRow(rig.ctx, `select exists (select from delivery_pull_requests where repo = 'acme/tools' and number = $1)`, number).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if !stored {
+					t.Errorf("the merge was not stored while the %s write failed", tc.table)
+				}
+			}
+			pass := NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client))
+			pass.runOnce(rig.ctx)
+			if !owed() {
+				t.Error("replay cleared the envelope while its write still failed")
+			}
+			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" drop constraint reject_replay_test_write"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.pool.Exec(rig.ctx, `update delivery_owed_envelopes set next_attempt_at = now() where delivery_guid = $1`, guid); err != nil {
+				t.Fatal(err)
+			}
+			pass.runOnce(rig.ctx)
+			if owed() {
+				t.Error("replay kept the envelope after its writes could succeed")
+			}
+			if state, got := headState(t, rig.ctx, rig.pool, number); state != "merged" || got != head {
+				t.Errorf("stored head = %s at %s, want merged at %s", state, got, head)
+			}
+			wantKept(t, "after replay", keptRuns(t, rig.ctx, rig.pool, head), rig.settlerRecord(number, head), number, "merge")
+		})
+	}
+}
+
+// A saved merge whose head write, or whose final head's CI keep, fails on every replay still gets
+// its timeline row from one pass whose permission check passes, and keeps its saved row for the
+// write that failed. A pass whose permission check fails writes no timeline row and backs the
+// saved row off once.
+func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		table  string
+		denied bool
+	}{{"pull_request_heads", false}, {"ci_merged_head_runs", false}, {"pull_request_heads", true}} {
+		t.Run(fmt.Sprintf("%s denied=%t", tc.table, tc.denied), func(t *testing.T) {
+			rig := newRecordWatchRig(t, testnats.URL(t))
+			rig.openBucket()
+			seedDeliverySettings(t, rig.ctx, rig.pool)
+			const number = 107
+			head := sha("f")
+			rig.recordRun("acme", "tools", number, head, "unit", 1302, "completed", "success")
+			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
+				t.Fatal(err)
+			}
+			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			answerToolsMerge(t, fake, number)
+			if tc.denied {
+				fake.permissions["actions"] = "none"
+			}
+			merge := closeEnvelope(number, head, true)
+			merge["head_repo"] = "acme/fork"
+			raw, err := json.Marshal(merge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guid := testID(t)
+			oweEnvelope(t, rig.ctx, rig.pool, guid, fmt.Sprintf("notifications.github.acme.tools.pr.%d", number), string(raw), "")
+			NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client)).runOnce(rig.ctx)
+			var stored bool
+			var attempts int64
+			if err := rig.pool.QueryRow(rig.ctx, `select
+				exists (select from delivery_pull_requests where repo = 'acme/tools' and number = $1),
+				coalesce((select attempts from delivery_owed_envelopes where delivery_guid = $2), -1)`, number, guid).Scan(&stored, &attempts); err != nil {
+				t.Fatal(err)
+			}
+			if stored == tc.denied || attempts != 1 {
+				t.Errorf("after one pass while the %s write fails: timeline row stored %t, saved row's failed replays %d (-1: no row); want stored %t and 1", tc.table, stored, attempts, !tc.denied)
+			}
+		})
+	}
+}
+
+func answerToolsMerge(t *testing.T, fake *fakeGitHub, number int) {
+	t.Helper()
+	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": number, "title": "feat: a tool", "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", number),
+			"user": map[string]any{"login": "octocat"}, "state": "closed", "merged": true,
+			"created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+		})
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+			"message": "feat: a tool", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+		}}})
+	})
 }
 
 // TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead: once a pull request merged, the listener's
@@ -418,11 +539,6 @@ func TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead(t *testing.T) {
 	}
 }
 
-// TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling: RecordMergedHeadCI keeps a record's
-// runs only where pull_request_heads holds the pull request merged at the head, under any spelling
-// of its repository, as a writer with no delivery (a backfill) calls it; a write under another
-// spelling folds into the same rows. MergedHeadCI reads them under any spelling, and answers false
-// for a head or a repository it keeps nothing of.
 func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -480,9 +596,6 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 	}
 }
 
-// TestAKeptRunTakesTheAppIDItsRecordNamesInEitherOrder: a copy of a kept run that differs from the
-// kept row in the App id alone moves the row to the copy that names the App, and a copy that names
-// none leaves a row that names it as it is.
 func TestAKeptRunTakesTheAppIDItsRecordNamesInEitherOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

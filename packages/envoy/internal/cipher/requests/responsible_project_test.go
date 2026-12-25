@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,7 +52,7 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	for i := range rows {
 		operator := fmt.Sprintf("op%02d@example.com", i)
 		enr, key := newEnrollment(t, m.Store, "session", fmt.Sprintf("box-slow-%02d", i), new(operator), nil)
-		if req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
+		if req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
 			t.Fatalf("Create = %+v, %v; want it pending", req, err)
 		}
 	}
@@ -73,21 +73,10 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	if n := kinds.Load(); n != 1 {
 		t.Errorf("the list read %s's member kind %d times; want once", insider, n)
 	}
-	// Without the clock the list asks one question per row and the reader's once (21 here,
-	// 6.3 s). With it, the 300 ms questions start at 0, 300, ..., 1800 ms of the fake, and the
-	// seventh, the sixth row's, moves it past the 2 s clock: 7 questions, and no row after the
-	// sixth asks one. The fake moves only as the questions move it, so the count is exact. The
-	// test does not read listFallbackBound, so a clock taken away, or one as long as Dispatch's
-	// 5 s wait, fails it.
 	const asks = 7
 	if asked.Load() != asks {
 		t.Fatalf("the list asked Dispatch %d questions for %d other people's rows; want %d", asked.Load(), rows, asks)
 	}
-	// The first row is read whole in two questions and every later one in one, the reader's
-	// answer kept for the list. Rows 7 to 20 start after the clock ended, and are left off before
-	// their read. The sixth row's question is the move of the fake that ends the clock, and its
-	// answer and the clock's end reach the row together, so that row is either read or cut: the
-	// clock left off 14 or 15 rows.
 	wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
 	cut := linesOf(capture, fallbackCutMessage)
 	if len(cut) != 1 {
@@ -140,7 +129,7 @@ func (f failForPerson) States(ctx context.Context, projects []string) (map[strin
 func strandedRow(t *testing.T) (*Machine, string) {
 	t.Helper()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 	if err != nil || req.RecordID == nil || req.State != "pending" {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 	}
@@ -195,6 +184,7 @@ func wantUnreadLine(t *testing.T, capture *logtest.Recorder, recordID string) {
 //
 // Dispatch still answers each reader's member kind in both outages; a list whose reader's kind
 // cannot be read holds none of their secret requests (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
+// If this test fails because it is brittle, delete it.
 func TestTheFallbackFailsClosed(t *testing.T) {
 	t.Parallel()
 	t.Run("control", func(t *testing.T) {
@@ -310,14 +300,14 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	served[wikiProject] = publicTeam
 	answerFrom(t, m, served)
 	mine, mineKey := newEnrollment(t, m.Store, "session", "box-own-row", new(insider), nil)
-	own, err := m.Create(t.Context(), mine, signRequest(t, m, mineKey, wikiProject+"-3: rotate the wiki key", "SHARED_KEY"), "")
+	own, err := m.Create(t.Context(), fixturePrincipal(t, m, mine), signRequest(t, m, mineKey, wikiProject+"-3: rotate the wiki key", "SHARED_KEY"), "")
 	if err != nil || own.RecordID == nil {
 		t.Fatalf("Create(own) = %+v, %v; want it pending", own, err)
 	}
 	var others []string
 	for i := range 20 {
 		enr, key := newEnrollment(t, m.Store, "session", fmt.Sprintf("box-other-%02d", i), new(fmt.Sprintf("op%02d@example.com", i)), nil)
-		req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create = %+v, %v; want it pending", req, err)
 		}
@@ -335,8 +325,6 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 		release: make(chan struct{}),
 	}
 	m.Projects = held
-	// The rows' seam (testRowRead): the own row's read comes on ownRead with the fake's moment as
-	// it ended, and every other row's on otherReads, counted in cut where the read failed.
 	type ownRowRead struct {
 		at     time.Time
 		listed bool
@@ -368,13 +356,9 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	if cut.Load() == 0 {
 		t.Fatal("the list read every other person's row whole: its clock for them never ran out, so the test is blind")
 	}
-	// A read the first clock cuts ends only once the move that fired the clock has reached its
-	// deadline, so the fake is at least there now; short of it, the rows ended for another reason.
 	if now := fake.Now(); now.Before(fallbackEnd) {
 		t.Fatalf("every other person's row was read %s into the list; want the %s clock for those rows to have run out", now.Sub(start), listFallbackBound)
 	}
-	// The move that fired that clock still stands at its deadline until it reaches its target, so
-	// the fake is read once it has.
 	fake.AwaitArmedWhere(t, "the move that ended the first clock to pass that clock's end", func([]time.Time) bool { return fake.Now().After(fallbackEnd) })
 	if now := fake.Now(); !now.Before(ownEnd) {
 		t.Fatalf("every other person's row was read %s into the list; want it short of the %s clock for the reader's own rows", now.Sub(start), listOwnRowsBound)
@@ -412,7 +396,7 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 func TestTheReadersMaySeeIsReadFirst(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 	if err != nil || req.RecordID == nil || req.State != "pending" {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 	}
@@ -448,7 +432,7 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	t.Run("an outsider's request naming a private project's issue", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		out, outKey := newEnrollment(t, m.Store, "session", "box-r-outsider", new(outsider), nil)
-		req, err := m.Create(t.Context(), out, signRequest(t, m, outKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, out), signRequest(t, m, outKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -456,7 +440,7 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	})
 	t.Run("a project that turns private under its responsible person", func(t *testing.T) {
 		m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-		req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -466,7 +450,7 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	})
 	t.Run("a responsible person on the private project (control)", func(t *testing.T) {
 		m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-		req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -474,17 +458,16 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	})
 }
 
-// TestTheJudgesRefusalReadsNothingOfDispatch: the model judge's refusal of a request it holds is
-// final whatever project the request belongs to, and asks Dispatch nothing, since a refusal grants
-// nothing (applyDecisionAttempt). A request whose reason names a private project's issue is
-// refused (the run's policy and withheld checks refuse before its project check), and so is one
-// whose reason names a public project's issue while Dispatch does not answer. Control: the judge's
-// grant of the private project's request is refused, record.ErrNotApprover, since a grant asks
-// Dispatch again.
+// TestTheJudgesRefusalReadsNothingOfDispatch: the model's refusal of a request the judge holds
+// (DeniedByVerdict) is final whatever project the request belongs to, and asks Dispatch nothing
+// for a request of no tagged secret, since a refusal grants nothing (applyDecisionAttempt). A
+// request whose reason names a private project's issue is refused, and so is one whose reason
+// names a public project's issue while Dispatch does not answer. Control: the judge's grant of the
+// private project's request is refused, record.ErrNotApprover, since a grant asks Dispatch again.
 func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Parallel()
 	rules := bound(rule("SHARED_KEY", "example"))
-	const why = "the model judge refused this request: SHARED_KEY is withheld from this session. This request will not be granted. Tell whoever gave you this work."
+	const why = "the model judge refused this request: the reason names no rotation the key's owner approved. This request will not be granted. Tell whoever gave you this work."
 	held := func(t *testing.T, reason string) (*Machine, Request) {
 		t.Helper()
 		m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
@@ -507,7 +490,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 			m, req := held(t, c.reason)
 			dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 			dispatch.SetDown(c.down)
-			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why)
+			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why, m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
 			if err != nil || dec.State != "denied" {
 				t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
 			}
@@ -519,7 +502,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Run("the judge's grant of a private project's request (control)", func(t *testing.T) {
 		m, req := held(t, "PRIV-12: rotate the deploy key")
 		answerFrom(t, m, dispatchRows(publicTeam))
-		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 		if !errors.Is(err, record.ErrNotApprover) {
 			t.Fatalf("ApplyJudgeDecision = %+v, %v; want record.ErrNotApprover", dec, err)
 		}

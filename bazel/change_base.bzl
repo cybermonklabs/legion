@@ -1,12 +1,16 @@
 """change_base: the files a test compares at the change base, as a repository of their bytes.
 
-The change base is the commit a change lands onto. CI names it in LEGION_BASE_SHA, which
-.github/scripts/ci-leg.sh exports to every Bazel command of a test leg from the targets job's
-base.txt; for a run outside GitHub Actions that has no base, it exports the no-base fact
-CI_COMPARISON_KIND=none in its place (.github/ci-notes/ci-job-targets.md#the-comparison-base). A
-repository rule sees the whole of Bazel's client environment, so a developer names a base the same
-way, `LEGION_BASE_SHA=<commit> bazel test <target>` (or --repo_env=LEGION_BASE_SHA=<commit>), and
-Bazel fetches the repository again whenever either variable changes.
+For a run with a base, LEGION_BASE_SHA names the commit and LEGION_BASE_SNAPSHOTS
+names an absolute directory of snapshots prepared by bazel/stage-change-base.py.
+The CI job stages the snapshots once before it runs Bazel.
+For a local run from the repository root:
+
+    base=$(git merge-base HEAD origin/main)
+    snapshots=$(mktemp -d)
+    python3 bazel/stage-change-base.py "$base" "$snapshots/base"
+    LEGION_BASE_SHA="$base" LEGION_BASE_SNAPSHOTS="$snapshots/base" bazel test <target>
+
+Bazel reads the staged archive, not Git's object store or the network.
 
 A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
@@ -14,27 +18,63 @@ A change_base repository holds:
              bazel-diff, the repository-cache fill);
   paths      the paths it reads, one a line: a file's, or a directory's, which ends in /;
   files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
-             each file below a directory's path, which bazel/change-base.sh reads from the
-             checkout's objects, or from its origin where the checkout lacks the commit;
-and one target, :base, whose file is state and whose runfiles hold paths and files/. None of them
-holds the base's commit id: a test's key holds the bytes it compares, so a new base that holds the
-same bytes leaves the key, and the cached result, as they were.
+             each file below a directory's path, as read by bazel/change-base.sh.
+  files.tar  with archive = True, in place of files/: those files packed by
+             bazel/change-base-archive.sh, sorted at their paths below files/, with mode 0644,
+             time 0 and owner 0. A directory that holds a BUILD file is a package of its own
+             that :base's glob cannot read, so a test that compares it uses the archive;
+  names      with names: the filename patterns, one per line;
+  named      under `base`, with names: the byte-sorted, NUL-terminated paths of files anywhere
+             in the base whose own names match one of the patterns (change-base.sh --name).
+The :base target holds state as its file and the other outputs as runfiles. None of the outputs
+holds the commit id, so changing to a base with the same contents preserves the test key.
 
-A CI_COMPARISON_KIND other than none, that fact beside a LEGION_BASE_SHA, and a base
-change-base.sh cannot read (a LEGION_BASE_SHA that is no full commit id among them: a key on a ref
-name would not follow the ref) each fail the fetch, naming why.
+A base without its snapshot, a snapshot from a different commit or selection,
+and any CI_COMPARISON_KIND other than none (or none together with a base) fail
+repository resolution.
 """
 
 _BUILD = """\
 filegroup(
     name = "base",
     srcs = ["state"],
-    data = ["paths"] + glob(["files/**"], allow_empty = True),
+    data = {data} + glob(["files/**"], allow_empty = True),
     visibility = ["//visibility:public"],
 )
 """
 
+def _extract_snapshot(rctx, commit):
+    if len(commit) not in (40, 64) or commit.strip("0123456789abcdef"):
+        fail("change_base: LEGION_BASE_SHA=%r is not a full commit id" % commit)
+    name = rctx.original_name
+    directory = rctx.getenv("LEGION_BASE_SNAPSHOTS", "")
+    if not directory.startswith("/"):
+        fail("change_base: @%s requires LEGION_BASE_SNAPSHOTS with an absolute directory; run python3 bazel/stage-change-base.py %s <directory>" % (name, commit))
+    archive = rctx.path(directory).get_child(name + ".tar")
+    rctx.watch(archive)
+    if not archive.exists:
+        fail("change_base: missing snapshot %s for LEGION_BASE_SHA=%s" % (archive, commit))
+    rctx.extract(archive, watch_archive = "no")
+
+    manifest = rctx.path("snapshot.json")
+    if not manifest.exists:
+        fail("change_base: %s has no snapshot.json" % archive)
+    expected = {
+        "archive": rctx.attr.archive,
+        "commit": commit,
+        "name": name,
+        "names": rctx.attr.names,
+        "paths": rctx.attr.paths,
+    }
+    actual = json.decode(rctx.read(manifest, watch = "no"))
+    if actual != expected:
+        fail("change_base: wrong snapshot in %s: expected %s, got %s" % (archive, expected, actual))
+    rctx.delete(manifest)
+
 def _change_base_impl(rctx):
+    for pattern in rctx.attr.names:
+        if not pattern or "/" in pattern or "\n" in pattern:
+            fail("change_base: names holds %r: a pattern of a file's own name holds no / and no newline" % pattern)
     commit = rctx.getenv("LEGION_BASE_SHA", "")
     kind = rctx.getenv("CI_COMPARISON_KIND", None)
     if kind != None:
@@ -45,26 +85,27 @@ def _change_base_impl(rctx):
         state = "none"
     elif commit:
         state = "base"
-        reader = rctx.path(rctx.attr._reader)
-        rctx.watch(reader)
-        result = rctx.execute(
-            ["bash", reader, rctx.path(rctx.attr._workspace).dirname, commit, rctx.path(".")] + rctx.attr.paths,
-            timeout = 600,
-        )
-        if result.return_code != 0:
-            fail("change_base: cannot read the change base LEGION_BASE_SHA=%s: %s" % (commit, result.stderr.strip()))
+        _extract_snapshot(rctx, commit)
     else:
         state = "unset"
     rctx.file("state", state + "\n", executable = False)
     rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
-    rctx.file("BUILD.bazel", _BUILD, executable = False)
+    data = ["paths"]
+    if state == "base" and rctx.attr.archive:
+        data.append("files.tar")
+    if rctx.attr.names:
+        rctx.file("names", "".join([pattern + "\n" for pattern in rctx.attr.names]), executable = False)
+        data.append("names")
+    if state == "base" and rctx.attr.names:
+        data.append("named")
+    rctx.file("BUILD.bazel", _BUILD.format(data = repr(data)), executable = False)
 
 change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
+        "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
+        "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
-        "_reader": attr.label(default = "//bazel:change-base.sh", allow_single_file = True),
-        "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
     doc = "The bytes the change base, LEGION_BASE_SHA, holds at paths, or the no-base fact, as the target :base.",
 )

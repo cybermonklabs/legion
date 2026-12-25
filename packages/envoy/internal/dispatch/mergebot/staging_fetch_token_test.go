@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -29,21 +30,19 @@ func TestMergeBotStagingInitialBuildAuthenticatesItsFetch(t *testing.T) {
 	fetchLog := filepath.Join(bin, "fetches")
 	const token = "test-token"
 	header := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	// The file origin has no authentication option. Reject unauthenticated fetches at the
-	// transport boundary, then delegate authenticated fetches and every other command to git.
 	script := fmt.Sprintf(`#!/bin/sh
 for arg do
  if [ "$arg" = fetch ]; then
-  if [ "$GIT_CONFIG_VALUE_0" != %q ]; then
-   printf 'refused\n' >> %q
+  if [ "$GIT_CONFIG_VALUE_0" != %s ]; then
+   printf 'refused\n' >> %s
    printf 'authenticated origin requires the request token\n' >&2
    exit 1
   fi
-  printf 'authorized\n' >> %q
+  printf 'authorized\n' >> %s
  fi
 done
-exec %q "$@"
-`, "Authorization: Basic "+header, fetchLog, fetchLog, realGit)
+exec %s "$@"
+`, shellword.Word("Authorization: Basic "+header), shellword.Word(fetchLog), shellword.Word(fetchLog), shellword.Word(realGit))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +70,7 @@ exec %q "$@"
 	r.group.Members = []mergebot.Member{{Number: 1, Head: req.Members[0].Head}}
 	r.recordGroup(t)
 	r.b.Modes = mergebot.Modes{req.Repo: mergebot.ModeStage}
-	r.b.Builder = worker() // A cold clone must fetch; neither control warms this worker.
+	r.b.Builder = worker()
 	r.g.noRuns = true
 	mergebot.StagingStepForTest(t.Context(), r.b, req.Repo)
 	staging, _, found, err := r.s.InFlightStaging(t.Context(), req.Repo)
@@ -90,7 +89,7 @@ func TestMergeBotStagingARefusedInitialBuildTokenFetchesNothing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	pending := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members}
-	if started, err := r.s.StartStaging(t.Context(), pending); err != nil || !started {
+	if started, err := r.s.StartStaging(t.Context(), pending, nil); err != nil || !started {
 		t.Fatalf("start pending build = %t, %v", started, err)
 	}
 	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")

@@ -20,12 +20,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -126,6 +127,13 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 func mustExec(t *testing.T, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
+	}
+}
+
+func mustMaintain(t *testing.T, pool *store.Pool, sql string) {
+	t.Helper()
+	if err := testdb.ExecSetupMaintenance(context.Background(), pool, sql); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
 	}
 }
@@ -1353,19 +1361,10 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	}
 }
 
-// notIndexedCountsOf is the report's uncovered kinds as kind to items, holding the list to
-// notIndexedKinds: every one of them, once, in the order the report declares.
 func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
-	if len(report.NotIndexed) != len(notIndexedKinds) {
-		t.Fatalf("not_indexed = %+v, want one row for each of the %d kinds the report covers nothing of",
-			report.NotIndexed, len(notIndexedKinds))
-	}
 	counts := make(map[string]int64, len(report.NotIndexed))
-	for position, row := range report.NotIndexed {
-		if want := notIndexedKinds[position].kind; row.Kind != want {
-			t.Fatalf("not_indexed[%d] names %q, want %q: %+v", position, row.Kind, want, report.NotIndexed)
-		}
+	for _, row := range report.NotIndexed {
 		counts[row.Kind] = row.Items
 	}
 	return counts

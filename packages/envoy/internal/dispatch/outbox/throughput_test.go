@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,15 +32,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// busyPoolSize is the shared pool's size in the busy case. A full pool is what the case needs, of
-// any size; filling one of production's store.sharedPoolSize would hold that many server
-// connections while the other packages' tests share the server, past a default Postgres's
-// hundred.
 const busyPoolSize = 8
 
-// busySharedPool holds every connection in the shared pool until the test ends.
-// The outbox pool derived from it must make progress despite there being no
-// capacity in the pool the API uses.
 func busySharedPool(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
 	config := database.Pool.Config().Copy()
@@ -63,10 +56,6 @@ func busySharedPool(t *testing.T, database *store.Store) *store.Store {
 	return busy
 }
 
-// seedThroughputBacklog appends count events across issues issues, each routed to role:reviewer,
-// alternating a plain human message (its issue topic and the role route) and a human reply to a
-// session's message (those and the session's own topic, after a lookup of the parent's author).
-// It returns the events in id order.
 func seedThroughputBacklog(t *testing.T, database *store.Store, broker *events.Broker, issues, count int) []model.Event {
 	t.Helper()
 	keys, parents := seedLoadMessageIssues(t, database, issues)
@@ -77,14 +66,6 @@ func seedThroughputBacklog(t *testing.T, database *store.Store, broker *events.B
 	return appendEvents(t, database, broker, written...)
 }
 
-// seedCommentReplyBacklog appends count events across issues issues. Every second event is a
-// person's reply in a comment thread, on one of issues/2 issues that a session (claimant-N) claimed
-// and that have no route. Each such thread is on a passage of the issue's document, which session
-// writer-N wrote, and holds the person's root comment and writer-N's reply, so the reply reaches
-// its issue topic, the claimant's topic and writer-N's topic. The other events are as
-// seedThroughputBacklog's, on the other issues/2 issues, each routed to role:reviewer: a plain
-// human message and a human reply to a session's message in turn. It returns the events in id
-// order.
 func seedCommentReplyBacklog(t *testing.T, database *store.Store, broker *events.Broker, issues, count int) []model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -143,14 +124,6 @@ func seedCommentReplyBacklog(t *testing.T, database *store.Store, broker *events
 	return appendEvents(t, database, broker, written...)
 }
 
-// seedUnclaimedCommentBacklog inserts the project TT and issues issues TT-1 on, with no route and
-// no claim, and appends count events across them: a person's comments, two on each issue in turn.
-// The issue's primary document (artifacts.is_primary) was written by session writer-N, and holds a
-// thread with the person's root comment and a reply from session replier-N. The first comment is
-// on the issue's conversation and reaches its issue topic and writer-N's topic, through the query
-// of the issues' primary documents. The second is a reply in the thread, which reaches its issue
-// topic, writer-N's topic and replier-N's topic, through that query and the query of the threads'
-// sessions. It returns the events in id order.
 func seedUnclaimedCommentBacklog(t *testing.T, database *store.Store, broker *events.Broker, issues, count int) []model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -211,7 +184,6 @@ type loadComment struct {
 	root *string
 }
 
-// seedLoadComments inserts the load's comments in one round trip, in event order.
 func seedLoadComments(t *testing.T, database *store.Store, author []byte, comments []loadComment) []string {
 	t.Helper()
 	var batch pgx.Batch
@@ -237,8 +209,6 @@ func commentEvent(comment loadComment, id string, author model.Actor) model.Even
 	}
 }
 
-// seedLoadMessageIssues inserts the project TT and its role-routed issues, each
-// with a parent message from a different session.
 func seedLoadMessageIssues(t *testing.T, database *store.Store, issues int) ([]string, []string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -282,8 +252,6 @@ func seedLoadMessageIssues(t *testing.T, database *store.Store, issues int) ([]s
 	return keys, parents
 }
 
-// loadMessage is a human message on key's issue, numbered index, and a reply to
-// the session's message parent when reply is set.
 func loadMessage(index int, key, parent string, reply bool) model.Event {
 	message := model.Message{ID: fmt.Sprintf("message-%d", index), IssueKey: new(key), Body: "Load"}
 	if reply {
@@ -295,7 +263,6 @@ func loadMessage(index int, key, parent string, reply bool) model.Event {
 	}
 }
 
-// unpublishedCount is how many of database's events are not yet marked published.
 func unpublishedCount(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -306,8 +273,6 @@ func unpublishedCount(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// streamMessages reads every message the notification stream holds, in stream order: the one walk
-// of the stream the checks of what it holds share (streamOrder, assertKeptLaneInOrder).
 func streamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -321,8 +286,6 @@ func streamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
 	if info.State.Msgs == 0 {
 		return nil
 	}
-	// Read the snapshot in one ordered delivery instead of one request per
-	// sequence. Check every sequence; a gap must still fail the read.
 	sub, err := js.SubscribeSync(">", natsgo.BindStream(bus.Stream), natsgo.OrderedConsumer(), natsgo.StartSequence(info.State.FirstSeq))
 	if err != nil {
 		t.Fatalf("subscribe to the stream snapshot: %v", err)
@@ -353,8 +316,6 @@ func streamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
 	return messages
 }
 
-// streamOrder is streamMessages read as the dispatch event id each message carries, grouped by
-// subject, and the ids of all of them in stream order.
 func streamOrder(t *testing.T, conn *natsgo.Conn) (map[string][]int64, []int64) {
 	t.Helper()
 	bySubject := map[string][]int64{}
@@ -367,7 +328,6 @@ func streamOrder(t *testing.T, conn *natsgo.Conn) (map[string][]int64, []int64) 
 	return bySubject, all
 }
 
-// envelopeEventID is the dispatch event id data's envelope carries (sourceEventID).
 func envelopeEventID(t *testing.T, data []byte) int64 {
 	t.Helper()
 	var envelope contracts.Envelope
@@ -377,8 +337,6 @@ func envelopeEventID(t *testing.T, data []byte) int64 {
 	return sourceEventID(t, envelope)
 }
 
-// sourceEventID is the dispatch event id envelope was made of, for a caller that has decoded it
-// already.
 func sourceEventID(t *testing.T, envelope contracts.Envelope) int64 {
 	t.Helper()
 	id, err := strconv.ParseInt(envelope.SourceEventID, 10, 64)
@@ -388,7 +346,6 @@ func sourceEventID(t *testing.T, envelope contracts.Envelope) int64 {
 	return id
 }
 
-// ascending reports the first position at which ids decreases, or -1.
 func firstDescent(ids []int64) int {
 	for index := 1; index < len(ids); index++ {
 		if ids[index] < ids[index-1] {
@@ -398,29 +355,19 @@ func firstDescent(ids []int64) int {
 	return -1
 }
 
-// throughputHolder is the session that holds role:reviewer, every load issue's route, in the
-// throughput rig.
 const throughputHolder = "ses_reviewer"
 
-// throughputRig is a real NATS server with its notification stream, the deployed bus client
-// reaching it through a latency proxy, a direct connection that reads what arrived and on which
-// role:reviewer's self-subscribed holder takes every forward and answers none, and a migrated
-// database whose shared pool is kept busy.
 type throughputRig struct {
 	database *store.Store
 	client   *bus.Client
 	reader   *natsgo.Conn
 	broker   *events.Broker
 	clock    *clocktest.Fake
-	// role is every forward the role's holder received, in arrival order, and marks the markers
-	// it took (markers.await).
-	roleMu sync.Mutex
-	role   []int64
-	marks  markers
+	roleMu   sync.Mutex
+	role     []int64
+	marks    markers
 }
 
-// outstandingSends counts sends across the windows of one drain. In the backlog cases it
-// withholds their answers from the outbox until the outstanding count reaches the floor.
 type outstandingSends struct {
 	Publisher
 	mu          sync.Mutex
@@ -431,12 +378,10 @@ type outstandingSends struct {
 	stop        <-chan struct{}
 }
 
-// WindowUntil wraps the real window, so every send of it is counted.
 func (c *outstandingSends) WindowUntil(deadline func() time.Time) bus.Sender {
 	return outstandingWindow{Sender: c.Publisher.WindowUntil(deadline), sends: c}
 }
 
-// began counts one more send outstanding and keeps the peak.
 func (c *outstandingSends) began() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -449,22 +394,18 @@ func (c *outstandingSends) began() {
 	}
 }
 
-// answered counts one fewer send outstanding.
 func (c *outstandingSends) answered() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.outstanding--
 }
 
-// peakOutstanding is the most sends that were outstanding at any one moment so far.
 func (c *outstandingSends) peakOutstanding() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.peak
 }
 
-// outstandingWindow counts sends and relays their real answers after the gate opens.
-// Probe goes straight through, as Connected and ConnectionChanged do on the publisher.
 type outstandingWindow struct {
 	bus.Sender
 	sends *outstandingSends
@@ -482,8 +423,6 @@ func (s outstandingWindow) Request(subject string, item contracts.Envelope, opts
 	return s.count(s.Sender.Request(subject, item, opts))
 }
 
-// count marks a send outstanding until it can relay the answer. It waits for ready before
-// taking the answer, and abandons the relay if stop wins either wait.
 func (s outstandingWindow) count(answer <-chan error) <-chan error {
 	s.sends.began()
 	relayed := make(chan error, 1)
@@ -503,7 +442,6 @@ func (s outstandingWindow) count(answer <-chan error) <-chan error {
 	return relayed
 }
 
-// proxyChunkClock signals the driver as soon as the proxy arms a chunk's delay.
 type proxyChunkClock struct {
 	*clocktest.Fake
 	armed chan struct{}
@@ -524,8 +462,6 @@ func (c proxyChunkClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// runProxyClock drains the armed chunk delays whenever the proxy signals, with the
-// shared wait's poll as a fallback. The test goroutine joins the driver at cleanup.
 func runProxyClock(t *testing.T, c proxyChunkClock) {
 	t.Helper()
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -586,8 +522,6 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	return rig
 }
 
-// seedRoleHolders writes live self-subscribed holders directly to the buckets
-// the outbox reads. It does not start the listener's registry watchers.
 func seedRoleHolders(t *testing.T, client *bus.Client, holders map[string]string) {
 	t.Helper()
 	stamp := fixtureTime.UnixMilli()
@@ -619,72 +553,25 @@ func (r *throughputRig) roleArrivals() []int64 {
 	return append([]int64(nil), r.role...)
 }
 
-// The outbox sends while its earlier sends are unanswered, which is what lets it publish a
-// backlog at well above the rate Dispatch creates events under load (2.3 to 4.5 a second in
-// production) when every NATS round trip carries a remote hub's latency and the API keeps the
-// shared database pool busy, and it keeps the order consumers rely on: each issue's events reach
-// each of its destinations in id order - its subject on the stream, a session's own subject, the
-// role's holder, forwarded to and acknowledged by the stream (the Legion daemon fences an issue's
-// facts on their sequence and drops one older than the last it applied). Different issues' events
-// interleave as their sends' answers allow. It does so for a backlog of messages, for one whose
-// half are a person's replies in comment threads, which take the issue's claimant and a query of
-// the threads' sessions, and for one of a person's comments on issues with no route and no claim,
-// which take a query of the issues' primary documents' sessions and, for a reply, of the threads'
-// sessions. The destinations each event type reached are logged for comparison; the count of
-// destinations is checked last, so a publisher that reaches fewer still reports its order.
-//
-// The verdict is how many sends the outbox holds outstanding at once. The gate releases answers
-// at minOutstanding, regardless of machine load. The rate and drain time are logged on the proxy
-// clock for each case. They are not wall-time measurements or verdicts (see THROUGHPUT.md).
-//
-// The burst cases put a batch of messages on one issue, the shape whose events share every
-// destination, so each destination takes them one round trip after another, and log the drain
-// time: from the outbox's start until every event is marked published. One issue is one chain, so
-// they hold only a few sends outstanding and reach no floor; the drain time is the reading.
 func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 	t.Parallel()
 	const (
-		backlogIssues = 20
-		// Fill one claim and leave another round of events across the owners.
-		backlogCount = batchSize + backlogIssues
-		burstCount   = batchSize
-		// minOutstanding is the fewest sends a correct drain holds outstanding at its peak, in
-		// the non-burst cases. Measured three ways under 48 busy loops on a 2-CPU box on
-		// 2026-11-09, with a backlog of 2 * batchSize. The product held 50 (messages), 55
-		// (comment replies) and 60 (unclaimed comments), the same figure in each of three runs.
-		// The product with concurrentBatches cut to 1 and the sends unchanged held 50, 55 and 60
-		// too, so the reading is one batch's own overlap and not the scan's batches running side
-		// by side. A drain patched to issue one chain and wait for its answer before the next
-		// held 3 in every non-burst case. The floor sits between the two: 20 is 6.7 times the
-		// serialized drain's 3. With the backlog at batchSize + backlogIssues, 120 non-burst
-		// readings in two build Jobs on 4-CPU nodes on 2026-11-28 (the package run whole and the
-		// row run by name) mostly read 50, 55 and 56 to 60 again; the lowest was 34, 1.7 times
-		// the floor, and 12 of the 120 were under 45.
+		backlogIssues  = 20
+		backlogCount   = batchSize + backlogIssues
+		burstCount     = batchSize
 		minOutstanding = 20
 	)
 	for _, load := range []struct {
-		name string
-		seed func(t *testing.T, database *store.Store, broker *events.Broker, issues, count int) []model.Event
-		// stream is how many messages the stream holds on the issue topics and the sessions' own
-		// subjects once count events of the load are published, the role's forwards aside.
+		name   string
+		seed   func(t *testing.T, database *store.Store, broker *events.Broker, issues, count int) []model.Event
 		stream func(count int) int
-		// routed is how many of count events of the load take the role route, each forwarded to
-		// the role's holder, whose agent subject the stream captures too.
 		routed func(count int) int
-		// burst is whether the load also runs as a single-issue burst.
-		burst bool
+		burst  bool
 	}{
-		// Both issue subjects for each event, and the replies' author topic.
 		{"messages", seedThroughputBacklog, func(count int) int { return 2*count + count/2 }, func(count int) int { return count }, true},
-		// Both issue subjects for each event, the claimant and document writer for each comment
-		// reply, and the author for each message reply.
 		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 3*count + count/4 }, func(count int) int { return count / 2 }, false},
-		// Both issue subjects and the primary document writer for each comment, and the thread
-		// replier for each reply.
 		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 3*count + count/2 }, func(int) int { return 0 }, false},
 	} {
-		// Each case has its own database and NATS server. Run them beside
-		// one another so each still has real concurrent work around its drain.
 		t.Run(load.name, func(t *testing.T) {
 			t.Parallel()
 			for _, tc := range []struct {
@@ -759,8 +646,6 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 						if strings.HasPrefix(subject, "notifications.dispatch.issue.") {
 							ownerSubjects++
 						}
-						// The holder's subject carries every issue's forwards, interleaved as their
-						// acknowledgements allow: the order is each issue's.
 						byIssue := map[string][]int64{}
 						for _, id := range ids {
 							byIssue[issueOf[id]] = append(byIssue[issueOf[id]], id)
@@ -774,10 +659,6 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 					if ownerSubjects != 2*issues {
 						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, 2*issues)
 					}
-					// Each event is marked published once the stream acknowledged its sends, and the
-					// holder is handed its forward on a connection of its own, which can take the
-					// last of them just after that acknowledgement on a busy machine: the holder is
-					// read once it has taken every forward the outbox sent it (markers.await).
 					rig.marks.await(t, rig.client, contracts.LegacyAgentSubject(throughputHolder))
 					routed := load.routed(count)
 					roles := rig.roleArrivals()
@@ -803,10 +684,6 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 	}
 }
 
-// logDestinations logs, for each event type of seeded, how many destinations its events reached
-// on average: the stream messages that carry them, the role's forwards among them, since the
-// stream captures the holder's agent subject. A reply in a comment thread counts apart from a
-// comment that starts one.
 func logDestinations(t *testing.T, name string, seeded []model.Event, stream []int64) {
 	t.Helper()
 	types := make(map[int64]string, len(seeded))
@@ -829,22 +706,16 @@ func logDestinations(t *testing.T, name string, seeded []model.Event, stream []i
 	}
 }
 
-// runOutbox runs the outbox as cmd/dispatch wires it, on database's outbox pool, publishing through
-// client and resolving role routes from the role and session buckets on client's connection, until
-// the returned func stops it.
 func runOutbox(t *testing.T, database *store.Store, client *bus.Client, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, wiredOutbox(t, database, client, client, broker))
 }
 
-// wiredOutbox builds an outbox without running it, so a test can set its clock or wrap its publisher.
 func wiredOutbox(t *testing.T, database *store.Store, client *bus.Client, publisher Publisher, broker *events.Broker) *Outbox {
 	t.Helper()
 	return wiredOutboxJudgedBy(t, database, client, publisher, broker, roles.Windows{})
 }
 
-// wiredOutboxJudgedBy is wiredOutbox whose role holders are judged by windows. A roleRig dates its
-// registrations on roleRigNow, so a row on one passes roles.Windows{Now: roleRigNow}.
 func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *bus.Client, publisher Publisher, broker *events.Broker, windows roles.Windows) *Outbox {
 	t.Helper()
 	pool, err := database.Pool.Outbox()

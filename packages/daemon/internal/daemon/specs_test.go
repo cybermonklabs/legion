@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -26,13 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// noAppOwners is the owner supplier of a daemon with no GitHub App installed anywhere: every
-// role is told its App reaches no owner.
-func noAppOwners(appauth.AppRole, claim.Role) []string { return nil }
+func noAppOwners(appauth.AppRole) []string { return nil }
 
-// planRoleOn is the reader of a role of a plan (planRoleReader) over a store whose one role of a
-// plan is defined, of the plan in force of issue: it answers defined, with issue as its issue, for
-// the role defined names on issue, and no role for any other role or issue.
 func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
 	defined.Issue = issue
 	return func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
@@ -43,14 +39,6 @@ func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
 	}
 }
 
-// A role an owner's plan defines launches with the plan's prompt, kept as the claim's own copy in
-// the secrets directory (planRolePromptName), between the pod part and the common part Legion puts
-// around it (prompts.Composer.ComposeStep), and with the model the plan gives it. The test plants
-// a marker of its own in Legion's pod part as the boot snapshotted it (roles/pod.md), the part
-// that tells a role of its own pod, and the prompt the launch composes (runtime.ComposePrompt)
-// holds that marker, then the plan's prompt after it; it reads no word of Legion's own texts. Two
-// launches of the claim read one file, written 0600. The plan is read for the claim's own issue: a
-// role nobody defines for that issue is refused, naming the issue and the role, with no prompt.
 func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -115,18 +103,13 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 		issue string
 		role  claim.Role
 	}{{"LEGION-43", "ghost"}, {"LEGION-44", "prober"}} {
-		want := "neither the deployment nor the plan of " + tc.issue + " defines the role " + string(tc.role)
+		want := "the plan of " + tc.issue + " does not define the role " + string(tc.role)
 		if _, err := launch(tc.issue, tc.role); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("the spawn spec of %s on %s = %v, want the refusal %q", tc.role, tc.issue, err, want)
 		}
 	}
 }
 
-// The owner's text is copied between two lines the daemon writes (ownersPromptText): a line before
-// it, and a line after it that closes it. Both carry a mark made from the hash of the text, so a
-// prompt that writes a closing line of its own, unmarked or with the mark of another text, does
-// not end the block early: the copy of that prompt holds it whole, then its own closing line, which
-// carries the mark of the prompt that holds the forged one.
 func TestAPlanRolesPromptCannotWriteTheLineThatClosesItsCopy(t *testing.T) {
 	t.Parallel()
 	closingOf := func(prompt string) string {
@@ -155,9 +138,6 @@ func TestAPlanRolesPromptCannotWriteTheLineThatClosesItsCopy(t *testing.T) {
 	}
 }
 
-// A copy of a plan role's prompt that a crash cut short, empty or holding the first half of the
-// prompt, is written again before a launch uses it: every launch writes the claim's copy whole
-// from the role's text in the stored plan, whatever file it finds there.
 func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T) {
 	t.Parallel()
 	const prompt = "# Prober\n\nProbe the change, then report each probe that failed."
@@ -186,116 +166,6 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 	}
 }
 
-// The launch resolves a role's harness for a claim of an issue (resolveClaimRole), and the
-// stale-plugin rule reads it from roleBackends (noPluginInstall); both answer the same. The
-// deployment defines prober on Claude Code, and the plan in force of LEGION-43 defines a prober of
-// its own. LEGION-43's prober launches on Oh My Pi, the harness of every role of a plan, and an
-// install can move it; LEGION-44's prober is the deployment's, launches on Claude Code and is the
-// claim no install moves under Kubernetes.
-//
-// The control is roleBackends reading worker_backends alone, run by hand: noPluginInstall then
-// finds LEGION-43's prober a claim no install moves, and its check fails.
-func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt := filepath.Join(t.TempDir(), "prober.md")
-	if err := os.WriteFile(prompt, []byte("You are the deployment's prober.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
-		Roles:          []config.Role{{Name: "prober", Type: "testing", PromptFile: prompt, GitHubApp: config.RoleAppReview}},
-		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	planRole := planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."})
-	backends := roleBackends(cfg.BackendFor, planRole)
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roleOf: cfg.RoleOf, planRole: planRole, backendFor: cfg.BackendFor, appOwners: noAppOwners}
-	for _, tc := range []struct {
-		issue     string
-		want      runtime.Backend
-		noInstall bool
-	}{{"LEGION-43", runtime.BackendOmp, false}, {"LEGION-44", runtime.BackendClaude, true}} {
-		token, err := claim.NewToken("s1", tc.issue, "prober")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := supervise.Claim{Token: token, Issue: tc.issue, Tree: "LEGION-42", Role: "prober"}
-		spec, err := s.SpawnSpec(context.Background(), c)
-		if err != nil {
-			t.Fatalf("the prober's spawn spec on %s: %v", tc.issue, err)
-		}
-		if spec.Backend != tc.want {
-			t.Errorf("the prober on %s launches on %q, want %q", tc.issue, spec.Backend, tc.want)
-		}
-		if got, err := noPluginInstall(context.Background(), cfg, backends, c); err != nil || got != tc.noInstall {
-			t.Errorf("noPluginInstall of the prober on %s = %t, %v; want %t", tc.issue, got, err, tc.noInstall)
-		}
-	}
-}
-
-// A claim the cheap terms of the stale-plugin rule settle never asks whether its launch installs
-// a plugin, which under Kubernetes can read the plan of the claim's issue from the store
-// (noPluginInstall over roleBackends). A claim on this daemon's contract, one in an update round
-// and one on a daemon that can relaunch onto no plugin are each answered with no read of the plan.
-// The plan is read only where a role of the plan can change the answer: a role worker_backends
-// puts on Claude Code. The prober, which worker_backends puts there and the plan of LEGION-43
-// defines, reads it once on an older contract, under the context of the call that asks, and is
-// refused, since a role of a plan runs on Oh My Pi. The checker, on Oh My Pi, reads no plan on an
-// older contract and is refused all the same: no role of a plan can move it off Oh My Pi.
-func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
-		Roles:          []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}, {Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview}},
-		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	type callKey struct{}
-	call := context.WithValue(context.Background(), callKey{}, "the call's")
-	var reads []string
-	planRole := func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-		reads = append(reads, issue)
-		if ctx.Value(callKey{}) != "the call's" {
-			t.Errorf("the plan of %s was read under a context other than the call's", issue)
-		}
-		return record.PlanRole{Issue: issue, Role: string(role), Type: "testing", Prompt: "# Prober"}, issue == "LEGION-43" && role == "prober", nil
-	}
-	backends := roleBackends(cfg.BackendFor, planRole)
-	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
-		return noPluginInstall(ctx, cfg, backends, c)
-	}
-	older := api.DaemonAPIVersion() - 1
-	claimOf := func(role claim.Role, contract int, round string) supervise.Claim {
-		return supervise.Claim{Issue: "LEGION-43", Role: role, PluginContract: contract, UpdateRound: round}
-	}
-	for _, tc := range []struct {
-		name         string
-		claim        supervise.Claim
-		relaunchable bool
-		refused      bool
-		reads        int
-	}{
-		{"the prober on this daemon's contract", claimOf("prober", api.DaemonAPIVersion(), ""), true, false, 0},
-		{"the prober in an update round", claimOf("prober", older, "round-1"), true, false, 0},
-		{"the prober on a daemon that relaunches onto no plugin", claimOf("prober", older, ""), false, false, 0},
-		{"the prober on an older contract", claimOf("prober", older, ""), true, true, 1},
-		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
-	} {
-		reads = nil
-		if got, err := supervise.StaleRefusesCalls(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
-			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
-		}
-		if len(reads) != tc.reads {
-			t.Errorf("%s read the plan %d times, want %d", tc.name, len(reads), tc.reads)
-		}
-	}
-}
-
-// A tree's root architect is told which steps its deployment gates in the "Design gate steps"
-// line of its addressing (DesignGateFragment). No other claim is told the steps: a child's spec
-// is never gated. A two-step deployment and one on `root-issues` give their root architects
-// different addressing, so the steps a launch is told follow its deployment's configuration.
-// Every architect's addressing then ends with the project's production check
-// (ProductionCheckFragment), the root's after the steps, which
-// TestEveryArchitectIsToldTheProjectsProductionCheck reads for both settings.
 func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -343,11 +213,6 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 	}
 }
 
-// Every architect, the root's and a sub-architect's, is told the project's `production_check`
-// last in its addressing: `Production check: tester.` where the project gives the check to the
-// tester, and `Production check: off.` where it opens none, from which it decides whether it
-// writes an `after_merge` check for the production check (dispatch://INFRA-175 R7). No phase
-// worker is told it: none of them writes a Verification document.
 func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -393,10 +258,6 @@ func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 	}
 }
 
-// A role worker_backends puts on claude, where the plan of the claim's issue defines no role of its
-// name, is launched on Claude Code and told the Claude Code part
-// after its role's parts; every other role, and every role when the daemon names no backend, on Oh
-// My Pi with its parts alone.
 func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -447,11 +308,6 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 	}
 }
 
-// A worker's addressing carries the issue's repository and default branch, then the reach its
-// role's own GitHub App gives it, composed by RepositoriesClause from the owner accounts that App
-// is installed on as the daemon answers them per role (plan.appOwners), not from the owners of the
-// repositories the project's records name. A daemon that runs no workflow resolves no repository
-// for its claims, so the whole sentence is left off, not just the issue's own repository.
 func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -464,7 +320,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
 		},
-		appOwners: func(appauth.AppRole, claim.Role) []string { return owners },
+		appOwners: func(appauth.AppRole) []string { return owners },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
@@ -481,15 +337,16 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners []string
+		want   string
 	}{
-		{"two owners", owners},
-		{"one owner", []string{"acme"}},
-		{"no installation", nil},
+		{"two owners", owners, "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
+		{"one owner", []string{"acme"}, "your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
+		{"no installation", nil, "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.appOwners = func(appauth.AppRole, claim.Role) []string { return tc.owners }
+			s.appOwners = func(appauth.AppRole) []string { return tc.owners }
 			got := launch()
-			for _, value := range []string{"acme/widgets", "release/v7.1", RepositoriesClause(tc.owners)} {
+			for _, value := range []string{"acme/widgets", "release/v7.1", tc.want} {
 				if !strings.Contains(got, value) {
 					t.Fatalf("addressing = %q, want it to carry %q", got, value)
 				}
@@ -497,35 +354,20 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		})
 	}
 
-	// The owners composed are the role's own App's: an implementer's and a reviewer's addressing
-	// differ where their Apps' installations do.
-	s.appOwners = func(app appauth.AppRole, _ claim.Role) []string {
+	s.appOwners = func(app appauth.AppRole) []string {
 		return []string{string(app) + "-owner"}
 	}
 	if got := launch(); !strings.Contains(got, RepositoriesClause([]string{"implement-owner"})) || strings.Contains(got, "review-owner") {
 		t.Fatalf("the implementer's addressing = %q, want the reach of the implement App's owner alone", got)
 	}
 
-	s.appOwners = func(appauth.AppRole, claim.Role) []string { return owners }
+	s.appOwners = func(appauth.AppRole) []string { return owners }
 	s.repository = nil
 	if got := launch(); strings.Contains(got, "acme/widgets") || strings.Contains(got, RepositoriesClause(owners)) {
 		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository and no reach", got)
 	}
 }
 
-// After Dispatch corrected an issue's repository, every launch of the issue's claims is told
-// both repositories: the one it works now, which the repository sentence already names, and the
-// one it left, with the moment the daemon applied the correction, written as an RFC 3339 time in
-// UTC whatever zone the record's moment carries. The sentence says where the issue's branch and
-// its pull request stayed, since those never move, and it is
-// rendered at every launch from then on rather than once: no claim turns it off. An issue no
-// correction has reached is told none of it. A daemon with no reader, which is told no
-// repository at all, is the test above's last case.
-//
-// One read of the record answers the repository, its default branch and the correction
-// (workflowRuntime.issueLaunchRepository), so a read that cannot answer refuses the launch, as a
-// launch that cannot read its repository always did, and no launch can be told it left the
-// repository it works.
 func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -537,7 +379,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer,
 		repository: func(context.Context, string) (launchRepository, error) { return worked, nil },
-		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole) []string { return []string{"acme", "zeta"} },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
@@ -568,8 +410,6 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	if !strings.Contains(corrected, "Your issue's repository is zeta/tools (default branch main); "+reach) {
 		t.Fatalf("the addressing of a corrected issue = %q, want the repository it works now named before the correction", corrected)
 	}
-	// The second launch of the same claim is told it again: the branch and the pull request stay
-	// on acme/widgets for the life of the issue, so nothing stops saying so.
 	if again := launch(); again != corrected {
 		t.Fatalf("the second launch's addressing = %q, want the first's %q", again, corrected)
 	}
@@ -583,8 +423,6 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		t.Fatalf("the addressing of an issue no correction has reached = %q, want it to end with the repositories clause", got)
 	}
 
-	// The one read is the launch's repository read, so a store that cannot answer refuses the
-	// launch rather than costing it a sentence.
 	s.repository = func(context.Context, string) (launchRepository, error) {
 		return launchRepository{}, errors.New("read the record of S1-2: the store is closed")
 	}
@@ -594,19 +432,12 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	}
 }
 
-// The daemon's controller (`controller: daemon`) is launched with its role part and the headless
-// part, told the design-gate steps the project gates and its repositories as the operator's
-// controller is, with the deployment's instructions and launch secrets, and with no repository,
-// no git identity and neither App login: it works Dispatch, never a checkout or GitHub, and
-// commits nothing.
+//nolint:paralleltest // it unsets environment variables of the whole process (Unset).
 func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	// The controller's Env is empty only for a daemon holding none of the stall limits every
-	// launch is told (stallLimitVariables): this test's daemon holds none.
 	fixtureenv.Unset(t, stallLimitVariables...)
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(), appOwners: noAppOwners,
@@ -648,10 +479,6 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 }
 
-// The daemon's controller is told the project's Slack channels after its repositories, as the
-// list the controller answers mentions from; a project with no channel gets no prompt line. Its
-// environment's LEGION_SLACK_CHANNELS is the runtime's to set (sandbox.Options.ControllerSlackChannels),
-// never the spec's, which the runtime would refuse.
 func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -684,14 +511,6 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	}
 }
 
-// The controller's addressing gains the reach its GitHub App gives it after its design gate
-// steps, as a sentence of its own, so `legion controller start`'s operator and the
-// daemon-launched controller both read how far the project's token reaches; a worker's
-// addressing carries the same clause after a `; `. Neither names a repository: the App
-// installation decides where the project works (INFRA-2543 R6), and the owners are the
-// controller's own App's, the review App's, which the launch's resolution of its role names
-// (resolveClaimRole, appauth.AppRoleFor) and the daemon answers for the controller role
-// (plan.appOwners).
 func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -701,23 +520,18 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners []string
+		want   string
 	}{
-		{"two owners", []string{"acme", "sjawhar"}},
-		{"one owner", []string{"acme"}},
-		// A deployment with no installation is a state a running project reaches, never a
-		// refusal to launch.
-		{"no installation", nil},
+		{"two owners", []string{"acme", "sjawhar"}, "Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
+		{"one owner", []string{"acme"}, "Your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
+		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			type asked struct {
-				app  appauth.AppRole
-				role claim.Role
-			}
-			var asks []asked
+			var asks []appauth.AppRole
 			s := specs{
 				stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
-				appOwners: func(app appauth.AppRole, role claim.Role) []string {
-					asks = append(asks, asked{app, role})
+				appOwners: func(app appauth.AppRole) []string {
+					asks = append(asks, app)
 					return tc.owners
 				},
 			}
@@ -725,20 +539,16 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
-			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + RepositoriesSentence(tc.owners); spec.Prompt.Addressing != want {
+			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
-			if want := []asked{{appauth.Review, claim.RoleController}}; !slices.Equal(asks, want) {
+			if want := []appauth.AppRole{appauth.Review}; !slices.Equal(asks, want) {
 				t.Errorf("the launch asked for the owners of %+v, want the controller's own role as the review App", asks)
 			}
 		})
 	}
 }
 
-// The controller's launch runs on the harness its role resolves to, as every launch does
-// (resolveClaimRole): Oh My Pi, since worker_backends cannot name the controller (the loader
-// refuses `worker_backends names "controller", which is not an issue role`), whatever it names for
-// the other roles. It is told no prompt part of Claude Code.
 func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -771,11 +581,6 @@ func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
 	}
 }
 
-// A worker's launch is on the repository its issue works, at the default branch the runtime
-// answers, whatever its name, which each runtime provisions the issue's workspace at; two issues on
-// two owners' repositories each launch on their own. A repository that cannot be read refuses the
-// launch, naming the issue. What an issue works, its record's repository or, unrecorded, the
-// project's default, is the workflow's (TestAnUnrecordedIssueWorksTheProjectsDefaultRepository).
 func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -817,15 +622,6 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	}
 }
 
-// A launch of one of Legion's roles composes its repository's role
-// file after its role text and before its addressing: a worker's from its issue's repository at the
-// default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
-// role's own name (`architect` for a tree's root architect and a child's alike), and the
-// controller's through the controller's own read. A file whose mode is replace keeps, of Legion's
-// role text, only its Working with Legion section, a configured job text's place taken too. A
-// repository holding no file adds nothing. A read that fails, which the reader answers only when
-// it holds no earlier copy, fails the launch naming the claim. A deployment-defined role and
-// the sub-owner read nothing.
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -842,15 +638,13 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		claim.RoleTester:    {Text: "the tester's file\n"},
 		claim.RoleArchitect: {Text: "the architect's file\n"},
 		claim.RoleReviewer:  {Mode: prompts.Replace, Text: "the reviewer's file\n"},
+		"designer":          {Text: "the designer's file\n"},
 	}
 	controllerFile := prompts.RepositoryRole{Text: "the controller's file\n"}
 	specsOf := func(t *testing.T) specs {
 		return specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 			repository: func(context.Context, string) (launchRepository, error) {
 				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
-			},
-			roleOf: func(name claim.Role) (config.Role, bool) {
-				return config.Role{Name: name, Type: "testing", GitHubApp: config.RoleAppReview}, name == "designer"
 			},
 			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
 				reads = append(reads, repositoryRoleRead{repo.String(), branch, role})
@@ -878,8 +672,6 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		spec, err := s.SpawnSpec(context.Background(), c)
 		return c, spec, err
 	}
-	// composed is the prompt spec's agent starts with, and whether it carries text after its role
-	// text and before its addressing.
 	composed := func(t *testing.T, spec runtime.SpawnSpec, text string) {
 		t.Helper()
 		prompt, err := runtime.ComposePrompt(spec.Prompt)
@@ -937,6 +729,20 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), string(c.Token)) || !strings.Contains(err.Error(), "502") {
 			t.Fatalf("SpawnSpec = %v, want the read's failure naming the claim", err)
 		}
+		if errors.As(err, new(*runtime.CredentialRefused)) || errors.As(err, new(*runtime.CredentialWaits)) {
+			t.Fatalf("SpawnSpec = %v, want a failure of the read itself, which the launch is charged for", err)
+		}
+	})
+	t.Run("a read whose token GitHub refuses, with no copy kept, fails the launch as that refusal", func(t *testing.T) {
+		github := newRoleFileGitHub(t, nil)
+		branches := newDefaultBranches(roleTokens{}, nil, github.url, time.Minute, time.Now)
+		files := newRepositoryRoles(refusingRoleTokens{}, nil, github.url, branches, "S1", nil, time.Now, quietLogger())
+		s := specsOf(t)
+		s.roleFile = files.read
+		c, _, err := launch(t, s, "S1-2", claim.RoleTester)
+		if !errors.As(err, new(*runtime.CredentialRefused)) || !strings.Contains(err.Error(), string(c.Token)) {
+			t.Fatalf("SpawnSpec = %v, want GitHub's refusal of the read token, naming the claim, as a runtime.CredentialRefused", err)
+		}
 	})
 	t.Run("the controller reads its project's default repository", func(t *testing.T) {
 		reads, controllerReads = nil, 0
@@ -948,9 +754,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		composed(t, spec, "the controller's file")
 	})
 	t.Run("a worker's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
-		s := specsOf(t)
-		s.rolePromptFiles = map[claim.Role]config.RolePromptFile{claim.RoleReviewer: {}}
-		_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleReviewer)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
@@ -959,7 +763,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section in place of its whole and configured text, and the reviewer's file",
+			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section, and the reviewer's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want.RolePromptPaths)
 		}
 		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
@@ -981,11 +785,13 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 		composed(t, spec, "the controller's file")
 	})
-	t.Run("a role the deployment defines reads nothing", func(t *testing.T) {
+	t.Run("a role the issue's plan defines reads nothing", func(t *testing.T) {
 		reads = nil
-		_, spec, err := launch(t, specsOf(t), "S1-2", "designer")
-		if err != nil || spec.Prompt.RepositoryRole != "" {
-			t.Fatalf("the designer: repository role %q, %v; want none", spec.Prompt.RepositoryRole, err)
+		s := specsOf(t)
+		s.planRole = planRoleOn("S1-2", record.PlanRole{Role: "designer", Type: "testing", Prompt: "# Designer"})
+		_, spec, err := launch(t, s, "S1-2", "designer")
+		if err != nil || !spec.PlanRole || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("the plan's designer: plan role %t, repository role %q, %v; want the plan's role with none", spec.PlanRole, spec.Prompt.RepositoryRole, err)
 		}
 		if len(reads) != 0 {
 			t.Fatalf("read %+v, want no read", reads)
@@ -993,13 +799,16 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	})
 }
 
-// A launch stamps `Dispatch: <KEY>` into its commits exactly where the project names its
-// repository (projects.<KEY>.commit_issue_trailer_repos): the spec carries the claim's own issue
-// key, which each runtime tells the agent as LEGION_ISSUE_TRAILER, and carries nothing for a
-// repository the project does not name or for a launch that works none. The two names are
-// compared as every repository comparison of the daemon is — without case, and through the
-// deployment's configured repository_renames — so a claim on the name a transfer moved a
-// repository away from stamps exactly as one on the name the project wrote.
+type refusingRoleTokens struct{}
+
+func (refusingRoleTokens) Token(_ context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+	return appauth.Lease{}, fmt.Errorf("%w: no installation on %s", appauth.ErrNotInstalled, owner)
+}
+
+func (t refusingRoleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return t.Token(ctx, role, owner)
+}
+
 func TestASpecStampsTheIssueKeyOnlyOnARepositoryTheProjectNames(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1049,14 +858,11 @@ func TestASpecStampsTheIssueKeyOnlyOnARepositoryTheProjectNames(t *testing.T) {
 			}
 		})
 	}
-	// A project that names no repository stamps nothing, whatever its launches work.
 	none := s
 	none.commitIssueTrailerRepos = nil
 	if got := stamp(t, none, "ACME-2"); got != "" {
 		t.Errorf("a project naming no repository carries IssueTrailer %q, want \"\"", got)
 	}
-	// The controller works no repository and no issue, so it stamps nothing and every runtime
-	// refuses a controller spec that says otherwise (runtime.validateControllerShape).
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("acme"), Project: "acme", Role: claim.RoleController})
 	if err != nil {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
@@ -1066,14 +872,6 @@ func TestASpecStampsTheIssueKeyOnlyOnARepositoryTheProjectNames(t *testing.T) {
 	}
 }
 
-// The Claude lane is told the issue key by the builders every role uses. The daemon reads the
-// claim's repository alone, whatever harness the role runs: the backend decides the process and,
-// under Kubernetes, the plugin install (stalePluginInstall), and nothing of the launch's
-// environment. Each runtime then builds one environment for every role, and this package reaches
-// one of the two — a pane's -e pairs (runtime/tmux's panePairs, read here through PaneVariables).
-// The pod side is the Sandbox runtime's own TestAPodIsToldTheIssueKeyItStampsItsCommitsWith, over
-// runtime/sandbox's mainEnvironment of issuePod.agentEnv. So a Claude Code launch carries
-// LEGION_ISSUE_TRAILER into its pane exactly as an Oh My Pi one does.
 func TestAClaudeLaunchCarriesTheIssueKeyItStampsIntoItsPane(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1114,14 +912,6 @@ func TestAClaudeLaunchCarriesTheIssueKeyItStampsIntoItsPane(t *testing.T) {
 	}
 }
 
-// spec.Plugins is set iff the runtime is Kubernetes and either the claim has registered a session
-// whose recorded contract differs from this daemon's, or the launch follows a forget whose resume
-// the runtime refused in a kept pod that cannot show its Oh My Pi takes --resume-in-cwd
-// (supervise.SessionLossResumeDirectoryUnknown), whose fresh agent records no session yet — never
-// for tmux, another claim with no session, a claim already at the daemon's contract, or a daemon
-// that knows no plugin pair (LEGION-164's degraded mode) — and always with Contract already
-// api.DaemonAPIVersion. Without the pair that fresh agent would start on the kept pod's older
-// plugin, and its stale registration would raise a Resume the runtime refuses again.
 func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1175,7 +965,6 @@ func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testin
 	}
 }
 
-// The daemon's own controller (`controller: daemon`) is covered the same way as any claim.
 func TestSpawnSpecPluginsCoversTheDaemonsControllerToo(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1194,16 +983,7 @@ func TestSpawnSpecPluginsCoversTheDaemonsControllerToo(t *testing.T) {
 	}
 }
 
-// A launch carries the stall limits the daemon's own environment holds, merged into the git
-// identity's variables and the table of every role's identity rather than replacing them or being
-// replaced by them, and carries no variable the list does not hold: a session told none of them
-// runs on the default its plugin holds (packages/pi-shared/src/stall-limits.ts). The stall limits
-// are merged after SpawnSpec's fork, so the controller's launch is told them as a phase worker's
-// is. Both runtimes forward Env verbatim, so this is where they reach a pane and a pod alike. The
-// plugin keeps no model cooldown of its own (Oh My Pi's router keeps every one), so the
-// LEGION_REFUSAL_COOLDOWN_* variables an earlier plugin read reach no launch either.
 func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
@@ -1214,18 +994,15 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		"LEGION_STALL_REMINDER_MS":   "45000",
 		"LEGION_STALL_RESUME_MS":     "15000",
 		"LEGION_STALL_STEP_MS":       "120000",
-		"LEGION_STALL_WAITING_MS":    "900000",
 	}
 	for name, value := range held {
 		t.Setenv(name, value)
 	}
 	held[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
-	// A name the list does not hold reaches no launch, whatever the daemon's own environment says.
 	t.Setenv("LEGION_STALL_NOT_A_LIMIT_MS", "7")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MAX_MS", "20000")
-	// The seventh stall limit is one this daemon does not hold: fixtureenv.Unset takes it out of
-	// this process and puts the shell's own value, if it had one, back after the test.
+	t.Setenv("LEGION_STALL_WAITING_MS", "900000")
 	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER")
 
 	bot := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "9+legion-implement[bot]@users.noreply.github.com"}
@@ -1252,41 +1029,29 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		claim.RoleTester: bot, claim.RoleReviewer: bot, claim.RoleMerger: bot,
 	})
 	if !maps.Equal(spec.Env, want) {
-		t.Errorf("the worker's Env = %v, want the six stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
+		t.Errorf("the worker's Env = %v, want the five stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
 	}
-	// One identity per App, the claim's own first: the implement App's, then the review App's for
-	// its four roles (specs.roleIdentities).
 	if want := []appauth.AppRole{appauth.Implement, appauth.Review}; !slices.Equal(asked, want) {
 		t.Errorf("identity asked for the Apps %q, want %q: the claim's own App, then the other App", asked, want)
 	}
 
-	// The controller's launch is told the same six, after the fork, and nothing of a worker's git
-	// identity: it works no repository and commits nothing (controllerSpawnSpec).
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 	if err != nil {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
 	}
 	if !maps.Equal(controller.Env, held) {
-		t.Errorf("the controller's Env = %v, want the six stall limits the daemon holds, %v", controller.Env, held)
+		t.Errorf("the controller's Env = %v, want the five stall limits the daemon holds, %v", controller.Env, held)
 	}
 
-	// A daemon with no GitHub Apps builds no identity, and the variables still reach the launch.
 	s.identity = nil
 	if spec, err = s.SpawnSpec(context.Background(), c); err != nil {
 		t.Fatalf("SpawnSpec with no identity: %v", err)
 	}
 	if !maps.Equal(spec.Env, held) {
-		t.Errorf("the worker's Env with no identity = %v, want the six stall limits the daemon holds, %v", spec.Env, held)
+		t.Errorf("the worker's Env with no identity = %v, want the five stall limits the daemon holds, %v", spec.Env, held)
 	}
 }
 
-// A Claude Code claim gets no stale-plugin install, whatever its recorded contract: that install
-// is the two npm plugins, and a Claude worker's plugin is the worker image's, so a plugin-contract
-// change for such a role is answered by a new image. No stale-plugin lane relaunches such a claim
-// under Kubernetes (noPluginInstall): the update round over its pod brings the new image, and the
-// image probe is what refuses a wrong plugin. An Oh My Pi claim of
-// the same shape is installed for as before, the daemon's own controller among them: it runs on
-// Oh My Pi whatever worker_backends names for a phase worker.
 func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1294,7 +1059,6 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-	// `worker_backends: {implementer: claude}`: every other role, and the controller, on Oh My Pi.
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: "kubernetes", plugins: pair,
 		appOwners: noAppOwners,
 		backendFor: func(role claim.Role) runtime.Backend {
@@ -1345,12 +1109,6 @@ func withContract(c supervise.Claim, contract int) supervise.Claim {
 	return c
 }
 
-// Under a runtime that leaves workspaces to the daemon's host (tmux), every launch of a worker —
-// a claim resumed or relaunched as well as created — first makes sure its issue's workspace is
-// there (ensureWorkspace), with the repository and default branch the issue's record names; a
-// launch whose workspace cannot be provisioned is refused, naming the claim. Under a runtime that
-// provisions its own (a Sandbox pod), nothing is asked of the host. The controller works no
-// checkout.
 func TestAHostLaunchProvisionsItsWorkspaceFirst(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

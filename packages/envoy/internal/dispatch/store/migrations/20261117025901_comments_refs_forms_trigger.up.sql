@@ -10,9 +10,9 @@
 -- tab address or a document's dashboard URL. A write this build makes deletes the row in its own
 -- transaction (refs.replaceRefs), so only a write of an older build stays owed.
 -- The update is a trigger of its own with a WHEN of its own, and the insert one of its own, for
--- 20261103205038's reasons: `update of ... anchor` fires on every anchor write, and a settlement's
--- anchor writes (docs/marks.go, docs/anchor_blocks.go) re-index nothing; a WHEN clause of an
--- insert trigger may not name OLD.
+-- 20261103205038's reasons: `update of ... anchor` fires on every anchor write, and the anchor
+-- writes of a settlement and of the block-id backfill (docs/anchor_refresh.go,
+-- docs/anchor_blocks.go) re-index nothing; a WHEN clause of an insert trigger may not name OLD.
 -- Its own migration, so the transaction holds comments' lock alone (0123's precedent).
 --
 -- Migrations `20261117025901_comments_refs_forms_trigger`,
@@ -29,6 +29,7 @@
 --
 -- These migrations touch no stored row.
 -- replaces: 20261117025901_comments_refs_forms_trigger.up.sql sha256:15d17dcf17a46aaed55a3922f624414ec1b146f96de4b16aeccc4191484a2567
+-- replaces: 20261117025901_comments_refs_forms_trigger.up.sql sha256:b6590b1cb68cbf3860a76d5614ca3ef968e93919f0ec75dca9e3eeceb69d7885
 create trigger comments_refs_forms_owed_insert after insert on comments
   for each row execute function refs_forms_owe('comment');
 create trigger comments_refs_forms_owed_update

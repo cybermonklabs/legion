@@ -1,13 +1,16 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
+	"context"
 	"log/slog"
-	"os"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -22,46 +25,37 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
-	// NATS clients connect in the background (serverBus), so a bus that is down or
-	// refuses the credential at boot leaves the process serving everything that needs no bus.
-	// Only a configuration error ends boot in the constructor: for example, an unusable seed
-	// or proxy setting, or a server on another machine without ENVOY_ALLOW_REMOTE_NATS.
-	// The publisher's bounded start check refuses only a definitive answer that the
-	// notification stream does not exist.
 	var natsClient *bus.Client
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		if boot.StreamKeepPeriod > 0 {
+			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
+		}
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		clk, logger := clock.Real(), slog.Default()
 		streamState := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
 			natsClient.Close()
-			os.Exit(1)
+			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
+		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
-		// Timer that stays while connected, also woken by connection changes.
 		go presence.follow(state.ctx, natsClient, clk, logger)
 	}
 
-	// The profiler binds after the publisher's start check, so a missing stream refuses the
-	// start before any port binds. It still binds before migrations and the rest of boot.
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
 		slog.Error("dispatch: pprof", "error", err)
-		os.Exit(1)
+		state.exitBoot()
 	}
 
-	// The live agent conversation relay takes a connection of its own: a viewer's core
-	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
 	var agentStream agentstream.Source
 	if natsClient == nil {
 		if boot.TestHooksEnabled {
@@ -74,18 +68,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
-		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
+		closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
-	// A person's targeted message to a session that neither the listener's registry nor its
-	// known-session store holds is queued on that session's own subject, published through the
-	// NATS client. With test hooks and no NATS it goes to an in-process recorder the e2e harness
-	// reads (GET /api/v1/messages/_test/queued) instead, and with neither such a message settles
-	// failed. Only a value that is there is put in the interface: a nil *bus.Client in it would
-	// read as a publisher.
 	var agentPublisher api.AgentPublisher
 	switch {
 	case natsClient != nil:
@@ -104,19 +92,24 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	return closeStream, closeNATS
 }
 
-// serverBus is the options every NATS connection of the server is made with: it connects in the
-// background (bus.WithConnectInBackground), so a bus that is down at boot or refuses the credential
-// leaves the process serving and connects it once the bus answers, and it declares a connection
-// whose packets stop coming back lost within seconds (bus.WithSilentCutDetection), so /healthz
-// reports a cut bus within seconds of the cut.
 func serverBus() []bus.DialOption {
 	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
 }
 
-// serverClient is the options a NATS client of the server connects with: extra, then serverBus's.
 func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	for _, option := range serverBus() {
 		extra = append(extra, option)
 	}
 	return extra
+}
+
+func busGitHubRate(client *bus.Client) githubRateStore {
+	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
+		ack, err := client.PublishGithubRate(ctx, envelope)
+		return ack.Duplicate, err
+	}
+}
+
+func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
+	return client.ClickHouseDurableReads
 }

@@ -5,12 +5,13 @@ go_library(
     srcs = ["modelpace.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/modelpace",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/clock"],
+    deps = ["//packages/envoy/clock"],
 )
 
 go_test(
     name = "modelpace_test",
     srcs = ["modelpace_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/modelpace/modelpace_test.tsv",
     embed = [":modelpace"],
     deps = ["//packages/envoy/internal/dispatch/modeltest"],
 )

@@ -1,5 +1,14 @@
 {
   "properties": {
+    "dependencies": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureTreeDependency"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "depends_on": {
       "items": {
         "type": "string"
@@ -80,6 +89,7 @@
     "title",
     "parent",
     "depends_on",
+    "dependencies",
     "paths",
     "external",
     "prose",
