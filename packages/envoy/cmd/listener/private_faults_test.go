@@ -286,7 +286,7 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		{"a report of a PRIV role lane", bus.ExceptionTopicPrefix + privLane, report(privLane), frameDrop, withheldPrivateProject},
 		{"a report of a PUB role lane (control)", bus.ExceptionTopicPrefix + pubLane, report(pubLane), framePass, ""},
 	} {
-		got := (&sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}).privateWithholds(payloadSession, bus.SessionMessage{Subject: row.subject, Data: row.data})
+		got := (&sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}).privateWithholds(storedScope(payloadSession, row.subject, row.data))
 		if got.action != row.want || (row.want == frameDrop && got.reason != row.reason) {
 			t.Errorf("%s: action %d (%q), want %d (%q)", row.name, got.action, got.reason, row.want, row.reason)
 		}

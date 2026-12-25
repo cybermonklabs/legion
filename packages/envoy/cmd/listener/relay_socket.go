@@ -459,7 +459,11 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
-	msg.Header.Del(bus.RelayHeaderStoredSubject)
+	for key := range msg.Header {
+		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) {
+			delete(msg.Header, key)
+		}
+	}
 	if pending := socket.pendingGap.Swap(0); pending != 0 {
 		reason := bus.RelayGapReason(pending - 1)
 		if marked, own := bus.RelayGapOf(msg.Header); marked {
@@ -481,6 +485,13 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	case laneRefusal(verdict.reason):
 		socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
 		subject = verdict.storedSubject
+		if marked, reason := bus.RelayGapOf(msg.Header); marked {
+			socket.owePendingGap(reason)
+		}
+	case verdict.reason == withheldScopeSubject:
+		if socket.repositories != nil {
+			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
+		}
 		if marked, reason := bus.RelayGapOf(msg.Header); marked {
 			socket.owePendingGap(reason)
 		}

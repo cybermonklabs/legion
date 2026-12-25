@@ -104,7 +104,7 @@ func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 				t.Parallel()
 				projects := []string{"PRIV"}
 				for i := start; i < end; i++ {
-					passes[i] = edgeFrameVerdict(nil, "ses_v", projects, own, []byte(frames[i])) == framePasses()
+					passes[i] = edgeFrameVerdict(nil, projects, storedScope("ses_v", own, []byte(frames[i]))) == framePasses()
 				}
 			})
 		}

@@ -11,14 +11,14 @@ import (
 )
 
 const (
-	RelayHeaderSubject       = "Envoy-Subject"
-	RelayHeaderStoredSubject = "Envoy-Stored-Subject"
-	RelayHeaderStreamSeq     = "Envoy-Stream-Seq"
-	RelayHeaderStreamID      = "Envoy-Stream-Id"
-	RelayHeaderDelivered     = "Envoy-Delivered"
-	RelayHeaderStoredAt      = "Envoy-Stored-At"
-	RelayHeaderGap           = "Envoy-Gap"
-	RelayHeaderGapReason     = "Envoy-Gap-Reason"
+	RelayHeaderSubject      = "Envoy-Subject"
+	RelayHeaderScopeSubject = "Envoy-Scope-Subject"
+	RelayHeaderStreamSeq    = "Envoy-Stream-Seq"
+	RelayHeaderStreamID     = "Envoy-Stream-Id"
+	RelayHeaderDelivered    = "Envoy-Delivered"
+	RelayHeaderStoredAt     = "Envoy-Stored-At"
+	RelayHeaderGap          = "Envoy-Gap"
+	RelayHeaderGapReason    = "Envoy-Gap-Reason"
 )
 
 type RelayGapReason uint8
@@ -76,9 +76,53 @@ func RelayFrameHeader(subject string, seq uint64, streamID string, delivered uin
 	return header
 }
 
-var relayFrameHeaderBase = largestRelayFrameHeader()
+// MarkRelayScope names scope in header's RelayHeaderScopeSubject, as the relay writes it on the
+// frame of a copy whose scope subject RelayFrameSubjects gives; an empty scope names none.
+func MarkRelayScope(header nats.Header, scope string) {
+	if scope != "" {
+		header.Set(RelayHeaderScopeSubject, scope)
+	}
+}
 
-func largestRelayFrameHeader() int {
+// RelayFrameSubjects is the subject the relay shows a copy stored on stored under, in
+// RelayHeaderSubject, and the scope subject it names in RelayHeaderScopeSubject, "" for none.
+// origin is the copy's first-read subject: stored, or the Envoy-Origin-Subject that KeepOf trusts on
+// it. A copy on a per-session form is shown under the agent subject of the session the form names,
+// with the form as its scope subject. A copy whose trusted origin is a per-session form or a
+// project or no-project agent subject is shown under stored, with that origin as its scope
+// subject. Any other copy is shown under stored and names none.
+func RelayFrameSubjects(stored, origin string) (shown, scope string) {
+	if form, ok := contracts.PerSessionFormOf(stored); ok {
+		return contracts.LegacyAgentSubject(form.Session), stored
+	}
+	if origin != stored && IsRelayScopeSubject(origin) {
+		return stored, origin
+	}
+	return stored, ""
+}
+
+// IsRelayScopeSubject reports whether subject is one the relay may name in
+// RelayHeaderScopeSubject: a per-session form, or a project or no-project agent subject
+// (notifications.agent.<project>.<session>, notifications.agent._.<session>).
+func IsRelayScopeSubject(subject string) bool {
+	if _, ok := contracts.PerSessionFormOf(subject); ok {
+		return true
+	}
+	rest, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
+	if !agent || IsTaskSubagentAgentTopic(subject) {
+		return false
+	}
+	token, session, scoped := strings.Cut(rest, ".")
+	if !scoped || session == "" || strings.ContainsAny(session, ".*>") {
+		return false
+	}
+	project, _, _ := contracts.SubjectProject(subject)
+	return token == contracts.NoProject || project == token
+}
+
+var relayFrameHeaderBase, relayScopeLineBytes = largestRelayFrameHeader()
+
+func largestRelayFrameHeader() (base, scopeLine int) {
 	longest := RelayGapRetention
 	for reason := range RelayGapReasonCount {
 		if len(reason.Name()) > len(longest.Name()) {
@@ -87,18 +131,25 @@ func largestRelayFrameHeader() int {
 	}
 	latest := time.Date(9999, time.December, 31, 23, 59, 59, 999_999_999, time.UTC)
 	header := RelayFrameHeader("", math.MaxUint64, strings.Repeat("f", StreamIDBytes), math.MaxUint64, latest, true, longest)
-	return MessageBytes(&nats.Msg{Header: header})
+	base = MessageBytes(&nats.Msg{Header: header})
+	const scope = "s"
+	MarkRelayScope(header, scope)
+	return base, MessageBytes(&nats.Msg{Header: header}) - base - len(scope)
 }
 
 const StreamIDBytes = 32
 
-// RelayFrameHeaderBytes is the largest header block the relay writes on a frame of a message stored
-// on subject. A copy on a session's own per-session form is shown under the session's agent
-// subject and names the subject it is stored on in RelayHeaderStoredSubject, so its block holds both.
-func RelayFrameHeaderBytes(subject string) int {
-	form, ok := contracts.PerSessionFormOf(subject)
-	if !ok {
-		return relayFrameHeaderBase + len(subject)
+// RelayFrameHeaderBytesOf is the largest header block the relay writes on a frame it shows under
+// shown with the scope subject scope, "" for none, as RelayFrameSubjects gives them.
+func RelayFrameHeaderBytesOf(shown, scope string) int {
+	if scope == "" {
+		return relayFrameHeaderBase + len(shown)
 	}
-	return relayFrameHeaderBase + len(contracts.LegacyAgentSubject(form.Session)) + len(RelayHeaderStoredSubject+": \r\n") + len(subject)
+	return relayFrameHeaderBase + len(shown) + relayScopeLineBytes + len(scope)
+}
+
+// RelayFrameHeaderBytes is the largest header block the relay writes on a frame of a message
+// stored on subject with no trusted origin (RelayFrameHeaderBytesOf).
+func RelayFrameHeaderBytes(subject string) int {
+	return RelayFrameHeaderBytesOf(RelayFrameSubjects(subject, subject))
 }
