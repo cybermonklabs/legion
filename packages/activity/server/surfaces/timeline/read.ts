@@ -369,10 +369,17 @@ export class TimelineRead {
       Number.MIN_SAFE_INTEGER,
       "",
     ];
+    // The stored ranks are the Timeline step's. If its write was not kept in this generation, they
+    // lack the issues added since: those rank 0 until the next kept write, so none is hidden and
+    // no request scans the activity to rank them.
     return this.all<Issue>(
-      `WITH ${this.scoped}
+      `WITH ${this.scoped}, ranked AS (
+        SELECT issue_key, title, status, coalesce(activity_rank, 0) AS activity_rank,
+          coalesce(session_rank, 0) AS session_rank
+        FROM scoped LEFT JOIN issue_ranks USING (issue_key)
+      )
       SELECT issue_key AS key, title, status, activity_rank AS activityRank, session_rank AS sessionRank
-      FROM scoped JOIN issue_ranks USING (issue_key)
+      FROM ranked
       WHERE (activity_rank, session_rank, issue_key) > ($activity, $sessions, $key)
       ORDER BY activity_rank, session_rank, issue_key LIMIT $limit`,
       { activity, sessions, key, limit }

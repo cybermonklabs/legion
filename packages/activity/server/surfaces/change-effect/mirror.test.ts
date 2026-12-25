@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -463,6 +463,36 @@ test("a failed run heads query is recorded on each mirror and the generation sti
     );
   }
   model.close();
+});
+
+test("a mirror step that fails as a whole keeps its rows, and the mirror line says why", async () => {
+  const model = openModel(":memory:", migrations);
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    model.db.run(
+      "INSERT INTO change_effect_mirrors (repository, branch, length, bytes, fetched_at) VALUES ('example/project', 'main', 1, 1, 2)"
+    );
+    const stalled = mirrorStep({
+      store: headsStore(() => []),
+      git: () => new Promise(() => undefined),
+      root: await temp(),
+      repositories: ["example/project"],
+      windows: [],
+    });
+    const read = () => mirrorReader(model.db)("example/project", "0".repeat(40), []);
+    expect(read()?.error).toBeNull();
+    const generation = await settled(
+      "a refresh whose mirror step passes its budget",
+      model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [stalled], {
+        surfaceBudgetMs: 100,
+      })
+    );
+    expect(generation.refreshError).toBeNull();
+    expect(read()).toMatchObject({ fetchedAt: 2, error: "its refresh took longer than 100 ms" });
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
 });
 
 test("the refresh asks for the heads of the last sixteen days and of each configured window", async () => {

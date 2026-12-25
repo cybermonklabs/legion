@@ -52,6 +52,44 @@ const daysSchema = z
   );
 type ObservedDays = z.infer<typeof daysSchema>;
 
+const coverageSql = `SELECT
+    toUnixTimestamp64Milli(horizon) AS horizon,
+    toUnixTimestamp64Milli(marker_through) AS marker_through,
+    toUnixTimestamp64Milli(refreshed_at) AS refreshed_at,
+    toUnixTimestamp64Milli(first_complete_from) AS first_complete_from,
+    initial_fill_pending,
+    pending_sessions,
+    toUnixTimestamp64Milli(counted_at) AS counted_at
+  FROM events.session_issue_time_coverage LIMIT 2`;
+const timestamp = z
+  .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
+  .pipe(z.int().nonnegative().max(8_640_000_000_000_000));
+const unsignedCount = z
+  .union([z.int().nonnegative().transform(String), z.string().regex(/^(0|[1-9]\d{0,19})$/)])
+  .refine((value) => value.length < 20 || value <= "18446744073709551615");
+export const sourceCoverageSchema = z
+  .strictObject({
+    horizon: timestamp,
+    marker_through: timestamp.nullable(),
+    refreshed_at: timestamp.nullable(),
+    first_complete_from: timestamp.nullable(),
+    initial_fill_pending: unsignedCount.nullable(),
+    pending_sessions: unsignedCount,
+    counted_at: timestamp,
+  })
+  .refine(
+    ({ horizon, marker_through, refreshed_at, first_complete_from, counted_at }) =>
+      horizon <= counted_at &&
+      [marker_through, refreshed_at, first_complete_from].every(
+        (at) => at === null || (horizon <= at && at <= counted_at)
+      ) &&
+      (first_complete_from === null ||
+        marker_through === null ||
+        first_complete_from <= marker_through)
+  );
+export type SourceCoverage = z.infer<typeof sourceCoverageSchema>;
+const coverageMaxAgeMs = 10 * 60_000;
+
 export const migrations: readonly Migration[] = [
   {
     id: "issue-time.001",
@@ -130,7 +168,7 @@ type WorkingBucket = {
   workingMs: number;
 };
 
-function logSourceError(source: "split" | "stored days", cause: unknown) {
+function logSourceError(source: "split" | "stored days" | "coverage", cause: unknown) {
   const reason =
     cause instanceof z.ZodError
       ? "invalid row"
@@ -138,6 +176,23 @@ function logSourceError(source: "split" | "stored days", cause: unknown) {
         ? `HTTP ${cause.status}${cause.clickHouseCode === undefined ? "" : `, store code ${cause.clickHouseCode}`}`
         : "read error";
   console.warn(`Activity could not read issue time ${source} (${reason}).`);
+}
+
+async function readStoreCoverage(store: StoreReader, signal: AbortSignal) {
+  try {
+    let coverage: SourceCoverage | undefined;
+    for await (const row of store(coverageSql, {}, sourceCoverageSchema.parse, signal)) {
+      if (coverage !== undefined) return null;
+      coverage = row;
+    }
+    if (coverage === undefined || Math.abs(Date.now() - coverage.counted_at) > coverageMaxAgeMs)
+      return null;
+    return coverage;
+  } catch (cause) {
+    signal.throwIfAborted();
+    logSourceError("coverage", cause);
+    return null;
+  }
 }
 
 async function readObservedDays(store: StoreReader, { from, to }: Window, signal: AbortSignal) {
@@ -270,19 +325,29 @@ function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
   }
 }
 
+/** The surface name of the issue-time refresh step. */
+export const issueTimeSurface = "issue-time";
+
 export function refresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
+      surface: issueTimeSurface,
       async prepare(cut, signal) {
         const windows = [24, 168]
           .map((hours) => ({ from: cut.to - hours * workHourMs, to: cut.to }))
           .filter(({ from }) => from >= cut.from);
-        const days = await readObservedDays(store, cut, signal);
-        const firstDay = days?.first_day == null ? null : Date.parse(days.first_day);
+        const coverage = await readStoreCoverage(store, signal);
+        const dayFrom = Math.max(cut.from, coverage?.horizon ?? cut.from);
+        const days =
+          dayFrom < cut.to
+            ? await readObservedDays(store, { from: dayFrom, to: cut.to }, signal)
+            : { first_day: null, last_day: null };
+        const retainedFrom =
+          coverage?.horizon ?? (days?.first_day == null ? null : Date.parse(days.first_day));
         const prepared: PreparedWindow[] = [];
         let splitReadFailed = false;
         for (const window of windows) {
-          if (firstDay !== null && window.from < firstDay) continue;
+          if (retainedFrom !== null && window.from < retainedFrom) continue;
           try {
             prepared.push({ ...window, split: await readSplit(store, window, signal) });
           } catch (cause) {
@@ -293,6 +358,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           }
         }
         return (db, generation) => {
+          db.run("DELETE FROM issue_time_generation");
           db.run("DELETE FROM issue_time_active_generation");
           db.run("DELETE FROM issue_time_observed_days");
           db.run("DELETE FROM issue_time_windows");
@@ -305,6 +371,11 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
             days?.last_day ?? null,
             days === null ? 1 : 0,
           ]);
+          if (coverage !== null)
+            db.run("INSERT INTO issue_time_generation VALUES (?, ?)", [
+              generation,
+              JSON.stringify(coverage),
+            ]);
           for (const window of prepared) publishWindow(db, window);
           db.run("INSERT INTO issue_time_active_generation VALUES (?)", [generation]);
           return undefined;

@@ -16,25 +16,55 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
-# Ask's tests build read models and wait out a busy service's retries, so they run as their own
-# lane to keep it and the main lane each inside a small test's 60 seconds.
-_ASK_TESTS = glob(
-    [
-        "server/surfaces/ask/**/*.test.ts",
-        "web/src/surfaces/ask/**/*.test.ts",
-        "web/src/surfaces/ask/**/*.test.tsx",
-    ],
-    allow_empty = True,
-)
+_TEST_PATTERNS = ["**/*.test.ts", "**/*.test.tsx"]
+
+_SURFACE_FOLDERS = ["server/surfaces", "web/src/surfaces"]
+
+_SURFACE_NAMES = [
+    entry.split("/")[2]
+    for entry in glob(["server/surfaces/*/index.ts"], allow_empty = True)
+]
+
+_SURFACE_TESTS = {
+    name: glob(
+        [
+            folder + "/" + name + "/" + pattern
+            for folder in _SURFACE_FOLDERS
+            for pattern in _TEST_PATTERNS
+        ],
+        allow_empty = True,
+    )
+    for name in _SURFACE_NAMES
+}
+
+_SURFACE_TEST_FILES = [path for paths in _SURFACE_TESTS.values() for path in paths]
+
+_SURFACE_TEST_TARGETS = {
+    name: "bun_test_" + name.replace("-", "_")
+    for name, paths in _SURFACE_TESTS.items()
+    if paths
+}
+
+_COLLIDING_SURFACE_LANES = [
+    name
+    for name, target in _SURFACE_TEST_TARGETS.items()
+    if target in ["bun_test_pool", "bun_test_store", "bun_test_service"] or any([
+        other < name and other_target == target
+        for other, other_target in _SURFACE_TEST_TARGETS.items()
+    ])
+]
 
 _TESTS = glob(
-    [
-        "**/*.test.ts",
-        "**/*.test.tsx",
-    ],
+    _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _ASK_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _SURFACE_TEST_FILES,
 )
+
+_UNASSIGNED_SURFACE_TESTS = [
+    path
+    for path in _TESTS
+    if any([path.startswith(folder + "/") for folder in _SURFACE_FOLDERS])
+]
 
 _SOURCES = [
     "server/**",
@@ -57,11 +87,7 @@ _CONFIG = [
 _TEST_DATA = glob(
     _SOURCES,
     allow_empty = True,
-    exclude = [
-        "web/dist/**",
-        "**/*.test.ts",
-        "**/*.test.tsx",
-    ],
+    exclude = ["web/dist/**"] + _TEST_PATTERNS,
 ) + _CONFIG
 
 _APP = glob(
@@ -73,7 +99,10 @@ _APP = glob(
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = _TESTS,
+    srcs = _TESTS if not _UNASSIGNED_SURFACE_TESTS else fail(
+        "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
+        ", ".join(_UNASSIGNED_SURFACE_TESTS),
+    ),
     data = _TEST_DATA,
 )
 
@@ -98,12 +127,15 @@ bun_test(
     data = _TEST_DATA,
 )
 
-bun_test(
-    name = "bun_test_ask",
-    size = "small",
-    srcs = _ASK_TESTS,
-    data = _TEST_DATA,
-)
+[
+    bun_test(
+        name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
+        size = "small",
+        srcs = _SURFACE_TESTS[name],
+        data = _TEST_DATA,
+    )
+    for name, target in _SURFACE_TEST_TARGETS.items()
+]
 
 bun_script_test(
     name = "typecheck",

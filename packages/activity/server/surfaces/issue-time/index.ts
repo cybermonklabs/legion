@@ -13,13 +13,19 @@ import {
 } from "../../../shared/issue-time";
 import { workTimeParts } from "../../../shared/timeline";
 import { defineRoute, HttpError, type Route, type RouteContext } from "../../http";
+import { surfacePreparation } from "../../model";
 import { belongingPeriods } from "../../model/session-spans";
 import { transcriptCoverage, verifiedWorkCoverage, workIncomplete } from "../../model/work-sums";
 import { identifier, param } from "../../pages";
 import { type Bindings, iso, readHostCoverage, scopeFilter, withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { workRule } from "../timeline/read";
-import { readSessionWork } from "./storage";
+import {
+  issueTimeSurface,
+  readSessionWork,
+  type SourceCoverage,
+  sourceCoverageSchema,
+} from "./storage";
 
 export { migrations, refresh } from "./storage";
 
@@ -52,6 +58,52 @@ function storeCoverage({ first_day, last_day, source_error }: ObservedDays): Cov
     through: null,
     state: "unknown",
     detail: `${history} Overall completeness and freshness are unknown.`,
+  };
+}
+
+const queueCount = new Intl.NumberFormat("en-US");
+
+function coverageTime(at: number) {
+  return iso(at).replace("T", " ").replace("Z", " UTC");
+}
+
+function reportedStoreCoverage(source: SourceCoverage, from: number, to: number): Coverage {
+  const {
+    first_complete_from,
+    marker_through,
+    refreshed_at,
+    initial_fill_pending,
+    pending_sessions,
+    counted_at,
+  } = source;
+  const certified =
+    first_complete_from !== null &&
+    marker_through !== null &&
+    refreshed_at !== null &&
+    first_complete_from < marker_through &&
+    marker_through <= refreshed_at &&
+    initial_fill_pending === "0" &&
+    pending_sessions === "0"
+      ? { from: first_complete_from, through: marker_through }
+      : null;
+  const interval =
+    certified === null
+      ? "Store completeness is unconfirmed."
+      : `The store certifies issue time from ${coverageTime(certified.from)} through ${coverageTime(certified.through)}.`;
+  const progress =
+    certified === null && marker_through !== null
+      ? ` The store checked for changes through ${coverageTime(marker_through)}.`
+      : "";
+  const queue = `The store counted ${queueCount.format(BigInt(pending_sessions))} pending ${pending_sessions === "1" ? "session" : "sessions"} across all projects it reports as of ${coverageTime(counted_at)}.`;
+  return {
+    source: "issue time",
+    host: null,
+    through: certified === null ? null : iso(certified.through),
+    state:
+      certified !== null && from >= certified.from && to <= certified.through
+        ? "complete"
+        : "partial",
+    detail: `${interval}${progress} ${queue}`,
   };
 }
 
@@ -295,9 +347,13 @@ export function routes({ model }: SurfaceDependencies): Route[] {
           throw new HttpError(404, "issue_not_in_scope", "The issue is not in the selected scope.");
 
         const saved = db
-          .query<ObservedDays, [string]>(
-            `SELECT first_day, last_day, source_error FROM issue_time_observed_days
-             JOIN issue_time_active_generation USING (generation_id) WHERE generation_id = ?`
+          .query<ObservedDays & { coverage_receipt: string | null }, [string]>(
+            `SELECT first_day, last_day, source_error,
+                    CASE WHEN json_valid(c.source_coverage) THEN c.source_coverage END AS coverage_receipt
+             FROM issue_time_observed_days
+             JOIN issue_time_active_generation USING (generation_id)
+             LEFT JOIN issue_time_generation c USING (generation_id)
+             WHERE generation_id = ?`
           )
           .get(receipt.generation);
         receipt.workRule =
@@ -320,13 +376,38 @@ export function routes({ model }: SurfaceDependencies): Route[] {
             time: { state: "unavailable", reason, detail },
           };
         }
-        if (saved === null) return unavailable("generation_not_prepared");
-        receipt.coverage.push(storeCoverage(saved));
+        if (saved === null) {
+          // The page joins its tables with the core's, so it cannot show an older preparation:
+          // when its step failed, it says it is behind, and why.
+          const reason = surfacePreparation(db, issueTimeSurface)?.reason;
+          return reason
+            ? unavailable(
+                "generation_not_prepared",
+                `Issue time is behind this generation: ${reason}. The next refresh tries again.`
+              )
+            : unavailable("generation_not_prepared");
+        }
+        const source =
+          saved.coverage_receipt === null
+            ? null
+            : (sourceCoverageSchema.safeParse(JSON.parse(saved.coverage_receipt)).data ?? null);
+        const sourceCoverage =
+          source === null ? storeCoverage(saved) : reportedStoreCoverage(source, from, to);
+        receipt.coverage.push(sourceCoverage);
         const requestedFrom =
           "from" in selection.window
             ? Date.parse(selection.window.from)
             : to - selection.window.hours * 3_600_000;
-        if (saved.first_day !== null && requestedFrom < Date.parse(saved.first_day))
+        if (source !== null && requestedFrom < source.horizon)
+          return unavailable(
+            "before_observed_days",
+            `The store retains issue time from ${coverageTime(source.horizon)}. The requested window starts earlier.`
+          );
+        if (
+          source === null &&
+          saved.first_day !== null &&
+          requestedFrom < Date.parse(saved.first_day)
+        )
           return unavailable(
             "before_observed_days",
             `The store first returned issue time rows for ${saved.first_day} UTC. The requested window starts earlier.`
@@ -351,6 +432,11 @@ export function routes({ model }: SurfaceDependencies): Route[] {
         receipt.coverage.push(...readHostCoverage(db, snapshot, { sql: members, bindings }));
         if (window.source_error) return unavailable("source_error");
         const result = selectedTime(db, snapshot, population, targets, bindings);
+        if (source !== null && "omissions" in result.time) {
+          const missing =
+            result.time.omissions.find(({ reason }) => reason === "incomplete_split")?.count ?? 0;
+          sourceCoverage.detail = `${sourceCoverage.detail} ${missing} selected ${missing === 1 ? "session has" : "sessions have"} no store split for this window.`;
+        }
         receipt.coverage.push(...result.coverage);
         return { receipt, time: result.time };
       },

@@ -51,6 +51,9 @@ export type StoreRetry = {
 // The store's front door answers 502, 503 or 504, or drops the connection, while a replica
 // restarts. Five tries over about two minutes outlast a rolling restart.
 export const refreshRetryDelaysMs = [5_000, 15_000, 30_000, 60_000] as const;
+// A surface step's reads share its 60 s budget with its write, so they wait 17 s at most in all:
+// enough for a brief refusal at the door, not for a restart, which fails only that surface.
+export const surfaceRetryDelaysMs = [2_000, 5_000, 10_000] as const;
 
 const retryableConnectionCodes: Record<string, true> = {
   ECONNRESET: true,
