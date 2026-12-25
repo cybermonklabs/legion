@@ -65,7 +65,7 @@ import {
   type RunFields,
   runFields,
   scoredRunScenario,
-} from "./run-names";
+} from "./run-names/run-names";
 import {
   controllerP0CaseCell,
   controllerP0Cells,

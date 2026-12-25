@@ -5,14 +5,14 @@ import { Link } from "react-router-dom";
 import { type ChildIssuePages, useChildIssuePages } from "../../api/issue-child-branch";
 import type { IssueChild } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { StatusPill } from "../../components/Pill";
+import { Timestamp } from "../../components/list/age";
+import { StatusPill } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
 import { linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { Timestamp } from "../refs/Timestamp";
 import { openChildBlockers } from "./child-blockers";
 import { GitHubLink } from "./GitHubLink";
 
