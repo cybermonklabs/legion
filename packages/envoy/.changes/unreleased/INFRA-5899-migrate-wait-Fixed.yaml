@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch migration tests wait for a complete readiness read from PostgreSQL instead of racing a short timeout. The deployed `migrate wait` command keeps its normal timeout and retries.
-custom:
-  Issue: INFRA-5899

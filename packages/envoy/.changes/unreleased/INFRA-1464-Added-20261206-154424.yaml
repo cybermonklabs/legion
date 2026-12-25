@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-    From this release on, each `legion-envoy-v*` release carries `dispatch-grant.json`: the NATS grant of Dispatch's user at the release's commit (`natsgrant.Dispatch` for the machine id `dispatch`), as JSON with the keys `publish` and `subscribe`, each holding sorted `allow` and `deny` lists. The release lists it in `SHA256SUMS`. `go run ./cmd/dispatch-grant [<path>]`, run in `packages/envoy`, writes the same document at this commit or any later one.
-time: 2026-12-06T15:44:24Z
-custom:
-    Issue: INFRA-1464

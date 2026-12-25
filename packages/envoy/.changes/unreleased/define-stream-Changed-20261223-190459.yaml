@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Define shows the meaning as the model writes it. Dispatch saves the request before calling
-  the model and can resume it if the serving process stops.
-time: 2026-12-23T19:04:59Z
-custom:
-  Issue: INFRA-3231
