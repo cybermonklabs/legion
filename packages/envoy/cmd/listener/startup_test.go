@@ -463,14 +463,15 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 }
 
 // JetStream's "temporarily unavailable" (JSClusterNotAvailErr, 10008), what a routine JetStream
-// leader change answers until its election ends, is logged at WARN for its first 30 s
-// (clusterUnavailableWarnFor) and at ERROR at each try after, with the backoff of every answer of
-// the cluster's state. Of a hub of three servers two stop, so the meta group has no leader, and
-// the one left answers the start's stream lookup 10008: the listener logs clusterStateLine at WARN
-// at each try after a wait of 1 s, 2 s, 4 s, 8 s and 16 s, then at ERROR at the two tries after,
-// each 30 s or more after the first answer and with a wait of 30 s, and stays up and not ready
-// throughout.
-func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry(t *testing.T) {
+// leader change answers until its election ends, is an answer of the cluster's state: the start
+// keeps the pod up and not ready and tries again. Of a hub of three servers two stop, so the meta
+// group has no leader, and the one left answers the start's stream lookup 10008: the listener
+// logs clusterStateLine at WARN, with the code and the stream, at each of its first three tries,
+// after a wait of 1 s, 2 s and 4 s, and is live and starting throughout. Its first 30 s of such
+// answers are logged at WARN and every try after at ERROR; the fake clock of
+// TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry shows that
+// window, which this row would need more than a minute of wall time to reach.
+func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.Servers[1].Stop(t)
@@ -492,36 +493,22 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsForThirtySecondsThe
 	})
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), left, "box-unavailable", "ENVOY_INSTANCE_ID=pod-unavailable")
 	const while = "its JetStream had no meta leader"
-	answers := func(level string) []map[string]any {
+	waits := []string{"1s", "2s", "4s"}
+	answers := func() []map[string]any {
 		return linesIn(listener.Output.String(), clusterStateLine,
-			map[string]any{"level": level, "stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
+			map[string]any{"level": "WARN", "stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
 	}
-	if !testwait.Holds(100*time.Second, time.Second, func() bool {
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, fmt.Sprintf("the listener to log %d WARN answers of 10008", len(waits)), func() bool {
 		requireLiveAndStarting(t, listener, while)
-		return len(answers("ERROR")) >= 2
-	}) {
-		t.Fatalf("the listener logged %d WARN and %d ERROR answers of 10008 within 100 s, want five WARN and then two ERROR:\n%s",
-			len(answers("WARN")), len(answers("ERROR")), listener.Output.String())
+		return len(answers()) >= len(waits)
+	})
+	if all := linesIn(listener.Output.String(), clusterStateLine, nil); len(all) != len(answers()) {
+		t.Fatalf("the listener logged %d %q lines, %d of them WARN answers of 10008 on %s, want each such:\n%s",
+			len(all), clusterStateLine, len(answers()), bus.Stream, listener.Output.String())
 	}
-	warned, erred := answers("WARN"), answers("ERROR")
-	if all := linesIn(listener.Output.String(), clusterStateLine, nil); len(all) != len(warned)+len(erred) {
-		t.Fatalf("the listener logged %d %q lines, %d of them WARN or ERROR of 10008 on %s, want each such:\n%s",
-			len(all), clusterStateLine, len(warned)+len(erred), bus.Stream, listener.Output.String())
-	}
-	waits := []string{"1s", "2s", "4s", "8s", "16s"}
-	if len(warned) != len(waits) {
-		t.Fatalf("the listener logged %d WARN answers of 10008 before its ERRORs, want %d, one per try in the first 30 s:\n%s",
-			len(warned), len(waits), listener.Output.String())
-	}
-	first := recordTime(t, warned[0], "ts")
 	for index, wait := range waits {
-		if record := warned[index]; record["retry_in"] != wait || recordTime(t, record, "ts").Sub(first) >= clusterUnavailableWarnFor {
-			t.Fatalf("WARN answer %d = %v, want retry_in %s and less than %s after the first", index+1, record, wait, clusterUnavailableWarnFor)
-		}
-	}
-	for index, record := range erred[:2] {
-		if since := recordTime(t, record, "ts").Sub(first); record["retry_in"] != "30s" || since < clusterUnavailableWarnFor {
-			t.Fatalf("ERROR answer %d = %v, %s after the first answer, want retry_in 30s and %s or more after it", index+1, record, since, clusterUnavailableWarnFor)
+		if record := answers()[index]; record["retry_in"] != wait {
+			t.Fatalf("WARN answer %d = %v, want retry_in %s", index+1, record, wait)
 		}
 	}
 	requireLiveAndStarting(t, listener, while)

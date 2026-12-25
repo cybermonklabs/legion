@@ -224,16 +224,18 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 // create again, naming the refusal at ERROR on every try (durableGrantRefusedLine), with the
 // refused subject and the server's own text, and from the first refused try on /healthz answers
 // 503 and /livez 204: unready while the refusal lasts, and never restarted for it, so it recovers
-// at its next try once the grant is fixed. The infra live row
+// at its next try once the grant is fixed. The row watches those answers from the first refusal
+// to the third, two tries the backoff (1 s, then 2 s) brings again. It catches a start that exits
+// 1 at the refusal, and a holder that answers 200 "degraded" while it retries, which keeps it
+// ready. The infra live row
 // TestHostPermissionsOnRealServers/*/without_its_durable's_consumer_create_the_listener_never_reaches_healthy
-// watches it the same way for a minute. It catches a start that exits 1 at the refusal, and a
-// holder that answers 200 "degraded" while it retries, which keeps it ready.
+// watches a real hub's listener for a minute.
 func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testing.T) {
 	t.Parallel()
 	const (
-		machineID        = "box-no-create"
-		instance         = "pod-a"
-		liveHealthWindow = 60 * time.Second
+		machineID = "box-no-create"
+		instance  = "pod-a"
+		tries     = 3
 	)
 	seed, public := testnats.User(t)
 	grant := testnats.ListenerGrant(t, machineID)
@@ -256,29 +258,20 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 		})
 	}
 	waitFor(t, "the listener to name its refused durable create at ERROR", func() bool { return refusals() > 0 })
-	var violation string
-	if testwait.Holds(liveHealthWindow, time.Second, func() bool {
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, fmt.Sprintf("the listener to name its refused durable create at its try %d", tries), func() bool {
 		select {
 		case <-listener.Exited:
-			violation = "the listener exited at its refused durable create"
-			return true
+			t.Fatalf("the listener exited at its refused durable create:\n%s", listener.Output.String())
 		default:
 		}
 		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status == http.StatusOK {
-			violation = fmt.Sprintf("/healthz answered %d %s while the grant refused the durable's create, want it unready", status, body)
-			return true
+			t.Fatalf("/healthz answered %d %s while the grant refused the durable's create, want it unready:\n%s", status, body, listener.Output.String())
 		}
 		if status, body := callListener(t, listener.port, http.MethodGet, "/livez", ""); status != http.StatusNoContent {
-			violation = fmt.Sprintf("/livez answered %d %s while the grant refused the durable's create, want 204", status, body)
-			return true
+			t.Fatalf("/livez answered %d %s while the grant refused the durable's create, want 204:\n%s", status, body, listener.Output.String())
 		}
-		return false
-	}) {
-		t.Fatalf("%s:\n%s", violation, listener.Output.String())
-	}
-	if got := refusals(); got < 2 {
-		t.Fatalf("the listener named the refusal %d times in %s, want it named again at each try:\n%s", got, liveHealthWindow, listener.Output.String())
-	}
+		return refusals() >= tries
+	})
 	for _, line := range []string{durableRefusedLine, "durable consumer read failed; retrying"} {
 		if strings.Contains(listener.Output.String(), line) {
 			t.Fatalf("the listener logged %q for a refusal of its grant, want only %q:\n%s", line, durableGrantRefusedLine, listener.Output.String())
