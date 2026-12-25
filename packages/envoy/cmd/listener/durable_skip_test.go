@@ -111,3 +111,43 @@ func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *t
 		t.Fatalf("a subject the row matches was decoded %d times, want once: the row never reached the decode path", got)
 	}
 }
+
+func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const sessionID, private = "ses_private_wake_filter", "private.ACME.notifications.legion.acme.wake"
+	if !bus.StreamCaptures(private) {
+		t.Fatalf("the stream does not carry %s, so no copy of it reaches the durable and this test proves nothing", private)
+	}
+	if !bus.IsReaderOwnLane(private) {
+		t.Fatalf("%s is not a lane the stream carries for another reader, so the durable takes it for the fan-out", private)
+	}
+	row, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: harness.config.machineID, Topics: []string{private, bus.LegionWakeTopic}, UpdatedAt: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatalf("encode the row: %v", err)
+	}
+	interests, err := harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	if _, err := interests.Put(sessionID, row); err != nil {
+		t.Fatalf("store the row following %s and %s: %v", private, bus.LegionWakeTopic, err)
+	}
+	waitFor(t, "the registry's copy to hold the stored row", func() bool {
+		cached, ok := harness.registry.Cached(sessionID)
+		return ok && slices.Contains(cached.Topics, private)
+	})
+	if verdict, skipped := durableNeedsDelivery(harness.config, private, 1, false); verdict != durableAcknowledge || skipped != 0 {
+		t.Errorf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v), counting no skipped delivery", private, verdict, skipped, durableAcknowledge)
+	}
+	decoded := func() int { return strings.Count(harness.logs.String(), "listener decode failed") }
+	undecodable := []byte("not an envelope")
+	harness.handler(&natsgo.Msg{Subject: private, Data: undecodable})
+	if got := decoded(); got != 0 {
+		t.Fatalf("the private wake reached the listener's fan-out: decoded %d times, want none:\n%s", got, harness.logs.String())
+	}
+	harness.handler(&natsgo.Msg{Subject: bus.LegionWakeTopic, Data: undecodable})
+	if got := decoded(); got != 1 {
+		t.Fatalf("the shared wake under the same row was decoded %d times, want once: the row never reached the fan-out", got)
+	}
+}
