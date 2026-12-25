@@ -11,6 +11,7 @@ import {
   recoveryFailureSummary,
   StoreIncompleteError,
   type StoreReader,
+  StoreResponseError,
   StoreUnavailableError,
   UnreadSessionsError,
 } from "./store";
@@ -605,7 +606,7 @@ test("a recovery read that ended early defers its sessions, as other transport f
 test("the operator's cause names the error's class and its code, and no query or answer", () => {
   expect(operatorCause(new StoreIncompleteError(2, 1))).toBe("StoreIncompleteError (1 of 2 rows)");
   expect(operatorCause(new StoreResponseError(503))).toBe("StoreResponseError (HTTP 503)");
-  expect(operatorCause(new StoreResponseError(500, 159, "Code: 159. DB::Exception: Timeout"))).toBe(
+  expect(operatorCause(new StoreResponseError(500, 159))).toBe(
     "StoreResponseError (ClickHouse 159)"
   );
   expect(operatorCause(new UnreadSessionsError([{ host: "a", sessionId: "b" }], 241))).toBe(
@@ -647,8 +648,8 @@ test("the operator's cause names the error's class and its code, and no query or
   expect(operatorCause(Object.assign(new Error("odd"), { code: "SELECT 1 FROM t" }))).toBe("Error");
   expect(operatorCause("a string")).toBe("string");
   for (const text of [
-    operatorCause(new StoreResponseError(500, 159, "Code: 159. DB::Exception: Timeout")),
-    operatorCause(new StoreUnavailableError(new StoreResponseError(502, undefined, "bad gateway"))),
+    operatorCause(new StoreResponseError(500, 159)),
+    operatorCause(new StoreUnavailableError(new StoreResponseError(502))),
   ]) {
     expect(text).not.toContain("DB::Exception");
     expect(text).not.toContain("gateway");

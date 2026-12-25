@@ -5,10 +5,16 @@ import {
   droppedMembershipLimit,
   revisionPartSessions,
   revisionRangeSessions,
+  stagePartIssues,
   TranscriptObservationError,
 } from "./index";
 import { queries } from "./queries";
-import { type StoreReader, StoreResponseError, UnreadSessionsError } from "./store";
+import {
+  type StoreReader,
+  StoreResponseError,
+  UnreadIssuesError,
+  UnreadSessionsError,
+} from "./store";
 import type { ReadCut, Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
@@ -1362,6 +1368,111 @@ test("another failure of a range still fails the read at once", async () => {
   const { failure } = await readRevisions(source);
   expect(String(failure)).toContain("ClickHouse 62");
   expect(failure).not.toBeInstanceOf(UnreadSessionsError);
+  expect(parts).toHaveLength(1);
+});
+
+/**
+ * A store whose stage visits read answers a part with one mark for each issue in it, after
+ * `fail(issueKeys, attempt)` refuses that part or not.
+ */
+function stageStore(
+  count: number,
+  fail: (issueKeys: readonly string[], attempt: number) => number | null
+) {
+  const parts: string[][] = [];
+  const read: StoreReader = async function* (sql, params, decode) {
+    if (sql !== queries.stageMarkers) throw new Error("Unexpected query.");
+    const issueKeys = params.issueKeys as string[];
+    const attempt = parts.filter((seen) => String(seen) === String(issueKeys)).length;
+    parts.push([...issueKeys]);
+    const code = fail(issueKeys, attempt);
+    if (code !== null) throw new StoreResponseError(500, code);
+    for (const issueKey of issueKeys)
+      yield decode({
+        issueKey,
+        id: `stage-${issueKey}`,
+        at: 10,
+        kind: "stage.review",
+        label: "done",
+        href: null,
+      });
+  };
+  const source = createSources({}, read, { revisionRetryDelays: [1, 1] });
+  const issueKeys = Array.from(
+    { length: count },
+    (_, index) => `DEMO-${String(index).padStart(4, "0")}`
+  );
+  return { source, parts, issueKeys };
+}
+const allMarks = (source: Sources, issueKeys: readonly string[]) =>
+  Array.fromAsync(
+    source.stageMarkers?.({ ...cut, issueKeys }, "DEMO", new AbortController().signal) ?? []
+  );
+
+test("the stage visits of a project are read in parts of its issue keys", async () => {
+  const count = 2 * stagePartIssues + 5;
+  const { source, parts, issueKeys } = stageStore(count, () => null);
+  expect(await allMarks(source, issueKeys)).toHaveLength(count);
+  expect(parts.map((part) => part.length)).toEqual([stagePartIssues, stagePartIssues, 5]);
+  expect(parts.flat()).toEqual(issueKeys);
+});
+
+test("a read without issue keys covers the whole project in one part", async () => {
+  const { source, parts } = stageStore(0, () => null);
+  expect(await allMarks(source, [])).toEqual([]);
+  expect(parts).toEqual([[]]);
+});
+
+test("a part the store stops is halved down to one issue, and the other issues keep their marks", async () => {
+  for (const code of [159, 241]) {
+    const { source, parts, issueKeys } = stageStore(stagePartIssues, (keys) =>
+      keys.includes("DEMO-0000") && keys.length > 1 ? code : null
+    );
+    const marks = await allMarks(source, issueKeys);
+    expect(marks.map((row) => row.issueKey)).toEqual(issueKeys);
+    // 32, then the halves 16, 8, 4, 2 that hold the issue, then its half and the issue.
+    expect(parts.map((part) => part.length)).toEqual([32, 16, 8, 4, 2, 1, 1, 2, 4, 8, 16]);
+  }
+});
+
+test("one issue the store stops at its time limit is tried twice more, and one it refuses for memory is not", async () => {
+  const slow = stageStore(1, (_keys, attempt) => (attempt < 2 ? 159 : null));
+  expect(await allMarks(slow.source, slow.issueKeys)).toHaveLength(1);
+  expect(slow.parts).toHaveLength(3);
+  const tooBig = stageStore(1, (_keys, attempt) => (attempt < 2 ? 241 : null));
+  await expect(allMarks(tooBig.source, tooBig.issueKeys)).rejects.toThrow("ClickHouse 241");
+  expect(tooBig.parts).toHaveLength(1);
+});
+
+test("the issues the store has no marks for are named after the other parts were read", async () => {
+  const count = 3 * stagePartIssues;
+  const key = (index: number) => `DEMO-${String(index).padStart(4, "0")}`;
+  const { source, issueKeys } = stageStore(count, (keys) =>
+    keys.every((k) => k >= key(stagePartIssues) && k < key(2 * stagePartIssues)) ? 241 : null
+  );
+  const marks: { issueKey: string }[] = [];
+  let failure: unknown = null;
+  try {
+    for await (const row of source.stageMarkers?.(
+      { ...cut, issueKeys },
+      "DEMO",
+      new AbortController().signal
+    ) ?? [])
+      marks.push(row);
+  } catch (error) {
+    failure = error;
+  }
+  expect(marks).toHaveLength(2 * stagePartIssues);
+  expect(failure).toBeInstanceOf(UnreadIssuesError);
+  const unread = failure as UnreadIssuesError;
+  expect(unread.clickHouseCode).toBe(241);
+  expect(unread.issueKeys).toEqual(issueKeys.slice(stagePartIssues, 2 * stagePartIssues));
+  expect(unread.message).toContain(`${stagePartIssues} issues`);
+});
+
+test("another failure of a stage visits part fails the read at once", async () => {
+  const { source, parts, issueKeys } = stageStore(2 * stagePartIssues, () => 62);
+  await expect(allMarks(source, issueKeys)).rejects.toThrow("ClickHouse 62");
   expect(parts).toHaveLength(1);
 });
 

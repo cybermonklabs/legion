@@ -8,6 +8,7 @@ import {
   isRecoveryReadFailure,
   type Params,
   StoreResponseError,
+  UnreadIssuesError,
   UnreadSessionsError,
   wait,
 } from "./store";
@@ -317,6 +318,17 @@ export const revisionPartSessions = 2_048;
 /** The waits before a smallest part that the store stopped (time or memory limit) is tried again. */
 export const revisionRetryDelaysMs: readonly number[] = [2_000, 5_000];
 /**
+ * Issue keys in one part of the stage visits read. The store's view builds every visit of an
+ * issue, with its checks, before the window filter, so its memory grows with the issues in the
+ * part and not with the window. Measured on 25 Dec against the store, on a project of 1,966
+ * issues: 32 issues read in 1.2 s with a peak of 499 MB of the store's 1.40 GiB, while 64 of
+ * the same issues were refused at 1.48 GiB, as were 128, 200, 256 and the whole project.
+ * Reading the project in parts of 32, halving the parts the store stops, takes 120 reads of
+ * which 36 are refused; parts of 16 take 171 reads and 31 refusals, parts of 64 take 97 and
+ * 40. All three return the same marks.
+ */
+export const stagePartIssues = 32;
+/**
  * How many membership rows one read may drop before it fails instead. One row the schema refuses
  * is a bad row; many are a change of the answer's shape, and then a refresh that publishes would
  * drop links the page still needs.
@@ -557,13 +569,55 @@ export function createSources(
           yield* read(queries.compactions, params, decode, signal);
       }
     },
-    stageMarkers(cut, project, signal) {
-      return read(
-        queries.stageMarkers,
-        { ...parameters(cut), project },
-        decoder("marker", marker),
-        signal
-      );
+    async *stageMarkers(cut, project, signal) {
+      const decode = decoder("marker", marker);
+      const params = { ...parameters(cut), project };
+      const keys = params.issueKeys;
+      // One read of a whole project passes the store's per-query memory limit, so the writer
+      // gives the project's issue keys and they are read in parts. A part the store stops
+      // (time or memory limit) is halved, because the cost is the issues in it; each half is
+      // disjoint, and a part yields nothing before it is whole, so a half repeats no row.
+      // One issue the store still refuses for memory is too big for the limit, and waiting
+      // does not change that: all 7 such issues of 25 Dec failed every one of 3 tries, 1.5 s
+      // apart on average. A part the store stopped at its time limit is tried twice more.
+      // The issues of the parts that stay unread are named after the last part.
+      if (keys.length === 0) {
+        yield* read(queries.stageMarkers, params, decode, signal);
+        return;
+      }
+      const unread: string[] = [];
+      let stopped: StoreResponseError | undefined;
+      async function* part(issueKeys: readonly string[]): AsyncIterable<z.output<typeof marker>> {
+        let rows: z.output<typeof marker>[] | null = null;
+        for (let attempt = 0; rows === null; attempt++) {
+          try {
+            rows = await Array.fromAsync(
+              read(queries.stageMarkers, { ...params, issueKeys }, decode, signal)
+            );
+          } catch (cause) {
+            signal.throwIfAborted();
+            const code = cause instanceof StoreResponseError ? cause.clickHouseCode : undefined;
+            if (code !== 159 && code !== 241) throw cause;
+            stopped = cause as StoreResponseError;
+            if (issueKeys.length > 1) {
+              const middle = issueKeys.length >> 1;
+              yield* part(issueKeys.slice(0, middle));
+              yield* part(issueKeys.slice(middle));
+              return;
+            }
+            const delayMs = code === 159 ? revisionRetryDelays[attempt] : undefined;
+            if (delayMs === undefined) {
+              unread.push(...issueKeys);
+              return;
+            }
+            await wait(delayMs, signal);
+          }
+        }
+        yield* rows;
+      }
+      for (let start = 0; start < keys.length; start += stagePartIssues)
+        yield* part(keys.slice(start, start + stagePartIssues));
+      if (stopped !== undefined && unread.length > 0) throw new UnreadIssuesError(unread, stopped);
     },
     changedSessions(cut, signal) {
       const params = parameters(cut);

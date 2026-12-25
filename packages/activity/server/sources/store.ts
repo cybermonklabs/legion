@@ -40,6 +40,23 @@ export class UnreadSessionsError extends Error {
 }
 
 /**
+ * A read in parts whose parts for these issues the store stopped, after their tries, while the
+ * other parts were read. The reader throws it after the last part, so its caller has every row
+ * that it read and the keys of every issue that it has none for. It is a `StoreResponseError`,
+ * so a coverage note names the cause the store gave.
+ */
+export class UnreadIssuesError extends StoreResponseError {
+  constructor(
+    readonly issueKeys: readonly string[],
+    cause: StoreResponseError
+  ) {
+    super(cause.status, cause.clickHouseCode);
+    this.name = "UnreadIssuesError";
+    this.message = `The activity store did not answer the read of ${issueKeys.length} issue${issueKeys.length === 1 ? "" : "s"} (ClickHouse ${cause.clickHouseCode}).`;
+  }
+}
+
+/**
  * An answer with status 200 whose rows stop before the server's own count of them (`result_rows`
  * in `X-ClickHouse-Summary`). ClickHouse sends the whole answer only after the query ends
  * (`wait_end_of_query`), and our login throws on every overflow, so a short answer can come only

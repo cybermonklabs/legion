@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import { StoreResponseError, StoreUnavailableError, UnreadIssuesError } from "../sources/store";
 import type { MarkerRecord, Sources } from "../sources/types";
 import { openModel, readFailureCause, stageMarksMissingDetail, type TimeRange } from "./index";
 
@@ -202,6 +202,66 @@ test("the writer reads the projects of issues known only through memberships", a
     expect(read).toEqual(["DEMO", "LAB", "OPS"]);
     expect(marks(model)).toContain("stage-LAB");
   } finally {
+    model.close();
+  }
+});
+
+test("each project read gets that project's issues, so the store takes them in parts", async () => {
+  const model = openModel(":memory:");
+  const read = new Map<string, readonly string[]>();
+  try {
+    await model.refresh(
+      {
+        ...source(new Set()),
+        async *memberships() {
+          yield {
+            host: "h",
+            sessionId: "s",
+            issueKey: "LAB-2",
+            title: null,
+            role: null,
+            startedAt: 10,
+            endedAt: 90,
+            evidence: ["title"],
+          };
+        },
+        async *stageMarkers(cut, project) {
+          read.set(project, cut.issueKeys ?? []);
+          yield stageMark(project);
+        },
+      },
+      firstCut,
+      signal()
+    );
+    expect([...read]).toEqual([
+      ["DEMO", ["DEMO-1"]],
+      ["LAB", ["LAB-2"]],
+      ["OPS", ["OPS-1"]],
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a project read that names the issues it has no marks for publishes the marks it read", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await model.refresh(
+      {
+        ...source(new Set()),
+        async *stageMarkers(_cut, project) {
+          yield stageMark(project);
+          if (project === "OPS") throw new UnreadIssuesError(["OPS-2"], memoryLimit());
+        },
+      },
+      firstCut,
+      signal()
+    );
+    expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO", "stage-OPS"]);
+    expect(notes(model)).toEqual([note("OPS", hour)]);
+  } finally {
+    errors.mockRestore();
     model.close();
   }
 });

@@ -32,13 +32,17 @@ export function createSpanStager(db: Database) {
 }
 
 // An incremental publish stages only changed sessions. The others keep their span, clipped to
-// the new generation start.
+// the new generation start. A changed session whose span the refresh did not read keeps its
+// span too: the span read takes the rows the store shows at the cut, so a session whose newest
+// batch is still loading returns none, and rebuilding its span from its activity alone would
+// narrow it. A session the store shows again returns its row, so its span is replaced as usual.
 export function publishSessionSpans(db: Database, full: boolean, from: number, to: number) {
   const changed = `SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work`;
   if (full) {
     db.run("DELETE FROM session_spans");
   } else {
-    db.run(`DELETE FROM session_spans WHERE (host, session_id) IN (${changed})`);
+    db.run(`DELETE FROM session_spans WHERE (host, session_id) IN (${changed})
+      AND (host, session_id) IN (SELECT host, session_id FROM stage_session_spans)`);
     db.run("DELETE FROM session_spans WHERE to_at <= ?", [from]);
     db.run("UPDATE session_spans SET from_at = ?1 WHERE from_at < ?1", [from]);
   }
