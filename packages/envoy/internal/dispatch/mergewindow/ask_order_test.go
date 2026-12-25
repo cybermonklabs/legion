@@ -246,6 +246,122 @@ func TestAnUnreadComparisonKeepsAMeasuredBaseConflictVisible(t *testing.T) {
 	}
 }
 
+func sharedStackComparisons(stackRank, directRank int, stackEdit, directEdit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+	s := window(pull(20, issueAt("ACME", 5), queued), pull(21, issueAt("ACME", 6), queued),
+		pull(30, issueAt("ACME", stackRank), layerOf(7, "main")),
+		pull(31, issueAt("ACME", stackRank), layerOf(7, "b30"), stackEdit),
+		pull(33, issueAt("ACME", directRank), atHead(headOf(31)), directEdit))
+	s.Queue = inQueue(20, 21)
+	return s
+}
+
+func setSharedStackComparison(t *testing.T, s mergewindow.Snapshot, answers mergewindow.Answers, below string, holder int, verdict conflicts.Verdict) {
+	t.Helper()
+	key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: below, Head: headOf(31), Protected: headOf(holder)}
+	a, ok := answers[key]
+	if !ok {
+		t.Fatalf("fixture did not ask the comparison %+v", key)
+	}
+	if verdict == "" {
+		delete(answers, key)
+		return
+	}
+	a.Verdict = verdict
+	answers[key] = a
+}
+
+func TestSharedCheckRequiresMeasuredHoldsForTheSubjectsThatDecideIt(t *testing.T) {
+	t.Parallel()
+	unchanged := func(*mergewindow.PullRequest) {}
+	reviewsUnread := func(p *mergewindow.PullRequest) {
+		p.Approvals, p.Unread = nil, []string{mergewindow.UnreadReviews}
+	}
+	rankUnread := func(p *mergewindow.PullRequest) {
+		p.Rank = mergewindow.DeliveryRank{Unread: "the delivery rank of #33"}
+	}
+	for _, row := range []struct {
+		name              string
+		directRank        int
+		stack, direct     func(*mergewindow.PullRequest)
+		stack21, direct20 conflicts.Verdict
+		direct21          conflicts.Verdict
+		want              string
+	}{
+		{"only lower stack held", 3, unchanged, unchanged, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+		{"one tied top free", 10, unchanged, unchanged, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+		{"one tied top without enough evidence", 10, unchanged, unchanged, "", conflicts.VerdictClean, "", ""},
+		{"all tied tops measured despite unread comparisons", 10, unchanged, unchanged, "", conflicts.VerdictConflict, "", "failure"},
+		{"one complete hold and one partial hold decide a tie", 10, unchanged, unchanged, "", conflicts.VerdictConflict, conflicts.VerdictClean, "failure"},
+		{"all tied tops completely held", 10, unchanged, unchanged, conflicts.VerdictClean, conflicts.VerdictConflict, conflicts.VerdictClean, "failure"},
+		{"only lower member unread", 30, unchanged, unchanged, "", conflicts.VerdictClean, "", "failure"},
+		{"only ranked ready member held", 3, unchanged, changesRequested, "", conflicts.VerdictClean, conflicts.VerdictClean, "failure"},
+		{"no member ready and a measured hold", 3, changesRequested, changesRequested, "", conflicts.VerdictClean, conflicts.VerdictClean, "failure"},
+		{"sibling may outrank after its reviews are read", 3, unchanged, reviewsUnread, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+		{"sibling stays lower after its reviews are read", 30, unchanged, reviewsUnread, "", conflicts.VerdictClean, conflicts.VerdictClean, "failure"},
+		{"the unread sibling rank could decide the check", 10, unchanged, rankUnread, "", conflicts.VerdictClean, conflicts.VerdictClean, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := sharedStackComparisons(10, row.directRank, row.stack, row.direct)
+			a := answer(s)
+			setSharedStackComparison(t, s, a, headOf(30), 20, conflicts.VerdictConflict)
+			setSharedStackComparison(t, s, a, headOf(30), 21, row.stack21)
+			setSharedStackComparison(t, s, a, "", 20, row.direct20)
+			setSharedStackComparison(t, s, a, "", 21, row.direct21)
+			h, _ := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 31)
+			if h.Conclusion != row.want {
+				t.Fatalf("head check = %q %q, want conclusion %q\n%s", h.Conclusion, h.Title, row.want, h.Summary)
+			}
+			if row.want == "" && !strings.HasPrefix(h.Title, "Not judged: ") {
+				t.Errorf("pending title = %q, want the missing input named", h.Title)
+			}
+			if row.stack21 == "" && row.direct21 == "" && strings.Contains(h.Summary, "#21 merges first") {
+				t.Errorf("an unread comparison was published as a hold by #21:\n%s", h.Summary)
+			}
+		})
+	}
+}
+
+func TestSharedCheckKeepsEachMembersMeasuredBaseConflict(t *testing.T) {
+	t.Parallel()
+	unchanged := func(*mergewindow.PullRequest) {}
+	for _, row := range []struct {
+		name        string
+		directRank  int
+		stack20     conflicts.Verdict
+		direct20    conflicts.Verdict
+		unreadBelow string
+		want        string
+	}{
+		{"lower stack measured and top sibling unread", 3, conflicts.VerdictChangeConflictsBase, conflicts.VerdictClean, "", ""},
+		{"tied stack measured and sibling unread", 10, conflicts.VerdictChangeConflictsBase, conflicts.VerdictClean, "", ""},
+		{"direct sibling measured and stack unread", 3, conflicts.VerdictClean, conflicts.VerdictChangeConflictsBase, headOf(30), ""},
+		{"every member independently blocked by its base", 3, conflicts.VerdictChangeConflictsBase, conflicts.VerdictChangeConflictsBase, "", "success"},
+		{"no measured base evidence", 3, conflicts.VerdictClean, conflicts.VerdictClean, "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := sharedStackComparisons(10, row.directRank, unchanged, unchanged)
+			a := answer(s)
+			setSharedStackComparison(t, s, a, headOf(30), 20, row.stack20)
+			setSharedStackComparison(t, s, a, "", 20, row.direct20)
+			setSharedStackComparison(t, s, a, row.unreadBelow, 21, "")
+			e := mergewindow.Evaluate(s, a)
+			h, stack := verdictOf(t, e.Heads, 31)
+			_, direct := verdictOf(t, e.Heads, 33)
+			if h.Conclusion != row.want {
+				t.Errorf("head check = %q %q, want conclusion %q", h.Conclusion, h.Title, row.want)
+			}
+			for _, member := range []struct {
+				v    mergewindow.PullRequestVerdict
+				want bool
+			}{{stack, row.stack20 == conflicts.VerdictChangeConflictsBase}, {direct, row.direct20 == conflicts.VerdictChangeConflictsBase}} {
+				if strings.Contains(member.v.Line, "conflicts with main") != member.want {
+					t.Errorf("#%d summary = %q, want measured base conflict present = %v", member.v.Number, member.v.Line, member.want)
+				}
+			}
+		})
+	}
+}
+
 // With one place free and #1 queued, a whole pass finds a base conflict for #31 through its stack.
 // #33, at #31's head on main, takes the place alone and #40 waits. With #31's comparisons
 // unanswered, the head may take one place (#33) or two (#31 and #33). The cap cannot judge #40.

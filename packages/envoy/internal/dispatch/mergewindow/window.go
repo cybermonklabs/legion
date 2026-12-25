@@ -1236,12 +1236,12 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		return judgement{kind: NotJudged, confirmedHolds: holders, baseConflict: baseConflict, unread: unread, subjectUnread: true, unanswered: true,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
-		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
+		return judgement{kind: Held, holders: holders, baseConflict: baseConflict, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread,
+		return judgement{kind: NotJudged, baseConflict: baseConflict, unread: unread, subjectUnread: subjectUnread,
 			peerReadOnly: unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i)}
 	case baseConflict:
-		return judgement{kind: ConflictsWithBase}
+		return judgement{kind: ConflictsWithBase, baseConflict: true}
 	}
 	return judgement{kind: Free}
 }
@@ -1328,17 +1328,17 @@ func (w *window) renderPass(judged []headJudgement, admissions []Admission) Eval
 	return Evaluation{Heads: verdicts, Admissions: admissions}
 }
 
-// headJudgement is one head's verdict before its copy is written: its subjects (members, in
-// number order), each one's judgement, the places in members of its top ready subjects (tops),
-// the place of the queued subject that keeps its check successful (queued, -1 for none), and
-// whether the queue cap keeps the run published there (kept, decided in admit).
+// headJudgement keeps each subject's own measured facts separately from the verdicts
+// that the shared-head rules, queue cap, and replay give those subjects.
 type headJudgement struct {
-	head    string
-	members []int
-	judged  []judgement
-	tops    []int
-	queued  int
-	kept    bool
+	head         string
+	members      []int
+	own          []judgement
+	judged       []judgement
+	tops         []int
+	queued       int
+	kept         bool
+	measuredHold bool
 }
 
 // judgeHead is the verdict of head, at which the subjects members are, in number order.
@@ -1403,31 +1403,58 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			queued = k
 		}
 	}
-	return headJudgement{head: head, members: members, judged: judged, tops: tops, queued: queued}
+	h := headJudgement{head: head, members: members, own: own, judged: judged, tops: tops, queued: queued}
+	h.measuredHold = h.held(own, true)
+	return h
+}
+
+// held applies the same rank rule to completed holds and to holds proved by part of a read.
+// Every tied top must be held. When no subject is ready, each still keeps its own hold.
+func (h headJudgement) held(verdicts []judgement, partial bool) bool {
+	hasHold := func(j judgement) bool {
+		return j.kind == Held || partial && len(j.confirmedHolds) > 0
+	}
+	if len(h.tops) == 0 {
+		return slices.ContainsFunc(verdicts, hasHold)
+	}
+	return !slices.ContainsFunc(h.tops, func(k int) bool { return !hasHold(verdicts[k]) })
+}
+
+func (h headJudgement) holderNumbers(verdicts []judgement) []int {
+	var numbers []int
+	for k, j := range verdicts {
+		if len(h.tops) > 0 && !slices.Contains(h.tops, k) {
+			continue
+		}
+		for _, list := range [][]Holder{j.holders, j.confirmedHolds} {
+			for _, holder := range list {
+				if !slices.Contains(numbers, holder.Number) {
+					numbers = append(numbers, holder.Number)
+				}
+			}
+		}
+	}
+	return numbers
 }
 
 // render is the check run of a judged head: its conclusion, its title and each subject's line of
 // its summary, and whether the run published there is kept as it is (kept).
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
-	var confirmed []int
-	baseConflicts, partialBase := 0, 0
+	var held, confirmed []int
+	if h.held(h.judged, false) {
+		held = h.holderNumbers(h.judged)
+	} else if h.measuredHold {
+		confirmed = h.holderNumbers(h.own)
+	}
+	allBaseConflicted, pending := true, false
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
-		if j.baseConflict || j.kind == ConflictsWithBase {
-			baseConflicts++
-		}
-		if j.baseConflict && partialBase == 0 {
-			partialBase = w.prs[i].Number
-		}
-		for _, holder := range j.confirmedHolds {
-			if (len(h.tops) == 0 || slices.Contains(h.tops, k)) && !slices.Contains(confirmed, holder.Number) {
-				confirmed = append(confirmed, holder.Number)
-			}
-		}
+		allBaseConflicted = allBaseConflicted && h.own[k].baseConflict
+		pending = pending || j.kind == NotJudged
 	}
 	topNumbers := make([]int, len(h.tops))
 	for n, k := range h.tops {
@@ -1441,18 +1468,22 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	} else {
 		// A success is shared too. GitHub must independently hold every member before a
 		// measured base conflict can replace a pending shared check.
-		if baseConflicts != len(h.members) {
-			partialBase = 0
+		baseBlocked := 0
+		if pending && allBaseConflicted {
+			baseBlocked = verdict.PullRequests[0].Number
+			if len(topNumbers) > 0 {
+				baseBlocked = topNumbers[0]
+			}
 		}
-		verdict.Title, verdict.Conclusion = headCheck(verdict.PullRequests, w.s.DefaultBranch, topNumbers, confirmed, partialBase)
+		verdict.Title, verdict.Conclusion = headCheck(verdict.PullRequests, w.s.DefaultBranch, topNumbers, held, confirmed, baseBlocked)
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
 		v.Line = w.line(i, *v, topNumbers)
-		for _, holder := range h.judged[k].confirmedHolds {
+		for _, holder := range h.own[k].confirmedHolds {
 			v.Line += " " + w.heldSentence(w.prs[i], holder)
 		}
-		if h.judged[k].baseConflict {
+		if h.own[k].baseConflict && v.Kind != ConflictsWithBase {
 			v.Line += " " + baseConflictTitle(v.Number, w.s.DefaultBranch) + "."
 		}
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {

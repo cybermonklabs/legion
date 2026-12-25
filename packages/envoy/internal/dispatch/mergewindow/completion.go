@@ -721,6 +721,17 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			continue
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
+		if h.measuredHold && len(h.members) > 1 && slices.ContainsFunc(inputs, func(f replayFact) bool {
+			return f.key.kind != replayConflict
+		}) {
+			// A conflict answer can add a holder, but cannot make a sibling outrank the
+			// measured hold. Where another unread input can change who decides the check,
+			// use replay only to veto a hold. Never take holder names from replay.
+			h.measuredHold = len(worlds) > 0 && !slices.ContainsFunc(worlds, func(world replayWorld) bool {
+				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
+				return pos < 0 || world.heads[pos].queued >= 0 || !world.heads[pos].measuredHold
+			})
+		}
 		for m, i := range h.members {
 			if h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue

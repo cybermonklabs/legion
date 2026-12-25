@@ -578,7 +578,9 @@ The queue read records the head it found each entry at, and where that head diff
 A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 A head that several pull requests share is judged at its highest-ranked ready pull request.
-If ready pull requests tie at the top, the head is held only when every tied pull request is held.
+If ready pull requests tie at the top, a conflict fails their check only when every tied pull request has a confirmed hold.
+If no pull request at the head is ready, any confirmed hold can fail the check.
+If unread evidence can change who decides the hold or whether they are held, the check stays in progress.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
 The summary still names a hold or an unread fact for another pull request at that head and says that the shared check cannot hold it during that stay.
 If a queue read fails, Dispatch keeps the published check for a last-confirmed queue place at the same head and base, including a layer in a stack that targets the default branch, provided no queue move is pending.
@@ -661,11 +663,13 @@ Other checks are completed with the conclusion below.
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
 The summary of a confirmed hold with an unread comparison names both the hold and the missing input.
-On a shared head, the hold decides the check only if it comes from a top-ranked subject or there are no ranked ready subjects.
+The rules for a shared head also apply when the window knows a hold before reading every comparison.
 The structured verdict keeps the holder list unread until the window can finish it.
-A measured conflict with the default branch stays in the summary while an independent comparison is unread.
-The check completes with success only if the measured base conflicts cover every pull request using the shared check.
+A measured conflict with the default branch stays in its pull request's summary even while another member's comparison is unread.
+Such conflicts complete an otherwise pending check only if every pull request that shares the check is blocked by its own measured base conflict.
 GitHub blocks those pull requests on their base conflicts.
+Replay can rule out a shared hold when another pull request might decide the check.
+Hypothetical comparisons from replay supply no measured conflict for the summary.
 
 A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, an issue's delivery rank (`the delivery rank of the Dispatch issue of #<n> (<why>)`), a fact of a pull request's readiness that a read did not answer (`the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the approval check of #<n> at <sha7>` or `the queue of #<n>`), its base's review rules (`the review rules of #<n>'s base`), a turned-on rule that readiness does not enforce (`the rule <rule> of #<n>'s base`), its code owners (`the code owners of #<n>`), GitHub's review decision where a team owns a changed file (`GitHub's review decision of #<n> at <sha7>`), the owners of a path that names an email as an owner (`the owners of <path> in #<n>`), `the stack of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), the merge bot's facts (`the merge bot's groups, exclusions and issue results of <repo>`), a fact the merge bot could not read of a pull request that may hold others by rank (`the Dispatch results of #<n>'s issue`, `the <fact> of #<n>` with the fact as `mergebot.factWords` names it, or `GitHub's mergeable answer of #<n>`; `window.botUnread`), or GitHub itself.
 None of these justifies a new success.

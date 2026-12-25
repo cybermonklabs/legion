@@ -35,18 +35,7 @@ const maxCauseRunes = 200
 // headCheck names the strongest reason the head blocks a merge. A confirmed hold takes
 // precedence over an unread fact. Queue wait titles omit counts that change as the queue moves,
 // so a change of those counts patches the summary without waking the merger.
-func headCheck(verdicts []PullRequestVerdict, defaultBranch string, tops, confirmed []int, baseBlocked int) (string, string) {
-	var holders []int
-	for _, v := range verdicts {
-		if v.Kind != Held {
-			continue
-		}
-		for _, h := range v.Holders {
-			if !slices.Contains(holders, h.Number) {
-				holders = append(holders, h.Number)
-			}
-		}
-	}
+func headCheck(verdicts []PullRequestVerdict, defaultBranch string, tops, holders, confirmed []int, baseBlocked int) (string, string) {
 	if len(holders) > 0 {
 		slices.Sort(holders)
 		return clipTitle(heldPrefix, pullNames(holders, nil)), "failure"
