@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -239,12 +240,17 @@ func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecor
 
 type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
+	holder                               string
+	mu                                   sync.Mutex
+	bySequence                           []uint64
 }
 
+// watchSendCost counts the reads of the holder's frames: one by the holder's subject, or one by
+// sequence alone of a message the stream holds on that subject, which counts resolves.
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
-	cost := &sendCost{}
-	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
+	cost := &sendCost{holder: contracts.LegacyAgentSubject(holder)}
+	agent := strconv.Quote(cost.holder)
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -258,8 +264,12 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case strings.Contains(string(msg.Data), agent), bySequence:
+		case strings.Contains(string(msg.Data), agent):
 			cost.frameReads.Add(1)
+		case bySequence:
+			cost.mu.Lock()
+			cost.bySequence = append(cost.bySequence, read.Seq)
+			cost.mu.Unlock()
 		}
 	})
 	if err != nil {
@@ -287,6 +297,16 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 		t.Fatalf("set a barrier behind the watch's messages: %v", err)
 	}
 	testwait.Receive(t, "the watch's handlers to count every message the flush brought", handled)
+	c.mu.Lock()
+	read := c.bySequence
+	c.bySequence = nil
+	c.mu.Unlock()
+	for _, seq := range read {
+		stored, err := rig.harness.client.StoredMessageAt(testwait.Context(t), seq)
+		if err == nil && stored.Subject == c.holder {
+			c.frameReads.Add(1)
+		}
+	}
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 
