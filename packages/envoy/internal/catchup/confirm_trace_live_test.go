@@ -306,7 +306,7 @@ func TestTheRecordFollowsTheFastCopiesAndTheHeldReads(t *testing.T) {
 // either replica renews: L/4 is above the span, so such a span comes.
 func TestTheRecordFollowsACopyStoredWithNoRenewalDue(t *testing.T) {
 	const span = 4 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 18 * time.Second, margin: 4 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 18 * time.Second, margin: 10 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	testwait.Until(t, "both replicas to serve on witnessed connections with no sending renewal due in the span", func() (bool, bool) {
 		now := time.Now()
@@ -334,7 +334,7 @@ func TestTheRecordFollowsACopyStoredWithNoRenewalDue(t *testing.T) {
 // past X2's bound at the later replica, when the test frees room.
 func TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore(t *testing.T) {
 	const fails = 4 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 7 * time.Second, margin: 4 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 9 * time.Second, margin: 5 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	g := c.copy("G", lines)
 	c.until(time.Now().Add(time.Second), "X follows G by a second")
@@ -380,7 +380,7 @@ func TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore(t *testing.T) {
 // from a second before the release until then, and the test stores no copy.
 func TestTheRecordFollowsAHeldPublishOfALowerRecord(t *testing.T) {
 	const quiet = 4 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 7 * time.Second, margin: 4 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 9 * time.Second, margin: 5 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	c.noRecordB.Store(true)
 	k1 := c.copy("K1", lines)
