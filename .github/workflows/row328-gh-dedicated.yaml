@@ -1,0 +1,275 @@
+name: row328 dedicated sandbox proof
+
+on:
+  push:
+    branches: [infra-8091/scratch-row328-gh-dedicated]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      KIT_OUT: /home/runner/row328-dedicated-proof
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Record mount and runner bounds
+        run: |
+          mkdir -p "$KIT_OUT"
+          {
+            git rev-parse HEAD
+            echo "image ${ImageOS:-?} ${ImageVersion:-?}; nproc $(nproc)"
+            free -m
+            findmnt -T /mnt/legion-bazel-sandbox
+            findmnt -T /dev/shm
+            df -B1 /mnt/legion-bazel-sandbox /dev/shm
+            stat -c '%n st_dev=%d' /mnt/legion-bazel-sandbox /dev/shm
+            grep -E 'sandbox|LEGION_TEST_SANDBOX' "$HOME/.bazelrc"
+          } | tee "$KIT_OUT/runner.txt"
+      - name: Write isolated-action fixtures and sampler
+        run: |
+          mkdir -p row328_fixture "$RUNNER_TEMP/row328-kit"
+          cat > row328_fixture/BUILD.bazel <<'EOF'
+          load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+          [
+              sh_test(
+                  name = "probe_" + actor,
+                  size = "small",
+                  srcs = ["probe.sh"],
+                  args = [actor, peer],
+                  data = ["probe.py", "input.txt"],
+                  tags = ["block-network"],
+              )
+              for actor, peer in [("a", "b"), ("b", "a")]
+          ]
+          EOF
+          printf 'fixture only\n' > row328_fixture/input.txt
+          cat > row328_fixture/probe.sh <<'EOF'
+          #!/usr/bin/env bash
+          exec /usr/bin/python3 "$TEST_SRCDIR/_main/row328_fixture/probe.py" "$@"
+          EOF
+          chmod +x row328_fixture/probe.sh
+          cat > row328_fixture/probe.py <<'EOF'
+          import errno
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import time
+
+          actor, peer = sys.argv[1:]
+          tmp = Path(os.environ["TEST_TMPDIR"])
+          own = Path(str(tmp).split("/execroot/", 1)[0])
+          base = own.parent.parent
+          assert base.parent == Path("/mnt/legion-bazel-sandbox"), base
+          assert tmp.stat().st_dev != Path("/dev/shm").stat().st_dev
+          assert tmp.stat().st_dev == Path("/tmp").stat().st_dev
+          for label, path in (
+              ("cwd", Path.cwd()),
+              ("TEST_TMPDIR", tmp),
+              ("TMPDIR", Path(os.environ.get("TMPDIR", "/tmp"))),
+              ("shm", Path("/dev/shm")),
+          ):
+              kind = subprocess.check_output(["stat", "-f", "-c", "%T", str(path)], text=True).strip()
+              print(f"PATH {label}={path} st_dev={path.stat().st_dev} fstype={kind}", flush=True)
+              assert kind == "tmpfs", (label, kind)
+          marker = tmp / f"ready-{actor}"
+          marker.write_text(actor)
+          assert marker.read_text() == actor
+          print(f"ALLOW own TEST_TMPDIR write/read {marker}", flush=True)
+          deadline = time.monotonic() + 20
+          sibling_markers = []
+          while not sibling_markers and time.monotonic() < deadline:
+              sibling_markers = list((base / "linux-sandbox").glob(f"*/execroot/_main/_tmp/*/ready-{peer}"))
+              if not sibling_markers:
+                  time.sleep(0.1)
+          assert len(sibling_markers) == 1, sibling_markers
+          sibling_marker = sibling_markers[0]
+          sibling = Path(str(sibling_marker).split("/execroot/", 1)[0])
+          execroot = sibling / "execroot/_main"
+          runfiles = list(execroot.glob(f"bazel-out/*/bin/row328_fixture/probe_{peer}.runfiles/_main/row328_fixture"))
+          assert len(runfiles) == 1, runfiles
+          assert (runfiles[0] / "input.txt").is_symlink()
+
+          def denied(label, operation):
+              try:
+                  operation()
+              except OSError as error:
+                  assert error.errno in (errno.EROFS, errno.EACCES, errno.EPERM), (label, error)
+                  print(f"DENY {label}: errno={error.errno} {error.strerror}", flush=True)
+              else:
+                  raise AssertionError(f"write unexpectedly succeeded: {label}")
+
+          denied("sibling execroot create", lambda: (execroot / f"probe-{actor}").mkdir())
+          denied("sibling runfiles create", lambda: (runfiles[0] / f"probe-{actor}").mkdir())
+          denied("sibling runfile rename", lambda: (runfiles[0] / "input.txt").rename(runfiles[0] / f"input-{actor}"))
+          for name in ("inaccessibleHelperFile", "inaccessibleHelperDir"):
+              helper = base / name
+              assert os.path.lexists(helper), helper
+              denied(f"{name} chmod", lambda helper=helper: helper.chmod(0o700))
+              denied(f"{name} replace", lambda helper=helper: helper.rename(base / f"{name}-{actor}"))
+          assert sibling_marker.read_text() == peer
+          assert marker.read_text() == actor
+          print("PASS sibling and blocking-helper isolation; own TEST_TMPDIR writable", flush=True)
+          EOF
+          cat > "$RUNNER_TEMP/row328-kit/sample.py" <<'EOF'
+          import json
+          import os
+          import signal
+          import sys
+          import time
+
+          stopped = False
+
+          def stop(*_):
+              global stopped
+              stopped = True
+
+          signal.signal(signal.SIGTERM, stop)
+          mounts = {"sandbox": "/mnt/legion-bazel-sandbox", "shm": "/dev/shm"}
+
+          def used(path):
+              value = os.statvfs(path)
+              return (value.f_blocks - value.f_bfree) * value.f_frsize
+
+          start = time.monotonic()
+          initial = {name: used(path) for name, path in mounts.items()}
+          peaks = dict(initial)
+          peak_combined = sum(initial.values())
+          min_available = None
+          min_swap = None
+          max_shmem = 0
+          with open(sys.argv[1] + ".memory.jsonl", "w") as log:
+              while not stopped:
+                  values = {name: used(path) for name, path in mounts.items()}
+                  for name, value in values.items():
+                      peaks[name] = max(peaks[name], value)
+                  peak_combined = max(peak_combined, sum(values.values()))
+                  memory = {}
+                  for line in open("/proc/meminfo"):
+                      key, raw = line.split(":", 1)
+                      memory[key] = int(raw.split()[0]) * 1024
+                  available, swap = memory["MemAvailable"], memory["SwapFree"]
+                  min_available = available if min_available is None else min(min_available, available)
+                  min_swap = swap if min_swap is None else min(min_swap, swap)
+                  max_shmem = max(max_shmem, memory["Shmem"])
+                  log.write(json.dumps({"elapsed_s": round(time.monotonic() - start, 1), **values,
+                                        "MemAvailable": available, "SwapFree": swap, "Shmem": memory["Shmem"]}) + "\n")
+                  log.flush()
+                  time.sleep(0.1)
+          result = {"initial": initial, "peaks": peaks,
+                    "end": {name: used(path) for name, path in mounts.items()},
+                    "peak_combined": peak_combined, "min_MemAvailable": min_available,
+                    "min_SwapFree": min_swap, "max_Shmem": max_shmem}
+          with open(sys.argv[1] + ".memory.json", "w") as handle:
+              json.dump(result, handle)
+          print(json.dumps(result), flush=True)
+          EOF
+      - name: Verify actual actions and unchanged cross-device test
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          flags=(--config=ci --jobs=64 --remote_download_minimal --noremote_upload_local_results)
+          targets=(//row328_fixture:probe_a //row328_fixture:probe_b
+            //tools/testservices/sandboxcanary:all //packages/envoy-client:bun_test_settings
+            //:check_private_names //:gazelle_test //packages/pi-legion:bun_test)
+          bazel build "${flags[@]}" "${targets[@]}"
+          logs=$(bazel info --config=ci bazel-testlogs)
+          printf '%s\n' "$logs" > "$KIT_OUT/testlogs-path"
+          run_test() {
+            local name=$1
+            shift
+            python3 "$RUNNER_TEMP/row328-kit/sample.py" "$KIT_OUT/$name" > "$KIT_OUT/$name.memory-summary" 2>&1 &
+            local sampler=$! status=0
+            bazel test "${flags[@]}" --nocache_test_results --test_output=all \
+              --build_event_json_file="$KIT_OUT/$name.bep.json" \
+              --execution_log_json_file="$KIT_OUT/$name.exec.json" "$@" || status=$?
+            kill -TERM "$sampler"
+            wait "$sampler"
+            return "$status"
+          }
+          run_test isolation --sandbox_debug --local_test_jobs=2 //row328_fixture:probe_a //row328_fixture:probe_b
+          mkdir -p "$KIT_OUT/isolation-a" "$KIT_OUT/isolation-b"
+          cp -L "$logs/row328_fixture/probe_a/test.log" "$logs/row328_fixture/probe_a/test.xml" "$KIT_OUT/isolation-a/"
+          cp -L "$logs/row328_fixture/probe_b/test.log" "$logs/row328_fixture/probe_b/test.xml" "$KIT_OUT/isolation-b/"
+          run_test canaries //tools/testservices/sandboxcanary:all
+          run_test settings //packages/envoy-client:bun_test_settings
+          mkdir -p "$KIT_OUT/settings"
+          cp -L "$logs/packages/envoy-client/bun_test_settings/test.log" "$logs/packages/envoy-client/bun_test_settings/test.xml" "$KIT_OUT/settings/"
+          python3 - "$KIT_OUT/settings/test.xml" <<'EOF' | tee "$KIT_OUT/exdev-case.txt"
+          import sys
+          import xml.etree.ElementTree as ET
+
+          name = "a move across real filesystems names the file to create, and no mv command"
+          cases = [case for case in ET.parse(sys.argv[1]).getroot().iter("testcase") if case.get("name") == name]
+          assert len(cases) == 1, f"expected the exact EXDEV testcase once, got {len(cases)}"
+          case = cases[0]
+          assert case.find("skipped") is None, ET.tostring(case).decode()
+          assert case.find("failure") is None and case.find("error") is None, ET.tostring(case).decode()
+          print("EXECUTED, not skipped:", ET.tostring(case).decode())
+          EOF
+          for target in check_private_names gazelle_test; do
+            for run in 1 2 3; do
+              run_test "$target-$run" "//:$target"
+            done
+          done
+          run_test bun //packages/pi-legion:bun_test
+          mkdir -p "$KIT_OUT/bun"
+          cp -L "$logs/packages/pi-legion/bun_test/test.log" "$logs/packages/pi-legion/bun_test/test.xml" "$KIT_OUT/bun/"
+          bazel shutdown
+      - name: Summarize
+        if: always()
+        run: |
+          python3 - "$KIT_OUT" <<'EOF' | tee "$KIT_OUT/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          out = Path(sys.argv[1])
+          print("```")
+          print((out / "runner.txt").read_text())
+          shm = os.statvfs("/dev/shm")
+          budget = shm.f_blocks * shm.f_frsize
+          print("Combined sandbox + /dev/shm use must fit the original /dev/shm ceiling:", budget)
+          for path in sorted(out.glob("*.memory.json")):
+              name = path.name.removesuffix(".memory.json")
+              memory = json.loads(path.read_text())
+              print(name, json.dumps(memory))
+              assert memory["peak_combined"] < budget, (name, memory["peak_combined"], budget)
+              bep = out / (name + ".bep.json")
+              if bep.exists():
+                  for line in bep.read_text().splitlines():
+                      event = json.loads(line)
+                      test = event.get("id", {}).get("testResult")
+                      if test:
+                          result = event["testResult"]
+                          print(test["label"], result.get("status"), result.get("testAttemptDuration"), result.get("executionInfo"))
+          for name in ("isolation-a/test.log", "isolation-b/test.log", "exdev-case.txt"):
+              path = out / name
+              if path.exists():
+                  print(name, path.read_text())
+          print("```")
+          EOF
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: row328-dedicated-proof
+          path: ${{ env.KIT_OUT }}
+          retention-days: 30
