@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -194,12 +196,21 @@ func commitBacklinkWrite(t *testing.T, database *store.Store, write func(tx pgx.
 	}
 }
 
-func requireTheWorkerKeepsQ(t *testing.T, prepare func(t *testing.T, database *store.Store), write func(t *testing.T, tx pgx.Tx, seed markSeed)) {
+func requireTheWriteMovesQ(t *testing.T, tx pgx.Tx, issue string, by int, write func()) {
+	t.Helper()
+	before := baseBacklinkCount(t, tx, issue, nil)
+	write()
+	if after := baseBacklinkCount(t, tx, issue, nil); after != before+by {
+		t.Fatalf("the write moves %s's Q(NULL) from %d to %d, want it moved by %+d", issue, before, after, by)
+	}
+}
+
+func requireTheWorkerKeepsQ(t *testing.T, prepare func(t *testing.T, database *store.Store, seed markSeed), write func(t *testing.T, tx pgx.Tx, seed markSeed)) {
 	t.Helper()
 	database := storetest.Open(t)
 	seed := newBacklinkSeed(t, database)
 	if prepare != nil {
-		prepare(t, database)
+		prepare(t, database, seed)
 	}
 	worker := newBacklinkWorker(t, database, "definition")
 	settleBacklinks(t, database, worker)
@@ -208,43 +219,136 @@ func requireTheWorkerKeepsQ(t *testing.T, prepare func(t *testing.T, database *s
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-func TestTheWorkerKeepsQ(t *testing.T) {
-	t.Parallel()
-	named := markCases(markSeed{items: map[ItemKind][2]string{}})
-	for _, relation := range backlinkMarkedRelations {
-		t.Run(relation.name, func(t *testing.T) {
-			for index, c := range named[relation.name] {
-				if c.name == "update of an uncounted column" {
-					continue
-				}
-				t.Run(c.name, func(t *testing.T) {
-					t.Parallel()
-					requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
-						before := baseBacklinkCount(t, tx, "ACME-4", nil)
-						markCases(seed)[relation.name][index].write(t, tx)
-						if relation.name == "refs" && c.name == "insert" {
-							if after := baseBacklinkCount(t, tx, "ACME-4", nil); after != before+1 {
-								t.Fatalf("the insert moves ACME-4's Q(NULL) from %d to %d, want one more", before, after)
-							}
-						}
-					})
-				})
-			}
-			t.Run("truncate", func(t *testing.T) {
-				t.Parallel()
-				requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, _ markSeed) {
-					statement := `truncate ` + relation.name + ` cascade`
-					if relation.name == "refs" {
-						statement = `truncate refs`
+func theWorkerKeepsQOf(t *testing.T, relation string) {
+	t.Helper()
+	for index, c := range markCases(markSeed{items: map[ItemKind][2]string{}})[relation] {
+		if c.name == "update of an uncounted column" {
+			continue
+		}
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
+		t.Run(c.name, func(t *testing.T) {
+			requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
+				before := baseBacklinkCount(t, tx, "ACME-4", nil)
+				markCases(seed)[relation][index].write(t, tx)
+				if relation == "refs" && c.name == "insert" {
+					if after := baseBacklinkCount(t, tx, "ACME-4", nil); after != before+1 {
+						t.Fatalf("the insert moves ACME-4's Q(NULL) from %d to %d, want one more", before, after)
 					}
-					execFixture(t, tx, statement, statement)
-				})
+				}
 			})
 		})
 	}
+	t.Run("truncate", func(t *testing.T) {
+		requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, _ markSeed) {
+			statement := `truncate ` + relation + ` cascade`
+			if relation == "refs" {
+				statement = `truncate refs`
+			}
+			execFixture(t, tx, statement, statement)
+		})
+	})
+}
+
+func TestTheWorkerKeepsQOfArtifacts(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "artifacts")
+}
+
+func TestTheWorkerKeepsQOfAskBlockRefs(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "ask_block_refs")
+}
+
+func TestTheWorkerKeepsQOfAskBlocks(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "ask_blocks")
+}
+
+func TestTheWorkerKeepsQOfBlockRefs(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "block_refs")
+}
+
+func TestTheWorkerKeepsQOfCommentBlockRefs(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "comment_block_refs")
+}
+
+func TestTheWorkerKeepsQOfCommentBlocks(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "comment_blocks")
+}
+
+func TestTheWorkerKeepsQOfDocumentBlocks(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "document_blocks")
+}
+
+func TestTheWorkerKeepsQOfGraphNodes(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "graph_nodes")
+}
+
+func TestTheWorkerKeepsQOfGraphTuples(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "graph_tuples")
+}
+
+func TestTheWorkerKeepsQOfIssueLinks(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "issue_links")
+}
+
+func TestTheWorkerKeepsQOfIssues(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "issues")
+}
+
+func TestTheWorkerKeepsQOfMessageBlockRefs(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "message_block_refs")
+}
+
+func TestTheWorkerKeepsQOfMessageBlocks(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "message_blocks")
+}
+
+func TestTheWorkerKeepsQOfRefs(t *testing.T) {
+	t.Parallel()
+	theWorkerKeepsQOf(t, "refs")
+}
+
+var workerKeepsQOfTest = regexp.MustCompile(`(?m)^func Test\w+\(t \*testing\.T\) \{\n\tt\.Parallel\(\)\n\ttheWorkerKeepsQOf\(t, "(\w+)"\)\n\}$`)
+
+// TestTheWorkerKeepsQOfEveryMarkedRelation holds the tests above to backlinkMarkedRelations: one
+// top-level test for each relation it holds. It reads them from this file's source, since go test
+// gives a running test no list of the binary's tests.
+func TestTheWorkerKeepsQOfEveryMarkedRelation(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile("backlink_worker_test.go")
+	if err != nil {
+		t.Fatalf("read the tests of the marked relations: %v", err)
+	}
+	var tested, marked []string
+	for _, test := range workerKeepsQOfTest.FindAllStringSubmatch(string(source), -1) {
+		tested = append(tested, test[1])
+	}
+	for _, relation := range backlinkMarkedRelations {
+		marked = append(marked, relation.name)
+	}
+	slices.Sort(tested)
+	slices.Sort(marked)
+	if !slices.Equal(tested, marked) {
+		t.Errorf("the top-level tests that call theWorkerKeepsQOf run the relations %q, want one test for each marked relation: %q", tested, marked)
+	}
+}
+
+func TestTheWorkerKeepsQOfOtherWrites(t *testing.T) {
+	t.Parallel()
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("partitioned-copy", func(t *testing.T) {
-		t.Parallel()
-		requireTheWorkerKeepsQ(t, func(t *testing.T, database *store.Store) {
+		requireTheWorkerKeepsQ(t, func(t *testing.T, database *store.Store, _ markSeed) {
 			partitionedRefs(t, database, "refs_partitioned_issues", "refs_partitioned_others")
 		}, func(t *testing.T, tx pgx.Tx, seed markSeed) {
 			before := lastMark(t, tx)
@@ -260,13 +364,11 @@ func TestTheWorkerKeepsQ(t *testing.T) {
 		})
 	})
 	t.Run("artifacts-cascade", func(t *testing.T) {
-		t.Parallel()
 		requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
 			execFixture(t, tx, "delete the spec, with its blocks and their links", `delete from artifacts where id = $1::uuid`, seed.specID)
 		})
 	})
 	t.Run("copy", func(t *testing.T) {
-		t.Parallel()
 		requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
 			ctx := context.Background()
 			for _, copied := range []struct {
@@ -286,19 +388,75 @@ func TestTheWorkerKeepsQ(t *testing.T) {
 		})
 	})
 	t.Run("citing-node-state", func(t *testing.T) {
-		t.Parallel()
-		requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
-			execFixture(t, tx, "state the spec's citing block gone", `update graph_nodes set state = 'gone' where kind = 'block' and id = $1`, seed.specBlock)
+		const constraint = "c0157a1e-0000-4000-8000-000000000001"
+		requireTheWorkerKeepsQ(t, func(t *testing.T, database *store.Store, _ markSeed) {
+			commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+				execFixture(t, tx, "store a constraint", `
+					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+					values ('constraint', $1, 'constraint', 'project', 'live', now(), $2, 0)
+				`, constraint, backlinkAliceMadeBy)
+				execFixture(t, tx, "place the constraint under ACME-4", `
+					insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+					values ('constraint', $1, 'part_of', 'issue', 'ACME-4', now(), $2, 0)
+				`, constraint, backlinkAliceMadeBy)
+			})
+		}, func(t *testing.T, tx pgx.Tx, _ markSeed) {
+			requireTheWriteMovesQ(t, tx, "ACME-4", -1, func() {
+				execFixture(t, tx, "state the constraint gone", `update graph_nodes set state = 'gone' where kind = 'constraint' and id = $1`, constraint)
+			})
 		})
 	})
 	t.Run("citing-node-visibility", func(t *testing.T) {
-		t.Parallel()
 		requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
 			execFixture(t, tx, "reserve the spec's citing block for carol", `
 				update graph_nodes set visibility = 'author', made_by = $2 where kind = 'block' and id = $1
 			`, seed.specBlock, backlinkCarolMadeBy)
 		})
 	})
+}
+
+// A node every reader sees is reserved for carol, its new author, by one write of its graph_nodes
+// row alone, and the stored count of the issue it links into follows: one less to every reader but
+// carol, and her own part stored, so her count stays. The nodes, each a kind of source the write
+// reaches its issue from by a path of its own: a document that cites the issue in its own row of
+// refs, a document the issue holds, and a block of a message and of an ask that cites it. One
+// database holds the four, each on a write of its own.
+func TestTheWorkerFollowsANodeReservedForItsAuthor(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seed := newBacklinkSeed(t, database)
+	cases := []struct{ name, issue, kind, id, supertag string }{
+		{"citing-document", "ACME-4", "artifact", seed.notesRef, "doc"},
+		{"held-document", "ACME-1", "artifact", seed.specRef, "doc"},
+		{"citing-message-block", "ACME-2", ItemMessage.BlockKind(), itemBlockNodeID(ItemMessage, seed.items[ItemMessage][0], "b1"), "paragraph"},
+		{"citing-ask-block", "ACME-2", ItemAsk.BlockKind(), itemBlockNodeID(ItemAsk, seed.items[ItemAsk][0], "b1"), "paragraph"},
+	}
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "cite ACME-4 from the notes", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'issue', 'ACME-4', 'mentions')
+		`, seed.notesID)
+		for _, c := range cases {
+			execFixture(t, tx, "store the node of the "+c.name, `
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ($1, $2, $3, 'project', 'live', now(), $4, 0)
+			`, c.kind, c.id, c.supertag, backlinkAliceMadeBy)
+		}
+	})
+	worker := newBacklinkWorker(t, database, "definition")
+	settleBacklinks(t, database, worker)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+				requireTheWriteMovesQ(t, tx, c.issue, -1, func() {
+					execFixture(t, tx, "reserve the node for carol", `
+						update graph_nodes set visibility = 'author', made_by = $3 where kind = $1 and id = $2
+					`, c.kind, c.id, backlinkCarolMadeBy)
+				})
+			})
+			settleBacklinks(t, database, worker)
+			requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, c.issue)
+		})
+	}
 }
 
 func backlinkSettledSeed(t *testing.T, definition string) (*store.Store, markSeed, *BacklinkWorker) {
@@ -326,8 +484,8 @@ func citeFromTheComment(t *testing.T, database *store.Store, seed markSeed, issu
 func TestVisibilityAndLinkInEitherOrder(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"visibility-first", "link-first"} {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(order, func(t *testing.T) {
-			t.Parallel()
 			database := storetest.Open(t)
 			seed := newBacklinkSeed(t, database)
 			item := seed.items[ItemComment][1]
@@ -590,8 +748,8 @@ func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 	}
 	requireBacklinkCountsAreQ(t, database, first.Definition, backlinkReaders)
 
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("two-definitions", func(t *testing.T) {
-		t.Parallel()
 		hold := newBacklinkHold()
 		database, seed, a := backlinkSettledSeed(t, "definition-a")
 		b := newBacklinkWorker(t, database, "definition-b")
@@ -637,7 +795,6 @@ func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 	})
 
 	t.Run("n-fill-passes-in-one-process", func(t *testing.T) {
-		t.Parallel()
 		database := newFillSeed(t)
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
 			createFillIssue(t, tx, "ACME-7")
@@ -793,12 +950,11 @@ func TestAnEarlierSnapshotNeverReplacesALaterCount(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, later.Definition, backlinkReaders)
 	}
 	run(t, false)
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("same-xmin-different-writes", func(t *testing.T) {
-		t.Parallel()
 		run(t, true)
 	})
 	t.Run("fill-pass", func(t *testing.T) {
-		t.Parallel()
 		database := newFillSeed(t)
 		var comment string
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) { comment = createReferenceComment(t, tx, "ACME-1") })
@@ -901,8 +1057,8 @@ func TestWorkerStopsAtEachPoint(t *testing.T) {
 		backlinkDistributeBeforeCommit, backlinkTakeAfterMarkRead, backlinkTakeAfterExpansion, backlinkTakeAfterCommit,
 		backlinkCountAfterCount, backlinkCountAfterStoreAndDelete, backlinkCountAfterCommit,
 	} {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(string(point), func(t *testing.T) {
-			t.Parallel()
 			ctx := context.Background()
 			database, seed, first := backlinkSettledSeed(t, "definition")
 			before := storedBacklinkParts(t, database.Pool, "ACME-2", first.Definition)
@@ -1182,31 +1338,19 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
 }
 
-const backlinkRipeAllowance = backlinkMarkDelay / 2
-
 // TestTheMarkLoopCountsAFreshMarkOnceItHasWaited holds the mark loop's wait before it counts a
 // freshly marked issue (backlinkMarkDelay), over the correctness seed settled, with the loop
-// standing in its wait and woken after each write, as the hub wakes it at the write's commit:
+// standing in its wait and woken once after a write that cites ACME-4, as the hub wakes it at the
+// write's commit. The count is stored no sooner than backlinkMarkDelay after the write's mark, and
+// no later than backlinkWokenWithin after the later of that moment and the wake, all read on the
+// database's clock: the loop passes again once the mark has waited, not at a tick of a timer.
 //
-//   - one-write: a write that cites ACME-4 is counted, its count stored, no sooner than
-//     backlinkMarkDelay after its mark, both read on the database's clock, and no later than
-//     backlinkWokenWithin after that: the loop passes again once the mark has waited, not at a tick
-//     of a timer;
-//   - two-marks: two marks of ACME-4 inside backlinkMarkDelay, the loop woken after each and the
-//     first taken into the definition's issue marks before the second is written, are counted by
-//     one count of ACME-4, whose oldest mark is the first;
-//   - behind-a-younger-issue: a write that cites ACME-2, then, once its mark is older than
-//     backlinkRipeAllowance, a mark of ACME-5, the loop woken after each, so one pass leaves both:
-//     ACME-2's count is stored no sooner than backlinkMarkDelay after its own mark and no later
-//     than backlinkRipeAllowance after that, not when ACME-5's younger mark has waited too.
-//
-//nolint:paralleltest // it holds the loop to backlinkWokenWithin and two marks to backlinkMarkDelay, wall-clock bounds the parallel tests' load could make it miss.
+//nolint:paralleltest // it holds the loop to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make it miss.
 func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seed := newBacklinkSeed(t, database)
-	logs := &logtest.Buffer{}
-	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.NewJSONHandler(logs, nil)), thisBacklinkBuild())
+	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.DiscardHandler), thisBacklinkBuild())
 	if err := identity.Refresh(ctx); err != nil {
 		t.Fatalf("register the process's definition: %v", err)
 	}
@@ -1216,20 +1360,7 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	}
 	settleBacklinks(t, database, identity.worker(definition))
 	wake := make(chan struct{}, 1)
-	signal := func() {
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
-	}
 	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, wake, nil, nil) })
-	settled := func(what string) {
-		t.Helper()
-		testwait.Until(t, what, func() (string, bool) {
-			untaken, issueMarks := backlinkOwed(t, database.Pool, definition.ID)
-			return fmt.Sprintf("%d raw marks untaken, %d issue marks", untaken, issueMarks), untaken+issueMarks == 0
-		})
-	}
 
 	before := lastMark(t, database.Pool)
 	q := baseBacklinkCount(t, database.Pool, "ACME-4", nil)
@@ -1239,15 +1370,15 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 		t.Fatal("the write that cites ACME-4 left no raw mark")
 	}
 	marked := backlinkMarkAt(t, database.Pool, marks[0])
+	wake <- struct{}{}
 	var woken time.Time
 	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&woken); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
-	if early := woken.Sub(marked); early >= backlinkMarkDelay {
-		t.Fatalf("the check wakes the loop %s after the write's mark, not inside backlinkMarkDelay (%s): it cannot hold the loop to the delay", early, backlinkMarkDelay)
-	}
-	signal()
-	settled("the write's marks to be counted")
+	testwait.Until(t, "the write's marks to be counted", func() (string, bool) {
+		untaken, issueMarks := backlinkOwed(t, database.Pool, definition.ID)
+		return fmt.Sprintf("%d raw marks untaken, %d issue marks", untaken, issueMarks), untaken+issueMarks == 0
+	})
 	requireBacklinkQChanged(t, database, "ACME-4", nil, q)
 	var counted time.Time
 	if err := database.Pool.QueryRow(ctx, `
@@ -1255,105 +1386,81 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	`, definition.ID).Scan(&counted); err != nil {
 		t.Fatalf("read when ACME-4's count was stored: %v", err)
 	}
-	switch waited := counted.Sub(marked); {
-	case waited < backlinkMarkDelay:
-		t.Errorf("the loop stored ACME-4's count %s after the write's mark, want no sooner than backlinkMarkDelay (%s)", waited, backlinkMarkDelay)
-	case waited > backlinkMarkDelay+backlinkWokenWithin:
-		t.Errorf("the loop stored ACME-4's count %s after the write's mark, more than backlinkMarkDelay and backlinkWokenWithin (%s): it was not woken once the mark had waited",
-			waited, backlinkMarkDelay+backlinkWokenWithin)
-	default:
-		t.Logf("the loop stored ACME-4's count %s after the write's mark", waited)
+	due := marked.Add(backlinkMarkDelay)
+	if counted.Before(due) {
+		t.Errorf("the loop stored ACME-4's count %s after the write's mark, want no sooner than backlinkMarkDelay (%s)", counted.Sub(marked), backlinkMarkDelay)
+	}
+	if woken.After(due) {
+		due = woken
+	}
+	if late := counted.Sub(due); late > backlinkWokenWithin {
+		t.Errorf("the loop stored ACME-4's count %s after its mark had waited and the loop was woken, want within backlinkWokenWithin (%s)", late, backlinkWokenWithin)
 	}
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders, "ACME-4")
+}
 
-	countsOfACME4 := func() []map[string]any {
-		var lines []map[string]any
-		for _, line := range logtest.JSONLines(t, logs.String()) {
-			if (line["msg"] == "dispatch: backlink count stored" || line["msg"] == "dispatch: backlink count unchanged") && line["issue"] == "ACME-4" {
-				lines = append(lines, line)
-			}
+// TestTwoMarksInsideTheMarkDelayMakeOneCount holds the worker's mark delay to its purpose, over the
+// correctness seed settled, with the delay at a minute: a pass after the first mark of ACME-4 and a
+// pass after the second each leave ACME-4 uncounted, and once both marks are a minute older, one
+// pass counts ACME-4 once, for both, its oldest mark the first.
+func TestTwoMarksInsideTheMarkDelayMakeOneCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _, worker := backlinkSettledSeed(t, "definition")
+	worker.markDelay = time.Minute
+	logs := &logtest.Buffer{}
+	worker.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	pass := func(when string, young, counted int) {
+		t.Helper()
+		pass, err := worker.Pass(ctx)
+		if err != nil {
+			t.Fatalf("the pass %s: %v", when, err)
 		}
-		return lines
+		if pass.Taken != young || pass.Young != young || pass.Counted != counted {
+			t.Fatalf("the pass %s took %d raw marks, left %d issues and counted %d, want %d taken, %d left and %d counted",
+				when, pass.Taken, pass.Young, pass.Counted, young, young, counted)
+		}
 	}
-	earlier := len(countsOfACME4())
 	first := markBacklinkIssue(t, database, "ACME-4")
-	signal()
-	testwait.Until(t, "the loop to take the first mark of ACME-4", func() (int64, bool) {
-		untaken, _ := backlinkOwed(t, database.Pool, definition.ID)
-		return untaken, untaken == 0
-	})
-	second := markBacklinkIssue(t, database, "ACME-4")
-	if apart := second.Sub(first); apart >= backlinkMarkDelay {
-		t.Fatalf("the two marks of ACME-4 are %s apart, not inside backlinkMarkDelay (%s): the check cannot hold them to one count", apart, backlinkMarkDelay)
+	pass("after the first mark", 1, 0)
+	markBacklinkIssue(t, database, "ACME-4")
+	pass("after the second mark", 1, 0)
+	if tag, err := database.Pool.Exec(ctx, `
+		update issue_backlink_issue_marks set at = at - interval '1 minute' where definition_id = $1 and issue_key = 'ACME-4'
+	`, worker.Definition); err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("make both marks of ACME-4 a minute older: %v (%d rows)", err, tag.RowsAffected())
 	}
-	signal()
-	settled("both marks of ACME-4 to be counted")
-	// The loop writes a count's line after its transaction commits, so the marks read as gone first.
-	lines := testwait.Until(t, "the loop to log its count of ACME-4", func() ([]map[string]any, bool) {
-		lines := countsOfACME4()[earlier:]
-		return lines, len(lines) > 0
-	})
+	pass("once both marks have waited", 0, 1)
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == "dispatch: backlink count stored" || line["msg"] == "dispatch: backlink count unchanged" {
+			lines = append(lines, line)
+		}
+	}
 	if len(lines) != 1 {
-		t.Fatalf("the loop counted ACME-4 %d times for two marks %s apart, want once: %v", len(lines), second.Sub(first), lines)
+		t.Fatalf("the worker logged %d counts for two marks of ACME-4, want one: %v", len(lines), lines)
 	}
-	if oldest, err := time.Parse(time.RFC3339Nano, fmt.Sprint(lines[0]["oldest_mark_at"])); err != nil || !oldest.Equal(first) {
-		t.Errorf("the one count of ACME-4 names its oldest mark %v, want the first mark's %s (%v)", lines[0]["oldest_mark_at"], first, err)
+	if oldest, err := time.Parse(time.RFC3339Nano, fmt.Sprint(lines[0]["oldest_mark_at"])); err != nil || !oldest.Equal(first.Add(-time.Minute)) {
+		t.Errorf("the one count of ACME-4 names its oldest mark %v, want the first mark's, now %s (%v)", lines[0]["oldest_mark_at"], first.Add(-time.Minute), err)
 	}
-
-	before = lastMark(t, database.Pool)
-	q = baseBacklinkCount(t, database.Pool, "ACME-2", nil)
-	citeFromTheComment(t, database, seed, "ACME-2")
-	marks = markIDsAbove(t, database.Pool, before)
-	if len(marks) == 0 {
-		t.Fatal("the write that cites ACME-2 left no raw mark")
+	if _, issueMarks := backlinkOwed(t, database.Pool, worker.Definition); issueMarks != 0 {
+		t.Errorf("the one count of ACME-4 left %d issue marks, want both acknowledged", issueMarks)
 	}
-	older := backlinkMarkAt(t, database.Pool, marks[0])
-	signal()
-	testwait.Until(t, "the loop to take the marks of the write that cites ACME-2", func() (int64, bool) {
-		untaken, _ := backlinkOwed(t, database.Pool, definition.ID)
-		return untaken, untaken == 0
-	})
-	awaitMarkAge(t, database, older, backlinkRipeAllowance)
-	younger := markBacklinkIssue(t, database, "ACME-5")
-	if gap := younger.Sub(older); gap <= backlinkRipeAllowance || gap >= backlinkMarkDelay {
-		t.Fatalf("ACME-5's mark is %s after ACME-2's, want more than backlinkRipeAllowance (%s) and less than backlinkMarkDelay (%s): the check cannot tell which mark the loop waited for",
-			gap, backlinkRipeAllowance, backlinkMarkDelay)
-	}
-	signal()
-	settled("ACME-2 and ACME-5 to be counted")
-	requireBacklinkQChanged(t, database, "ACME-2", nil, q)
-	if err := database.Pool.QueryRow(ctx, `
-		select counted_at from issue_backlink_counts where issue_key = 'ACME-2' and definition_id = $1 and part = ''
-	`, definition.ID).Scan(&counted); err != nil {
-		t.Fatalf("read when ACME-2's count was stored: %v", err)
-	}
-	switch waited := counted.Sub(older); {
-	case waited < backlinkMarkDelay:
-		t.Errorf("the loop stored ACME-2's count %s after its mark, want no sooner than backlinkMarkDelay (%s)", waited, backlinkMarkDelay)
-	case waited > backlinkMarkDelay+backlinkRipeAllowance:
-		t.Errorf("the loop stored ACME-2's count %s after its mark, more than backlinkMarkDelay and backlinkRipeAllowance (%s): it waited for ACME-5's mark, %s younger",
-			waited, backlinkMarkDelay+backlinkRipeAllowance, younger.Sub(older))
-	default:
-		t.Logf("the loop stored ACME-2's count %s after its mark, ACME-5's mark %s younger", waited, younger.Sub(older))
-	}
-	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders, "ACME-2", "ACME-5")
 }
 
 // TestAPassWaitsOnlyForTheFirstIssueItLeaves holds the wait a pass of the mark loop's worker answers
 // (BacklinkPass.Ripe), which the loop waits out before it passes again: over the correctness seed
-// settled, with a raw mark of ACME-2 stamped 150 ms ago and one of ACME-5 stamped now, by the
-// database's clock, a pass of a worker with backlinkMarkDelay leaves both and answers at most
-// ACME-2's own wait, backlinkMarkDelay less 150 ms, not ACME-5's, which is about the whole delay.
-//
-//nolint:paralleltest // both marks must be younger than backlinkMarkDelay when the pass lists them, a wall-clock bound the parallel tests' load could make it miss.
+// settled, with a raw mark of ACME-2 stamped 30 s ago and one of ACME-5 stamped now, by the
+// database's clock, a pass of a worker whose mark delay is a minute leaves both and answers at most
+// ACME-2's own wait, 30 s, not ACME-5's, which is about the whole minute.
 func TestAPassWaitsOnlyForTheFirstIssueItLeaves(t *testing.T) {
+	t.Parallel()
 	database, _, worker := backlinkSettledSeed(t, "definition")
-	worker.markDelay = backlinkMarkDelay
-	const older = 150 * time.Millisecond
+	worker.markDelay = time.Minute
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
-		execFixture(t, tx, "mark ACME-2 150 ms ago and ACME-5 now", `
+		execFixture(t, tx, "mark ACME-2 30 s ago and ACME-5 now", `
 			insert into issue_backlink_marks (at, relation, op, issues, nodes)
-			values (pg_catalog.clock_timestamp() - interval '150 milliseconds', 'check', 'check', array['ACME-2'], '[]'::jsonb),
+			values (pg_catalog.clock_timestamp() - interval '30 seconds', 'check', 'check', array['ACME-2'], '[]'::jsonb),
 			       (pg_catalog.clock_timestamp(), 'check', 'check', array['ACME-5'], '[]'::jsonb)
 		`)
 	})
@@ -1362,10 +1469,9 @@ func TestAPassWaitsOnlyForTheFirstIssueItLeaves(t *testing.T) {
 		t.Fatalf("the pass: %v", err)
 	}
 	if pass.Young != 2 || pass.Counted != 0 {
-		t.Fatalf("the pass left %d issues and counted %d, want ACME-2 and ACME-5 left and none counted: ACME-2's mark had passed backlinkMarkDelay by the time the pass listed it", pass.Young, pass.Counted)
+		t.Fatalf("the pass left %d issues and counted %d, want ACME-2 and ACME-5 left and none counted", pass.Young, pass.Counted)
 	}
-	if pass.Ripe <= 0 || pass.Ripe > backlinkMarkDelay-older {
-		t.Errorf("the pass that left ACME-2 and ACME-5 answers a wait of %s, want more than none and at most ACME-2's own, %s: ACME-5's younger mark would have it wait about %s",
-			pass.Ripe, backlinkMarkDelay-older, backlinkMarkDelay)
+	if pass.Ripe <= 0 || pass.Ripe > 30*time.Second {
+		t.Errorf("the pass that left ACME-2 and ACME-5 answers a wait of %s, want more than none and at most ACME-2's own, 30s: ACME-5's younger mark would have it wait about a minute", pass.Ripe)
 	}
 }

@@ -25,10 +25,10 @@ if ! grep -q ' TABLE DATA public issues ' "$toc_path"; then
   exit 1
 fi
 grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - vector|COMMENT - EXTENSION vector)( |$)' "$toc_path" > "$list_path"
+psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 --command="DO 'BEGIN IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_every_issue(''restore''); END IF; END'"
 pg_restore --no-owner --single-transaction --use-list="$list_path" --file=- "$dump_path" \
   | psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 \
       --command='BEGIN' --command='DROP OWNED BY CURRENT_USER' --file=-
-psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 --command="DO 'BEGIN IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_every_issue(''restore''); END IF; END'"
 echo "restored the dump's $(grep -c ' TABLE DATA ' "$list_path") tables"
 `
 

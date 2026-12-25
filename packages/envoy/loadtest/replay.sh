@@ -329,6 +329,8 @@ restore_replay_seed() {
   mkdir -p -- "$ROOT/tmp"
   cat -- "$@" >"$dump"
   note "pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
+  sql "$REPLAY_SEED_DB" "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
+    die "marking every issue's backlink count in the restored replay seed failed"
   env -i "${base_env[@]}" "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
     -p "$(port postgres)" -U postgres -d "$REPLAY_SEED_DB" "$dump" >"$log" 2>&1 || {
     rm -f -- "$dump"
@@ -336,8 +338,6 @@ restore_replay_seed() {
     die "pg_restore of the replay seed failed; see $log"
   }
   rm -f -- "$dump"
-  sql "$REPLAY_SEED_DB" "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
-    die "marking every issue's backlink count in the restored replay seed failed"
   local seconds=$((SECONDS - started)) migration
   migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
   [ "$migration" = "$(jq -r .seed.migration "$manifest")" ] ||

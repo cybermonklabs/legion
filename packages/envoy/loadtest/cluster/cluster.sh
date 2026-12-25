@@ -3218,6 +3218,8 @@ replay_prepare_run() {
   t0=$EPOCHREALTIME
   local log=$RUN_DIR/logs/replay-restore.log
   note "pg_restore --no-owner --no-privileges -j 8 of the seed dump into database dispatch; log $log"
+  psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
+    die "marking every issue's backlink count in the restored seed failed"
   if ! postgres_exec -t 7200 pg_restore --no-owner --no-privileges -j 8 -U dispatch -d dispatch "$REPLAY_POD_DUMP" >"$log" 2>&1; then
     postgres_exec rm -f "$REPLAY_POD_DUMP" >/dev/null ||
       note "removing $REPLAY_POD_DUMP from the Postgres pod failed too; it stays there"
@@ -3226,8 +3228,6 @@ replay_prepare_run() {
   fi
   postgres_exec rm -f "$REPLAY_POD_DUMP" ||
     die "removing $REPLAY_POD_DUMP from the Postgres pod failed"
-  psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
-    die "marking every issue's backlink count in the restored seed failed"
   local before want_before
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
