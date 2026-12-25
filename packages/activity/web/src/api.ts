@@ -72,7 +72,32 @@ export function subscribeWarming(listener: () => void): () => void {
   };
 }
 
-/** Sends the request again while the service answers 503 for a reason that ends (see above). */
+// A GET that got no answer at all (the browser's "Failed to fetch": the connection failed or a
+// network change dropped it) is sent again after each of these waits before the page shows its
+// error. An HTTP error is the server's answer and is not sent again this way, and neither is a
+// request other than GET, which the first send may have carried out.
+const noAnswerWaitsMs = [250, 750];
+
+/** `fetch`, sent again after `noAnswerWaitsMs` while a GET gets no answer at all. */
+async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSignal }) {
+  const repeatable = (init.method ?? "GET").toUpperCase() === "GET";
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      // A cancelled read ends with its reason, as a cancelled wait does.
+      init.signal.throwIfAborted();
+      const ms = noAnswerWaitsMs[attempt];
+      if (!repeatable || ms === undefined) throw error;
+      await wait(ms, init.signal);
+    }
+  }
+}
+
+/**
+ * Sends the request again while the service answers 503 for a reason that ends (see above), and
+ * while a GET gets no answer at all (see `noAnswerWaitsMs`).
+ */
 export async function untilWarm(
   url: string,
   init: RequestInit & { signal: AbortSignal }
@@ -82,7 +107,7 @@ export async function untilWarm(
   const read = Symbol(url);
   try {
     while (true) {
-      const response = await fetch(url, init);
+      const response = await fetchAnswer(url, init);
       if (response.status !== 503) return response;
       const body: unknown = await response
         .clone()
