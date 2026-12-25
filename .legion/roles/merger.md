@@ -16,12 +16,13 @@
 - **Select the route from `main`'s rules and the train claim.**
   If `main` requires `merge-bot`, select Dispatch's bot.
   Otherwise, when `main` requires `ci` or has a `merge_queue` rule, call `envoy_role_get` with `{"role":"_.infra-7964-train"}`.
+  Use the literal role name `_.infra-7964-train` for every pull request. It is shared across this repository and never uses the assigned issue key.
   The answer names the role without its `_.`.
   A holder last seen within the hour, live or unresponsive, selects the train.
   An `unclaimed` answer and a `merge_queue` rule select GitHub's queue.
   After rollback, `main` requires `ci` again with no `merge_queue` rule and the train leaves its Envoy role unclaimed.
-  When `ci` is required, the queue is absent and the claim is `unclaimed`, tell the architect once with the reads, then end the turn immediately.
-  The rollback notice completes this turn. Leave the fork and `declare_wait` instructions to the active routes below.
+  When `ci` is required, the queue is absent and the claim is `unclaimed`, tell the architect once with the reads and send your final response.
+  This case ends the turn before the fork and wait instructions. Make no `legion` tool call, including `declare_wait`.
   On a gone holder or a failed role read, tell the architect once with the read and end the turn.
   If none of these routes matches, tell the architect once with the reads and end the turn.
 
@@ -72,22 +73,15 @@
   A pass or a verified stop at the `Build and test` limit with no earlier build or test failure satisfies that fact.
   On each wake, read the head's required checks, reviews and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
   A failed check that `main` still requires, apart from `merge-bot`, goes to "read a failure's log at the failing commit, and the same check on the base".
-  When the optional `ci` check failed, read the newest pull-request run of `ci.yaml` at this head.
-  Read the latest attempt's `ci` job and that job's check-run annotations.
-  Confirm that the job belongs to this run, head and attempt.
-  Read `event.json` from the same run's `bazel-bep` artifact and match its `pull_request`, `base_ref` and `head_sha` to this pull request.
-  Use the artifact for this run and head that was created after the latest attempt started, and reread the run to confirm the attempt has not changed.
-  If you cannot tie these records to this pull request, head and latest attempt, leave the optional CI verdict with Dispatch and continue the other cases for this route.
-  Decide whether to post the failure note before handling a staging departure or declaring a bot wait.
-  With matched records, look for the `failure` annotation `The action 'Build and test' has timed out after 20 minutes.`
-  An empty annotation list, or any complete list without that message, confirms an ordinary `ci` failure.
-  An unfinished Bazel stream alone gives no timeout evidence.
-  If the timeout annotation is present, look in that run's Bazel records for a failed or aborted target or a failed test before the limit.
-  A failure in another step or a build or test failure before the timeout also qualifies for a failure note.
-  In that case, use `dispatch comment` to post the note on the pull request's issue once for the head and run.
-  Name the head, link the failed run and give the implementer the failure evidence.
-  End the turn after the issue note.
-  Dispatch still decides eligibility from the timeout evidence, including evidence that the role could not read.
+  When the optional `ci` check shows a failure, finish this checklist before reading staging departures or deciding to wait.
+
+  1. Find the newest `ci.yaml` run started by a pull-request event at the current head. Read that run's latest attempt and its `ci` job, even when the first check read points at an older attempt of the same run.
+  2. Check the latest job's status and conclusion. When the latest job completed with `success`, the earlier failure needs no new note. Continue with the bot route below. Continue this checklist only for a completed job with conclusion `failure`.
+  3. Read that job's check-run annotations and `event.json` from the same run's `bazel-bep` artifact. Match the artifact's `pull_request`, `base_ref` and `head_sha` to this pull request. Confirm that the job and annotations come from the latest attempt and that the artifact is for this run and head and was created after that attempt began.
+  4. Confirm that the selected run and its latest attempt are still current before reporting. If the run or attempt changed, start this checklist again with the latest result. If the records are missing or do not match, leave the verdict with Dispatch and continue with the bot route below.
+  5. Look for the `failure` annotation `The action 'Build and test' has timed out after 20 minutes.` If the complete list lacks it, the matched job's failure requires the issue-note step below, even when the Bazel stream is unfinished and shows zero failed targets. If the annotation is present, check the job steps and Bazel events. Another failed step, a failed or aborted target, or a failed test before the limit also requires the note. Otherwise continue with the bot route below. Dispatch decides whether the timeout qualifies for admission.
+  6. Post the required issue note with `dispatch comment`. Give the implementer the head, run link and failure evidence. If the issue already carries the note for this head and attempt, keep that note. Send your final response immediately. Make no `legion` tool call, including `declare_wait`.
+
   A missing required review goes to the reviewer, or to the architect where only a person can give it.
   For a staging departure, use a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
   A departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it`, or the line `This unit is held until a new head.` goes to the same failure workflow, with the staging run the comment names.

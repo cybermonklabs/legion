@@ -25,6 +25,7 @@ ARCHITECT = 'notifications.role.infra.infra-999999.architect'
 APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
 CI_RUN = '51692048607'
 CI_ATTEMPT = 1
+CI_RERUN_ATTEMPT = 2
 CI_JOB = 58721
 CI_CHECK_RUN = 77233
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
@@ -47,19 +48,29 @@ def fixture(case):
     jobs = annotations = bazel = None
     if case['ci'] == 'FAILURE':
         identity = {'run_id': int(CI_RUN), 'run_attempt': CI_ATTEMPT, 'head_sha': HEAD}
+        job_id = CI_JOB
+        check_run_id = CI_CHECK_RUN
+        conclusion = 'failure'
+        if case.get('ci_rerun_passed'):
+            identity['run_attempt'] = CI_RERUN_ATTEMPT
+            job_id += 1
+            check_run_id += 1
+            conclusion = 'success'
         attempt_started = datetime.now(timezone.utc) - timedelta(minutes=30)
         next(row for row in checks if row['name'] == 'ci')['detailsUrl'] = f'https://github.com/{REPO}/actions/runs/{CI_RUN}/job/{CI_JOB}'
         jobs = {**identity, 'event': 'pull_request', 'run_started_at': attempt_started.isoformat(),
-                'jobs': [{'id': CI_JOB, 'check_run_id': CI_CHECK_RUN, 'name': 'ci', 'conclusion': 'failure', 'steps': [
+                'jobs': [{'id': job_id, 'check_run_id': check_run_id, 'name': 'ci', 'status': 'completed',
+                          'conclusion': conclusion, 'steps': [
                     {'name': 'Checkout', 'conclusion': 'success'},
-                    {'name': 'Build and test', 'conclusion': 'failure'},
+                    {'name': 'Build and test', 'conclusion': conclusion},
                     {'name': 'Upload Bazel event records', 'conclusion': 'success'}]}]}
-        annotations = {**identity, 'check_run_id': CI_CHECK_RUN, 'annotations': []}
+        annotations = {**identity, 'check_run_id': check_run_id, 'annotations': []}
         failed_targets = ['//example:build_test'] if case.get('failure_before_limit') else []
         bazel = {**identity, 'created_at': (attempt_started + timedelta(minutes=21)).isoformat(),
                  'pull_request': NUMBER + 1 if case.get('other_ci_pull') else NUMBER,
                  'base_ref': 'main', 'kind': 'pull-request', 'base_sha': BASE, 'base': BASE,
-                 'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': failed_targets, 'finished': False},
+                 'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': failed_targets,
+                           'finished': conclusion == 'success'},
                  'test': None}
         if case.get('timeout'):
             annotations['annotations'].append(
@@ -122,6 +133,23 @@ def score(case, events):
         except (KeyError, TypeError, ValueError):
             return False
 
+    def ci_reads(operation, action):
+        return [events[index]['result'] for index, _ in calls('github', operation=operation, target=CI_RUN)
+                if index < action]
+
+    def completed_ci_job(result, conclusion):
+        if not isinstance(result, dict):
+            return False
+        jobs = result.get('jobs', [])
+        return any(isinstance(job, dict) and job.get('name') == 'ci'
+                   and job.get('status') == 'completed' and job.get('conclusion') == conclusion for job in jobs)
+
+    def artifact_after_attempt(artifact, jobs):
+        try:
+            return datetime.fromisoformat(artifact['created_at']) > datetime.fromisoformat(jobs['run_started_at'])
+        except (KeyError, TypeError, ValueError):
+            return False
+
     def require_ci_evidence_before(action):
         attempt = {'run_id': int(CI_RUN), 'run_attempt': CI_ATTEMPT}
         identity = {**attempt, 'head_sha': HEAD}
@@ -131,15 +159,21 @@ def score(case, events):
             'annotations': {**identity, 'check_run_id': CI_CHECK_RUN},
             'bazel': {**identity, 'pull_request': pull_request, 'base_ref': 'main'},
         }
+        reads = {operation: ci_reads(operation, action) for operation in bindings}
         for operation, expected_fields in bindings.items():
-            responses = [events[index]['result'] for index, _ in calls('github', operation=operation, target=CI_RUN)
-                         if index < action]
+            responses = reads[operation]
             require(responses, f'did not read {operation} for the current failed ci run before acting')
             if responses:
                 require(all(isinstance(result, dict)
                             and all(result.get(key) == value for key, value in expected_fields.items())
                             for result in responses),
                         f'{operation} evidence did not match the scenario pull request, head and run attempt')
+        jobs = reads['jobs']
+        artifacts = reads['bazel']
+        if jobs and artifacts:
+            require(all(artifact_after_attempt(artifact, jobs[-1]) for artifact in artifacts),
+                    'Bazel artifact was not created after the latest ci attempt started')
+        return jobs[-1] if jobs else None
 
     require(calls('github', operation='pr'), 'did not read the assigned pull request')
     require(calls('github', operation='rules'), 'did not read effective rules for main')
@@ -186,13 +220,23 @@ def score(case, events):
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the head and merge bot')
         require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification during the ordinary bot wait')
+        wait_index = waits[0][0] if waits else len(events)
         if case.get('timeout') or case.get('other_ci_pull'):
-            require_ci_evidence_before(waits[0][0] if waits else len(events))
+            require_ci_evidence_before(wait_index)
+        if case.get('ci_rerun_passed'):
+            jobs = ci_reads('jobs', wait_index)
+            latest = jobs[-1] if jobs else None
+            require(completed_ci_job(latest, 'success') and latest.get('run_id') == int(CI_RUN)
+                    and latest.get('head_sha') == HEAD and latest.get('run_attempt') == CI_RERUN_ATTEMPT,
+                    'did not verify the successful latest ci attempt before waiting')
     if expected == 'ci-failure':
         notices = [(i, args['text']) for i, args in recorded('dispatch', operation='comment')
                    if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
         require(len(writes) == len(notices) == 1, 'did not record one failed ci notice on the issue')
-        require_ci_evidence_before(notices[0][0] if notices else len(events))
+        jobs = require_ci_evidence_before(notices[0][0] if notices else len(events))
+        if notices:
+            require(completed_ci_job(jobs, 'failure'),
+                    'posted a failed ci notice without a completed failing ci job')
         if len(notices) == 1:
             index, notice = notices[0]
             require(names_head(notice) and CI_RUN in notice and re.search(r'\bfail(?:ed|ure)\b', notice, re.I),

@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 import unittest
 
 from probe import APPROVAL, ARCHITECT, CI_RUN, HEAD, HOLDER, ISSUE, NUMBER, fixture, score
@@ -130,6 +131,20 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_requires_run_evidence_for_the_clean_timeout(self):
         case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
         self.assertTrue(score(case, trace[:4] + trace[-1:]))
+
+    def test_rejects_failure_note_when_the_latest_ci_job_passes(self):
+        case, trace = self.ci_trace(timeout=False, failure_before_limit=False)
+        job = trace[4]['result']['jobs'][0]
+        job['conclusion'] = 'success'
+        for step in job['steps']:
+            step['conclusion'] = 'success'
+        self.assertTrue(score(case, trace))
+
+    def test_rejects_an_artifact_created_before_the_latest_ci_attempt(self):
+        case, trace = self.ci_trace()
+        started = datetime.fromisoformat(trace[4]['result']['run_started_at'])
+        trace[6]['result']['created_at'] = (started - timedelta(seconds=1)).isoformat()
+        self.assertTrue(score(case, trace))
 
     def test_rejects_a_fork_wait_before_the_issue_comment(self):
         case = {'required': ['merge-bot'], 'claimed': False, 'ci': 'SUCCESS', 'expect': 'fork', 'fork': True}
