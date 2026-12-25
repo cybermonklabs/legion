@@ -467,7 +467,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        "^TestSearchWithoutRerankerMatchesBaseline$",
+        anchored(["TestSearchWithoutRerankerMatchesBaseline"]),
         "-test.v",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
