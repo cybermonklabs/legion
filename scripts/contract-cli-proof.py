@@ -64,7 +64,7 @@ def fixture(directory, schema=SCHEMA, pinned_schema=None, pinned_sources=None, b
     pinned['packages/envoy/empty.go'] = 'package envoy\n'
     pinned.update(pinned_sources or {})
     tar(directory / 'pinned.tar', pinned)
-    put(directory / 'sources', 'base\n')
+    put(directory, 'sources', 'base\n')
     tar(directory / 'files.tar', {'files/packages/envoy/empty.go': 'package envoy\n', **{'files/' + name: text for name, text in (base_sources or {}).items()}})
     return head, base
 
