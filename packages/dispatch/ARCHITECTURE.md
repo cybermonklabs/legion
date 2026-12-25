@@ -36,7 +36,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
 
-- A long list of the server's records: `components/RowWindow.tsx`, so a list reads the server's pages as the reader reaches them and mounts one window of its rows, and a focused row that leaves the window hands the focus to its list.
+- A long list of the server's records: `useRowWindow` (`components/RowWindow.tsx`) and `components/RowPage.tsx`, so a list reads the server's pages as the reader reaches them and mounts one window or one page of them, keeps the reader's row in place when rows arrive above it, and hands a focused row's focus to its list when the row leaves the window.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 

@@ -418,8 +418,7 @@ const OVERSCAN = 12;
 
 const MOST_EVENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / EVENT_ROW_FLOOR_PX) + 2 * OVERSCAN;
 
-// SLOW(>=2s): 650 comments seeded through the API, three pages of events scrolled through,
-// and a Tab walk across the window's edge.
+// SLOW(>=2s): 650 comments seeded through the API and four pages of events scrolled through.
 test("Activity mounts one window of 650 events and reads the next page only at the end", async ({
   browser,
 }) => {
@@ -462,19 +461,8 @@ test("Activity mounts one window of 650 events and reads the next page only at t
       await expect.poll(() => order.length).toBe(Math.min(pages * 200, events));
       await expectMountedRows(page, bounds);
     }
-    const last = list.locator(`[data-event-seq="${order.at(-1)}"]`);
-    await expect
-      .poll(
-        async () => {
-          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-          await frameAndTask(page);
-          if ((await last.count()) === 0) return false;
-          const box = await last.boundingBox();
-          return box !== null && box.y >= 0 && box.y + box.height <= WINDOW_VIEWPORT.height;
-        },
-        { message: "the last event never came into view at the end of the list" }
-      )
-      .toBe(true);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(list.locator(`[data-event-seq="${order.at(-1)}"]`)).toBeInViewport();
     await expect(list.locator(`[data-event-seq="${order[0]}"]`)).toHaveCount(0);
     await expectMountedRows(page, bounds);
     expect(reads, "a page was read past the end of the list").toHaveLength(4);
@@ -505,6 +493,106 @@ test("Activity mounts one window of 650 events and reads the next page only at t
     await expect(first).toBeFocused();
     await frameAndTask(page);
     expect(await mountedKeys(page, EVENT_ROWS)).toContain(order[0]);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function seedComments(count: number) {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A long history" });
+  await tenAtATime(count, (index) =>
+    createComment(issue.key, { body: `Note ${index + 1}.` }, agent)
+  );
+  const [newest] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  expect(newest?.seq, `the seed wrote ${count} events`).toBeGreaterThan(count);
+  return { issue, newest: newest?.seq ?? 0 };
+}
+
+// SLOW(>=2s): 250 comments seeded through the API and a refused page of older events.
+test("a refused page of older events keeps the drawn events and offers Retry beside them", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { issue } = await seedComments(250);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(WINDOW_VIEWPORT);
+    const olderPage = (url: URL) =>
+      url.pathname === `/api/v1/issues/${issue.key}/events` && url.searchParams.has("before");
+    await page.route(olderPage, (route) =>
+      route.fulfill({ body: JSON.stringify({ error: "the log is down" }), status: 500 })
+    );
+    await page.goto(`/issues/${issue.key}/activity`);
+    const list = page.getByRole("list", { name: "Issue activity" });
+    await expect(list.locator(EVENT_ROWS.rows).first()).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(page.getByRole("alert")).toHaveText("Could not load older activity.");
+    await expect(page.getByText("Could not load the activity.")).toHaveCount(0);
+    expect(await list.locator(EVENT_ROWS.rows).count()).toBeGreaterThan(0);
+
+    await page.unroute(olderPage);
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(list.locator('[data-event-seq="1"]')).toBeInViewport();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): 255 comments written through the API while the reader is in the history.
+test("a live batch of 55 events above the reader leaves the reader's event where it was", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { issue, newest } = await seedComments(200);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(WINDOW_VIEWPORT);
+    let headSeq = 0;
+    page.on("response", async (response) => {
+      const url = new URL(response.url());
+      if (
+        response.request().method() !== "GET" ||
+        url.pathname !== `/api/v1/issues/${issue.key}/events` ||
+        url.searchParams.get("order") !== "desc"
+      ) {
+        return;
+      }
+      const events = (await response.json()) as { seq: number }[];
+      headSeq = Math.max(headSeq, events[0]?.seq ?? 0);
+    });
+    await page.goto(`/issues/${issue.key}/activity`);
+    const list = page.getByRole("list", { name: "Issue activity" });
+    await expect(list.locator(EVENT_ROWS.rows).first()).toBeVisible();
+    await expect.poll(() => headSeq).toBe(newest);
+    await page.evaluate(() => window.scrollTo(0, 2_500));
+    await frameAndTask(page);
+    await frameAndTask(page);
+    const reading = await page.evaluate(() => {
+      const row = [...document.querySelectorAll<HTMLElement>("[data-event-seq]")].find(
+        (each) => each.getBoundingClientRect().top >= 0
+      );
+      return { seq: row?.dataset.eventSeq ?? "", top: row?.getBoundingClientRect().top ?? -1 };
+    });
+    expect(reading.seq, "no event row is on screen").not.toBe("");
+
+    await tenAtATime(55, (index) =>
+      createComment(issue.key, { body: `Late note ${index + 1}.` }, agent)
+    );
+    await expect.poll(() => headSeq).toBe(newest + 55);
+    await frameAndTask(page);
+    await frameAndTask(page);
+    const row = list.locator(`[data-event-seq="${reading.seq}"]`);
+    await expect(row).toHaveCount(1);
+    const box = await row.boundingBox();
+    expect(
+      Math.abs((box?.y ?? Number.POSITIVE_INFINITY) - reading.top),
+      "the reader's event moved when events arrived above it"
+    ).toBeLessThanOrEqual(1);
   } finally {
     await alice.close();
   }

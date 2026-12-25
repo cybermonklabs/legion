@@ -218,11 +218,17 @@ test("a pin the server refuses shows refused in the store, and Retry re-sends it
   }
 });
 
-const ROW_HEIGHT = 40;
+const ROW_HEIGHT = 44;
+const ROW_STEP = ROW_HEIGHT + 4;
 const LIST_TOP = 100;
 
 function setScrollY(value: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
+}
+
+function scrollTo(value: number): void {
+  setScrollY(value);
+  window.dispatchEvent(new Event("scroll"));
 }
 
 function installRowLayout(): { restore: () => void } {
@@ -232,8 +238,8 @@ function installRowLayout(): { restore: () => void } {
   ) {
     const all = rows();
     const index = all.indexOf(this as HTMLElement);
-    const top = LIST_TOP + (index < 0 ? 0 : index * ROW_HEIGHT) - window.scrollY;
-    const height = index < 0 ? all.length * ROW_HEIGHT : ROW_HEIGHT;
+    const top = LIST_TOP + (index < 0 ? 0 : index * ROW_STEP) - window.scrollY;
+    const height = index < 0 ? all.length * ROW_STEP : ROW_HEIGHT;
     return {
       bottom: top + height,
       height,
@@ -247,7 +253,7 @@ function installRowLayout(): { restore: () => void } {
     } as DOMRect;
   });
   const point = spyOn(document, "elementFromPoint").mockImplementation(
-    (_x, y) => rows()[Math.floor((window.scrollY + y - LIST_TOP) / ROW_HEIGHT)] ?? null
+    (_x, y) => rows()[Math.floor((window.scrollY + y - LIST_TOP) / ROW_STEP)] ?? null
   );
   const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
@@ -257,10 +263,15 @@ function installRowLayout(): { restore: () => void } {
     },
   });
   const originalScrollBy = window.scrollBy;
+  const originalScrollTo = window.scrollTo;
   window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
     const top = typeof x === "number" ? y : x.top;
-    if (top !== undefined) setScrollY(window.scrollY + top);
+    if (top !== undefined) scrollTo(window.scrollY + top);
   }) as typeof window.scrollBy;
+  window.scrollTo = ((x: number | ScrollToOptions, y?: number) => {
+    const top = typeof x === "number" ? y : x.top;
+    if (top !== undefined) scrollTo(top);
+  }) as typeof window.scrollTo;
   return {
     restore: () => {
       rect.mockRestore();
@@ -271,6 +282,7 @@ function installRowLayout(): { restore: () => void } {
         Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
       }
       window.scrollBy = originalScrollBy;
+      window.scrollTo = originalScrollTo;
     },
   };
 }
@@ -287,7 +299,7 @@ test("an event arriving while the reader is in the history leaves their row wher
   try {
     unmount = renderTab({ "CORE-1": issueState(99) }, queryClient).unmount;
     await screen.findByRole("list", { name: "Issue activity" });
-    setScrollY(300);
+    act(() => scrollTo(300));
     const reading = document.querySelectorAll<HTMLElement>("[data-event-seq]")[8];
     const seq = reading?.getAttribute("data-event-seq");
     const before = reading?.getBoundingClientRect().top;
@@ -297,10 +309,10 @@ test("an event arriving while the reader is in the history leaves their row wher
     });
     await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(13));
 
+    await waitFor(() => expect(window.scrollY).toBe(300 + ROW_STEP));
     expect(document.querySelector(`[data-event-seq="${seq}"]`)?.getBoundingClientRect().top).toBe(
       before
     );
-    expect(window.scrollY).toBe(300 + ROW_HEIGHT);
   } finally {
     unmount?.();
     layout.restore();
@@ -310,5 +322,31 @@ test("an event arriving while the reader is in the history leaves their row wher
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("a page of older events that fails keeps the events drawn and offers Retry beside them", async () => {
+  const user = userEvent.setup();
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  let older = Promise.reject<DispatchEvent[]>(new Error("the log is down"));
+  older.catch(() => undefined);
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? firstPage : older
+  );
+  const view = renderTab({});
+
+  try {
+    const list = await screen.findByRole("list", { name: "Issue activity" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older activity.");
+    expect(screen.queryByText("Could not load the activity.")).toBeNull();
+    expect(within(list).getAllByText("sent a message").length).toBeGreaterThan(0);
+
+    older = Promise.resolve([message(0)]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(list.querySelector('[data-event-seq="0"]')).not.toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
   }
 });

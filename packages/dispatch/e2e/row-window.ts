@@ -2,17 +2,13 @@ import { expect, type Page, type Request } from "@playwright/test";
 
 import { frameAndTask } from "./focus";
 
-/** The viewport a mounted-row maximum is stated for. */
 export const WINDOW_VIEWPORT = { height: 800, width: 1280 };
 
-/** How a list's rows are found and named: the selector matches every mounted row, hidden or
- *  not, on the base and on the head alike, and `key` is the attribute that holds a row's key. */
 export interface MountedRows {
   readonly rows: string;
   readonly key: string;
 }
 
-/** The keys of the mounted rows, in document order. */
 export function mountedKeys(page: Page, { key, rows }: MountedRows): Promise<string[]> {
   return page.evaluate(
     ([selector, attribute]) =>
@@ -21,11 +17,6 @@ export function mountedKeys(page: Page, { key, rows }: MountedRows): Promise<str
   );
 }
 
-/**
- * Asserts that a list mounts one window of its loaded rows: some rows, no more than `max` (kept
- * rows included), and, apart from the `kept` ones, one unbroken run of `order`, the loaded keys
- * in the order the list draws them.
- */
 export async function expectMountedRows(
   page: Page,
   o: MountedRows & {
@@ -54,7 +45,6 @@ export async function expectMountedRows(
   return mounted;
 }
 
-/** The requests `match` picks out, as the page sends them, from now on. */
 export function readsOf(page: Page, match: (request: Request) => boolean): readonly Request[] {
   const reads: Request[] = [];
   page.on("request", (request) => {

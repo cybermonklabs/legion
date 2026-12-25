@@ -1,4 +1,4 @@
-import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   createContext,
   type FocusEvent,
@@ -15,22 +15,154 @@ import {
 import { WINDOW_OVERSCAN } from "./DataTable";
 import { focusLost, focusOwnStop } from "./focus-place";
 
-/** The attribute each mounted row carries, holding its key, by which the window finds it. */
 export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
 
-/** One end of a list the server pages: another page to read, one being read, a read that failed
- *  and waits for the surface's Retry, or the end of the list. The window calls `load` when the
- *  reader's range reaches that end of the loaded rows while `state` is `"more"`. */
 export interface Continuation {
   readonly state: "more" | "loading" | "failed" | "end";
   readonly load: () => void;
+}
+
+export interface RowWindowOptions {
+  readonly keys: readonly string[];
+  readonly estimate: (index: number) => number;
+  readonly gap?: number;
+  readonly overscan?: number;
+  readonly scroller?: RefObject<HTMLElement | null>;
+  readonly after?: Continuation;
+}
+
+export interface MountedRow {
+  readonly index: number;
+  readonly key: string;
+}
+
+export interface RowWindowModel {
+  readonly listRef: (node: HTMLElement | null) => void;
+  readonly mounted: readonly MountedRow[];
+  readonly paddingTop: number;
+  readonly paddingBottom: number;
+  readonly measure: (node: Element | null) => void;
+}
+
+interface ReadersRow {
+  readonly key: string;
+  readonly delta: number;
+}
+
+type AnyVirtualizer = Virtualizer<Window, Element> | Virtualizer<HTMLElement, Element>;
+
+function readersRowOf(
+  virtualizer: AnyVirtualizer,
+  keys: readonly string[],
+  margin: number
+): ReadersRow | null {
+  const offset = virtualizer.scrollOffset ?? 0;
+  if (offset <= margin) return null;
+  const top = virtualizer.measurementsCache.find((item) => item.end > offset);
+  return top === undefined ? null : { delta: top.start - offset, key: keys[top.index] ?? "" };
+}
+
+export function useRowWindow({
+  after,
+  estimate,
+  gap = 0,
+  keys,
+  overscan = WINDOW_OVERSCAN,
+  scroller,
+}: RowWindowOptions): RowWindowModel {
+  const [margin, setMargin] = useState(0);
+  const placed = useRef<{ keys: readonly string[]; virtualizer: AnyVirtualizer | null }>({
+    keys,
+    virtualizer: null,
+  });
+  const prior = placed.current;
+  const readersRow =
+    prior.keys !== keys && prior.virtualizer !== null
+      ? readersRowOf(prior.virtualizer, prior.keys, margin)
+      : null;
+  const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
+  const shared = {
+    count: keys.length,
+    estimateSize: estimate,
+    gap,
+    getItemKey,
+    overscan,
+    scrollMargin: margin,
+  };
+  const page = useWindowVirtualizer({ ...shared, enabled: scroller === undefined });
+  const box = useVirtualizer({
+    ...shared,
+    enabled: scroller !== undefined,
+    getScrollElement: () => scroller?.current ?? null,
+  });
+  const virtualizer = scroller === undefined ? page : box;
+  const list = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (node === null) return;
+    const scrollBox = scroller?.current ?? null;
+    const boxTop =
+      scrollBox === null ? 0 : scrollBox.getBoundingClientRect().top + scrollBox.clientTop;
+    const start =
+      node.getBoundingClientRect().top -
+      boxTop +
+      (scrollBox === null ? window.scrollY : scrollBox.scrollTop);
+    if (Math.abs(start - margin) >= 1) setMargin(start);
+  });
+
+  useLayoutEffect(() => {
+    const before = placed.current.keys;
+    placed.current = { keys, virtualizer };
+    if (before === keys || readersRow === null) return;
+    const from = before.indexOf(readersRow.key);
+    const kept = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
+    if (kept === undefined) return;
+    virtualizer.getVirtualItems();
+    const start = virtualizer.measurementsCache[keys.indexOf(kept)]?.start;
+    if (start === undefined) return;
+    const by =
+      start - (kept === readersRow.key ? readersRow.delta : 0) - (virtualizer.scrollOffset ?? 0);
+    if (Math.abs(by) < 1) return;
+    const scrollBox = scroller?.current ?? null;
+    if (scrollBox === null) window.scrollBy(0, by);
+    else scrollBox.scrollTop += by;
+  });
+
+  const visibleEnd = virtualizer.range?.endIndex;
+  const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
+  const askedAt = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!readAhead || after?.state !== "more" || askedAt.current === keys.length) return;
+    askedAt.current = keys.length;
+    after.load();
+  });
+
+  const items = virtualizer.getVirtualItems();
+  const first = items[0];
+  const last = items.at(-1);
+  return {
+    listRef: (node) => {
+      list.current = node;
+    },
+    measure: virtualizer.measureElement,
+    mounted: items.map((item) => ({ index: item.index, key: keys[item.index] ?? "" })),
+    paddingBottom: last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin),
+    paddingTop: first === undefined ? 0 : first.start - margin,
+  };
 }
 
 type HeldFocus =
   | { readonly element: Element; readonly key: string }
   | { readonly list: HTMLElement; readonly key: string };
 
-function useWindowFocus(listRef: RefObject<HTMLElement | null>, keys: readonly string[]) {
+export function useWindowFocus(
+  listRef: RefObject<HTMLElement | null>,
+  keys: readonly string[]
+): {
+  readonly onBlur: (event: FocusEvent<HTMLElement>) => void;
+  readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
+} {
   const held = useRef<HeldFocus | null>(null);
   const mountedRow = (key: string) =>
     listRef.current?.querySelector<HTMLElement>(
@@ -72,7 +204,7 @@ function useWindowFocus(listRef: RefObject<HTMLElement | null>, keys: readonly s
   });
 
   return {
-    onBlur: (event: FocusEvent<HTMLElement>) => {
+    onBlur: (event) => {
       const noted = held.current;
       if (noted === null || !("element" in noted) || noted.element !== event.target) return;
       queueMicrotask(() => {
@@ -85,7 +217,7 @@ function useWindowFocus(listRef: RefObject<HTMLElement | null>, keys: readonly s
         }
       });
     },
-    onFocus: (event: FocusEvent<HTMLElement>) => {
+    onFocus: (event) => {
       const row = event.target.closest(`[${WINDOW_ROW_ATTRIBUTE}]`);
       const key =
         row?.parentElement === listRef.current ? row?.getAttribute(WINDOW_ROW_ATTRIBUTE) : null;
@@ -103,9 +235,6 @@ interface WindowSlot {
 
 const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
 
-/** The props a row of a `RowWindow` spreads on its own element: its place in the whole list for a
- *  screen reader, its key, the measure of its height, and a focus out of the tab order, which the
- *  list gives back to it when it returns to the window. Outside a window it gives none. */
 export function useWindowRow(): {
   readonly "aria-posinset"?: number;
   readonly "aria-setsize"?: number;
@@ -127,39 +256,28 @@ export function useWindowRow(): {
 }
 
 export interface RowWindowProps<Row> {
-  /** Every loaded row, in the order the list draws them. */
   readonly rows: readonly Row[];
   readonly rowKey: (row: Row) => string;
-  /** A row, which spreads `useWindowRow()` on its own element. */
-  readonly renderRow: (row: Row) => ReactNode;
-  /** The height in px a row is taken to have until it is mounted and measured. */
+  readonly children: (row: Row) => ReactNode;
   readonly estimate: (row: Row) => number;
-  /** The gap in px between two rows. */
   readonly gap?: number;
-  /** The rows after the last loaded one. */
+  readonly scroller?: RefObject<HTMLElement | null>;
   readonly after?: Continuation;
-  /** How many rows the whole list holds, where the server says; without it a screen reader
-   *  hears that the size is unknown. */
   readonly total?: number;
   readonly label: string;
   readonly as?: "ol" | "ul";
 }
 
-/**
- * A list of the server's records, in a page that scrolls, that mounts one window of them: the
- * rows that meet the screen and `WINDOW_OVERSCAN` rows beyond each edge, in a box as tall as
- * every loaded row. A focused row that leaves the window hands the focus to the list, not to the
- * page's body, and takes it back once it is mounted again while the list still holds it.
- */
 export function RowWindow<Row>({
   after,
   as: List = "ul",
+  children,
   estimate,
   gap = 0,
   label,
-  renderRow,
   rowKey,
   rows,
+  scroller,
   total,
 }: RowWindowProps<Row>): ReactNode {
   const keySequence = useRef<readonly string[]>([]);
@@ -168,40 +286,18 @@ export function RowWindow<Row>({
     keySequence.current = rows.map(rowKey);
   }
   const keys = keySequence.current;
-  const [margin, setMargin] = useState(0);
-  const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
-  const virtualizer = useWindowVirtualizer({
-    count: rows.length,
-    estimateSize: (index) => {
+  const rowsWindow = useRowWindow({
+    after,
+    estimate: (index) => {
       const row = rows[index];
       return row === undefined ? 0 : estimate(row);
     },
     gap,
-    getItemKey,
-    overscan: WINDOW_OVERSCAN,
-    scrollMargin: margin,
+    keys,
+    scroller,
   });
   const listRef = useRef<HTMLElement | null>(null);
   const focus = useWindowFocus(listRef, keys);
-
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (list === null) return;
-    const start = list.getBoundingClientRect().top + window.scrollY;
-    if (Math.abs(start - virtualizer.options.scrollMargin) >= 1) setMargin(start);
-  });
-
-  const items = virtualizer.getVirtualItems();
-  const first = items[0];
-  const last = items.at(-1);
-  const reachesEnd = last !== undefined && last.index === rows.length - 1;
-  const askedAt = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    if (!reachesEnd || after?.state !== "more" || askedAt.current === rows.length) return;
-    askedAt.current = rows.length;
-    after.load();
-  });
-
   const setSize = total ?? -1;
   return (
     <List
@@ -210,26 +306,23 @@ export function RowWindow<Row>({
       onFocus={focus.onFocus}
       ref={(node: HTMLElement | null) => {
         listRef.current = node;
+        rowsWindow.listRef(node);
       }}
       style={{
         display: "flex",
         flexDirection: "column",
-        paddingBottom: last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin),
-        paddingTop: first === undefined ? 0 : first.start - margin,
+        paddingBottom: rowsWindow.paddingBottom,
+        paddingTop: rowsWindow.paddingTop,
         rowGap: gap,
       }}
       tabIndex={-1}
     >
-      {items.map((item) => {
-        const row = rows[item.index];
-        const key = keys[item.index];
-        if (row === undefined || key === undefined) return null;
+      {rowsWindow.mounted.map(({ index, key }) => {
+        const row = rows[index];
+        if (row === undefined) return null;
         return (
-          <WindowSlotContext
-            key={key}
-            value={{ index: item.index, key, measure: virtualizer.measureElement, setSize }}
-          >
-            {renderRow(row)}
+          <WindowSlotContext key={key} value={{ index, key, measure: rowsWindow.measure, setSize }}>
+            {children(row)}
           </WindowSlotContext>
         );
       })}
