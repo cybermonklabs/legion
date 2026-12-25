@@ -375,7 +375,7 @@ func s2FullLeaseOrdinary(impl s2Impl) error {
 			return err
 		}
 		ctlStart, err := ctl.startBatch(ctx, rolelease.ControlOperation{ID: s3ID(1), Kind: rolelease.ControlOperationCaller, Executor: "conn-1"},
-			&rolelease.ControlClaim{Key: s3Key(1), Read: ctlRead, At: time.Now().UTC()})
+			&rolelease.ControlClaim{Key: ctlKey(1), Read: ctlRead, At: time.Now().UTC()})
 		if err != nil {
 			return err
 		}
@@ -462,7 +462,7 @@ func s2InputDispositions(impl s2Impl) error {
 			a.Projects[recProject] = state
 			b := a.Projects[s2Bravo]
 			b.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: bravo.pub, StreamID: b.StreamID, Sequence: bravo.seq, Reason: s2RefusalKind, Nonce: leaseNonce, Holder: a.Holder.Session, Pair: a.Pair,
+				PublicationID: bravo.pub, StreamID: b.StreamID, Subject: s2Subject(s2Bravo), Sequence: bravo.seq, Reason: s2RefusalKind, Nonce: leaseNonce, Holder: a.Holder.Session, Pair: a.Pair,
 			}}
 			a.Projects[s2Bravo] = b
 		})

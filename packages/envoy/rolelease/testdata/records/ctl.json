@@ -32,9 +32,14 @@
       "value": "{\"open\":50}"
     },
     {
+      "name": "clearing",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"open\":8,\"clearing\":\"abababababababababababababababab\"}"
+    },
+    {
       "name": "largest",
       "key": "ctl.9007199254740991.ABCDEFGHIJ.rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
-      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\",\"open\":9007199254740991}"
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\",\"open\":9007199254740991,\"clearing\":\"abababababababababababababababab\"}"
     }
   ],
   "malformed": [
@@ -79,6 +84,26 @@
       "value": "{\"closed\":\"ACTIVATION\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
     },
     {
+      "name": "clearing-31",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"clearing\":\"abababababababababababababababa\",\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "clearing-33",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"clearing\":\"ababababababababababababababababa\",\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "clearing-uppercase",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"clearing\":\"ABABABABABABABABABABABABABABABAB\",\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "clearing-non-hex",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"clearing\":\"abababababababababababababababaz\",\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
       "name": "unknown-member",
       "key": "ctl.3.INFRA.reviewer",
       "value": "{\"cap\":8,\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
@@ -101,7 +126,7 @@
   ],
   "largest_value": {
     "name": "largest",
-    "bytes": 116
+    "bytes": 162
   },
   "longest_key": {
     "name": "largest",

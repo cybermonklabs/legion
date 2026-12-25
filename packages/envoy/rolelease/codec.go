@@ -40,6 +40,7 @@ func DecodeValue(key string, value []byte) (Record, error) {
 var valueDecoders = map[Kind]func(key string, value []byte) (any, error){
 	KindLease:                decodeAs(DecodeLease),
 	KindStamp:                decodeAs(DecodeStamp),
+	KindProbe:                decodeAs(DecodeProbe),
 	KindComplete:             decodeAs(DecodeComplete),
 	KindAdmission:            decodeAs(DecodeAdmissionRecord),
 	KindIndex:                decodeAs(DecodeIndexEntry),

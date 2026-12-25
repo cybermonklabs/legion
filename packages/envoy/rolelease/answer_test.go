@@ -25,23 +25,53 @@ func s3HolderIn(state rolelease.HolderState) *rolelease.HolderSnapshot {
 	return &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: state}
 }
 
-func (w *s3World) newSend(ctx context.Context, key string, in rolelease.SendAdmissionInput, send rolelease.CanonicalSend) (rolelease.RoleSendAnswer, error) {
-	info, err := rolelease.ParseKey(key)
-	if err != nil {
-		return rolelease.RoleSendAnswer{}, err
+func s3OriginOf(sender rolelease.VerifiedSender) string {
+	if sender.Delegated != nil {
+		return "envoy.roles.v1.send.listener." + sender.Caller.Identity
 	}
-	found, _, ok, err := w.impl.findAdmission(ctx, w.leases, info.Generation, info.IDHash)
-	if err != nil {
-		return rolelease.RoleSendAnswer{}, err
+	token := sender.Caller.Identity
+	if sender.Caller.Kind == rolelease.CallerSession {
+		token = sender.Caller.Session
 	}
+	return "envoy.roles.v1.send." + string(sender.Caller.Kind) + "." + token
+}
+
+func s3SendKey(generation uint64, in rolelease.SendAdmissionInput, pub string) string {
+	caller, _, ok := rolelease.SendingCallerOf(in.Sender)
+	if !ok {
+		return ""
+	}
+	return rolelease.AdmissionKey(generation, rolelease.SendKeyHash(rolelease.SendingCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session}, pub))
+}
+
+func (w *s3World) newSend(ctx context.Context, generation uint64, in rolelease.SendAdmissionInput, send rolelease.CanonicalSend) (rolelease.RoleSendAnswer, error) {
+	origin := s3OriginOf(in.Sender)
+	w.mu.Lock()
+	w.requestOrigin = origin
+	w.mu.Unlock()
+	in = w.impl.keyCaller(in, send)
+	caller, _, ok := rolelease.SendingCallerOf(in.Sender)
+	retry := s3Retry()
+	retry.Projects = caller.Projects
+	var key string
 	if ok {
-		return w.retry(ctx, found, s3Retry())
+		found, err := w.impl.lookUp(ctx, w.leases, generation, rolelease.SendIdentity{Sender: in.Sender, PublicationID: send.PublicationID, StatedSender: send.StatedSender})
+		if err != nil {
+			return rolelease.RoleSendAnswer{}, err
+		}
+		switch found.Step {
+		case rolelease.LookupOwn, rolelease.LookupImported:
+			return w.retry(ctx, found.Key, retry)
+		case rolelease.LookupRefused:
+			return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionRefused, Reason: rolelease.ReasonForbiddenCaller})
+		}
+		key = found.Key
 	}
 	d, err := w.impl.decideAdmission(in)
 	if err != nil {
 		return rolelease.RoleSendAnswer{}, err
 	}
-	send.Caller, send.SenderKind, send.Route = &d.Caller, d.Caller.Kind, d.Route
+	send.Caller, send.SenderKind, send.Route, send.OriginSubject = &d.Caller, d.Caller.Kind, d.Route, origin
 	if send.SenderKind == rolelease.CallerDaemon && send.Notice == nil {
 		send.Notice = &rolelease.DaemonNotice{Topic: "notifications.legion.daemon.notice", Summary: "notice", Payload: "{}", DedupeKey: "dedupe-" + send.PublicationID}
 	}
@@ -51,7 +81,7 @@ func (w *s3World) newSend(ctx context.Context, key string, in rolelease.SendAdmi
 	case rolelease.ChooseUnavailable:
 		return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionPending})
 	case rolelease.ChooseRefusal:
-		_, batch, err := rolelease.AdmitRefusal(key, send, *d.Answer)
+		_, batch, err := w.impl.admitRefusal(key, send, *d.Answer)
 		if err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
@@ -66,7 +96,7 @@ func (w *s3World) newSend(ctx context.Context, key string, in rolelease.SendAdmi
 		if err := w.impl.sendAction(w, ctx, key, legacy); err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
-		return w.retry(ctx, key, s3Retry())
+		return w.retry(ctx, key, retry)
 	}
 	cond, err := w.send(ctx, key, send, "")
 	switch {
@@ -77,7 +107,7 @@ func (w *s3World) newSend(ctx context.Context, key string, in rolelease.SendAdmi
 	case cond != "":
 		return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: cond})
 	}
-	return w.retry(ctx, key, s3Retry())
+	return w.retry(ctx, key, retry)
 }
 
 func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
@@ -145,20 +175,20 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 				continue
 			}
 			err = s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				key := s3Key(n + 1)
 				pub := fmt.Sprintf("pub-%d", n)
-				answer, err := w.newSend(ctx, key, c.in, s3Send(pub))
+				key := s3SendKey(s3Gen, c.in, pub)
+				answer, err := w.newSend(ctx, s3Gen, c.in, s3Send(pub))
 				if err != nil {
 					return err
 				}
-				again, err := w.newSend(ctx, key, c.in, s3Send(pub))
+				again, err := w.newSend(ctx, s3Gen, c.in, s3Send(pub))
 				if err != nil {
 					return err
 				}
 				copies := len(w.mailbox.Stored())
 				if c.choice == rolelease.ChooseRejected {
-					_, recorded := w.leases.Peek(key)
-					return s3Check(s3Expect(!recorded, "a rejected send wrote a record"), s3Expect(copies == 0, "a rejected send stored a copy"), s3Expect(answer.Outcome == rolelease.OutcomeRefused, "answered %+v", answer))
+					recorded := s3Admissions(ctx, w)
+					return s3Check(s3Expect(recorded == 0, "a rejected send wrote %d records", recorded), s3Expect(copies == 0, "a rejected send stored a copy"), s3Expect(answer.Outcome == rolelease.OutcomeRefused, "answered %+v", answer))
 				}
 				record, _, err := w.record(key)
 				if err != nil {
@@ -181,14 +211,14 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"admission-paths", paths},
 		{"uncaptured-subject", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				key := s3Key(1)
 				in := s3Admission(session, ordinary, lease, nil)
+				key := s3SendKey(s3Gen, in, "pub-1")
 				w.uncaptured = true
-				answer, err := w.newSend(ctx, key, in, s3Send("pub-1"))
+				answer, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
 				if err != nil {
 					return err
 				}
-				retried, err := w.retry(ctx, key, s3Retry())
+				retried, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
 				if err != nil {
 					return err
 				}
@@ -197,55 +227,48 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
-				settled, err := w.retry(ctx, key, s3Retry())
+				settled, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
 				return s3Check(err, s3Answer(answer, s3Unavailable()), s3Answer(retried, s3Unavailable()),
 					s3Expect(open.State == rolelease.SendAccepting, "the uncaptured subject left the record %s", open.State),
 					s3Answer(settled, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))
 			})
 		}},
-		{"same-publication-duplicate", func(impl s3Impl) error {
+		{"recorded-refusal", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				key := s3Key(1)
-				if _, err := w.send(ctx, key, s3Send("pub-1"), "copied"); !errors.Is(err, errS3Crash) {
-					return err
-				}
-				record, _, _ := w.record(key)
-				publish, err := w.impl.sendCopy(record, s3Origin, s3MailboxStream, 1)
+				in := s3Admission(session, only, lease, s3HolderIn(rolelease.HolderStopped))
+				key := s3SendKey(s3Gen, in, "pub-1")
+				refused, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
 				if err != nil {
 					return err
 				}
-				published, err := w.mailbox.Publish(ctx, publish)
-				if err != nil {
+				var states []rolelease.SendState
+				for _, value := range w.values[key] {
+					record, err := rolelease.DecodeAdmissionRecord(key, []byte(value))
+					if err != nil {
+						return err
+					}
+					states = append(states, record.Send.State)
+				}
+				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
-				leader, err := w.mailbox.Get(ctx, published.Sequence)
-				if err != nil {
+				synctest.Sleep(time.Minute)
+				if err := w.pass(ctx, key); err != nil {
 					return err
 				}
-				copy, err := w.impl.verifyCopy(record, s3Origin, published, leader)
-				if err != nil {
-					return err
-				}
-				if _, err := w.impl.stepFour(w, ctx, key, copy, ""); err != nil {
-					return err
-				}
-				_, err = s3Stored(w, key)
-				return s3Check(err, s3Expect(published.Duplicate, "the resend stored again"), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))
-			})
-		}},
-		{"full-store", func(impl s3Impl) error {
-			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				w.leases.SetMaxBytes(1)
-				answer, err := w.newSend(ctx, s3Key(1), s3Admission(session, ordinary, lease, nil), s3Send("pub-1"))
-				_, recorded := w.leases.Peek(s3Key(1))
-				return s3Check(err, s3Answer(answer, s3Unavailable()), s3Expect(!recorded && len(w.mailbox.Stored()) == 0, "the refused admission stored something"))
+				retried, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
+				stopped := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonSessionStopped), Holder: s3HolderIn(rolelease.HolderStopped)}
+				return s3Check(err, s3Answer(refused, stopped), s3Answer(retried, stopped),
+					s3Expect(len(states) == 1 && states[0] == rolelease.SendRefused, "the lease stream recorded the states %v, want one create of the refusal", states),
+					s3Expect(len(w.mailbox.Stored()) == 0, "the refused send stored %d copies", len(w.mailbox.Stored())))
 			})
 		}},
 		{"full-mailbox", func(impl s3Impl) error {
 			first := s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				key := s3Key(1)
+				in := s3Admission(session, ordinary, lease, nil)
+				key := s3SendKey(s3Gen, in, "pub-1")
 				w.mailbox.SetMaxBytes(1)
-				answer, err := w.newSend(ctx, key, s3Admission(session, ordinary, lease, nil), s3Send("pub-1"))
+				answer, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
 				if err != nil {
 					return err
 				}
@@ -272,9 +295,10 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 					s3Answer(settled, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))
 			})
 			second := s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				key := s3Key(1)
+				in := s3Admission(session, ordinary, lease, nil)
+				key := s3SendKey(s3Gen, in, "pub-1")
 				w.mailbox.SetMaxBytes(1)
-				if _, err := w.newSend(ctx, key, s3Admission(session, ordinary, lease, nil), s3Send("pub-1")); err != nil {
+				if _, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1")); err != nil {
 					return err
 				}
 				for range 5 {
@@ -291,7 +315,7 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 			return s3Check(first, second)
 		}},
 		{"full-lease", func(impl s3Impl) error {
-			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+			first := s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				key := s3Key(1)
 				if _, err := w.send(ctx, key, s3Send("pub-1"), "copied"); !errors.Is(err, errS3Crash) {
 					return err
@@ -310,6 +334,34 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 				leaseFull := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeUnavailable, Reason: string(rolelease.UnavailableLeaseStoreFull), RetryAfterMS: rolelease.PendingRetryAfterMS}
 				return s3Check(err, s3Answer(full, leaseFull), s3Expect(open.State == rolelease.SendAccepting, "the full lease stream left the record %s", open.State), s3Answer(settled, s3StoredAnswer()))
 			})
+			ctx := context.Background()
+			w := newCtlWorld(realCtl())
+			if err := s3Check(w.admit(ctx, 1), w.dispatchClaim(ctx, 1), w.startControl(ctx, 1, "conn-1")); err != nil {
+				return err
+			}
+			deliver := func() error {
+				in, err := w.resultInput(s3Gen, 1, ctlOpKey(s3ID(1)), ctlWinner(1, "conn-1"), "released")
+				if err != nil {
+					return err
+				}
+				d, err := rolelease.DecideControlResult(in)
+				if err != nil || d.Batch == nil {
+					return err
+				}
+				impl.netOut(w.leases, *d.Batch)
+				_, err = w.leases.Apply(ctx, *d.Batch)
+				return err
+			}
+			w.leases.SetMaxBytes(w.leases.StoredBytes())
+			waits := deliver()
+			kept := w.liveOp(ctlOpKey(s3ID(1))) != nil
+			w.leases.SetMaxBytes(0)
+			landed := deliver()
+			record, _, err := w.control(1)
+			second := s3Check(err, landed,
+				s3Expect(errors.Is(waits, rolelease.ErrStoreFull) && kept, "at a stream full to its limit the result's key delete answered %v and kept the key %t, want it to wait", waits, kept),
+				s3Expect(w.liveOp(ctlOpKey(s3ID(1))) == nil && record.State == rolelease.ControlDone, "once room freed the key is %+v and the record %s", w.liveOp(ctlOpKey(s3ID(1))), record.State))
+			return s3Check(first, second)
 		}},
 	}
 	answerUnlanded := s3With(real, func(i *s3Impl) {
@@ -366,8 +418,8 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 			}
 		})},
 		{"close-the-record-at-the-full-store", "full-mailbox", s3With(real, func(i *s3Impl) {
-			i.decidePass = func(r rolelease.SendRecord, origin string, found []rolelease.MailboxCopy, now time.Time) (rolelease.PassDecision, error) {
-				d, err := rolelease.DecidePass(r, origin, found, now)
+			i.decidePass = func(r rolelease.SendRecord, found []rolelease.MailboxCopy, now time.Time) (rolelease.PassDecision, error) {
+				d, err := rolelease.DecidePass(r, found, now)
 				if d.Step == rolelease.PassStore {
 					d.Step = rolelease.PassEnd
 				}
@@ -380,6 +432,35 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"answer-from-an-unlanded-write", "full-mailbox", answerUnlanded},
 		{"answer-from-an-unlanded-write", "full-lease", answerUnlanded},
 		{"unavailable-after-the-old-record-end", "full-mailbox", s3UnavailableAfterEnd(real)},
+		{"settle-the-record-refused-on-the-uncaptured-subject", "uncaptured-subject", s3With(real, func(i *s3Impl) {
+			i.uncapturedStore = func(w *s3World, ctx context.Context, key string) (rolelease.SendCondition, error) {
+				_, read, err := w.record(key)
+				if err != nil {
+					return "", err
+				}
+				_, batch, err := rolelease.EndRecord(key, read, time.Now().Add(rolelease.OldRecordAge))
+				if err != nil {
+					return "", err
+				}
+				return rolelease.ConditionPending, w.apply(ctx, batch)
+			}
+		})},
+		{"create-the-record-accepting-then-refuse-it", "recorded-refusal", s3With(real, func(i *s3Impl) {
+			i.admitRefusal = func(key string, send rolelease.CanonicalSend, _ rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+				return rolelease.AdmitSend(key, send)
+			}
+		})},
+		{"net-out-a-replaced-or-deleted-key-version", "full-lease", s3With(real, func(i *s3Impl) {
+			i.netOut = func(b *leasetest.Bucket, batch rolelease.Batch) {
+				var freed int64
+				for _, op := range batch.Ops {
+					if e, ok := b.Peek(op.Key); ok && !e.Deleted {
+						freed += leasetest.MessageBytes(op.Key, e.Value)
+					}
+				}
+				b.SetMaxBytes(b.StoredBytes() + freed)
+			}
+		})},
 	}
 	recRunRows(t, real, rows, faults)
 	recRunRows(t, s2Real(), []recRow[s2Impl]{{"full-mailbox-lost-notice", s2FullMailboxLostNotice}}, []recFault[s2Impl]{
@@ -395,9 +476,9 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 	rows := []recRow[s3Impl]{
 		{"lost-ack", func(impl s3Impl) error {
 			var errs []error
-			for n, stop := range []string{"admitted", "copied", "indexed", "lost-ack"} {
+			for _, stop := range []string{"admitted", "copied", "indexed", "lost-ack"} {
 				errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-					key := s3Key(n + 1)
+					key := s3Key(1)
 					if stop == "lost-ack" {
 						w.mailbox.LoseNextAnswer()
 						stop = ""
@@ -429,59 +510,77 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					return s3Check(append(errs, err, stored, s3Answer(late, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))...)
 				}))
 			}
+			errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+				first, second := s3Through("listener-1", session), s3Through("listener-2", session)
+				key := s3SendKey(s3Gen, first, "pub-1")
+				w.mailbox.LoseNextAnswer()
+				if _, err := w.newSend(ctx, s3Gen, first, s3Send("pub-1")); !errors.Is(err, errS3Crash) {
+					return fmt.Errorf("the forwarded send ended with %v, want the crash", err)
+				}
+				recorded, _, err := w.record(key)
+				if err != nil {
+					return err
+				}
+				answer, err := w.newSend(ctx, s3Gen, second, s3Send("pub-1"))
+				return s3Check(err, s3Answer(answer, s3StoredAnswer()),
+					s3Expect(recorded.OriginSubject == "envoy.roles.v1.send.listener.listener-1", "the forwarded record keeps origin %q, not L1's subject", recorded.OriginSubject),
+					s3Expect(len(w.mailbox.Stored()) == 1, "the retry through L2 left %d copies", len(w.mailbox.Stored())))
+			}))
 			return s3Check(errs...)
 		}},
 		{"lost-refusal", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				key := s3Key(1)
 				cut := w.leases.Cut()
-				refused, err := w.newSend(ctx, key, s3Admission(session, rolelease.ModeConnectedOnly, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderStopped)), s3Send("pub-1"))
+				refused, err := w.newSend(ctx, s3Gen, s3Admission(session, rolelease.ModeConnectedOnly, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderStopped)), s3Send("pub-1"))
 				if err != nil {
 					return err
 				}
 				w.leases.Restore(cut)
-				accepted, err := w.newSend(ctx, key, s3Admission(session, rolelease.ModeConnectedOnly, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderLive)), s3Send("pub-1"))
+				accepted, err := w.newSend(ctx, s3Gen, s3Admission(session, rolelease.ModeConnectedOnly, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderLive)), s3Send("pub-1"))
 				return s3Check(err, s3Expect(refused.Outcome == rolelease.OutcomeRefused, "the stopped holder answered %+v", refused), s3Answer(accepted, s3StoredAnswer()))
 			})
 		}},
 		{"daemon-old-id", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				unclaimed, err := w.newSend(ctx, s3Key(1), s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-old"))
+				unclaimed, err := w.newSend(ctx, s3Gen, s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-old"))
 				if err != nil {
 					return err
 				}
 				held := s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderLive))
-				fresh, err := w.newSend(ctx, s3Key(2), held, s3Send("pub-new"))
+				fresh, err := w.newSend(ctx, s3Gen, held, s3Send("pub-new"))
 				if err != nil {
 					return err
 				}
-				old, err := w.newSend(ctx, s3Key(1), held, s3Send("pub-old"))
+				old, err := w.newSend(ctx, s3Gen, held, s3Send("pub-old"))
 				refusal := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonUnclaimed)}
 				return s3Check(err, s3Answer(unclaimed, refusal), s3Answer(fresh, s3StoredAnswer()), s3Answer(old, refusal))
 			})
 		}},
 		{"lost-record-original-id", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-				key := s3Key(1)
 				in := s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil)
 				cut := w.leases.Cut()
-				if _, err := w.newSend(ctx, key, in, s3Send("pub-1")); err != nil {
+				if _, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1")); err != nil {
 					return err
 				}
 				w.leases.Restore(cut)
 				synctest.Sleep(time.Hour)
-				answer, err := w.newSend(ctx, key, in, s3Send("pub-1"))
+				answer, err := w.newSend(ctx, s3Gen, in, s3Send("pub-1"))
 				return s3Check(err, s3Answer(answer, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))
 			})
+		}},
+		{"other-caller", s3OtherCaller},
+		{"wrapper-rebuild", func(impl s3Impl) error {
+			return rcRebuiltRun(impl.recovery, "direct", s3Origin, rolelease.RouteDirect)
 		}},
 		{"purge-after-the-answer-window", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				refusal := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonUnclaimed)}
-				unclaimed, err := w.newSend(ctx, s3Key(1), s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-old"))
+				unclaimed, err := w.newSend(ctx, s3Gen, s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-old"))
 				if err != nil {
 					return err
 				}
-				stored, err := w.newSend(ctx, s3Key(2), s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-2"))
+				stored, err := w.newSend(ctx, s3Gen, s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-2"))
 				if err != nil {
 					return err
 				}
@@ -491,7 +590,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				kept, err := w.newSend(ctx, s3Key(1), held, s3Send("pub-old"))
+				kept, err := w.newSend(ctx, s3Gen, held, s3Send("pub-old"))
 				if err != nil {
 					return err
 				}
@@ -500,11 +599,11 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				still, err := w.newSend(ctx, s3Key(2), s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-2"))
+				still, err := w.newSend(ctx, s3Gen, s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-2"))
 				if err != nil {
 					return err
 				}
-				fresh, err := w.newSend(ctx, s3Key(1), held, s3Send("pub-old"))
+				fresh, err := w.newSend(ctx, s3Gen, held, s3Send("pub-old"))
 				return s3Check(err, s3Answer(unclaimed, refusal), s3Answer(stored, s3StoredAnswer()),
 					s3Expect(inside == 0, "the purge removed %d records inside the answer window", inside), s3Answer(kept, refusal),
 					s3Expect(past == 1, "the purge removed %d records past the window, want the refused one and not the stored one", past),
@@ -514,7 +613,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 	}
 	freshCopies := s3With(real, func(i *s3Impl) {
 		i.sendCopy = s3FreshCopyID(rolelease.SendCopy)
-		i.verifyCopy = func(_ rolelease.SendRecord, _ string, _ rolelease.Published, c rolelease.MailboxCopy) (rolelease.StoredCopy, error) {
+		i.verifyCopy = func(_ rolelease.SendRecord, _ rolelease.Published, c rolelease.MailboxCopy) (rolelease.StoredCopy, error) {
 			return rolelease.StoredCopy{StreamID: c.StreamID, Sequence: c.Sequence, StoredAt: c.StoredAt}, nil
 		}
 	})
@@ -543,7 +642,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 			}
 		})},
 		{"republish-under-a-new-id", "lost-record-original-id", s3With(freshCopies, func(i *s3Impl) {
-			i.findCopy = func(rolelease.SendRecord, string, []rolelease.MailboxCopy) (rolelease.StoredCopy, bool, error) {
+			i.findCopy = func(rolelease.SendRecord, []rolelease.MailboxCopy) (rolelease.StoredCopy, bool, error) {
 				return rolelease.StoredCopy{}, false, nil
 			}
 		})},
@@ -552,7 +651,34 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				return rolelease.PurgeSendRecord(key, read, index, lease, now.Add(rolelease.AnswerWindow))
 			}
 		})},
+		{"recompute-the-copy-digest-over-the-retrys-origin", "lost-ack", s3With(real, func(i *s3Impl) {
+			i.copyOrigin = func(w *s3World, r rolelease.SendRecord) rolelease.SendRecord {
+				if w.requestOrigin != "" {
+					r.OriginSubject = w.requestOrigin
+				}
+				return r
+			}
+		})},
 	}
+	faults = append(faults, s3OtherCallerFaults(real)...)
+	faults = append(faults,
+		recFault[s3Impl]{"rebuild-the-record-without-the-wrappers-verified-sending-caller", "wrapper-rebuild", s3With(real, func(i *s3Impl) {
+			i.recovery = rcReal().with(func(r *rcImpl) {
+				r.decide = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+					in.Copies = rcStripCallers(in.Copies)
+					return rolelease.DecideRecovery(in)
+				}
+			})
+		})},
+		recFault[s3Impl]{"rebuild-the-record-under-the-key-of-its-publication-id-alone", "wrapper-rebuild", s3With(real, func(i *s3Impl) {
+			i.recovery = rcStepWith(func(in rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
+				if step.Action != rolelease.RecoverRebuild {
+					return step, nil
+				}
+				return rcRekeyRebuild(in, step)
+			})
+		})},
+	)
 	recRunRows(t, real, rows, faults)
 }
 
@@ -583,33 +709,34 @@ func TestARetryAfterAMoveReadsTheRecordOfTheEarlierGeneration(t *testing.T) {
 	unclaimed := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonUnclaimed)}
 	moved := func(impl s3Impl, notFound bool) error {
 		return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
-			refused, stored := s3ID(7), s3ID(8)
 			refusal := s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil)
 			canonical := s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil)
-			first, err := w.newSend(ctx, rolelease.AdmissionKey(1, refused), refusal, s3Send("pub-7"))
+			refused := func(g uint64) string { return s3SendKey(g, refusal, "pub-7") }
+			stored := func(g uint64) string { return s3SendKey(g, canonical, "pub-8") }
+			first, err := w.newSend(ctx, 1, refusal, s3Send("pub-7"))
 			if err != nil {
 				return err
 			}
-			if _, err := w.newSend(ctx, rolelease.AdmissionKey(1, stored), canonical, s3Send("pub-8")); err != nil {
+			if _, err := w.newSend(ctx, 1, canonical, s3Send("pub-8")); err != nil {
 				return err
 			}
-			original, _ := w.leases.Peek(rolelease.AdmissionKey(1, stored))
+			original, _ := w.leases.Peek(stored(1))
 			if err := w.generationMoves(ctx, 1, s3Gen); err != nil {
 				return err
 			}
 			if notFound {
-				for _, key := range []string{rolelease.AdmissionKey(1, refused), rolelease.AdmissionKey(s3Gen, refused), rolelease.AdmissionKey(s3Gen, stored)} {
+				for _, key := range []string{refused(1), refused(s3Gen), stored(s3Gen)} {
 					w.leases.NotFoundOnce(key)
 				}
 			}
 			landed := s3Landed(w)
-			again, err := w.newSend(ctx, rolelease.AdmissionKey(s3Gen, refused), refusal, s3Send("pub-7"))
+			again, err := w.newSend(ctx, s3Gen, refusal, s3Send("pub-7"))
 			if err != nil {
 				return err
 			}
-			storedAgain, err := w.newSend(ctx, rolelease.AdmissionKey(s3Gen, stored), canonical, s3Send("pub-8"))
-			_, fresh := w.leases.Peek(rolelease.AdmissionKey(s3Gen, refused))
-			carried, _ := w.leases.Peek(rolelease.AdmissionKey(s3Gen, stored))
+			storedAgain, err := w.newSend(ctx, s3Gen, canonical, s3Send("pub-8"))
+			_, fresh := w.leases.Peek(refused(s3Gen))
+			carried, _ := w.leases.Peek(stored(s3Gen))
 			return s3Check(err, s3Answer(first, unclaimed), s3Answer(again, unclaimed), s3Answer(storedAgain, s3StoredAnswer()),
 				s3Expect(!fresh && s3Landed(w) == landed, "a retry in generation %d was decided fresh or wrote %d writes", s3Gen, s3Landed(w)-landed),
 				s3Expect(string(carried.Value) == string(original.Value), "the moves carried the stored record as %q, not its original bytes %q", carried.Value, original.Value),
@@ -621,14 +748,17 @@ func TestARetryAfterAMoveReadsTheRecordOfTheEarlierGeneration(t *testing.T) {
 		{"not-found-once", func(impl s3Impl) error { return moved(impl, true) }},
 	}
 	onlyPrevious := s3With(real, func(i *s3Impl) {
-		i.findAdmission = func(ctx context.Context, b rolelease.Bucket, g uint64, id string) (string, rolelease.Entry, bool, error) {
+		i.lookUp = func(ctx context.Context, b rolelease.Bucket, g uint64, send rolelease.SendIdentity) (rolelease.SendLookup, error) {
+			caller, _, _ := rolelease.SendingCallerOf(send.Sender)
+			hash := rolelease.SendKeyHash(rolelease.SendingCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session}, send.PublicationID)
 			for _, gen := range []uint64{g, g - 1} {
-				key := rolelease.AdmissionKey(gen, id)
+				key := rolelease.AdmissionKey(gen, hash)
 				if e, err := b.Get(ctx, key); err == nil && !e.Deleted {
-					return key, e, true, nil
+					record, err := rolelease.DecodeAdmissionRecord(key, e.Value)
+					return rolelease.SendLookup{Step: rolelease.LookupOwn, Key: key, Read: e, Record: record}, err
 				}
 			}
-			return "", rolelease.Entry{}, false, nil
+			return rolelease.SendLookup{Step: rolelease.LookupNew, Key: rolelease.AdmissionKey(g, hash)}, nil
 		}
 	})
 	faults := []recFault[s3Impl]{
@@ -636,4 +766,155 @@ func TestARetryAfterAMoveReadsTheRecordOfTheEarlierGeneration(t *testing.T) {
 		{"search-only-the-previous-generation", "not-found-once", onlyPrevious},
 	}
 	recRunRows(t, real, rows, faults)
+}
+
+func s3Through(listener string, inner rolelease.VerifiedCaller) rolelease.SendAdmissionInput {
+	outer := rolelease.VerifiedCaller{Kind: rolelease.CallerListener, Identity: listener, Process: "proc-" + listener, Projects: []string{recProject}}
+	in := s3Admission(outer, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil)
+	in.Sender.Delegated = &inner
+	return in
+}
+
+func s3StatedBy(pub, stated string) rolelease.CanonicalSend {
+	send := s3Send(pub)
+	send.StatedSender = stated
+	return send
+}
+
+func s3Admissions(ctx context.Context, w *s3World) int {
+	listing, err := w.leases.List(ctx, "adm.>")
+	if err != nil {
+		return -1
+	}
+	n := 0
+	for _, e := range listing.Entries {
+		if !e.Deleted {
+			n++
+		}
+	}
+	return n
+}
+
+func s3CopyIDs(w *s3World) []string {
+	var ids []string
+	for _, c := range w.mailbox.Stored() {
+		ids = append(ids, c.MsgID)
+	}
+	return ids
+}
+
+func s3OtherCaller(impl s3Impl) error {
+	first := s3Verified(rolelease.CallerSession, recSender, recProject)
+	restarted, moved, other := first, first, first
+	restarted.Process = "proc-10"
+	moved.Projects = []string{"OTHER"}
+	other.Session = "ses_03other"
+	via := func(caller rolelease.VerifiedCaller, listener string) rolelease.SendAdmissionInput {
+		if listener == "" {
+			return s3Admission(caller, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil)
+		}
+		return s3Through(listener, caller)
+	}
+	var errs []error
+	for _, stated := range []string{recSender, ""} {
+		errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+			listener, otherStated := "listener-1", other.Session
+			if stated == "" {
+				listener, otherStated = "", ""
+			}
+			key := s3SendKey(s3Gen, via(first, listener), "pub-1")
+			recorded, err := w.newSend(ctx, s3Gen, via(first, listener), s3StatedBy("pub-1", stated))
+			if err != nil {
+				return err
+			}
+			before, _ := w.leases.Peek(key)
+			var errs []error
+			for name, retry := range map[string]rolelease.SendAdmissionInput{"after a restart": via(restarted, listener), "through a second listener": s3Through("listener-2", first), "as first sent": via(first, listener)} {
+				answer, err := w.newSend(ctx, s3Gen, retry, s3StatedBy("pub-1", stated))
+				errs = append(errs, err, s3Expect(answer == recorded && answer.Outcome == rolelease.OutcomeStored, "the retry %s answered %+v, want the recorded %+v", name, answer, recorded))
+			}
+			errs = append(errs, s3Expect(s3Admissions(ctx, w) == 1 && len(w.mailbox.Stored()) == 1, "the first session's retries left %d records and %d copies", s3Admissions(ctx, w), len(w.mailbox.Stored())))
+			own, err := w.newSend(ctx, s3Gen, via(other, listener), s3StatedBy("pub-1", otherStated))
+			after, _ := w.leases.Peek(key)
+			ids := s3CopyIDs(w)
+			errs = append(errs, err, s3Answer(own, s3StoredAnswer()),
+				s3Expect(s3Admissions(ctx, w) == 2, "the second session's send left %d records, want a record of its own", s3Admissions(ctx, w)),
+				s3Expect(after.Revision == before.Revision && string(after.Value) == string(before.Value), "the second session's send changed the first record"),
+				s3Expect(len(ids) == 2 && ids[0] != ids[1], "the two sessions' sends stored the copies %v, want two copies of distinct ids", ids))
+			landed := s3Landed(w)
+			refused, err := w.newSend(ctx, s3Gen, via(moved, listener), s3StatedBy("pub-1", stated))
+			return s3Check(append(errs, err, s3Answer(refused, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonForbiddenCaller)}),
+				s3Expect(s3Landed(w) == landed, "the forbidden-caller refusal wrote %d writes", s3Landed(w)-landed))...)
+		}))
+	}
+	dispatch := s3Verified(rolelease.CallerDispatch, "", recProject)
+	withSession := dispatch
+	withSession.Session = "ses_04dispatch"
+	errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		recorded, err := w.newSend(ctx, s3Gen, via(dispatch, ""), s3StatedBy("pub-1", ""))
+		if err != nil {
+			return err
+		}
+		again, err := w.newSend(ctx, s3Gen, via(withSession, ""), s3StatedBy("pub-1", ""))
+		return s3Check(err, s3Answer(recorded, s3StoredAnswer()), s3Answer(again, recorded),
+			s3Expect(s3Admissions(ctx, w) == 1, "the dispatch-kind retry with another session value left %d records", s3Admissions(ctx, w)))
+	}))
+	errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		fromSession, err := w.newSend(ctx, s3Gen, via(first, ""), s3StatedBy("pub-1", ""))
+		if err != nil {
+			return err
+		}
+		fromDispatch, err := w.newSend(ctx, s3Gen, via(dispatch, ""), s3StatedBy("pub-1", ""))
+		ids := s3CopyIDs(w)
+		return s3Check(err, s3Answer(fromSession, s3StoredAnswer()), s3Answer(fromDispatch, s3StoredAnswer()),
+			s3Expect(s3Admissions(ctx, w) == 2, "the session's and Dispatch's sends left %d records", s3Admissions(ctx, w)),
+			s3Expect(len(ids) == 2 && ids[0] != ids[1], "the session's and Dispatch's sends stored the copies %v, want two copies of distinct ids", ids))
+	}))
+	return s3Check(errs...)
+}
+
+func s3OtherCallerFaults(real s3Impl) []recFault[s3Impl] {
+	keyedBy := func(change func(in rolelease.SendAdmissionInput, send rolelease.CanonicalSend, caller *rolelease.VerifiedCaller)) s3Impl {
+		return s3With(real, func(i *s3Impl) {
+			i.keyCaller = func(in rolelease.SendAdmissionInput, send rolelease.CanonicalSend) rolelease.SendAdmissionInput {
+				target := &in.Sender.Caller
+				if in.Sender.Delegated != nil {
+					inner := *in.Sender.Delegated
+					in.Sender.Delegated, target = &inner, &inner
+				}
+				change(in, send, target)
+				return in
+			}
+		})
+	}
+	return []recFault[s3Impl]{
+		{"key-the-record-by-the-publication-id-alone", "other-caller", keyedBy(func(_ rolelease.SendAdmissionInput, _ rolelease.CanonicalSend, c *rolelease.VerifiedCaller) {
+			c.Kind, c.Identity, c.Session = rolelease.CallerSession, "anyone", "ses_00anyone"
+		})},
+		{"key-a-session-caller-by-kind-and-identity-only", "other-caller", keyedBy(func(_ rolelease.SendAdmissionInput, _ rolelease.CanonicalSend, c *rolelease.VerifiedCaller) {
+			if c.Kind == rolelease.CallerSession {
+				c.Session = "ses_00shared"
+			}
+		})},
+		{"hold-the-process-or-the-listener-in-the-key", "other-caller", keyedBy(func(in rolelease.SendAdmissionInput, _ rolelease.CanonicalSend, c *rolelease.VerifiedCaller) {
+			c.Identity += "/" + c.Process
+			if in.Sender.Delegated != nil {
+				c.Identity += "/" + in.Sender.Caller.Identity
+			}
+		})},
+		{"hold-the-stated-sender-in-the-key", "other-caller", keyedBy(func(_ rolelease.SendAdmissionInput, send rolelease.CanonicalSend, c *rolelease.VerifiedCaller) {
+			c.Kind, c.Identity, c.Session = rolelease.CallerSession, "stated:"+send.StatedSender, "ses_00stated"
+		})},
+		{"hold-the-session-in-the-key-of-a-dispatch-caller", "other-caller", keyedBy(func(_ rolelease.SendAdmissionInput, _ rolelease.CanonicalSend, c *rolelease.VerifiedCaller) {
+			if c.Kind == rolelease.CallerDispatch {
+				c.Identity += "/" + c.Session
+			}
+		})},
+		{"compute-the-copy-digest-over-the-destination", "other-caller", s3With(real, func(i *s3Impl) {
+			i.copyOrigin = func(_ *s3World, r rolelease.SendRecord) rolelease.SendRecord {
+				r.OriginSubject = s3Mailbox
+				return r
+			}
+		})},
+	}
 }

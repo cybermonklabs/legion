@@ -36,9 +36,13 @@ func importTarget(t0 time.Time) rolelease.StoredCopy {
 
 func importBase() rolelease.SendRecord {
 	r := canonicalSend()
-	r.PublicationID, r.StatedSender, r.SenderKind, r.Route = "dk-42", "", rolelease.CallerDispatch, rolelease.RouteDirect
+	r.PublicationID, r.OriginSubject, r.StatedSender, r.SenderKind, r.Route = "dk-42", importSubject, "", rolelease.CallerDispatch, rolelease.RouteDirect
 	r.Caller = &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}
 	return r
+}
+
+func importKey(generation uint64) string {
+	return rolelease.AdmissionKey(generation, rolelease.ImportedKeyHash(importBase().PublicationID))
 }
 
 func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
@@ -120,7 +124,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 		}},
 		{"crash-after-the-import", func(decide importDecide) error {
 			t0 := storedNow()
-			key := rolelease.AdmissionKey(3, recIDHash)
+			key := importKey(3)
 			batchOf := func() (rolelease.Batch, error) {
 				d, err := decide(3, importEvidence(t0), importTarget(t0))
 				if err != nil {
@@ -168,6 +172,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 				{"no-stream", rolelease.ErrUnusableIdentity, func(e *rolelease.ImportEvidence) { e.Occurrences[0].StreamID = "" }},
 				{"no-occurrence", rolelease.ErrUnusableIdentity, func(e *rolelease.ImportEvidence) { e.Occurrences = nil }},
 				{"no-stored-time", rolelease.ErrMissingTimeEvidence, func(e *rolelease.ImportEvidence) { e.Occurrences[1].StoredAt = time.Time{} }},
+				{"origin-subject-of-an-empty-token", rolelease.ErrUnusableIdentity, func(e *rolelease.ImportEvidence) { e.OriginSubject = "envoy.roles..send" }},
 			} {
 				evidence := importEvidence(time.Now())
 				c.change(&evidence)
@@ -183,7 +188,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			key := rolelease.AdmissionKey(3, recIDHash)
+			key := importKey(3)
 			batch, err := d.Batch(key, importBase())
 			if err != nil {
 				return err
@@ -261,7 +266,7 @@ type retirementWorld struct {
 
 func newRetirementWorld(t *testing.T, activating bool) *retirementWorld {
 	w := &retirementWorld{b: leasetest.NewBucket(rolelease.LeaseBucket, nil), group: importGroup()}
-	w.pKey, w.xKey = rolelease.AdmissionKey(3, recIDHash), rolelease.AdmissionKey(3, keyHash64)
+	w.pKey, w.xKey = recKey(3, rolelease.SendRecord{Caller: &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}, PublicationID: legacyForward().PublicationID}), importKey(3)
 	keep := legacyForward()
 	keep.SenderKind, keep.Caller, keep.Notice = rolelease.CallerDispatch, &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}, nil
 	keep.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: importSubject, Envelope: admissionEnvelope, MessageID: importDedupe + ":" + importSubject, Mode: rolelease.ModeOrdinary}
@@ -455,7 +460,7 @@ func (u unreadDecisions) world() *s2World {
 
 func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.Time) (s2Msg, error) {
 	base := importBase()
-	copied, err := rolelease.SendCopy(base, s3Origin, s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(base.Project)))
+	copied, err := rolelease.SendCopy(base, s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(base.Project)))
 	if err != nil {
 		return s2Msg{}, err
 	}
@@ -467,7 +472,7 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 	if err != nil {
 		return s2Msg{}, err
 	}
-	target, err := rolelease.VerifyRoleCopy(base, s3Origin, published, stored)
+	target, err := rolelease.VerifyRoleCopy(base, published, stored)
 	if err != nil {
 		return s2Msg{}, err
 	}
@@ -475,7 +480,7 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 	if err != nil {
 		return s2Msg{}, err
 	}
-	key := s3Key(1)
+	key := rolelease.AdmissionKey(s3Gen, rolelease.ImportedKeyHash(base.PublicationID))
 	batch, err := d.Batch(key, base)
 	if err != nil {
 		return s2Msg{}, err
@@ -543,7 +548,7 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 				return err
 			}
 			x := u.record(d, importBase())
-			key := rolelease.AdmissionKey(3, keyHash64)
+			key := importKey(3)
 			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &x})
 			if err != nil {
 				return err
@@ -594,9 +599,21 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 				}
 			}
 			base := importBase()
+			base.OriginSubject = recDirectOrigin
 			x := u.record(d, base)
 			if x.PublicationID != base.PublicationID || x.Role != base.Role || x.Project != base.Project || d.Group.EventID != evidence.EventID || d.Group.SourceEventID != "42" {
 				return fmt.Errorf("the imported target keeps publication id %q and event %q/%q; want the origin's", x.PublicationID, d.Group.EventID, d.Group.SourceEventID)
+			}
+			if x.OriginSubject != importSubject {
+				return fmt.Errorf("the imported target of an original that carries no origin subject keeps %q, want the subject %q on which the original was published", x.OriginSubject, importSubject)
+			}
+			evidence.OriginSubject = "envoy.roles.v1.send.dispatch.dispatch"
+			carried, err := u.decide(3, evidence, importTarget(t0))
+			if err != nil {
+				return err
+			}
+			if x := u.record(carried, base); x.OriginSubject != evidence.OriginSubject {
+				return fmt.Errorf("the imported target keeps origin %q, want the original's origin subject %q", x.OriginSubject, evidence.OriginSubject)
 			}
 			return nil
 		}},
@@ -633,7 +650,7 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				rw.ids[target.pub] = s3ID(1)
+				rw.ids[target.pub] = rolelease.ImportedKeyHash(target.pub)
 				rw.mailbox.Restore(cut, rcNewStream)
 				if err := rw.recover(ctx, true); err != nil {
 					return err
@@ -653,7 +670,7 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 				return err
 			}
 			x := u.record(d, importBase())
-			key := rolelease.AdmissionKey(3, keyHash64)
+			key := importKey(3)
 			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &x})
 			if err != nil {
 				return err

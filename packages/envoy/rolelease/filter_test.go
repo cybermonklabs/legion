@@ -211,7 +211,7 @@ func filtReceiptAndDeadlineNotice(impl s2Impl) error {
 			}
 			before := w.leases.LastSequence()
 			unseen, err := w.receipt(ctx, filtSees(w, private, scope...), false)
-			if err := errors.Join(err, s2Outcome("the receipt of the private copy without its project", unseen, rolelease.ReceiptUnseen), s2NoWrite("the unseen receipt", w, before)); err != nil {
+			if err := errors.Join(err, s2Outcome("the receipt of the private copy without its project", unseen, rolelease.ReceiptNotOwed), s2NoWrite("the unseen receipt", w, before)); err != nil {
 				return err
 			}
 			if state := w.state(s2Bravo); state.Handled != 0 {
@@ -356,7 +356,7 @@ func TestLaterAuthorizedHolderReceivesEarlierPrivateMessage(t *testing.T) {
 		{"check only the holder and the pair", "unseen-project", filtAnyProject},
 		{"answer an unseen project's receipt or refusal with another answer", "unseen-project", s2Real().with(func(i *s2Impl) {
 			unseenAs := func(d rolelease.ReceiptDecision, err error) (rolelease.ReceiptDecision, error) {
-				if d.Outcome == rolelease.ReceiptUnseen {
+				if d.Outcome == rolelease.ReceiptNotOwed {
 					d.Outcome = rolelease.ReceiptOtherPair
 				}
 				return d, err
@@ -410,7 +410,7 @@ func filtAllProjects(_ *s2World, read rolelease.LeaseRead, req rolelease.Receipt
 	return d, err
 }
 
-func filtRefuses(w *s2World, what string, req rolelease.ReceiptRequest, want rolelease.ReceiptOutcome) error {
+func filtRefuses(w *s2World, what string, req rolelease.ReceiptRequest) error {
 	ctx := context.Background()
 	before := w.leases.LastSequence()
 	receipt, err := w.receipt(ctx, req, false)
@@ -421,8 +421,11 @@ func filtRefuses(w *s2World, what string, req rolelease.ReceiptRequest, want rol
 	if err != nil {
 		return err
 	}
+	_, receiptShared := receipt.Answer(req.Sequence)
+	_, refusalShared := refusal.Answer(req.Sequence)
 	return errors.Join(
-		s2Outcome(what+": the receipt", receipt, want), s2Outcome(what+": the refusal", refusal, want),
+		s2Outcome(what+": the receipt", receipt, rolelease.ReceiptNotOwed), s2Outcome(what+": the refusal", refusal, rolelease.ReceiptNotOwed),
+		s2Expect(!receiptShared && !refusalShared, "%s maps not_owed onto a reason of the shared receipt answer", what),
 		s2Expect(receipt.Position == 0 && receipt.Lease == nil && refusal.Position == 0 && refusal.Lease == nil, "%s names a position or a lease state", what),
 		s2NoWrite(what, w, before),
 	)
@@ -450,13 +453,13 @@ func filtUnseenProject(impl s2Impl) error {
 		}
 		before := w.state(s2Bravo)
 		for i, m := range bravo {
-			if err := filtRefuses(w, fmt.Sprintf("BRAVO's copy %d %s its position, from a token that lost BRAVO", m.seq, []string{"at", "above"}[i]), filtSees(w, m, recProject), rolelease.ReceiptUnseen); err != nil {
+			if err := filtRefuses(w, fmt.Sprintf("BRAVO's copy %d %s its position, from a token that lost BRAVO", m.seq, []string{"at", "above"}[i]), filtSees(w, m, recProject)); err != nil {
 				return err
 			}
 		}
 		named := filtSees(w, bravo[1], recProject)
 		named.Project = recProject
-		if err := filtRefuses(w, "BRAVO's copy named as ALPHA's", named, rolelease.ReceiptUnseen); err != nil {
+		if err := filtRefuses(w, "BRAVO's copy named as ALPHA's", named); err != nil {
 			return err
 		}
 		d, err := w.receipt(ctx, filtSees(w, alpha, recProject), false)
@@ -501,8 +504,8 @@ func filtUnseenProject(impl s2Impl) error {
 			return err
 		}
 		return errors.Join(
-			filtRefuses(w, "the gone copy from a token that lost BRAVO", filtSees(w, m, recProject), rolelease.ReceiptUnseen),
-			filtRefuses(w, "the gone copy above BRAVO's progress", filtSees(w, m, recProject, s2Bravo), rolelease.ReceiptUnknownCopy),
+			filtRefuses(w, "the gone copy from a token that lost BRAVO", filtSees(w, m, recProject)),
+			filtRefuses(w, "the gone copy above BRAVO's progress", filtSees(w, m, recProject, s2Bravo)),
 		)
 	})
 	return errors.Join(unseen, claim, gone)

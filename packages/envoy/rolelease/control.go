@@ -4,12 +4,15 @@ import "time"
 
 // ControlHead is the value of a role's legacy CONTROL head, ctl.<generation>.<role>: Closed is the
 // activation id while a prepare holds the role and empty while it is open, ReopenedAt the
-// server-stored time of the last abort and zero before the first, and Open the count of the role's
-// operation keys. The codec takes no N_ctl: only the start decision caps Open.
+// server-stored time of the last abort and zero before the first, Open the count of the role's
+// operation keys other than a clearing reset's, and Clearing the id of the clearing reset that last
+// took the place reserved beyond N_ctl, empty once its real result or the drain's delete frees the
+// place. The codec takes no N_ctl: only the start decision caps Open.
 type ControlHead struct {
 	Closed     string
 	ReopenedAt time.Time
 	Open       uint64
+	Clearing   string
 }
 
 // ControlOperationKind is the kind of a legacy CONTROL operation key.
@@ -28,23 +31,27 @@ const (
 )
 
 // ControlOperation is the value of an operation key, ctl.<generation>.<role>.<id>: the operation's
-// id, which equals the key's, its kind, and the executor connection that started it.
+// id, which equals the key's, its kind, the executor connection that started it, and for a clearing
+// reset alone Clears, the <id> of the counted ended operation key that it clears.
 type ControlOperation struct {
 	ID       string
 	Kind     ControlOperationKind
 	Executor string
+	Clears   string
 }
 
 type controlHeadWire struct {
 	Closed     *string `json:"closed,omitzero"`
 	ReopenedAt *string `json:"reopened_at,omitzero"`
 	Open       *uint64 `json:"open,omitzero"`
+	Clearing   *string `json:"clearing,omitzero"`
 }
 
 type controlOperationWire struct {
 	ID       *string `json:"id,omitzero"`
 	Kind     *string `json:"kind,omitzero"`
 	Executor *string `json:"executor,omitzero"`
+	Clears   *string `json:"clears,omitzero"`
 }
 
 // EncodeControlHead encodes the head stored at key. It refuses a head that DecodeControlHead would
@@ -56,6 +63,9 @@ func EncodeControlHead(key string, head ControlHead) ([]byte, error) {
 	}
 	if !head.ReopenedAt.IsZero() {
 		wire.ReopenedAt = new(formatFixedTime(head.ReopenedAt))
+	}
+	if head.Clearing != "" {
+		wire.Clearing = new(head.Clearing)
 	}
 	data, err := encodeCanonical(wire)
 	if err != nil {
@@ -85,6 +95,9 @@ func DecodeControlHead(key string, data []byte) (ControlHead, error) {
 	if wire.ReopenedAt != nil {
 		head.ReopenedAt = c.time("reopened_at", wire.ReopenedAt)
 	}
+	if wire.Clearing != nil {
+		head.Clearing = c.hex("clearing", wire.Clearing, 32)
+	}
 	if c.err != nil {
 		return ControlHead{}, c.err
 	}
@@ -94,7 +107,11 @@ func DecodeControlHead(key string, data []byte) (ControlHead, error) {
 // EncodeControlOperation encodes the operation key's value stored at key. It refuses a value that
 // DecodeControlOperation would refuse.
 func EncodeControlOperation(key string, operation ControlOperation) ([]byte, error) {
-	data, err := encodeCanonical(controlOperationWire{ID: new(operation.ID), Kind: new(string(operation.Kind)), Executor: new(operation.Executor)})
+	wire := controlOperationWire{ID: new(operation.ID), Kind: new(string(operation.Kind)), Executor: new(operation.Executor)}
+	if operation.Clears != "" {
+		wire.Clears = new(operation.Clears)
+	}
+	data, err := encodeCanonical(wire)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +122,8 @@ func EncodeControlOperation(key string, operation ControlOperation) ([]byte, err
 }
 
 // DecodeControlOperation strictly decodes the operation key's value stored at key: its id equals
-// the key's, and the id's form matches its kind.
+// the key's, the id's form matches its kind, and a clearing reset's key alone holds clears, a 64- or
+// 32-character lowercase hex id.
 func DecodeControlOperation(key string, data []byte) (ControlOperation, error) {
 	info, err := keyOf(KindControlOperation, key)
 	if err != nil {
@@ -134,8 +152,18 @@ func DecodeControlOperation(key string, data []byte) (ControlOperation, error) {
 	default:
 		c.fail("member \"kind\" is %q, no CONTROL operation kind", operation.Kind)
 	}
-	if c.err == nil && operation.ID != keyID {
+	switch {
+	case c.err != nil:
+	case operation.ID != keyID:
 		c.fail("member \"id\" is %q, and the key's id %q", operation.ID, keyID)
+	case operation.Kind == ControlOperationClearingReset && wire.Clears == nil:
+		c.fail("a clearing reset's key holds no member \"clears\"")
+	case operation.Kind != ControlOperationClearingReset && wire.Clears != nil:
+		c.fail("member \"clears\" is on a %s operation's key, not a clearing reset's", operation.Kind)
+	case wire.Clears != nil && !isLowerHex(*wire.Clears, 64) && !isLowerHex(*wire.Clears, 32):
+		c.fail("member \"clears\" is not a 64- or 32-character lowercase hex id")
+	case wire.Clears != nil:
+		operation.Clears = *wire.Clears
 	}
 	if c.err != nil {
 		return ControlOperation{}, c.err

@@ -24,8 +24,10 @@ func TestAWriteDescriptionTakesItsClassFromItsKinds(t *testing.T) {
 			{"an expiry's floor and pending slot wait until they land", []rolelease.WriteKind{rolelease.WriteFloor, rolelease.WritePendingSlot}, rolelease.Settling},
 			{"a move's abort batch waits until it lands", []rolelease.WriteKind{rolelease.WriteMoveAbort}, rolelease.Settling},
 			{"a batch that mixes both classes is ordinary", []rolelease.WriteKind{rolelease.WriteNewAdmission, rolelease.WriteIndexKey}, rolelease.Ordinary},
-			{"a batch of no known kind is ordinary", []rolelease.WriteKind{"no-such-kind"}, rolelease.Ordinary},
 			{"a batch of no kind is ordinary", nil, rolelease.Ordinary},
+			{"a move's stamp put is outside the registry and has no class", []rolelease.WriteKind{rolelease.WriteGenerationStamp}, ""},
+			{"a batch that holds a write outside the registry has no class", []rolelease.WriteKind{rolelease.WriteSuccessionDelete, rolelease.WriteSuccessionEnd}, ""},
+			{"a write of a kind this package does not declare has no class", []rolelease.WriteKind{"no-such-kind"}, ""},
 		} {
 			batch := rolelease.NewBatch(rolelease.LeaseBucket, row.kinds, rolelease.UpdateOp("lease.3.reviewer", []byte("{}"), 41))
 			if batch.Class != row.want || rolelease.ClassOf(row.kinds...) != row.want {

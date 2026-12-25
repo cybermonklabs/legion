@@ -89,10 +89,23 @@ func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
 	rows := []recRow[s3Forward]{
 		{"F1", func(f s3Forward) error {
 			return s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				refused, err := f.start(s3Gen, time.Now().UTC(), nil)
+				if err != nil || refused == nil {
+					return fmt.Errorf("the first serving attempt wrote %v: %v", refused, err)
+				}
+				if class, kinds := refused.Describe(); class != "" || !slices.Equal(kinds, []rolelease.WriteKind{rolelease.WriteForwardStart}) {
+					return fmt.Errorf("the creation of fwd.%d describes itself as %q %v, want a forward start outside the registry, with no class", s3Gen, class, kinds)
+				}
+				w.leases.SetMaxBytes(w.leases.StoredBytes() + 1)
+				if err := w.apply(ctx, *refused); !errors.Is(err, rolelease.ErrStoreFull) || w.forwardRead(s3Gen) != nil {
+					return fmt.Errorf("a full store answers the creation %v and leaves %v; want it refused with nothing stored", err, w.forwardRead(s3Gen))
+				}
+				w.leases.SetMaxBytes(0)
+				synctest.Sleep(time.Minute)
 				start := time.Now().UTC()
-				first, err := f.start(s3Gen, start, nil)
+				first, err := f.start(s3Gen, start, w.forwardRead(s3Gen))
 				if err != nil || first == nil {
-					return fmt.Errorf("the first serving attempt wrote %v: %v", first, err)
+					return fmt.Errorf("the serving attempt after the refused creation wrote %v: %v", first, err)
 				}
 				if err := w.apply(ctx, *first); err != nil {
 					return err
@@ -168,7 +181,7 @@ func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
 					barrier := w.forwardRead(s3Gen).Record.Barrier
 					keys := []string{s3Key(1), s3Key(2)}
 					for n, key := range keys {
-						if err := w.openAction(ctx, key, fmt.Sprintf("pub-%d", n), rolelease.ActionForward, rolelease.CallerSession); err != nil {
+						if err := w.openAction(ctx, key, fmt.Sprintf("pub-%d", n+1), rolelease.ActionForward, rolelease.CallerSession); err != nil {
 							return err
 						}
 					}

@@ -5,25 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// CallerMatch is the result of the answer-from-record caller compare: whether a same-id retry's
-// verified sending caller is one that the record admits, a record that keeps no verified sending
-// caller included. The role service computes it and the decision takes it as given.
-type CallerMatch string
-
-// The two results of the caller compare.
-const (
-	CallerAdmitted   CallerMatch = "admitted"
-	CallerMismatched CallerMatch = "mismatched"
-)
-
-// SendRetry is a same-id SEND retry as the answer-from-record decision takes it: the caller
-// compare's result, the retry's current projects, the condition that completing an accepting record
-// reached ("" before the completion runs), and the settings and role state that decide a move's
-// start.
+// SendRetry is a same-id SEND retry as the answer-from-record decision takes it: the retry's
+// current projects, the condition that completing an accepting record reached ("" before the
+// completion runs), and the settings and role state that decide a move's start. The record it
+// answers from is the one that LookUpSend found for the retry's caller, so the decision compares no
+// caller.
 type SendRetry struct {
-	Caller          CallerMatch
 	Projects        []string
 	Waiting         SendCondition
 	LegacyRoleRoute bool
@@ -50,14 +41,13 @@ type RetryDecision struct {
 }
 
 // AnswerSendRetry decides a same-id SEND retry over record, keeping the record's persistence state
-// apart from its wire answer. A caller that the record does not admit is refused sender_mismatch,
-// and the record's caller without the record's project forbidden_caller; neither names the
-// record's outcome, holder or sequence. An open legacy action or an uncertain record answers
-// unavailable with PendingRetryAfterMS, executes nothing, and starts the role's move while
-// firstUseMoves is true and the role has no lease. An accepting record is completed from its copy
-// first, and answers unavailable only while that completion waits. A stored or settled record
-// answers its selected answer and holder when it holds one, and stored otherwise; a refused or
-// ended record answers its refusal. A CONTROL record refuses the SEND.
+// apart from its wire answer. A retry whose current projects lack the record's project is refused
+// forbidden_caller, which names none of the record's outcome, holder or sequence. An open legacy
+// action or an uncertain record answers unavailable with PendingRetryAfterMS, executes nothing, and
+// starts the role's move while firstUseMoves is true and the role has no lease. An accepting record
+// is completed from its copy first, and answers unavailable only while that completion waits. A
+// stored or settled record answers its selected answer and holder when it holds one, and stored
+// otherwise; a refused or ended record answers its refusal. A CONTROL record refuses the SEND.
 func AnswerSendRetry(record AdmissionRecord, retry SendRetry) (RetryDecision, error) {
 	if record.Send == nil {
 		return RetryDecision{}, fmt.Errorf("%w: a SEND reuses the id of a CONTROL", ErrAdmissionReuse)
@@ -67,10 +57,7 @@ func AnswerSendRetry(record AdmissionRecord, retry SendRetry) (RetryDecision, er
 		a, err := DecideRoleSendAnswer(s)
 		return RetryDecision{Step: RetryAnswer, Answer: a}, err
 	}
-	switch {
-	case retry.Caller != CallerAdmitted:
-		return answer(SendSituation{Condition: ConditionRefused, Reason: ReasonSenderMismatch})
-	case !slices.Contains(retry.Projects, send.Project):
+	if !slices.Contains(retry.Projects, send.Project) {
 		return answer(SendSituation{Condition: ConditionRefused, Reason: ReasonForbiddenCaller})
 	}
 	switch {
@@ -93,6 +80,127 @@ func AnswerSendRetry(record AdmissionRecord, retry SendRetry) (RetryDecision, er
 		return answer(SendSituation{Condition: ConditionStored})
 	}
 	return answer(SendSituation{Condition: ConditionRefused, Reason: send.Answer.Reason, Holder: send.Answer.Holder})
+}
+
+// SendIdentity is a send as its lookup takes it: its verified sender, its publication id and the
+// stated sender that the shared stated-sender reader gives.
+type SendIdentity struct {
+	Sender        VerifiedSender
+	PublicationID string
+	StatedSender  string
+}
+
+// LookupStep is what the lookup of a send found.
+type LookupStep string
+
+// LookupOwn answers from the record under the send's own key. LookupImported answers from the
+// imported record of its publication id. LookupRefused answers forbidden_caller, writes nothing and
+// names none of the imported record's outcome, holder or sequence. LookupNew decides the send as a
+// send of its own under its own key.
+const (
+	LookupOwn      LookupStep = "own"
+	LookupImported LookupStep = "imported"
+	LookupRefused  LookupStep = "refused"
+	LookupNew      LookupStep = "new"
+)
+
+// SendLookup is what LookUpSend found: its step, the key that it read and the leader read and
+// record there, or for LookupNew the send's own key in the serving generation and no record.
+type SendLookup struct {
+	Step   LookupStep
+	Key    string
+	Read   Entry
+	Record AdmissionRecord
+}
+
+// LookUpSend looks a send up for the generation that serves it. It reads the key of the send's own
+// verified sending caller and publication id, in that generation and then in each earlier one that
+// the complete keys' from links name. Only where no generation holds a record under that key does
+// it read the id-alone key of an imported record of the publication id, through the same chain, and
+// DecideImportedLookup decides over the record found there. A sender that admission rejects has no
+// key and is refused with ErrInvalidRequest.
+func LookUpSend(ctx context.Context, bucket Bucket, generation uint64, send SendIdentity) (SendLookup, error) {
+	caller, _, ok := SendingCallerOf(send.Sender)
+	if !ok {
+		return SendLookup{}, fmt.Errorf("%w: the send has no verified sending caller", ErrInvalidRequest)
+	}
+	own := SendKeyHash(caller.sending(), send.PublicationID)
+	found, ok, err := findRecord(ctx, bucket, generation, own)
+	switch {
+	case err != nil:
+		return SendLookup{}, err
+	case ok:
+		found.Step = LookupOwn
+		return found, nil
+	}
+	fresh, err := FormatKey(KeyInfo{Kind: KindAdmission, Generation: generation, IDHash: own})
+	if err != nil {
+		return SendLookup{}, err
+	}
+	imported, ok, err := findRecord(ctx, bucket, generation, ImportedKeyHash(send.PublicationID))
+	switch {
+	case err != nil:
+		return SendLookup{}, err
+	case !ok:
+		return SendLookup{Step: LookupNew, Key: fresh}, nil
+	}
+	step, err := DecideImportedLookup(*imported.Record.Send, send)
+	switch {
+	case err != nil:
+		return SendLookup{}, err
+	case step == LookupNew:
+		return SendLookup{Step: LookupNew, Key: fresh}, nil
+	}
+	imported.Step = step
+	return imported, nil
+}
+
+func findRecord(ctx context.Context, bucket Bucket, generation uint64, idHash string) (SendLookup, bool, error) {
+	key, read, found, err := FindAdmission(ctx, bucket, generation, idHash)
+	if err != nil || !found {
+		return SendLookup{}, false, err
+	}
+	record, err := DecodeAdmissionRecord(key, read.Value)
+	if err != nil {
+		return SendLookup{}, false, err
+	}
+	return SendLookup{Key: key, Read: read, Record: record}, true, nil
+}
+
+// DecideImportedLookup decides a send whose own key holds no record in any generation over
+// imported, the imported record of its publication id. It answers LookupImported only when three
+// things hold: the publication digest over the send's stated sender and publication id, with the
+// origin subject that imported keeps, equals the digest of imported's copy; the sending caller is a
+// session authenticated as that stated sender, or Dispatch, the daemon or the operator; and
+// imported's project is among the caller's current projects. A send that meets the first two and
+// not the third is LookupRefused; any other send is LookupNew, and the imported record stays as it
+// is. So an imported copy whose stated sender is empty answers only a trusted caller.
+func DecideImportedLookup(imported SendRecord, send SendIdentity) (LookupStep, error) {
+	caller, _, ok := SendingCallerOf(send.Sender)
+	switch {
+	case !ok:
+		return "", fmt.Errorf("%w: the send has no verified sending caller", ErrInvalidRequest)
+	case imported.Caller != nil || imported.Anchor == nil || imported.PublicationID != send.PublicationID:
+		return "", fmt.Errorf("%w: the record is no imported record of publication %q", ErrInvalidRequest, send.PublicationID)
+	}
+	id := native.MsgIDPublicationID(send.PublicationID)
+	sent, err := native.ComputePublicationDigest(send.StatedSender, id, imported.OriginSubject)
+	if err != nil {
+		return "", err
+	}
+	copied, err := native.ComputePublicationDigest(imported.StatedSender, id, imported.OriginSubject)
+	if err != nil {
+		return "", err
+	}
+	trusted := caller.Kind == CallerDispatch || caller.Kind == CallerDaemon || caller.Kind == CallerOperator
+	authenticated := caller.Kind == CallerSession && caller.Session == imported.StatedSender
+	switch {
+	case sent != copied || !trusted && !authenticated:
+		return LookupNew, nil
+	case !slices.Contains(caller.Projects, imported.Project):
+		return LookupRefused, nil
+	}
+	return LookupImported, nil
 }
 
 // FindAdmission finds the admission record of idHash for a retry served in generation: the record of

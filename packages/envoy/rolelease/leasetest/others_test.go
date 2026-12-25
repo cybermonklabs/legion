@@ -72,6 +72,13 @@ func TestAFakeGenerationObjectReplacesOnlyTheCopyItRead(t *testing.T) {
 		if _, err := o.Replace(t.Context(), moved, rolelease.GenerationBody{Generation: 5, State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrObjectRefused) {
 			t.Errorf("a replace with no recovery id answered %v", err)
 		}
+		o.LoseNextAnswer()
+		if _, err := o.Replace(t.Context(), moved, rolelease.GenerationBody{Generation: 5, RecoveryID: "lost", State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrAnswerLost) {
+			t.Errorf("a replace whose answer is lost answered %v", err)
+		}
+		if read, _ := o.Read(t.Context()); read.Body.Generation != 5 || read.Body.RecoveryID != "lost" {
+			t.Errorf("the replace whose answer was lost reads back as %+v; it landed", read.Body)
+		}
 
 		rolled := o.Rollback(rolelease.GenerationBody{Generation: 2, RecoveryID: "old", State: rolelease.GenerationServing})
 		if _, err := o.Replace(t.Context(), moved, rolelease.GenerationBody{Generation: 6, RecoveryID: "r", State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrObjectConflict) {
@@ -95,6 +102,21 @@ func TestAFakeGenerationObjectReplacesOnlyTheCopyItRead(t *testing.T) {
 		}
 		if _, err := o.Create(rolelease.GenerationBody{Generation: 1, RecoveryID: "fresh", State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrObjectConflict) {
 			t.Errorf("a create over an existing object answered %v", err)
+		}
+		var reads, refused int
+		var landed []string
+		for _, call := range o.Calls() {
+			switch {
+			case !call.Replace:
+				reads++
+			case call.Landed:
+				landed = append(landed, call.Next.RecoveryID)
+			default:
+				refused++
+			}
+		}
+		if reads != 7 || refused != 5 || len(landed) != 2 || landed[0] != "bootstrap" || landed[1] != "lost" {
+			t.Errorf("the object records %d reads, %d refused replaces and the landed replaces %q; want 7, 5 and [bootstrap lost]", reads, refused, landed)
 		}
 	})
 }

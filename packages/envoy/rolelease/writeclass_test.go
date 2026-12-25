@@ -1,10 +1,12 @@
 package rolelease_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,8 +103,8 @@ func classS2(rec *classRecorder) s2Impl {
 			b, err := rolelease.ClearPendingNotice(read, project, n, p)
 			return rec.batch(b), err
 		}
-		s.settle = func(_ *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
-			r, b, err := rolelease.SettleSendRecord(key, read, lease)
+		s.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
+			r, b, err := rolelease.SettleSendRecord(key, read, lease, w.settledCopy(key, read))
 			if err != nil {
 				return r, b, err
 			}
@@ -205,7 +207,7 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 	if err := w.apply(ctx, new(rec.value(admit))); err != nil {
 		return err
 	}
-	copied, err := rolelease.SendCopy(record, s3Origin, s3MailboxStream, 0)
+	copied, err := rolelease.SendCopy(record, s3MailboxStream, 0)
 	if err != nil {
 		return err
 	}
@@ -217,7 +219,7 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	copy, err := rolelease.VerifyRoleCopy(record, s3Origin, published, stored)
+	copy, err := rolelease.VerifyRoleCopy(record, published, stored)
 	if err != nil {
 		return err
 	}
@@ -336,7 +338,7 @@ func classExpiry(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	digest, err := rolelease.RecordDigest(record, s3Origin)
+	digest, err := rolelease.RecordDigest(record)
 	if err != nil {
 		return err
 	}
@@ -371,9 +373,10 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 			}
 			return rec.value(b), nil
 		}
-		c.result = func(in rolelease.ControlResultInput) (*rolelease.Batch, error) {
-			b, err := rolelease.DecideControlResult(in)
-			return rec.batch(b), err
+		c.result = func(in rolelease.ControlResultInput) (rolelease.ControlResultDecision, error) {
+			d, err := rolelease.DecideControlResult(in)
+			d.Batch = rec.batch(d.Batch)
+			return d, err
 		}
 		c.moveApply = func(key string, read rolelease.Entry, d rolelease.MoveDecision) (*rolelease.Batch, error) {
 			b, err := rolelease.ApplyMoveControl(key, read, d)
@@ -399,7 +402,7 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	_, superseding, err := rolelease.AdmitSupersedingControl(s3Key(2), closed, ctlRequest(2))
+	_, superseding, err := rolelease.AdmitSupersedingControl(ctlKey(2), closed, ctlRequest(2))
 	if err != nil {
 		return err
 	}
@@ -466,7 +469,7 @@ func classActivation(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	batch, err := imported.Batch(rolelease.AdmissionKey(s3Gen, recIDHash), importBase())
+	batch, err := imported.Batch(rolelease.AdmissionKey(s3Gen, rolelease.ImportedKeyHash(importBase().PublicationID)), importBase())
 	if err != nil {
 		return err
 	}
@@ -492,7 +495,19 @@ func classForward(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	return w.apply(ctx, new(rec.value(creation)))
+	if err := w.apply(ctx, new(rec.value(creation))); err != nil {
+		return err
+	}
+	action, _ := w.leases.Peek(s3Key(91))
+	entry, _ = w.leases.Peek(rolelease.ForwardKey(s3Gen))
+	if forward, err = rolelease.ReadForward(rolelease.ForwardKey(s3Gen), entry); err != nil {
+		return err
+	}
+	settled, err := rolelease.SettleOwnCopy(s3Key(91), action, rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: time.Now().UTC()}, &forward, nil)
+	if err := classNeed("the forward action's terminal batch", settled, err); err != nil {
+		return err
+	}
+	return w.apply(ctx, rec.batch(settled))
 }
 
 func classGeneration(ctx context.Context, rec *classRecorder) error {
@@ -562,7 +577,432 @@ func classGeneration(ctx context.Context, rec *classRecorder) error {
 	if err := classNeed("the move's complete", complete, err); err != nil {
 		return err
 	}
-	return lifeApply(ctx, b, rec.batch(complete))
+	if err := lifeApply(ctx, b, rec.batch(complete)); err != nil {
+		return err
+	}
+	entry, _ = b.Peek(rolelease.StampKey)
+	serving, stamp2, err := rolelease.MoveServingStamp(copy, entry.Revision, actID(40))
+	if err != nil {
+		return err
+	}
+	if _, err := applyMoveBatch(ctx, b, rec.value(serving)); err != nil {
+		return err
+	}
+	_, err = rolelease.MoveServe(ctx, obj, copy, stamp2)
+	return err
+}
+
+func classStartWorld(bucketStamp *rolelease.Stamp) (*leasetest.Bucket, *leasetest.GenerationObject, error) {
+	journal := leasetest.NewJournal()
+	b := leasetest.NewBucket(rolelease.LeaseBucket, journal)
+	if bucketStamp != nil {
+		value, err := rolelease.EncodeStamp(*bucketStamp)
+		if err != nil {
+			return nil, nil, err
+		}
+		b.Put(rolelease.StampKey, value)
+	}
+	obj := leasetest.NewGenerationObject()
+	stamp, from := rolelease.ServingStamp(s3Gen, "40", leaseNonce).String(), uint64(s3Gen-1)
+	_, err := obj.Create(rolelease.GenerationBody{Generation: s3Gen, RecoveryID: "lease-bucket:none:0", State: rolelease.GenerationServing, From: &from, Stamp: &stamp})
+	return b, obj, err
+}
+
+func classStart(ctx context.Context, rec *classRecorder) error {
+	b, obj, err := classStartWorld(&rolelease.Stamp{State: rolelease.GenerationServing, Generation: s3Gen - 1, Token: "33", Nonce: actID(4)})
+	if err != nil {
+		return err
+	}
+	r := newReplica(b, obj, realMove.with(func(s *moveSteps) {
+		s.start = func(reads rolelease.StartReads, anchor string) (rolelease.StartDecision, error) {
+			d, err := rolelease.DecideStart(reads, anchor)
+			if d.Probe != nil {
+				d.Probe = new(rec.value(*d.Probe))
+			}
+			return d, err
+		}
+	}))
+	d, err := r.start(ctx)
+	if err == nil && d.Answer != rolelease.StartMove {
+		err = fmt.Errorf("the start over a bucket of another stamp answers %+v, want the move after its raise", d)
+	}
+	return err
+}
+
+func classMarkers(ctx context.Context, rec *classRecorder) error {
+	created := time.Now().UTC().Add(-time.Hour)
+	for _, bucket := range []string{rolelease.LeaseBucket, rolelease.SuccessionBucket} {
+		b := leasetest.NewBucket(bucket, nil)
+		key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindMarkerCheckpoint, Bucket: bucket, Generation: s3Gen})
+		if bucket == rolelease.SuccessionBucket {
+			key, err = rolelease.SuccessionMarkersKey, nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, frontier := range []uint64{1, 7} {
+			entry, found := b.Peek(key)
+			batch, err := rolelease.AdvanceMarkerCheckpoint(key, rolelease.KeyRead{Entry: entry, Found: found}, rolelease.MarkerCollectionCheckpoint{Bucket: bucket, Generation: s3Gen, StreamID: s3MailboxStream, StreamCreated: created, Frontier: frontier})
+			if err := classNeed("the markers checkpoint", batch, err); err != nil {
+				return err
+			}
+			if _, err := b.Apply(ctx, rec.value(*batch)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func classSweep(ctx context.Context, rec *classRecorder) error {
+	w := newS2World(classS2(rec))
+	w.put(s2Lease(true))
+	for _, sequence := range []uint64{5, 9} {
+		batch, err := rolelease.RaiseSweepWatermark(w.read(), rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: sequence})
+		if err := classNeed("the sweep watermark's raise", batch, err); err != nil {
+			return err
+		}
+		if err := w.apply(ctx, rec.batch(batch)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const classFenceSubject = "envoy.roles.fence.INFRA.reviewer"
+
+func classFenceRead(ctx context.Context, m *leasetest.Mailbox) (rolelease.FenceRead, error) {
+	copies, err := m.Copies(ctx, classFenceSubject, 0, 1000)
+	if err != nil || len(copies) == 0 {
+		return rolelease.FenceRead{}, err
+	}
+	last := copies[len(copies)-1]
+	turn, err := rolelease.DecodeRoleTurn(last.Body)
+	if err != nil {
+		return rolelease.FenceRead{}, err
+	}
+	return rolelease.FenceRead{Sequence: last.Sequence, Message: &turn, StoredAt: last.StoredAt}, nil
+}
+
+var errTurnNotAdmitted = errors.New("the turn decision admits no write at the sequence read")
+
+func classTurnWrite(ctx context.Context, m *leasetest.Mailbox, rec *classRecorder, turn rolelease.RoleTurn) (rolelease.Published, error) {
+	read, err := classFenceRead(ctx, m)
+	if err != nil {
+		return rolelease.Published{}, err
+	}
+	expect := read.Sequence
+	if turn.Kind != rolelease.TurnRelease {
+		d := rolelease.DecideTurn(read, nil, turn.Kind == rolelease.TurnFence, time.Now())
+		if !d.Admit {
+			return rolelease.Published{}, errTurnNotAdmitted
+		}
+		expect = d.ExpectLastSequence
+	}
+	p, err := rolelease.RoleTurnWrite(classFenceSubject, turn, expect)
+	if err != nil {
+		return rolelease.Published{}, err
+	}
+	return m.Publish(ctx, rec.publish(p))
+}
+
+func classTurns(ctx context.Context, rec *classRecorder) error {
+	m := leasetest.NewMailbox("ENVOY_NOTIFICATIONS", s2NotesStream, nil)
+	taken, err := classTurnWrite(ctx, m, rec, rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-a", Duration: 2 * time.Second})
+	if err != nil {
+		return err
+	}
+	if _, err := classTurnWrite(ctx, m, rec, rolelease.RoleTurn{Kind: rolelease.TurnRelease, Writer: "listener-a", Releases: taken.Sequence}); err != nil {
+		return err
+	}
+	_, err = classTurnWrite(ctx, m, rec, rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation})
+	return err
+}
+
+func classFull(b *leasetest.Bucket) { b.SetMaxBytes(b.StoredBytes() + 1) }
+
+func classRefusedStart(ctx context.Context) error {
+	b, obj, err := classStartWorld(&rolelease.Stamp{State: rolelease.GenerationServing, Generation: s3Gen - 1, Token: "33", Nonce: actID(4)})
+	if err != nil {
+		return err
+	}
+	r := newReplica(b, obj, realMove)
+	classFull(b)
+	if _, err := r.attempt(ctx); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("an attempt whose probe put meets a full store answers %v, want the attempt ended by the refusal", err)
+	}
+	b.SetMaxBytes(0)
+	raise, err := r.attempt(ctx)
+	if err != nil || raise.Answer != rolelease.StartRaise {
+		return fmt.Errorf("the next attempt answers %+v, %v; want it to read again, put probe and raise", raise, err)
+	}
+	superseded := obj.Rollback(raise.Copy.Body)
+	if err := rolelease.RaiseStart(ctx, obj, raise); !errors.Is(err, rolelease.ErrObjectConflict) {
+		return fmt.Errorf("a raise from a superseded copy answers %v, want its precondition failed", err)
+	}
+	again, err := r.attempt(ctx)
+	if err != nil || again.Answer != rolelease.StartRaise || again.Copy.Token != superseded.Token {
+		return fmt.Errorf("the attempt after the refused raise answers %+v, %v; want a raise from the copy read again, token %q", again, err, superseded.Token)
+	}
+	return nil
+}
+
+func classRefusedMove(ctx context.Context) error {
+	b, obj, err := classStartWorld(nil)
+	if err != nil {
+		return err
+	}
+	advanced(obj, s3Gen+1)
+	first := newHelper(b, obj, realMove)
+	if err := first.begin(ctx); err != nil {
+		return err
+	}
+	before, _ := b.Peek(rolelease.StampKey)
+	classFull(b)
+	if err := first.markMoving(ctx); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("the moving stamp at a full store answers %v", err)
+	}
+	if after, _ := b.Peek(rolelease.StampKey); after.Revision != before.Revision {
+		return errors.New("the refused moving stamp changed stamp")
+	}
+	b.SetMaxBytes(0)
+	second := newHelper(b, obj, realMove)
+	for _, step := range []func(context.Context) error{second.begin, second.markMoving, second.copyNow, second.complete} {
+		if err := step(ctx); err != nil {
+			return err
+		}
+	}
+	classFull(b)
+	if _, err := second.servingStamp(ctx, actID(41)); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("the serving stamp at a full store answers %v", err)
+	}
+	b.SetMaxBytes(0)
+	third := newHelper(b, obj, realMove)
+	if err := third.run(ctx, actID(42)); err != nil {
+		return err
+	}
+	served, err := obj.Read(ctx)
+	if err != nil || served.Body.Stamp == nil || !strings.HasSuffix(*served.Body.Stamp, ":"+actID(42)) {
+		return fmt.Errorf("after a refused serving stamp the move's next attempt leaves the object %+v, %v; want it serving with that attempt's own nonce %s", served.Body, err, actID(42))
+	}
+	return nil
+}
+
+func classRefusedForward(ctx context.Context) error {
+	b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	refused, err := rolelease.StartForward(s3Gen, time.Now().UTC(), nil)
+	if err := classNeed("the forward start", refused, err); err != nil {
+		return err
+	}
+	classFull(b)
+	if _, err := b.Apply(ctx, *refused); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("the forward start at a full store answers %v", err)
+	}
+	b.SetMaxBytes(0)
+	if _, ok := b.Peek(rolelease.ForwardKey(s3Gen)); ok {
+		return errors.New("the refused forward start stored its record")
+	}
+	next, err := rolelease.StartForward(s3Gen, time.Now().UTC(), nil)
+	if err := classNeed("the next serving attempt's forward start", next, err); err != nil {
+		return err
+	}
+	_, err = b.Apply(ctx, *next)
+	return err
+}
+
+func classRefusedProgress(ctx context.Context) error {
+	b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	key := rolelease.MarkersKey(s3Gen)
+	checkpoint := rolelease.MarkerCollectionCheckpoint{Bucket: rolelease.LeaseBucket, Generation: s3Gen, StreamID: s3MailboxStream, StreamCreated: time.Now().UTC()}
+	advance := func(frontier uint64) error {
+		entry, found := b.Peek(key)
+		checkpoint.Frontier = frontier
+		batch, err := rolelease.AdvanceMarkerCheckpoint(key, rolelease.KeyRead{Entry: entry, Found: found}, checkpoint)
+		if err := classNeed("the markers checkpoint", batch, err); err != nil {
+			return err
+		}
+		_, err = b.Apply(ctx, *batch)
+		return err
+	}
+	if err := advance(3); err != nil {
+		return err
+	}
+	classFull(b)
+	if err := advance(9); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("a checkpoint advance at a full store answers %v", err)
+	}
+	b.SetMaxBytes(0)
+	if entry, _ := b.Peek(key); !bytes.Contains(entry.Value, []byte(`"frontier":3`)) {
+		return fmt.Errorf("the refused advance left %s, want the earlier frontier 3", entry.Value)
+	}
+	if err := advance(9); err != nil {
+		return fmt.Errorf("the next pass's advance: %w", err)
+	}
+	entry, _ := b.Peek(key)
+	read := rolelease.KeyRead{Entry: entry, Found: true}
+	checkpoint.Frontier = 9
+	if batch, err := rolelease.AdvanceMarkerCheckpoint(key, read, checkpoint); batch != nil || err != nil {
+		return fmt.Errorf("a pass that reads its own frontier writes %v, %v; want nothing", batch, err)
+	}
+	checkpoint.Frontier = 4
+	if batch, err := rolelease.AdvanceMarkerCheckpoint(key, read, checkpoint); err == nil {
+		return fmt.Errorf("a pass lowers the frontier from 9 to 4 by %+v", batch)
+	}
+	restarted := checkpoint
+	restarted.StreamID, restarted.Frontier = s3LaneStream, 1
+	if batch, err := rolelease.AdvanceMarkerCheckpoint(key, read, restarted); err != nil || batch == nil || batch.Ops[0].Op != rolelease.OpUpdate || batch.Ops[0].Revision != entry.Revision {
+		return fmt.Errorf("a pass over a new stream history writes %+v, %v; want its frontier 1 at the revision read", batch, err)
+	}
+	unreadable := rolelease.KeyRead{Entry: rolelease.Entry{Key: key, Value: []byte(`{"frontier":0}`), Revision: entry.Revision}, Found: true}
+	if batch, err := rolelease.AdvanceMarkerCheckpoint(key, unreadable, restarted); !errors.Is(err, rolelease.ErrMalformed) {
+		return fmt.Errorf("a pass over a malformed checkpoint writes %+v, %v; want a refusal", batch, err)
+	}
+
+	w := newS2World(s2Real())
+	w.put(s2Lease(true))
+	raise := func(sequence uint64) error {
+		batch, err := rolelease.RaiseSweepWatermark(w.read(), rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: sequence})
+		if err := classNeed("the sweep watermark's raise", batch, err); err != nil {
+			return err
+		}
+		return w.apply(ctx, batch)
+	}
+	if err := raise(5); err != nil {
+		return err
+	}
+	classFull(w.leases)
+	if err := raise(9); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("a watermark raise at a full store answers %v", err)
+	}
+	w.leases.SetMaxBytes(0)
+	if got := w.lease().Active.SweepWatermarkFor(s3MailboxStream); got != 5 {
+		return fmt.Errorf("the refused raise left the watermark at %d, want the earlier 5", got)
+	}
+	if err := raise(9); err != nil {
+		return fmt.Errorf("the next pass's raise: %w", err)
+	}
+	for _, sequence := range []uint64{9, 4} {
+		if batch, err := rolelease.RaiseSweepWatermark(w.read(), rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: sequence}); batch != nil || err != nil {
+			return fmt.Errorf("a raise to %d over the watermark 9 writes %v, %v; want nothing", sequence, batch, err)
+		}
+	}
+	restart, err := rolelease.RaiseSweepWatermark(w.read(), rolelease.StreamPosition{StreamID: s3LaneStream, Sequence: 2})
+	if err := classNeed("the raise under a new stream identity", restart, err); err != nil {
+		return err
+	}
+	if err := w.apply(ctx, restart); err != nil {
+		return err
+	}
+	if a := w.lease().Active; a.SweepWatermarkFor(s3LaneStream) != 2 || a.SweepWatermarkFor(s3MailboxStream) != 0 {
+		return fmt.Errorf("the raise under a new stream identity leaves %+v, want 2 of that identity", a.SweepWatermark)
+	}
+	vacant := newS2World(s2Real())
+	if batch, err := rolelease.RaiseSweepWatermark(vacant.read(), rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: 1}); err == nil {
+		return fmt.Errorf("a raise over no lease writes %+v", batch)
+	}
+
+	s := newSuccWorld()
+	s.principal(succPrincipal, "ses_c", "ses_b")
+	if err := s.link("ses_c", "ses_b", s.t0); err != nil {
+		return err
+	}
+	pass := func(hour float64) (rolelease.SuccessionSweep, error) {
+		read, err := s.read(succReal, s.at(hour))
+		if err != nil {
+			return rolelease.SuccessionSweep{}, err
+		}
+		return rolelease.SweepSuccession(read)
+	}
+	sweep, err := pass(200)
+	if err != nil || len(sweep.Deletes) != 1 {
+		return fmt.Errorf("the pass at hour 200 deletes %d links, %v; want the ended link deleted", len(sweep.Deletes), err)
+	}
+	classFull(s.links)
+	if _, err := s.links.Apply(ctx, sweep.Deletes[0]); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("a link delete at a full store answers %v", err)
+	}
+	advanceCheckpoint, ok, err := rolelease.DecideSuccessionCheckpoint(rolelease.Entry{}, false, rolelease.SuccessionPass{SourceReads: []time.Time{s.at(200)}, CompletedAt: s.at(200), Complete: true})
+	if err != nil || !ok {
+		return fmt.Errorf("the checkpoint decision writes %t, %v", ok, err)
+	}
+	if _, err := s.links.Apply(ctx, advanceCheckpoint); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("a checkpoint advance at a full store answers %v", err)
+	}
+	s.links.SetMaxBytes(0)
+	if entry, ok := s.links.Peek(rolelease.SuccessionLinkKey("ses_c", "ses_b")); !ok || entry.Deleted {
+		return errors.New("the refused delete removed the link")
+	}
+	if _, found, _ := s.checkpointEntry(); found {
+		return errors.New("the refused checkpoint advance stored a checkpoint")
+	}
+	if sweep, err = pass(201); err != nil || len(sweep.Deletes) != 1 {
+		return fmt.Errorf("the next pass deletes %d links, %v; want the link deleted again", len(sweep.Deletes), err)
+	}
+	_, err = s.links.Apply(ctx, sweep.Deletes[0])
+	return err
+}
+
+func classRefusedTurns(ctx context.Context) error {
+	keep := &classRecorder{describe: func(w rolelease.Write) rolelease.Write { return w }}
+	m := leasetest.NewMailbox("ENVOY_NOTIFICATIONS", s2NotesStream, nil)
+	turnA := rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-a", Duration: 2 * time.Second}
+	turnB := rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-b", Duration: 2 * time.Second}
+	read, err := classFenceRead(ctx, m)
+	if err != nil {
+		return err
+	}
+	lateA, err := rolelease.RoleTurnWrite(classFenceSubject, turnA, rolelease.DecideTurn(read, nil, false, time.Now()).ExpectLastSequence)
+	if err != nil {
+		return err
+	}
+	if _, err := classTurnWrite(ctx, m, keep, turnB); err != nil {
+		return err
+	}
+	if _, err := m.Publish(ctx, lateA); !errors.Is(err, rolelease.ErrConditionFailed) {
+		return fmt.Errorf("a turn written at a sequence that another turn passed answers %v, want it refused", err)
+	}
+	if _, err := classTurnWrite(ctx, m, keep, turnA); !errors.Is(err, errTurnNotAdmitted) {
+		return fmt.Errorf("a new read of F(R) during B's live turn admits A's turn: %v", err)
+	}
+	synctest.Sleep(turnB.Duration)
+	takenA, err := classTurnWrite(ctx, m, keep, turnA)
+	if err != nil {
+		return fmt.Errorf("A's turn after B's ended: %w", err)
+	}
+
+	m.SetMaxBytes(m.StoredBytes() + 1)
+	if _, err := classTurnWrite(ctx, m, keep, rolelease.RoleTurn{Kind: rolelease.TurnRelease, Writer: "listener-a", Releases: takenA.Sequence}); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("a release at a full store answers %v", err)
+	}
+	m.SetMaxBytes(0)
+	if _, err := classTurnWrite(ctx, m, keep, turnB); !errors.Is(err, errTurnNotAdmitted) {
+		return fmt.Errorf("B's turn after A's refused release, before A's turn ends: %v", err)
+	}
+	synctest.Sleep(turnA.Duration)
+	if _, err := classTurnWrite(ctx, m, keep, turnB); err != nil {
+		return fmt.Errorf("B's turn once A's turn ended at its stated end: %w", err)
+	}
+
+	read, err = classFenceRead(ctx, m)
+	if err != nil {
+		return err
+	}
+	fence := rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation}
+	lateFence, err := rolelease.RoleTurnWrite(classFenceSubject, fence, rolelease.DecideTurn(read, nil, true, time.Now()).ExpectLastSequence)
+	if err != nil {
+		return err
+	}
+	synctest.Sleep(turnB.Duration)
+	if _, err := classTurnWrite(ctx, m, keep, turnA); err != nil {
+		return err
+	}
+	if _, err := m.Publish(ctx, lateFence); !errors.Is(err, rolelease.ErrConditionFailed) {
+		return fmt.Errorf("a fence written at a sequence that a turn passed answers %v, want it refused", err)
+	}
+	if _, err := classTurnWrite(ctx, m, keep, fence); err != nil {
+		return fmt.Errorf("the move's fence read again over A's live turn: %w", err)
+	}
+	return nil
 }
 
 func classSuccession(_ context.Context, rec *classRecorder) error {
@@ -609,9 +1049,17 @@ func classSuccession(_ context.Context, rec *classRecorder) error {
 }
 
 type classRow struct {
-	kind  rolelease.WriteKind
-	want  rolelease.Class
-	flows []func(context.Context, *classRecorder) error
+	kind    rolelease.WriteKind
+	want    rolelease.Class
+	flows   []func(context.Context, *classRecorder) error
+	refused func(context.Context) error
+}
+
+var classOutsideKinds = []rolelease.WriteKind{
+	rolelease.WriteProbe, rolelease.WriteGenerationStamp, rolelease.WriteGenerationCopy, rolelease.WriteGenerationComplete,
+	rolelease.WriteForwardStart, rolelease.WriteMarkerCheckpoint, rolelease.WriteSweepWatermark,
+	rolelease.WriteSuccessionCheckpoint, rolelease.WriteSuccessionDelete,
+	rolelease.WriteRoleTurn, rolelease.WriteTurnRelease, rolelease.WriteMoveFence,
 }
 
 func classRows() []classRow {
@@ -619,9 +1067,13 @@ func classRows() []classRow {
 	claims, send, input, refusal := classClaims, classSend, classInput, classRefusal
 	expiry, control, activation := classExpiry, classControl, classActivation
 	forward, generation, succession := classForward, classGeneration, classSuccession
+	start, markers, sweep, turns := classStart, classMarkers, classSweep, classTurns
 	type flow = func(context.Context, *classRecorder) error
 	one := func(kind rolelease.WriteKind, want rolelease.Class, flows ...flow) classRow {
 		return classRow{kind: kind, want: want, flows: flows}
+	}
+	outside := func(kind rolelease.WriteKind, refused func(context.Context) error, flows ...flow) classRow {
+		return classRow{kind: kind, flows: flows, refused: refused}
 	}
 	return []classRow{
 		one(rolelease.WriteClaim, o, claims),
@@ -661,14 +1113,21 @@ func classRows() []classRow {
 		one(rolelease.WriteDeadLetter, s, refusal),
 		one(rolelease.WriteSuccessionLink, o, succession),
 		one(rolelease.WriteSuccessionEnd, s, succession),
-		one(rolelease.WriteSuccessionDelete, s, succession),
-		one(rolelease.WriteSuccessionCheckpoint, s, succession),
 		one(rolelease.WriteLegacyBoundary, o, claims),
 		one(rolelease.WriteAdmissionPurge, s, send),
 		one(rolelease.WriteMoveQuiesce, o, activation),
-		one(rolelease.WriteGenerationStamp, o, generation),
-		one(rolelease.WriteGenerationCopy, o, generation),
-		one(rolelease.WriteGenerationComplete, o, generation),
+		outside(rolelease.WriteProbe, classRefusedStart, start),
+		outside(rolelease.WriteGenerationStamp, classRefusedMove, generation),
+		outside(rolelease.WriteGenerationCopy, classRefusedMove, generation),
+		outside(rolelease.WriteGenerationComplete, classRefusedMove, generation),
+		outside(rolelease.WriteForwardStart, classRefusedForward, forward),
+		outside(rolelease.WriteMarkerCheckpoint, classRefusedProgress, markers),
+		outside(rolelease.WriteSweepWatermark, classRefusedProgress, sweep),
+		outside(rolelease.WriteSuccessionCheckpoint, classRefusedProgress, succession),
+		outside(rolelease.WriteSuccessionDelete, classRefusedProgress, succession),
+		outside(rolelease.WriteRoleTurn, classRefusedTurns, turns),
+		outside(rolelease.WriteTurnRelease, classRefusedTurns, turns),
+		outside(rolelease.WriteMoveFence, classRefusedTurns, turns),
 	}
 }
 
@@ -694,7 +1153,15 @@ func classCheck(impl classImpl, row classRow) error {
 	var errs []error
 	for _, w := range writes {
 		if class, kinds := w.Describe(); class != row.want {
-			errs = append(errs, fmt.Errorf("a %s write of kinds %v states %s, want %s", row.kind, kinds, class, row.want))
+			errs = append(errs, fmt.Errorf("a %s write of kinds %v states %q, want %q", row.kind, kinds, class, row.want))
+		}
+	}
+	if row.want == "" {
+		if slices.Contains(rolelease.WriteKinds(), row.kind) {
+			errs = append(errs, fmt.Errorf("the registry of write kinds holds %s, a write outside it", row.kind))
+		}
+		if err := row.refused(context.Background()); err != nil {
+			errs = append(errs, fmt.Errorf("a refused %s write: %w", row.kind, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -708,7 +1175,7 @@ func classStopAt(impl classImpl) error {
 	if err != nil {
 		return err
 	}
-	copied, err := rolelease.SendCopy(record, s3Origin, s3MailboxStream, 0)
+	copied, err := rolelease.SendCopy(record, s3MailboxStream, 0)
 	if err != nil {
 		return err
 	}
@@ -775,6 +1242,7 @@ func TestEachBatchDescriptionCarriesItsWriteClass(t *testing.T) {
 		rolelease.WriteInputClaim, rolelease.WriteOwnerClear, rolelease.WriteHandBackMark, rolelease.WriteReap, rolelease.WriteAdapterCut, rolelease.WriteRefusalInstall)
 	plant("describe-the-superseding-admission-as-settling", classAs(s, rolelease.WriteSupersedingAdmission), rolelease.WriteSupersedingAdmission)
 	plant("state-settling-for-a-mixed-batch", classAs(s, rolelease.WriteForwardCreation, rolelease.WriteControlStart), rolelease.WriteForwardCreation, rolelease.WriteControlStart)
+	plant("give-a-write-outside-the-registry-a-class", classAs(s, classOutsideKinds...), classOutsideKinds...)
 	faults = append(faults,
 		recFault[classImpl]{"leave-stop-at-off-a-send-copy", "send-copy-stop-time", classStop(func(time.Time) time.Time { return time.Time{} })},
 		recFault[classImpl]{"stop-a-send-copy-at-another-time", "send-copy-stop-time", classStop(func(at time.Time) time.Time { return at.Add(time.Hour) })},

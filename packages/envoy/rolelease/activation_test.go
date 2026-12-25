@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -280,7 +279,7 @@ func TestLeaseValueActivationHasNoAuthority(t *testing.T) {
 			w := newActWorld(t, leasetest.NewBucket(rolelease.LeaseBucket, journal), recRole)
 			open, settled := legacyForward(), storedSend()
 			settled.State, settled.WakePending, settled.WakeID = rolelease.SendSettled, false, ""
-			openKey, settledKey := rolelease.AdmissionKey(actGeneration, recIDHash), rolelease.AdmissionKey(actGeneration, strings.Repeat("ab", 32))
+			openKey, settledKey := recKey(actGeneration, open), recKey(actGeneration, settled)
 			openValue, settledValue := encodeSend(t, openKey, open), encodeSend(t, settledKey, settled)
 			openRevision, settledRevision := w.b.Put(openKey, openValue), w.b.Put(settledKey, settledValue)
 			if err := w.move(d, recActivation, rolelease.MoverFirstUse, drainEvidence()); err != nil {
@@ -853,7 +852,7 @@ func TestFirstUseActivationUsesTheOperatorsConditions(t *testing.T) {
 			}
 			for _, evidence := range []rolelease.Quiesced{noWriterEvidence(), drainEvidence()} {
 				w := newActWorld(t, nil, recRole)
-				w.b.Put(rolelease.AdmissionKey(actGeneration, recIDHash), encodeSend(t, rolelease.AdmissionKey(actGeneration, recIDHash), legacyForward()))
+				w.b.Put(recKey(actGeneration, legacyForward()), encodeSend(t, recKey(actGeneration, legacyForward()), legacyForward()))
 				if err := w.move(d, recActivation, rolelease.MoverFirstUse, evidence); err != nil {
 					return err
 				}

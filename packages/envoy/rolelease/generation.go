@@ -13,6 +13,181 @@ var (
 	ErrNotMoving  = errors.New("rolelease: the generation object is not in a move")
 )
 
+// StartAnswer is what one step of the generation start decides.
+type StartAnswer string
+
+// The start's answers. Serve serves the copy that the attempt read first; NotReady serves nothing
+// until INFRA-8538's lost-answer window anchor holds the token that it names; Move makes the move
+// from the copy read first; Fence puts probe and takes the fenced reads; Raise raises the
+// generation by one Replace; ReadAgain asks for another read of stamp and raises nothing;
+// NewAttempt begins a new attempt; NoObject serves nothing and writes nothing.
+const (
+	StartServe      StartAnswer = "serve"
+	StartNotReady   StartAnswer = "not_ready"
+	StartMove       StartAnswer = "move"
+	StartFence      StartAnswer = "fence"
+	StartRaise      StartAnswer = "raise"
+	StartReadAgain  StartAnswer = "read_again"
+	StartNewAttempt StartAnswer = "new_attempt"
+	StartNoObject   StartAnswer = "no_object"
+)
+
+// StartDecision is one step of the start. Copy is the copy that the attempt read first, with its
+// read token: the one served, moved from or raised from. Token is the read token whose anchor
+// INFRA-8538 must set up before a not-ready replica serves. Probe is a fence's put of probe, and
+// Next is the body that a raise writes.
+type StartDecision struct {
+	Answer StartAnswer
+	Copy   GenerationCopy
+	Token  string
+	Probe  *Batch
+	Next   *GenerationBody
+}
+
+// LeaderRead is a leader-tested read of the lease bucket's stream: the last sequence that it
+// reports, and whether the check of a reading of absence taken with it finds stamp absent.
+type LeaderRead struct {
+	LastSequence uint64
+	StampAbsent  bool
+}
+
+// StartReads is one attempt of the start: its four reads in the order that it takes them. First is
+// the object's copy; Leader the leader-tested stream read taken after it; Stamp a read of stamp,
+// whose Entry.UpTo is the last sequence that its answer reports, with Found false for a 404; and
+// Second the object read again. A nil copy is an object that is missing or cannot be read.
+type StartReads struct {
+	First  *GenerationCopy
+	Leader LeaderRead
+	Stamp  KeyRead
+	Second *GenerationCopy
+}
+
+// FencedReads is the fenced half of an attempt, after the put of probe that the stream
+// acknowledged at Probe: First, the copy of the attempt's first read; Stamp, a read of stamp;
+// Absence, the check of a reading of absence taken for a 404 of that read (zero where none was
+// taken); and Again, the object read again, nil where it is missing or cannot be read.
+type FencedReads struct {
+	First   GenerationCopy
+	Probe   uint64
+	Stamp   KeyRead
+	Absence LeaderRead
+	Again   *GenerationCopy
+}
+
+// DecideStart decides one attempt of the start from its four reads and anchor, the read token
+// whose lost-answer window anchor INFRA-8538 holds ("" for none). A missing or unreadable object
+// serves nothing and writes nothing, and a second object read with another token begins a new
+// attempt. Otherwise it decides on the first copy: a moving object makes the move. A serving one
+// counts the bucket's stamp only from a read whose reported last sequence is at least the leader
+// read's, and its absence only by the leader read's check; any other stamp read asks for another
+// read. A stamp equal to the object's serves by ServeFrom's anchor rule; a different or absent one
+// fences the attempt with the put of probe.
+func DecideStart(reads StartReads, anchor string) (StartDecision, error) {
+	first, second := reads.First, reads.Second
+	switch {
+	case first == nil || second == nil:
+		return StartDecision{Answer: StartNoObject}, nil
+	case second.Token != first.Token:
+		return StartDecision{Answer: StartNewAttempt}, nil
+	case first.Body.State == GenerationMoving:
+		return StartDecision{Answer: StartMove, Copy: *first}, nil
+	}
+	stamp, confirmed, err := confirmStamp(reads.Stamp, reads.Leader, reads.Leader.LastSequence)
+	switch {
+	case err != nil:
+		return StartDecision{}, err
+	case !confirmed:
+		return StartDecision{Answer: StartReadAgain}, nil
+	case stamp != nil && sameStamp(*first, *stamp):
+		return ServeFrom(*first, anchor), nil
+	}
+	probe := ProbePut()
+	return StartDecision{Answer: StartFence, Copy: *first, Probe: &probe}, nil
+}
+
+// DecideFencedStart decides the fenced reads of an attempt. It counts a stamp read only where its
+// reported last sequence is at least the probe put's acknowledged sequence, and a 404 as absence
+// only by a check of a reading of absence at or above it; any other read asks for another read. A
+// fenced stamp equal to the object's begins a new attempt, as does an object read again at another
+// token. Otherwise it raises: one Replace of the first copy, conditional on its token, to that
+// generation plus 1, moving, with from and stamp cleared and the recovery id
+// lease-bucket:<the fenced stamp, or none>:<the first copy's token>.
+func DecideFencedStart(f FencedReads) (StartDecision, error) {
+	stamp, confirmed, err := confirmStamp(f.Stamp, f.Absence, f.Probe)
+	switch {
+	case err != nil:
+		return StartDecision{}, err
+	case !confirmed:
+		return StartDecision{Answer: StartReadAgain}, nil
+	case stamp != nil && sameStamp(f.First, *stamp):
+		return StartDecision{Answer: StartNewAttempt}, nil
+	case f.Again == nil:
+		return StartDecision{Answer: StartNoObject}, nil
+	case f.Again.Token != f.First.Token:
+		return StartDecision{Answer: StartNewAttempt}, nil
+	}
+	read := "none"
+	if stamp != nil {
+		read = stamp.String()
+	}
+	next := GenerationBody{Generation: f.First.Body.Generation + 1, RecoveryID: "lease-bucket:" + read + ":" + f.First.Token, State: GenerationMoving}
+	return StartDecision{Answer: StartRaise, Copy: f.First, Next: &next}, nil
+}
+
+// ProbePut is the put that fences a start's reads: one plain put of probe's empty object, with no
+// expectation. The start uses only its acknowledged sequence.
+func ProbePut() Batch {
+	return NewBatch(LeaseBucket, []WriteKind{WriteProbe}, PutOp(ProbeKey, []byte("{}")))
+}
+
+// RaiseStart makes a raise's one Replace of the copy that its attempt read first, conditional on
+// that copy's token. A Replace that gets no answer is settled by reading the object again: the
+// raised generation with the raise's own recovery id means that it landed, and RaiseStart returns
+// nil. Otherwise it returns the Replace's error. Either way the start then begins a new attempt.
+func RaiseStart(ctx context.Context, object Object, raise StartDecision) error {
+	if raise.Answer != StartRaise || raise.Next == nil {
+		return fmt.Errorf("rolelease: a %q start decision raises nothing", raise.Answer)
+	}
+	_, err := object.Replace(ctx, raise.Copy, *raise.Next)
+	if !errors.Is(err, ErrAnswerLost) {
+		return err
+	}
+	read, readErr := object.Read(ctx)
+	if readErr == nil && read.Body.Generation == raise.Next.Generation && read.Body.RecoveryID == raise.Next.RecoveryID {
+		return nil
+	}
+	return err
+}
+
+// ServeFrom is the anchor rule of a serve, of a start or of a move's end: the replica serves copy
+// once anchor, the read token whose lost-answer window anchor INFRA-8538 holds, is the copy's
+// token. Otherwise it answers not ready and names the copy's token.
+func ServeFrom(copy GenerationCopy, anchor string) StartDecision {
+	if anchor != "" && anchor == copy.Token {
+		return StartDecision{Answer: StartServe, Copy: copy}
+	}
+	return StartDecision{Answer: StartNotReady, Token: copy.Token}
+}
+
+func confirmStamp(read KeyRead, check LeaderRead, bound uint64) (*Stamp, bool, error) {
+	value, found := read.value()
+	switch {
+	case !found:
+		return nil, check.StampAbsent && check.LastSequence >= bound, nil
+	case read.Entry.UpTo < bound:
+		return nil, false, nil
+	}
+	stamp, err := DecodeStamp(StampKey, value)
+	if err != nil {
+		return nil, false, err
+	}
+	return &stamp, true, nil
+}
+
+func sameStamp(copy GenerationCopy, stamp Stamp) bool {
+	return copy.Body.Stamp != nil && *copy.Body.Stamp == stamp.String()
+}
+
 // MoveStampPut is step 1's first write, made after the move reads the object moving and before
 // its reads: stamp put again with the value read, by compare-and-set on the revision read. Where
 // the leader-confirmed read shows no stamp, the put is a create of moving:<generation>:<token>
@@ -329,8 +504,8 @@ func MoveServingStamp(copy GenerationCopy, stampRevision uint64, nonce string) (
 }
 
 // MoveServe is step 5: the object's state serving with the stamp that step 4 acknowledged, by one
-// Replace of the copy that the move continued from. Only after it returns does the replica serve;
-// a failed Replace restarts the attempt.
+// Replace of the copy that the move continued from. It returns the version that it wrote, from
+// which the replica serves by ServeFrom's anchor rule; a failed Replace restarts the attempt.
 func MoveServe(ctx context.Context, object Object, copy GenerationCopy, serving Stamp) (GenerationCopy, error) {
 	if err := checkMoveCopy(copy); err != nil {
 		return GenerationCopy{}, err

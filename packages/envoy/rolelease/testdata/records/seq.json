@@ -4,7 +4,7 @@
     {
       "name": "project-role",
       "key": "seq.3.INFRA.reviewer.INFRA.88",
-      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+      "value": "{\"admission\":\"adm.3.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518\"}"
     },
     {
       "name": "bare-role-largest",
@@ -31,17 +31,17 @@
     {
       "name": "sequence-zero",
       "key": "seq.3.INFRA.reviewer.INFRA.0",
-      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+      "value": "{\"admission\":\"adm.3.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518\"}"
     },
     {
       "name": "lowercase-project",
       "key": "seq.3.INFRA.reviewer.infra.88",
-      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\"}"
+      "value": "{\"admission\":\"adm.3.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518\"}"
     },
     {
       "name": "unknown-member",
       "key": "seq.3.INFRA.reviewer.INFRA.88",
-      "value": "{\"admission\":\"adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00\",\"sequence\":88}"
+      "value": "{\"admission\":\"adm.3.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518\",\"sequence\":88}"
     },
     {
       "name": "empty",

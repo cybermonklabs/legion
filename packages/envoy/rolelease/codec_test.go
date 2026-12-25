@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -68,6 +69,18 @@ func registryKindRows(t testing.TB) []registryKindRow {
 			unknown: []byte(`{"generation":7,"from":3,"x_unknown":1}`),
 			overMax: []byte(`{"generation":7,"from":9007199254740992}`),
 		},
+		{
+			kind: rolelease.KindProbe, key: rolelease.ProbeKey, valid: []byte(`{}`),
+			malformed: []kindVector{
+				{"a probe value with a field", []byte(`{"stamp":"moving:7:12"}`)},
+				{"a null probe value", []byte(`null`)},
+				{"a probe value that is not JSON", []byte(`probe`)},
+				{"a probe value that is an array", []byte(`[]`)},
+				{"an empty probe value", []byte{}},
+				{"a probe value with text after it", []byte(`{} {}`)},
+			},
+			unknown: []byte(`{"x_unknown":1}`),
+		},
 	}, recordRegistryRows(t)...)
 }
 
@@ -121,12 +134,20 @@ func TestEachLeaseBucketKeyKindFailsClosedOnAnUndecodableValue(t *testing.T) {
 		if failed := registryRowFailures(rolelease.DecodeValue, rows, otherValues); len(failed) > 0 {
 			t.Fatalf("the registry fails the rows %q", failed)
 		}
+		if failed := admissionKeyFailures(realAdmissionKeys); len(failed) > 0 {
+			t.Fatalf("the admission keys fail the rows %q", failed)
+		}
+		for _, fault := range admissionKeyFaults() {
+			if !slices.Contains(admissionKeyFailures(fault.keys), fault.row) {
+				t.Errorf("the fault %q passes the row %q", fault.name, fault.row)
+			}
+		}
 
 		otherKind := func(key string) bool {
 			info, err := rolelease.ParseKey(key)
 			return err == nil && info.Kind == rolelease.KindOtherOwner
 		}
-		for _, fault := range []struct {
+		faults := []struct {
 			name, row string
 			decode    valueDecoder
 		}{
@@ -156,7 +177,17 @@ func TestEachLeaseBucketKeyKindFailsClosedOnAnUndecodableValue(t *testing.T) {
 			{"accept a counter above 2^53-1 in a stamp", "stamp: a counter above 2^53-1 refuses", func(key string, value []byte) (rolelease.Record, error) {
 				return rolelease.DecodeValue(key, bytes.ReplaceAll(value, []byte("9007199254740992"), []byte("9007199254740991")))
 			}},
-		} {
+			{"accept a recipient-refusal pending slot without a part of its committed identity", "lease: an evidenced pending refusal with no subject refuses", func(key string, value []byte) (rolelease.Record, error) {
+				if key == leaseKey && bytes.Contains(value, []byte(`"refusal"`)) && !bytes.Contains(value, []byte(`"subject"`)) {
+					value = editLeaseJSON(t, value, func(doc map[string]any) {
+						refusal := doc["active"].(map[string]any)["projects"].(map[string]any)["OTHER"].(map[string]any)["pending"].(map[string]any)["refusal"].(map[string]any)
+						refusal["subject"] = leaseMailbox("OTHER", "reviewer")
+					})
+				}
+				return rolelease.DecodeValue(key, value)
+			}},
+		}
+		for _, fault := range append(faults, admissionDecodeFaults()...) {
 			failed := registryRowFailures(fault.decode, rows, otherValues)
 			found := false
 			for _, f := range failed {

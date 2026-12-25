@@ -235,7 +235,7 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 		{"longest-id", func(codec importCodec) error {
 			send := canonicalSend()
 			send.PublicationID = longestKept
-			key := rolelease.AdmissionKey(3, recIDHash)
+			key := recKey(3, send)
 			data, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &send})
 			if err != nil {
 				return err

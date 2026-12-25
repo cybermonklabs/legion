@@ -15,14 +15,17 @@ var (
 	ErrControlUnavailable = errors.New("rolelease: the CONTROL start waits; its caller retries")
 	ErrControlClosed      = errors.New("rolelease: a move closed the CONTROL record, so no start claim follows")
 	ErrControlClaimed     = errors.New("rolelease: the CONTROL record's claim is taken or not yet due")
-	ErrControlResult      = errors.New("rolelease: only the original started executor gives the one real result")
+	ErrControlResult      = errors.New("rolelease: the CONTROL record already holds another real result")
 	ErrControlHead        = errors.New("rolelease: the role's CONTROL head is not in the state that the change takes")
 	ErrDrainAnswer        = errors.New("rolelease: the drain answer does not count")
 )
 
-// ControlRequest is a CONTROL request as the role service admits it: its canonical command, the
-// command's digest, the verified owner and scope, the role key and the original attempt id.
+// ControlRequest is a CONTROL request as the role service admits it: its CONTROL id, whose
+// ControlKeyHash names the record's key and a caller-visible operation's <id>, its canonical
+// command, the command's digest, the verified owner and scope, the role key and the original
+// attempt id.
 type ControlRequest struct {
+	ID        string
 	Command   string
 	Digest    string
 	Owner     SendingCaller
@@ -121,15 +124,20 @@ func ClaimControlDispatch(key string, read Entry, at time.Time) (ControlRecord, 
 }
 
 // ClaimControlStart is the executor-start claim at the record's revision read: it moves a dispatched
-// record to started with the verified identity of the executor that wins it, so one claim permits
-// one legacy act. It refuses a start that states no executor instance, and a record that a move
-// closed.
-func ClaimControlStart(key string, read Entry, executor ExecutorIdentity, at time.Time) (ControlRecord, Batch, error) {
-	record, op, err := startClaim(key, read, executor, at)
+// record to started and records in its attempt the executor that wins it, the kind, identity and
+// session of the VerifiedCaller that the start request's connection authenticated as and, as its
+// process, the instance id that the request states, so one claim permits one legacy act. It refuses
+// a start that states no instance id, and a record that a move closed.
+func ClaimControlStart(key string, read Entry, caller VerifiedCaller, instance string, at time.Time) (ControlRecord, Batch, error) {
+	record, op, err := startClaim(key, read, startedBy(caller, instance), at)
 	if err != nil {
 		return ControlRecord{}, Batch{}, err
 	}
 	return record, NewBatch(LeaseBucket, []WriteKind{WriteControlStart}, op), nil
+}
+
+func startedBy(caller VerifiedCaller, instance string) ExecutorIdentity {
+	return ExecutorIdentity{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session, Process: instance}
 }
 
 func startClaim(key string, read Entry, executor ExecutorIdentity, at time.Time) (ControlRecord, KeyOp, error) {
@@ -218,9 +226,11 @@ type ControlClaim struct {
 
 // ControlStart is the input of DecideControlStart: the role's head as read (nil when absent) at its
 // revision (0 when absent), every operation key of the role, the cap N_ctl that the role service
-// supplies, the new operation with its executor connection, the verified identity of the executor
-// that asks for the start, and for a caller-visible CONTROL its admission record, whose start claim
-// records that identity.
+// supplies, the new operation with its executor connection (a clearing reset names in Clears the
+// counted ended key that it clears), the VerifiedCaller that the start request's connection
+// authenticated as, the instance id that the request states, and for a caller-visible CONTROL its
+// admission record, whose start claim records the caller's kind, identity and session with the
+// stated instance id as its process.
 type ControlStart struct {
 	Generation   uint64
 	Role         string
@@ -229,18 +239,24 @@ type ControlStart struct {
 	Operations   []LiveOperation
 	NCtl         uint64
 	Operation    ControlOperation
-	Identity     ExecutorIdentity
+	Caller       VerifiedCaller
+	Instance     string
 	Claim        *ControlClaim
 }
 
 // DecideControlStart is the start of a legacy CONTROL operation: one batch with the head
-// compare-and-set that raises open, the create of the operation key, and a caller-visible
-// CONTROL's executor-start claim. It answers ErrControlUnavailable while the head is closed, while
-// a live clearing reset holds the reserved place, and while the role holds N_ctl keys other than a
-// clearing reset's. A clearing reset starts in the place reserved beyond N_ctl only when the head is
-// open and every other key's attempt has ended, and deletes an ended clearing reset's key in its
-// batch.
+// compare-and-set, the create of the operation key, and a caller-visible CONTROL's executor-start
+// claim. It refuses a caller-visible start that states no instance id before any effect. It answers
+// ErrControlUnavailable while the head is closed and while Clearing names a clearing reset whose
+// attempt has not ended. Any other operation than a clearing reset answers ErrControlUnavailable
+// while Open is at N_ctl, and its start raises Open. A clearing reset takes the one place reserved
+// beyond N_ctl, only while every other key's attempt has ended and for a counted ended key, which its
+// Clears names: its start writes its id into Clearing, leaves Open as it is, and deletes the key of
+// an ended clearing reset, whose place it takes.
 func DecideControlStart(s ControlStart) (Batch, error) {
+	if s.Operation.Kind == ControlOperationCaller && s.Instance == "" {
+		return Batch{}, fmt.Errorf("%w: the start states no executor instance", ErrInvalidRequest)
+	}
 	head := ControlHead{}
 	if s.Head != nil {
 		head = *s.Head
@@ -248,41 +264,25 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	if head.Closed != "" {
 		return Batch{}, fmt.Errorf("%w: a move holds the role's head", ErrControlUnavailable)
 	}
-	var resets, liveResets, liveOthers uint64
-	var endedResets []LiveOperation
 	for _, op := range s.Operations {
-		switch {
-		case op.Operation.Kind != ControlOperationClearingReset:
-			if !op.Ended {
-				liveOthers++
-			}
-		case op.Ended:
-			resets++
-			endedResets = append(endedResets, op)
-		default:
-			resets++
-			liveResets++
+		if head.Clearing != "" && op.Operation.ID == head.Clearing && !op.Ended {
+			return Batch{}, fmt.Errorf("%w: clearing reset %s holds the reserved place", ErrControlUnavailable, head.Clearing)
 		}
-	}
-	if liveResets > 0 {
-		return Batch{}, fmt.Errorf("%w: a live clearing reset holds the reserved place", ErrControlUnavailable)
 	}
 	var ops []KeyOp
 	if s.Operation.Kind == ControlOperationClearingReset {
-		switch {
-		case liveOthers > 0:
-			return Batch{}, fmt.Errorf("%w: %d other keys' attempts are live", ErrControlUnavailable, liveOthers)
-		case head.Open < uint64(len(endedResets)):
-			return Batch{}, fmt.Errorf("%w: open %d is below the ended clearing resets' %d keys", ErrControlHead, head.Open, len(endedResets))
+		taken, err := clearingResetStart(s)
+		if err != nil {
+			return Batch{}, err
 		}
-		for _, op := range endedResets {
-			ops = append(ops, DeleteOp(op.Key, op.Revision))
+		ops = taken
+		head.Clearing = s.Operation.ID
+	} else {
+		if head.Open >= s.NCtl {
+			return Batch{}, fmt.Errorf("%w: open %d is at N_ctl=%d", ErrControlUnavailable, head.Open, s.NCtl)
 		}
-		head.Open -= uint64(len(endedResets))
-	} else if head.Open < resets || head.Open-resets >= s.NCtl || uint64(len(s.Operations))-resets >= s.NCtl {
-		return Batch{}, fmt.Errorf("%w: the role holds N_ctl=%d operations", ErrControlUnavailable, s.NCtl)
+		head.Open++
 	}
-	head.Open++
 	headOp, err := controlHeadOp(s.Generation, s.Role, head, s.Head == nil, s.HeadRevision)
 	if err != nil {
 		return Batch{}, err
@@ -297,7 +297,7 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	}
 	ops = append([]KeyOp{headOp, CreateOp(opKey, value)}, ops...)
 	if s.Operation.Kind == ControlOperationCaller {
-		claim, err := controlClaimOp(s.Claim, s.Operation, s.Identity)
+		claim, err := controlClaimOp(s.Claim, s.Operation, startedBy(s.Caller, s.Instance))
 		if err != nil {
 			return Batch{}, err
 		}
@@ -306,100 +306,194 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	return NewBatch(LeaseBucket, []WriteKind{WriteControlStart}, ops...), nil
 }
 
+func clearingResetStart(s ControlStart) ([]KeyOp, error) {
+	var ops []KeyOp
+	counted := false
+	for _, op := range s.Operations {
+		switch {
+		case !op.Ended:
+			return nil, fmt.Errorf("%w: the attempt of %s has not ended", ErrControlUnavailable, op.Key)
+		case op.Operation.Kind == ControlOperationClearingReset:
+			ops = append(ops, DeleteOp(op.Key, op.Revision))
+		case op.Operation.ID == s.Operation.Clears:
+			counted = true
+		}
+	}
+	if !counted {
+		return nil, fmt.Errorf("%w: clears %q names no counted ended operation key of the role", ErrInvalidRequest, s.Operation.Clears)
+	}
+	return ops, nil
+}
+
 func controlClaimOp(claim *ControlClaim, operation ControlOperation, executor ExecutorIdentity) (KeyOp, error) {
 	if claim == nil {
 		return KeyOp{}, fmt.Errorf("%w: a caller-visible CONTROL starts with its admission record", ErrControlClaimed)
 	}
-	info, err := keyOf(KindAdmission, claim.Key)
-	if err != nil {
+	if err := claimNames(claim, operation); err != nil {
 		return KeyOp{}, err
-	}
-	if info.IDHash != operation.ID {
-		return KeyOp{}, fmt.Errorf("%w: operation %s names another record than %s", ErrControlClaimed, operation.ID, claim.Key)
 	}
 	_, op, err := startClaim(claim.Key, claim.Read, executor, claim.At)
 	return op, err
 }
 
-// ControlResultInput is the input of DecideControlResult: the role's head as read, the operation's
-// key as read (nil when a reset, a drain or a generation change already removed it), a
-// caller-visible CONTROL's admission record, which after a generation change is the new
-// generation's copy, and the answer's executor connection, the identity of its executor with the
-// instance id that the answer states, the attempt it answers and its result.
+func claimNames(claim *ControlClaim, operation ControlOperation) error {
+	info, err := keyOf(KindAdmission, claim.Key)
+	if err != nil {
+		return err
+	}
+	if info.IDHash != operation.ID {
+		return fmt.Errorf("%w: operation %s names another record than %s", ErrControlClaimed, operation.ID, claim.Key)
+	}
+	return nil
+}
+
+// ControlAttempt is the attempt that a CONTROL result carries: the original attempt id and the
+// identity of the executor that won its start claim, as the admission record keeps them.
+type ControlAttempt struct {
+	ID       string
+	Executor ExecutorIdentity
+}
+
+// ControlResultInput is the input of DecideControlResult: the role's head as read at its revision
+// (zero when absent); the operation's key as read, nil when a clearing reset, a takeover, the drain
+// or a generation change already deleted it; for a clearing reset, the key that its Clears names as
+// read, nil when gone; a caller-visible CONTROL's admission record, which after a generation change
+// is the new generation's copy; and the result's request: the executor connection that it came on,
+// the VerifiedCaller that the connection authenticated as, the instance id that it states, the
+// attempt that it carries, and its result.
 type ControlResultInput struct {
 	Generation   uint64
 	Role         string
 	Head         ControlHead
 	HeadRevision uint64
 	Operation    *LiveOperation
+	Cleared      *LiveOperation
 	Claim        *ControlClaim
 	Executor     string
-	Identity     ExecutorIdentity
-	AttemptID    string
+	Caller       VerifiedCaller
+	Instance     string
+	Attempt      ControlAttempt
 	Result       string
 }
 
-// DecideControlResult is a real result's batch: the delete of the operation key with the head
-// compare-and-set that lowers open, and a caller-visible CONTROL's record moved to done. Only the
-// connection that started the operation deletes its key, and the record takes the result only when
-// the answer names the record's attempt and comes from the executor instance that won its start
-// claim, with its verified kind and identity, also after the key is gone and over a move's
-// effect-unknown close. A record that already holds its result answers it again with no write
-// (nil), and refuses another one.
-func DecideControlResult(in ControlResultInput) (*Batch, error) {
+// ControlResultDecision is DecideControlResult's answer: the batch to write, nil when the result
+// writes nothing, and Stale when the result writes no ctl key and no head.
+type ControlResultDecision struct {
+	Batch *Batch
+	Stale bool
+}
+
+// DecideControlResult decides a real result of a CONTROL operation. A caller-visible CONTROL's
+// record takes the result only when the result carries the attempt that the record keeps, its
+// request's verified kind and identity are the recorded ones, and the instance id that it states is
+// the recorded process; any other result writes nothing and is stale. The ctl part writes only while
+// the operation's key exists, the result's connection started it and, for a clearing reset, Clearing
+// names the reset: the operation's key is deleted with the head compare-and-set, which lowers Open,
+// or for a clearing reset clears Clearing, leaves Open as it is for the reset's own key, and deletes
+// the counted key that its Clears names, lowering Open by one, only while that key exists. Otherwise
+// the result is stale, and the caller-visible record that it meets still takes the result alone
+// while the record holds the frozen uncertain state, a won start claim with no result. A record that
+// already holds the result answers it again with no write, and refuses another one.
+func DecideControlResult(in ControlResultInput) (ControlResultDecision, error) {
+	if in.Operation != nil {
+		visible := in.Operation.Operation.Kind == ControlOperationCaller
+		switch {
+		case visible && in.Claim == nil:
+			return ControlResultDecision{}, fmt.Errorf("%w: a caller-visible operation's key goes only with its admission record's claim test", ErrInvalidRequest)
+		case !visible && in.Claim != nil:
+			return ControlResultDecision{}, fmt.Errorf("%w: a %s operation has no admission record", ErrInvalidRequest, in.Operation.Operation.Kind)
+		case visible:
+			if err := claimNames(in.Claim, in.Operation.Operation); err != nil {
+				return ControlResultDecision{}, err
+			}
+		}
+	}
 	var ops []KeyOp
 	if in.Claim != nil {
 		record, err := readControl(in.Claim.Key, in.Claim.Read)
 		if err != nil {
-			return nil, err
+			return ControlResultDecision{}, err
 		}
-		switch {
-		case record.StartedBy == nil || *record.StartedBy != in.Identity || record.AttemptID != in.AttemptID:
-			return nil, fmt.Errorf("%w: executor %+v answering attempt %q did not win the start claim of attempt %q", ErrControlResult, in.Identity, in.AttemptID, record.AttemptID)
-		case record.State == ControlDone && record.Result == in.Result:
-			return nil, nil
-		case record.State == ControlDone:
-			return nil, fmt.Errorf("%w: the record already holds its result", ErrControlResult)
-		case record.State != ControlStarted && record.State != ControlEffectUnknown:
-			return nil, fmt.Errorf("%w: the record is %s", ErrRecordState, record.State)
+		if !wonStartClaim(record, in) {
+			return ControlResultDecision{Stale: true}, nil
+		}
+		switch record.State {
+		case ControlDone:
+			if record.Result == in.Result {
+				return ControlResultDecision{}, nil
+			}
+			return ControlResultDecision{}, fmt.Errorf("%w: the record holds %q", ErrControlResult, record.Result)
+		case ControlStarted, ControlEffectUnknown:
+		default:
+			return ControlResultDecision{}, fmt.Errorf("%w: the record is %s", ErrRecordState, record.State)
 		}
 		record.State, record.Result = ControlDone, in.Result
 		op, err := controlOp(in.Claim.Key, in.Claim.Read.Revision, record)
 		if err != nil {
-			return nil, err
+			return ControlResultDecision{}, err
 		}
 		ops = append(ops, op)
 	}
-	if in.Operation != nil {
-		if in.Operation.Operation.Executor != in.Executor {
-			return nil, fmt.Errorf("%w: executor %q did not start %s", ErrControlResult, in.Executor, in.Operation.Key)
-		}
-		lowered, err := lowerOpen(in.Generation, in.Role, in.Head, in.HeadRevision, []LiveOperation{*in.Operation})
-		if err != nil {
-			return nil, err
-		}
-		ops = append(ops, lowered...)
+	ctl, err := resultControlOps(in)
+	if err != nil {
+		return ControlResultDecision{}, err
 	}
-	if len(ops) == 0 {
-		return nil, fmt.Errorf("%w: the result names no operation key and no record", ErrRecordState)
+	decision := ControlResultDecision{Stale: ctl == nil}
+	if ops = append(ops, ctl...); len(ops) > 0 {
+		batch := NewBatch(LeaseBucket, []WriteKind{WriteControlResult}, ops...)
+		decision.Batch = &batch
 	}
-	batch := NewBatch(LeaseBucket, []WriteKind{WriteControlResult}, ops...)
-	return &batch, nil
+	return decision, nil
 }
 
-// DecideClearingResetAnswer is a clearing reset's answer: the delete of the ended keys it cleared,
-// with the head compare-and-set that lowers open by their number.
-func DecideClearingResetAnswer(generation uint64, role string, head ControlHead, headRevision uint64, cleared []LiveOperation) (Batch, error) {
-	for _, op := range cleared {
-		if !op.Ended || op.Operation.Kind == ControlOperationClearingReset {
-			return Batch{}, fmt.Errorf("%w: %s is not an ended key that a clearing reset clears", ErrRecordState, op.Key)
+func wonStartClaim(record ControlRecord, in ControlResultInput) bool {
+	winner := record.StartedBy
+	return winner != nil && in.Attempt.ID == record.AttemptID && in.Attempt.Executor == *winner &&
+		in.Caller.Kind == winner.Kind && in.Caller.Identity == winner.Identity && in.Instance == winner.Process
+}
+
+func resultControlOps(in ControlResultInput) ([]KeyOp, error) {
+	own := in.Operation
+	if own == nil || own.Operation.Executor != in.Executor {
+		return nil, nil
+	}
+	head := in.Head
+	ops := []KeyOp{DeleteOp(own.Key, own.Revision)}
+	switch {
+	case own.Operation.Kind != ControlOperationClearingReset:
+		if in.Cleared != nil {
+			return nil, fmt.Errorf("%w: a %s operation clears no key", ErrInvalidRequest, own.Operation.Kind)
+		}
+		if head.Open == 0 {
+			return nil, fmt.Errorf("%w: open is 0 beside %s", ErrControlHead, own.Key)
+		}
+		head.Open--
+	case head.Clearing != own.Operation.ID:
+		return nil, nil
+	default:
+		head.Clearing = ""
+		if in.Cleared != nil {
+			counted, err := FormatKey(KeyInfo{Kind: KindControlOperation, Generation: in.Generation, Role: in.Role, OperationID: own.Operation.Clears})
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case in.Cleared.Key != counted:
+				return nil, fmt.Errorf("%w: %s is not the key %s that the reset clears", ErrInvalidRequest, in.Cleared.Key, counted)
+			case in.Cleared.Operation.Kind == ControlOperationClearingReset:
+				return nil, fmt.Errorf("%w: %s is a clearing reset's key, which open does not count", ErrInvalidRequest, counted)
+			case head.Open == 0:
+				return nil, fmt.Errorf("%w: open is 0 beside %s", ErrControlHead, counted)
+			}
+			head.Open--
+			ops = append(ops, DeleteOp(in.Cleared.Key, in.Cleared.Revision))
 		}
 	}
-	ops, err := lowerOpen(generation, role, head, headRevision, cleared)
+	headOp, err := controlHeadOp(in.Generation, in.Role, head, false, in.HeadRevision)
 	if err != nil {
-		return Batch{}, err
+		return nil, err
 	}
-	return NewBatch(LeaseBucket, []WriteKind{WriteControlResult}, ops...), nil
+	return append([]KeyOp{headOp}, ops...), nil
 }
 
 // PrepareControlHead is the head that a move's prepare writes over head (nil when absent): closed
@@ -499,29 +593,27 @@ func DecideDrain(generation uint64, role, activationID string, prepareAck uint64
 }
 
 // DrainDelete is the batch after the claim reset's answer that deletes the drain's remaining
-// effect-unknown keys and lowers open by their number.
+// effect-unknown keys, with the head compare-and-set that lowers Open by the number of them other
+// than a clearing reset's and clears Clearing when it deletes the clearing reset's key that it names.
 func DrainDelete(generation uint64, role string, head ControlHead, headRevision uint64, remaining []LiveOperation) (Batch, error) {
-	ops, err := lowerOpen(generation, role, head, headRevision, remaining)
+	var deletes []KeyOp
+	for _, op := range remaining {
+		switch {
+		case op.Operation.Kind != ControlOperationClearingReset:
+			if head.Open == 0 {
+				return Batch{}, fmt.Errorf("%w: open is 0 beside %s", ErrControlHead, op.Key)
+			}
+			head.Open--
+		case op.Operation.ID == head.Clearing:
+			head.Clearing = ""
+		}
+		deletes = append(deletes, DeleteOp(op.Key, op.Revision))
+	}
+	headOp, err := controlHeadOp(generation, role, head, false, headRevision)
 	if err != nil {
 		return Batch{}, err
 	}
-	return NewBatch(LeaseBucket, []WriteKind{WriteDrainDelete}, ops...), nil
-}
-
-func lowerOpen(generation uint64, role string, head ControlHead, headRevision uint64, deleted []LiveOperation) ([]KeyOp, error) {
-	if head.Open < uint64(len(deleted)) {
-		return nil, fmt.Errorf("%w: open %d is below the %d keys deleted", ErrControlHead, head.Open, len(deleted))
-	}
-	head.Open -= uint64(len(deleted))
-	headOp, err := controlHeadOp(generation, role, head, false, headRevision)
-	if err != nil {
-		return nil, err
-	}
-	ops := []KeyOp{headOp}
-	for _, op := range deleted {
-		ops = append(ops, DeleteOp(op.Key, op.Revision))
-	}
-	return ops, nil
+	return NewBatch(LeaseBucket, []WriteKind{WriteDrainDelete}, append([]KeyOp{headOp}, deletes...)...), nil
 }
 
 func controlHeadOp(generation uint64, role string, head ControlHead, absent bool, revision uint64) (KeyOp, error) {
@@ -543,7 +635,7 @@ func controlOf(req ControlRequest) (ControlRecord, error) {
 	if req.Digest != ControlCommandDigest(req.Command) {
 		return ControlRecord{}, fmt.Errorf("%w: the digest is not its command's", ErrAdmissionReuse)
 	}
-	return ControlRecord{State: ControlAdmitted, Command: req.Command, Digest: req.Digest, Owner: req.Owner, Scope: slices.Clone(req.Scope), Role: req.Role, AttemptID: req.AttemptID}, nil
+	return ControlRecord{ID: req.ID, State: ControlAdmitted, Command: req.Command, Digest: req.Digest, Owner: req.Owner, Scope: slices.Clone(req.Scope), Role: req.Role, AttemptID: req.AttemptID}, nil
 }
 
 func readControl(key string, read Entry) (ControlRecord, error) {

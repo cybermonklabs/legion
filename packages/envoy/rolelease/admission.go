@@ -1,8 +1,13 @@
 package rolelease
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -207,17 +212,21 @@ type LegacyAction struct {
 	NonceSuffix string
 }
 
-// SendRecord is the SEND arm of an admission record. Answer is set on a refused or ended record, on
-// a legacy action that a binding refused, on a legacy action that a move converted to a canonical
-// record, whose selected answer no later write changes, and on a canonical stored or settled record
-// that a recovery rebuilt from a copy whose wrapper holds a positive selected answer; a stored or
-// settled record with no Answer answers stored. Caller is absent exactly when Anchor is set, on an
-// imported copy's record. Notice is a daemon send's. Retired is the durable canonical copy that a
-// stored or settled legacy action's old transport retired to, after which its old transport and
-// notice stop.
+// SendRecord is the SEND arm of an admission record. OriginSubject is the subject on which the send
+// was published, which its copy's publication digest covers, written at the record's first write:
+// envoy.roles.v1.send.<kind>.<caller> for a direct send, the forwarding listener's subject for a
+// forwarded send, and the original's origin subject for an imported record. Answer is set on a
+// refused or ended record, on a legacy action that a binding refused, on a legacy action that a move
+// converted to a canonical record, whose selected answer no later write changes, and on a canonical
+// stored or settled record that a recovery rebuilt from a copy whose wrapper holds a positive
+// selected answer; a stored or settled record with no Answer answers stored. Caller is absent
+// exactly when Anchor is set, on an imported copy's record. Notice is a daemon send's. Retired is
+// the durable canonical copy that a stored or settled legacy action's old transport retired to,
+// after which its old transport and notice stop.
 type SendRecord struct {
 	State         SendState
 	PublicationID string
+	OriginSubject string
 	StatedSender  string
 	SenderKind    CallerKind
 	Route         SenderRoute
@@ -260,13 +269,14 @@ const (
 	ControlNeverExecuted ControlState = "never_executed"
 )
 
-// ControlRecord is the CONTROL arm of an admission record: the canonical command, its digest, the
-// verified owner and scope, the original attempt id, the dispatch claim, the executor-start claim
-// with the verified identity of the executor that won it, the known real result, and the
-// activation id of a move's close. Only a won start claim names an executor. A done record can
-// hold a move's effect-unknown close, since the original executor's late real result still lands
-// over the frozen uncertain state.
+// ControlRecord is the CONTROL arm of an admission record: the CONTROL id that its key hashes, the
+// canonical command, its digest, the verified owner and scope, the original attempt id, the
+// dispatch claim, the executor-start claim with the verified identity of the executor that won it,
+// the known real result, and the activation id of a move's close. Only a won start claim names an
+// executor. A done record can hold a move's effect-unknown close, since the original executor's
+// late real result still lands over the frozen uncertain state.
 type ControlRecord struct {
+	ID           string
 	State        ControlState
 	Command      string
 	Digest       string
@@ -296,6 +306,7 @@ type admissionWire struct {
 type sendWire struct {
 	State         *string     `json:"state,omitzero"`
 	PublicationID *string     `json:"publication_id,omitzero"`
+	OriginSubject *string     `json:"origin_subject,omitzero"`
 	StatedSender  *string     `json:"stated_sender,omitzero"`
 	Sender        *senderWire `json:"sender,omitzero"`
 	Caller        *callerWire `json:"caller,omitzero"`
@@ -379,6 +390,7 @@ type actionWire struct {
 }
 
 type controlWire struct {
+	ID           *string       `json:"id,omitzero"`
 	State        *string       `json:"state,omitzero"`
 	Command      *string       `json:"command,omitzero"`
 	Digest       *string       `json:"command_digest,omitzero"`
@@ -414,9 +426,12 @@ func EncodeAdmissionRecord(key string, record AdmissionRecord) ([]byte, error) {
 }
 
 // DecodeAdmissionRecord strictly decodes the admission record stored at key: exactly one of the
-// SEND and CONTROL arms, every required member present, every value in range.
+// SEND and CONTROL arms, every required member present, every value in range, and a record whose
+// own fields give key's id-hash: a SEND record's verified sending caller and publication id, an
+// imported record's publication id alone, and a CONTROL record's id.
 func DecodeAdmissionRecord(key string, data []byte) (AdmissionRecord, error) {
-	if _, err := keyOf(KindAdmission, key); err != nil {
+	info, err := keyOf(KindAdmission, key)
+	if err != nil {
 		return AdmissionRecord{}, err
 	}
 	var wire admissionWire
@@ -439,16 +454,123 @@ func DecodeAdmissionRecord(key string, data []byte) (AdmissionRecord, error) {
 		checkControl(&c, control)
 		record.Control = &control
 	}
+	if c.err == nil {
+		if own := admissionIDHash(record); own != info.IDHash {
+			c.fail("the record's own fields give the id-hash %s, not the key's", own)
+		}
+	}
 	if c.err != nil {
 		return AdmissionRecord{}, c.err
 	}
 	return record, nil
 }
 
+func admissionIDHash(r AdmissionRecord) string {
+	switch {
+	case r.Control != nil:
+		return ControlKeyHash(r.Control.ID)
+	case r.Send.Caller != nil:
+		return SendKeyHash(*r.Send.Caller, r.Send.PublicationID)
+	}
+	return ImportedKeyHash(r.Send.PublicationID)
+}
+
+const (
+	callerKeyTag   = "envoy-role-caller-key-v1"
+	importedKeyTag = "envoy-role-imported-key-v1"
+	controlKeyTag  = "envoy-role-control-key-v1"
+)
+
+// SendKeyHash is the id-hash of the key adm.<generation>.<id-hash> of the SEND record that caller
+// sends under publicationID: the lowercase hex SHA-256 that the native digest writer's convention
+// gives for rolelease's caller-key tag, then the length-prefixed caller kind, identity and session,
+// the session empty unless the caller is a session caller, then the message-id publication id's
+// kind byte and its length-prefixed text. The key holds no process, no listener and no stated
+// sender, so a client restart or another listener keeps it, and two sessions of one identity have
+// two keys.
+func SendKeyHash(caller SendingCaller, publicationID string) string {
+	session := ""
+	if caller.Kind == CallerSession {
+		session = caller.Session
+	}
+	d := newKeyDigest(callerKeyTag)
+	d.text(string(caller.Kind))
+	d.text(caller.Identity)
+	d.text(session)
+	d.publication(native.MsgIDPublicationID(publicationID))
+	return d.hexSum()
+}
+
+// ImportedKeyHash is the id-hash of the key of an imported record, which keeps no verified sending
+// caller: the same writer under rolelease's id-alone tag, then the message-id publication id's kind
+// byte and its length-prefixed text alone.
+func ImportedKeyHash(publicationID string) string {
+	return importedKeyHash(native.MsgIDPublicationID(publicationID))
+}
+
+func importedKeyHash(id native.PublicationID) string {
+	d := newKeyDigest(importedKeyTag)
+	d.publication(id)
+	return d.hexSum()
+}
+
+// ControlKeyHash is the id-hash of the key of the CONTROL record of id: the same writer under
+// rolelease's CONTROL tag, then the id's kind byte and its length-prefixed text. A caller-visible
+// CONTROL operation's key ctl.<generation>.<role>.<id> names this id-hash.
+func ControlKeyHash(id string) string {
+	return controlKeyHash(native.MsgIDPublicationID(id))
+}
+
+func controlKeyHash(id native.PublicationID) string {
+	d := newKeyDigest(controlKeyTag)
+	d.publication(id)
+	return d.hexSum()
+}
+
+type keyDigest struct {
+	hash hash.Hash
+}
+
+func newKeyDigest(tag string) keyDigest {
+	d := keyDigest{hash: sha256.New()}
+	d.text(tag)
+	return d
+}
+
+func (d keyDigest) text(s string) {
+	var length [8]byte
+	binary.BigEndian.PutUint64(length[:], uint64(len(s)))
+	d.hash.Write(length[:])
+	io.WriteString(d.hash, s)
+}
+
+func (d keyDigest) publication(id native.PublicationID) {
+	d.hash.Write([]byte{byte(id.Kind)})
+	d.text(id.Text)
+}
+
+func (d keyDigest) hexSum() string {
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(d.hash.Sum(sum[:0]))
+}
+
+func isOriginSubject(subject string) bool {
+	if subject == "" || len(subject) > native.SubjectMaxBytes {
+		return false
+	}
+	for token := range strings.SplitSeq(subject, ".") {
+		if !native.ValidSubjectToken(token) {
+			return false
+		}
+	}
+	return true
+}
+
 func sendToWire(r SendRecord) *sendWire {
 	wire := &sendWire{
 		State:         new(string(r.State)),
 		PublicationID: new(r.PublicationID),
+		OriginSubject: new(r.OriginSubject),
 		StatedSender:  new(r.StatedSender),
 		Sender:        &senderWire{Kind: new(string(r.SenderKind)), Route: new(string(r.Route))},
 		Caller:        callerToWire(r.Caller),
@@ -488,10 +610,14 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 	r := SendRecord{
 		State:         SendState(c.text("state", w.State)),
 		PublicationID: c.text("publication_id", w.PublicationID),
+		OriginSubject: c.text("origin_subject", w.OriginSubject),
 		Role:          c.text("role", w.Role),
 		Project:       c.text("project", w.Project),
 		Path:          AdmissionPath(c.text("path", w.Path)),
 		CreatedAt:     c.time("created_at", w.CreatedAt),
+	}
+	if c.err == nil && !isOriginSubject(r.OriginSubject) {
+		c.fail("member \"origin_subject\" is no subject of at most %d bytes of valid tokens", native.SubjectMaxBytes)
 	}
 	if c.present("stated_sender", w.StatedSender != nil) {
 		r.StatedSender = *w.StatedSender
@@ -656,6 +782,7 @@ func controlToWire(r ControlRecord) *controlWire {
 		scope = []string{}
 	}
 	wire := &controlWire{
+		ID:        new(r.ID),
 		State:     new(string(r.State)),
 		Command:   new(r.Command),
 		Digest:    new(r.Digest),
@@ -682,6 +809,7 @@ func controlToWire(r ControlRecord) *controlWire {
 
 func controlFromWire(c *recordCheck, w controlWire) ControlRecord {
 	r := ControlRecord{
+		ID:        c.text("id", w.ID),
 		State:     ControlState(c.text("state", w.State)),
 		Command:   c.text("command", w.Command),
 		Digest:    c.hex("command_digest", w.Digest, 64),

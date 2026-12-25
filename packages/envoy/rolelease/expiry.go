@@ -191,10 +191,10 @@ func DecideRecordLoss(read LeaseRead, record SendRecord, streamID string) (Expir
 }
 
 // RecordDigest returns the publication digest that record's canonical copy carries, or would
-// have carried, from the origin subject on which its send reached the role service. The lost
-// marker of a record with no copy is stored under it.
-func RecordDigest(record SendRecord, origin string) (native.PublicationDigest, error) {
-	return native.ComputePublicationDigest(record.StatedSender, native.MsgIDPublicationID(record.PublicationID), origin)
+// have carried, from the record's origin subject. The lost marker of a record with no copy is
+// stored under it.
+func RecordDigest(record SendRecord) (native.PublicationDigest, error) {
+	return native.ComputePublicationDigest(record.StatedSender, native.MsgIDPublicationID(record.PublicationID), record.OriginSubject)
 }
 
 // MarkerMsgID returns the message id of the gap marker of a publication: role-gap:<publication
@@ -412,9 +412,13 @@ func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p 
 // SettleSendRecord is the record end of a stored SEND record at key, read at read: the
 // compare-and-set that moves it to settled once lease shows its copy decided, at or below the
 // project's settled bound or inside its descriptor, with no pending decision of the project naming
-// it, and once its wake has landed. A record whose wake is pending, or whose copy is undecided,
-// refuses with ErrRecordState and stays stored.
-func SettleSendRecord(key string, read Entry, lease Lease) (SendRecord, Batch, error) {
+// it, and once its wake has landed. stored is the leader-stored copy at the record's sequence, nil
+// where the stream holds none there: a copy whose stored stream identity (its
+// Envoy-Mailbox-Stream-Id header) or publication id is not the record's is another message at a
+// reused sequence, and the record's copy is not decided; the stream's current identity is never
+// compared. A record whose wake is pending, or whose copy is undecided, refuses with
+// ErrRecordState and stays stored.
+func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
 		return SendRecord{}, Batch{}, err
@@ -428,8 +432,9 @@ func SettleSendRecord(key string, read Entry, lease Lease) (SendRecord, Batch, e
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record is %s, not stored", ErrRecordState, record.State)
 	case record.WakePending:
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
-	case state.StreamID != record.Copy.StreamID || state.Pending.names(record.Copy.Sequence) ||
-		record.Copy.Sequence > state.SettledThrough() && !state.Retention.Covers(record.Copy.Sequence):
+	case stored != nil && (stored.Sequence != record.Copy.Sequence || storedStreamID(*stored) != record.Copy.StreamID || stored.PublicationID != record.PublicationID):
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: the copy at %d is another message than the record's", ErrRecordState, record.Copy.Sequence)
+	case state.Pending.names(record.Copy.Sequence) || record.Copy.Sequence > state.SettledThrough() && !state.Retention.Covers(record.Copy.Sequence):
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the copy at %d is not decided", ErrRecordState, record.Copy.Sequence)
 	}
 	record.State = SendSettled

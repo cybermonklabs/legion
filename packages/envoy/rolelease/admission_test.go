@@ -1,6 +1,10 @@
 package rolelease_test
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,12 +18,28 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const admissionEnvelope = `{"event_id":"e-1","source":"agent","topic":"roles.INFRA.reviewer","payload":"hello"}`
+const (
+	admissionEnvelope = `{"event_id":"e-1","source":"agent","topic":"roles.INFRA.reviewer","payload":"hello"}`
+	recDirectOrigin   = "envoy.roles.v1.send.session.agent-1"
+	recListenerOrigin = "envoy.roles.v1.send.listener.listener-1"
+)
+
+func recKey(generation uint64, r rolelease.SendRecord) string {
+	if r.Caller == nil {
+		return rolelease.AdmissionKey(generation, rolelease.ImportedKeyHash(r.PublicationID))
+	}
+	return rolelease.AdmissionKey(generation, rolelease.SendKeyHash(*r.Caller, r.PublicationID))
+}
+
+func recControlKey(generation uint64, r rolelease.ControlRecord) string {
+	return rolelease.AdmissionKey(generation, rolelease.ControlKeyHash(r.ID))
+}
 
 func canonicalSend() rolelease.SendRecord {
 	return rolelease.SendRecord{
 		State:         rolelease.SendAccepting,
 		PublicationID: "pub-1",
+		OriginSubject: recListenerOrigin,
 		StatedSender:  recSender,
 		SenderKind:    rolelease.CallerSession,
 		Route:         rolelease.RouteListener,
@@ -44,6 +64,7 @@ func legacyForward() rolelease.SendRecord {
 	return rolelease.SendRecord{
 		State:         rolelease.SendAccepting,
 		PublicationID: "daemon-notice-3",
+		OriginSubject: recListenerOrigin,
 		SenderKind:    rolelease.CallerDaemon,
 		Route:         rolelease.RouteListener,
 		Caller:        &rolelease.SendingCaller{Kind: rolelease.CallerDaemon, Identity: "legion-daemon"},
@@ -66,6 +87,7 @@ func legacyForward() rolelease.SendRecord {
 
 func controlRecord(state rolelease.ControlState) rolelease.ControlRecord {
 	r := rolelease.ControlRecord{
+		ID:        "ctl-" + string(state),
 		State:     state,
 		Command:   `{"op":"release","role":"INFRA.reviewer"}`,
 		Digest:    recDigest,
@@ -124,7 +146,10 @@ func sendForms() []struct {
 	prefixed.Action.Mode = rolelease.ModeConnectedOnly
 	imported := storedSend()
 	imported.Caller, imported.StatedSender, imported.ReadUnknown, imported.WakePending, imported.WakeID = nil, "", true, false, ""
+	imported.OriginSubject = importSubject
 	imported.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour)}
+	direct := canonicalSend()
+	direct.Route, direct.OriginSubject = rolelease.RouteDirect, recDirectOrigin
 	retired := keep
 	retired.State = rolelease.SendStored
 	retired.Copy = &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 7, StoredAt: recAt(time.Second)}
@@ -136,11 +161,12 @@ func sendForms() []struct {
 	answered.WakePending, answered.WakeID, answered.ReadUnknown = false, "", true
 	answered.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 90, StoredAt: recAt(2 * time.Second)}
 	answered.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
-	return []struct {
+	forms := []struct {
 		name   string
 		record rolelease.SendRecord
 	}{
 		{"canonical-accepting", canonicalSend()},
+		{"canonical-direct", direct},
 		{"stored-wake-pending", storedSend()},
 		{"settled", settled},
 		{"admitted-refusal", refused},
@@ -156,6 +182,12 @@ func sendForms() []struct {
 		{"legacy-keep-bound-copy", bound},
 		{"canonical-stored-with-answer", answered},
 	}
+	for i, form := range forms {
+		if form.name != "stored-wake-pending" && form.name != "legacy-forward-open" {
+			forms[i].record.PublicationID = "pub-" + form.name
+		}
+	}
+	return forms
 }
 
 type creationCodec struct {
@@ -173,7 +205,7 @@ func encodeSend(t *testing.T, key string, r rolelease.SendRecord) []byte {
 }
 
 func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
-	key := rolelease.AdmissionKey(3, recIDHash)
+	key, storedKey := recKey(3, legacyForward()), recKey(3, storedSend())
 	actionValue := encodeSend(t, key, legacyForward())
 	decisions := map[string]rolelease.MoveDecision{
 		"stored-own-copy":          {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}},
@@ -190,14 +222,6 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		t.Fatal(err)
 	}
 	real := creationCodec{copyRecord: rolelease.CopyRecordToGeneration, decodeDecision: rolelease.DecodeMoveDecision}
-	createdAt := func(value []byte, key string) (time.Time, error) {
-		record, err := rolelease.DecodeAdmissionRecord(key, value)
-		if err != nil {
-			return time.Time{}, err
-		}
-		return record.Send.CreatedAt, nil
-	}
-
 	rows := []recRow[creationCodec]{
 		{"creation-time-fixed-size", func(creationCodec) error {
 			sizes := map[int]time.Time{}
@@ -228,6 +252,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		}},
 		{"creation-time-kept", func(codec creationCodec) error {
 			r := legacyForward()
+			r.Action.Mode = rolelease.ModeConnectedOnly
 			uncertain := r
 			uncertain.State = rolelease.SendUncertain
 			preempted := r
@@ -250,14 +275,14 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 					return fmt.Errorf("%s: the generation copy gives carried %t, %v", name, carried, err)
 				}
 				for step, data := range map[string][2]any{"restart": {key, again}, "generation copy": {copiedKey, copied}} {
-					at, err := createdAt(data[1].([]byte), data[0].(string))
-					if err != nil || !at.Equal(recNow) {
-						return fmt.Errorf("%s after its %s keeps the creation time %s, %v; want %s", name, step, at, err, recNow)
+					record, err := rolelease.DecodeAdmissionRecord(data[0].(string), data[1].([]byte))
+					if err != nil || !record.Send.CreatedAt.Equal(recNow) || record.Send.Action.Mode != rolelease.ModeConnectedOnly {
+						return fmt.Errorf("%s after its %s keeps %+v, %v; want creation time %s and mode %s", name, step, record.Send, err, recNow, rolelease.ModeConnectedOnly)
 					}
 				}
 			}
-			stored := encodeSend(t, key, storedSend())
-			copiedKey, copied, _, err := codec.copyRecord(key, stored, 4)
+			stored := encodeSend(t, storedKey, storedSend())
+			copiedKey, copied, _, err := codec.copyRecord(storedKey, stored, 4)
 			if err != nil {
 				return err
 			}
@@ -295,45 +320,47 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			return nil
 		}},
 		{"wake-mark", func(codec creationCodec) error {
-			stored := encodeSend(t, key, storedSend())
+			stored := encodeSend(t, storedKey, storedSend())
 			for name, value := range map[string][]byte{
 				"a mark without its wake id":   recSet(t, stored, "send.wake_id", recDelete),
 				"a wake id without the mark":   recSet(t, stored, "send.wake_pending", recDelete),
 				"a mark set false":             recSet(t, stored, "send.wake_pending", false),
 				"a wake id that is not random": recSet(t, stored, "send.wake_id", "wake-1"),
 			} {
-				if _, err := rolelease.DecodeAdmissionRecord(key, value); recDecodeError(err, rolelease.KindAdmission) != nil {
+				if _, err := rolelease.DecodeAdmissionRecord(storedKey, value); recDecodeError(err, rolelease.KindAdmission) != nil {
 					return fmt.Errorf("%s: %v", name, recDecodeError(err, rolelease.KindAdmission))
 				}
 			}
 			accepting := canonicalSend()
 			accepting.WakePending, accepting.WakeID = true, recWakeID
-			if _, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &accepting}); recDecodeError(err, rolelease.KindAdmission) != nil {
+			if _, err := rolelease.EncodeAdmissionRecord(recKey(3, accepting), rolelease.AdmissionRecord{Send: &accepting}); recDecodeError(err, rolelease.KindAdmission) != nil {
 				return fmt.Errorf("a wake pending before the copy's store: %v", recDecodeError(err, rolelease.KindAdmission))
 			}
 			return nil
 		}},
 		{"send-and-control-forms", func(creationCodec) error {
 			for _, form := range sendForms() {
-				data := encodeSend(t, key, form.record)
-				got, err := rolelease.DecodeAdmissionRecord(key, data)
+				formKey := recKey(3, form.record)
+				data := encodeSend(t, formKey, form.record)
+				got, err := rolelease.DecodeAdmissionRecord(formKey, data)
 				if err != nil || !reflect.DeepEqual(*got.Send, form.record) {
 					return fmt.Errorf("the %s record decodes as %+v, %v", form.name, got.Send, err)
 				}
 			}
 			for _, state := range []rolelease.ControlState{rolelease.ControlAdmitted, rolelease.ControlDispatched, rolelease.ControlStarted, rolelease.ControlDone, rolelease.ControlEffectUnknown, rolelease.ControlNeverExecuted} {
 				control := controlRecord(state)
-				data, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &control})
+				controlKey := recControlKey(3, control)
+				data, err := rolelease.EncodeAdmissionRecord(controlKey, rolelease.AdmissionRecord{Control: &control})
 				if err != nil {
 					return fmt.Errorf("the %s CONTROL: %w", state, err)
 				}
-				if got, err := rolelease.DecodeAdmissionRecord(key, data); err != nil || !reflect.DeepEqual(*got.Control, control) {
+				if got, err := rolelease.DecodeAdmissionRecord(controlKey, data); err != nil || !reflect.DeepEqual(*got.Control, control) {
 					return fmt.Errorf("the %s CONTROL decodes as %+v, %v", state, got.Control, err)
 				}
 			}
 			send, control := canonicalSend(), controlRecord(rolelease.ControlAdmitted)
 			for name, record := range map[string]rolelease.AdmissionRecord{"both kinds": {Send: &send, Control: &control}, "neither kind": {}} {
-				if _, err := rolelease.EncodeAdmissionRecord(key, record); recDecodeError(err, rolelease.KindAdmission) != nil {
+				if _, err := rolelease.EncodeAdmissionRecord(recKey(3, send), record); recDecodeError(err, rolelease.KindAdmission) != nil {
 					return fmt.Errorf("a record of %s: %v", name, recDecodeError(err, rolelease.KindAdmission))
 				}
 			}
@@ -341,6 +368,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		}},
 		{"control-start-identity", func(creationCodec) error {
 			closed := controlDoneAfterClose()
+			key := recControlKey(3, closed)
 			data, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &closed})
 			if err != nil {
 				return fmt.Errorf("a late result over a move's effect-unknown close: %w", err)
@@ -348,6 +376,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			if got, err := rolelease.DecodeAdmissionRecord(key, data); err != nil || !reflect.DeepEqual(*got.Control, closed) {
 				return fmt.Errorf("the done record over a close decodes as %+v, %v", got.Control, err)
 			}
+			key = recControlKey(3, controlRecord(rolelease.ControlStarted))
 			started, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: new(controlRecord(rolelease.ControlStarted))})
 			if err != nil {
 				return err
@@ -360,7 +389,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 				refused["an executor on a record that is "+string(state)] = r
 			}
 			for name, r := range refused {
-				if _, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &r}); recDecodeError(err, rolelease.KindAdmission) != nil {
+				if _, err := rolelease.EncodeAdmissionRecord(recControlKey(3, r), rolelease.AdmissionRecord{Control: &r}); recDecodeError(err, rolelease.KindAdmission) != nil {
 					return fmt.Errorf("%s: %v", name, recDecodeError(err, rolelease.KindAdmission))
 				}
 			}
@@ -398,6 +427,20 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 				copied, err = rolelease.EncodeAdmissionRecord(copiedKey, record)
 				return copiedKey, copied, true, err
 			}}},
+		{"change-the-delivery-mode-on-a-generation-copy", "creation-time-kept", creationCodec{decodeDecision: real.decodeDecision,
+			copyRecord: func(key string, value []byte, to uint64) (string, []byte, bool, error) {
+				copiedKey, copied, carried, err := rolelease.CopyRecordToGeneration(key, value, to)
+				if err != nil || !carried {
+					return copiedKey, copied, carried, err
+				}
+				record, err := rolelease.DecodeAdmissionRecord(copiedKey, copied)
+				if err != nil || record.Send.Action == nil {
+					return copiedKey, copied, true, err
+				}
+				record.Send.Action.Mode = rolelease.ModeOrdinary
+				copied, err = rolelease.EncodeAdmissionRecord(copiedKey, record)
+				return copiedKey, copied, true, err
+			}}},
 		{"accept-another-moves-decision", "move-decisions", creationCodec{copyRecord: real.copyRecord,
 			decodeDecision: func(activationID string, data []byte) (rolelease.MoveDecision, error) {
 				decision, err := rolelease.DecodeMoveDecision(recOtherMove, data)
@@ -411,23 +454,27 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 
 	recBubble(t, "vectors", func(t *testing.T) {
 		admissions := recVectors{Kind: rolelease.KindAdmission}
-		forms := map[string][]byte{}
+		forms, formKeys := map[string][]byte{}, map[string]string{}
 		for _, form := range sendForms() {
-			forms[form.name] = encodeSend(t, key, form.record)
-			admissions.valid("send-"+form.name, key, forms[form.name], nil)
+			formKeys[form.name] = recKey(3, form.record)
+			forms[form.name] = encodeSend(t, formKeys[form.name], form.record)
+			admissions.valid("send-"+form.name, formKeys[form.name], forms[form.name], nil)
 		}
 		for _, state := range []rolelease.ControlState{rolelease.ControlAdmitted, rolelease.ControlDispatched, rolelease.ControlStarted, rolelease.ControlDone, rolelease.ControlEffectUnknown, rolelease.ControlNeverExecuted} {
 			control := controlRecord(state)
-			data, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &control})
-			admissions.valid("control-"+string(state), key, data, err)
+			data, err := rolelease.EncodeAdmissionRecord(recControlKey(3, control), rolelease.AdmissionRecord{Control: &control})
+			admissions.valid("control-"+string(state), recControlKey(3, control), data, err)
 		}
-		doneAfterClose, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: new(controlDoneAfterClose())})
-		admissions.valid("control-done-after-a-close", key, doneAfterClose, err)
-		storedValue := encodeSend(t, key, storedSend())
-		controlValue, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: new(controlRecord(rolelease.ControlStarted))})
+		doneAfterClose, err := rolelease.EncodeAdmissionRecord(recControlKey(3, controlDoneAfterClose()), rolelease.AdmissionRecord{Control: new(controlDoneAfterClose())})
+		admissions.valid("control-done-after-a-close", recControlKey(3, controlDoneAfterClose()), doneAfterClose, err)
+		storedValue := encodeSend(t, storedKey, storedSend())
+		started := controlRecord(rolelease.ControlStarted)
+		controlKey := recControlKey(3, started)
+		controlValue, err := rolelease.EncodeAdmissionRecord(controlKey, rolelease.AdmissionRecord{Control: &started})
 		if err != nil {
 			t.Fatal(err)
 		}
+		importedValue := forms["imported-read-unknown"]
 		admissions.malformed("no-creation-time", key, string(recSet(t, actionValue, "send.created_at", recDelete)))
 		admissions.malformed("no-path", key, string(recSet(t, actionValue, "send.path", recDelete)))
 		admissions.malformed("action-path-without-action", key, string(recSet(t, actionValue, "send.action", recDelete)))
@@ -437,35 +484,49 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("forward-without-holder", key, string(recSet(t, actionValue, "send.action.holder", recDelete)))
 		admissions.malformed("prefixed-form-of-a-legacy-id", key, string(recSet(t, actionValue, "send.action.forward_id_form", "prefixed")))
 		admissions.malformed("daemon-send-without-notice-fields", key, string(recSet(t, actionValue, "send.daemon_notice", recDelete)))
-		admissions.malformed("no-caller-no-anchor", key, string(recSet(t, storedValue, "send.caller", recDelete)))
-		admissions.malformed("mark-without-wake-id", key, string(recSet(t, storedValue, "send.wake_id", recDelete)))
-		admissions.malformed("wake-id-without-mark", key, string(recSet(t, storedValue, "send.wake_pending", recDelete)))
-		admissions.malformed("stored-with-message", key, string(recSet(t, storedValue, "send.message", admissionEnvelope)))
-		admissions.malformed("sequence-above-2^53-1", key, string(recSet(t, storedValue, "send.copy.sequence", 9007199254740992)))
-		admissions.malformed("unknown-state", key, string(recSet(t, storedValue, "send.state", "delivered")))
-		admissions.malformed("unknown-member", key, string(recSet(t, storedValue, "send.credential", "secret")))
-		admissions.malformed("read-state-known", key, string(recSet(t, storedValue, "send.read_state", "known")))
-		admissions.malformed("retired-canonical-record", key, string(recSet(t, storedValue, "send.retired_to", map[string]any{"stream_id": recStream, "sequence": 41, "stored_at": rolelease.FormatFixedTime(recAt(time.Minute))})))
-		admissions.malformed("keep-deadline-on-a-canonical-copy", key, string(recSet(t, storedValue, "send.copy.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
-		admissions.malformed("refusal-answer-on-a-canonical-copy", key, string(recSet(t, storedValue, "send.answer", map[string]any{"outcome": "refused", "reason": "unclaimed"})))
-		admissions.malformed("keep-deadline-on-a-retirement", key, string(recSet(t, forms["legacy-keep-retired"], "send.retired_to.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
-		admissions.malformed("keep-deadline-on-an-import-anchor", key, string(recSet(t, forms["imported-read-unknown"], "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
-		admissions.malformed("keep-deadline-in-seconds", key, string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
-		admissions.malformed("both-kinds", key, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
-		admissions.malformed("started-without-executor", key, string(recSet(t, controlValue, "control.started_by", recDelete)))
-		admissions.malformed("executor-without-start-claim", key, string(recSet(t, recSet(t, recSet(t, controlValue, "control.state", "dispatched"), "control.started_at", recDelete), "control.started_by", map[string]any{"kind": "listener", "identity": "listener-17", "process": "proc-17"})))
-		admissions.malformed("executor-of-no-caller-kind", key, string(recSet(t, controlValue, "control.started_by.kind", "robot")))
-		admissions.malformed("executor-without-process", key, string(recSet(t, controlValue, "control.started_by.process", recDelete)))
-		admissions.malformed("executor-with-an-empty-process", key, string(recSet(t, controlValue, "control.started_by.process", "")))
-		admissions.malformed("listener-executor-with-a-session", key, string(recSet(t, controlValue, "control.started_by.session", recSession)))
-		admissions.malformed("executor-connection-in-place-of-identity", key, string(recSet(t, controlValue, "control.executor", "conn-17")))
-		admissions.malformed("done-without-start", key, string(recSet(t, recSet(t, controlValue, "control.state", "done"), "control.started_at", recDelete)))
-		admissions.malformed("never-executed-with-start", key, string(recSet(t, recSet(t, controlValue, "control.state", "never_executed"), "control.closed_by", recActivation)))
-		admissions.malformed("scope-out-of-order", key, string(recSet(t, controlValue, "control.scope", []any{"LEGION", "INFRA"})))
-		admissions.malformed("short-command-digest", key, string(recSet(t, controlValue, "control.command_digest", recDigest[:63])))
-		admissions.malformed("key-id-hash-uppercase", rolelease.AdmissionKey(3, strings.ToUpper(recIDHash)), string(storedValue))
-		admissions.malformed("key-without-generation", "adm."+recIDHash, string(storedValue))
-		admissions.malformed("empty", key, "")
+		admissions.malformed("no-caller-no-anchor", storedKey, string(recSet(t, storedValue, "send.caller", recDelete)))
+		admissions.malformed("caller-of-another-session", storedKey, string(recSet(t, storedValue, "send.caller.session", "ses_03other")))
+		admissions.malformed("caller-of-another-identity", storedKey, string(recSet(t, storedValue, "send.caller.identity", "agent-2")))
+		admissions.malformed("publication-of-another-id", storedKey, string(recSet(t, storedValue, "send.publication_id", "pub-2")))
+		admissions.malformed("imported-record-under-a-caller-key", storedKey, string(recSet(t, importedValue, "send.publication_id", storedSend().PublicationID)))
+		admissions.malformed("no-origin-subject", storedKey, string(recSet(t, storedValue, "send.origin_subject", recDelete)))
+		admissions.malformed("empty-origin-subject", storedKey, string(recSet(t, storedValue, "send.origin_subject", "")))
+		admissions.malformed("origin-subject-with-an-empty-token", storedKey, string(recSet(t, storedValue, "send.origin_subject", "envoy.roles..send")))
+		admissions.malformed("origin-subject-too-long", storedKey, string(recSet(t, storedValue, "send.origin_subject", strings.Repeat("a", native.SubjectMaxBytes+1))))
+		admissions.malformed("mark-without-wake-id", storedKey, string(recSet(t, storedValue, "send.wake_id", recDelete)))
+		admissions.malformed("wake-id-without-mark", storedKey, string(recSet(t, storedValue, "send.wake_pending", recDelete)))
+		admissions.malformed("stored-with-message", storedKey, string(recSet(t, storedValue, "send.message", admissionEnvelope)))
+		admissions.malformed("sequence-above-2^53-1", storedKey, string(recSet(t, storedValue, "send.copy.sequence", 9007199254740992)))
+		admissions.malformed("unknown-state", storedKey, string(recSet(t, storedValue, "send.state", "delivered")))
+		admissions.malformed("unknown-member", storedKey, string(recSet(t, storedValue, "send.credential", "secret")))
+		admissions.malformed("read-state-known", storedKey, string(recSet(t, storedValue, "send.read_state", "known")))
+		admissions.malformed("retired-canonical-record", storedKey, string(recSet(t, storedValue, "send.retired_to", map[string]any{"stream_id": recStream, "sequence": 41, "stored_at": rolelease.FormatFixedTime(recAt(time.Minute))})))
+		admissions.malformed("keep-deadline-on-a-canonical-copy", storedKey, string(recSet(t, storedValue, "send.copy.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("refusal-answer-on-a-canonical-copy", storedKey, string(recSet(t, storedValue, "send.answer", map[string]any{"outcome": "refused", "reason": "unclaimed"})))
+		admissions.malformed("keep-deadline-on-a-retirement", formKeys["legacy-keep-retired"], string(recSet(t, forms["legacy-keep-retired"], "send.retired_to.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("keep-deadline-on-an-import-anchor", formKeys["imported-read-unknown"], string(recSet(t, importedValue, "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("keep-deadline-in-seconds", formKeys["legacy-keep-bound-copy"], string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
+		admissions.malformed("imported-record-under-its-ids-control-key", rolelease.AdmissionKey(3, rolelease.ControlKeyHash("pub-imported-read-unknown")), string(importedValue))
+		admissions.malformed("both-kinds", storedKey, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
+		admissions.malformed("control-without-id", controlKey, string(recSet(t, controlValue, "control.id", recDelete)))
+		admissions.malformed("control-of-another-id", controlKey, string(recSet(t, controlValue, "control.id", "ctl-other")))
+		admissions.malformed("control-with-origin-subject", controlKey, string(recSet(t, controlValue, "control.origin_subject", recDirectOrigin)))
+		admissions.malformed("control-under-its-ids-imported-key", rolelease.AdmissionKey(3, rolelease.ImportedKeyHash(started.ID)), string(controlValue))
+		admissions.malformed("started-without-executor", controlKey, string(recSet(t, controlValue, "control.started_by", recDelete)))
+		admissions.malformed("executor-without-start-claim", controlKey, string(recSet(t, recSet(t, recSet(t, controlValue, "control.state", "dispatched"), "control.started_at", recDelete), "control.started_by", map[string]any{"kind": "listener", "identity": "listener-17", "process": "proc-17"})))
+		admissions.malformed("executor-of-no-caller-kind", controlKey, string(recSet(t, controlValue, "control.started_by.kind", "robot")))
+		admissions.malformed("executor-without-process", controlKey, string(recSet(t, controlValue, "control.started_by.process", recDelete)))
+		admissions.malformed("executor-with-an-empty-process", controlKey, string(recSet(t, controlValue, "control.started_by.process", "")))
+		admissions.malformed("listener-executor-with-a-session", controlKey, string(recSet(t, controlValue, "control.started_by.session", recSession)))
+		admissions.malformed("executor-connection-in-place-of-identity", controlKey, string(recSet(t, controlValue, "control.executor", "conn-17")))
+		admissions.malformed("done-without-start", controlKey, string(recSet(t, recSet(t, controlValue, "control.state", "done"), "control.started_at", recDelete)))
+		admissions.malformed("never-executed-with-start", controlKey, string(recSet(t, recSet(t, controlValue, "control.state", "never_executed"), "control.closed_by", recActivation)))
+		admissions.malformed("scope-out-of-order", controlKey, string(recSet(t, controlValue, "control.scope", []any{"LEGION", "INFRA"})))
+		admissions.malformed("short-command-digest", controlKey, string(recSet(t, controlValue, "control.command_digest", recDigest[:63])))
+		storedHash := rolelease.SendKeyHash(*storedSend().Caller, storedSend().PublicationID)
+		admissions.malformed("key-id-hash-uppercase", rolelease.AdmissionKey(3, strings.ToUpper(storedHash)), string(storedValue))
+		admissions.malformed("key-without-generation", "adm."+storedHash, string(storedValue))
+		admissions.malformed("empty", storedKey, "")
 		for _, name := range slices.Sorted(maps.Keys(decisions)) {
 			data, err := rolelease.EncodeMoveDecision(decisions[name])
 			admissions.valid("move-"+name, "", data, err)
@@ -725,4 +786,169 @@ func TestRoleSendAnswerDecisionIsStrict(t *testing.T) {
 		}},
 	}
 	recRunRows(t, answerDecision(rolelease.DecideRoleSendAnswer), rows, faults)
+}
+
+type admissionKeys struct {
+	caller   func(rolelease.SendingCaller, string) string
+	imported func(native.PublicationID) string
+	control  func(native.PublicationID) string
+}
+
+var realAdmissionKeys = admissionKeys{caller: rolelease.SendKeyHash, imported: rolelease.ImportedKeyHashOf, control: rolelease.ControlKeyHashOf}
+
+const admCallerKeyBytes = "0000000000000018656e766f792d726f6c652d63616c6c65722d6b65792d7631000000000000000773657373696f6e00000000000000076167656e742d31000000000000000c7365735f303273656e6465720100000000000000057075622d31"
+
+func admissionKeyFailures(keys admissionKeys) []string {
+	session := rolelease.VerifiedCaller{Kind: rolelease.CallerSession, Identity: "agent-1", Session: recSender, Process: "proc-9", Projects: []string{recProject}}
+	restarted, other := session, session
+	restarted.Process, other.Session = "proc-10", "ses_03other"
+	listener := rolelease.VerifiedCaller{Kind: rolelease.CallerListener, Identity: "listener-1", Process: "proc-77", Projects: []string{recProject}}
+	dispatch := rolelease.VerifiedCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch", Projects: []string{recProject}}
+	dispatchSession := dispatch
+	dispatchSession.Session = "ses_04dispatch"
+	operator := rolelease.VerifiedCaller{Kind: rolelease.CallerOperator, Identity: "operator-1", Projects: []string{recProject}}
+	preimage, _ := hex.DecodeString(admCallerKeyBytes)
+	callerKey := func(sender rolelease.VerifiedSender) string {
+		caller, _, _ := rolelease.SendingCallerOf(sender)
+		return keys.caller(rolelease.SendingCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session}, "pub-1")
+	}
+	vectors := []struct {
+		name, got, want string
+	}{
+		{"direct-session", callerKey(rolelease.VerifiedSender{Caller: session}), "6370433315e3d887595f0515c0aec1c5729387912ef41337ea7dedaaa83a3f47"},
+		{"delegated-session", callerKey(rolelease.VerifiedSender{Caller: listener, Delegated: &restarted}), "6370433315e3d887595f0515c0aec1c5729387912ef41337ea7dedaaa83a3f47"},
+		{"restarted-session", callerKey(rolelease.VerifiedSender{Caller: restarted}), "6370433315e3d887595f0515c0aec1c5729387912ef41337ea7dedaaa83a3f47"},
+		{"other-session", callerKey(rolelease.VerifiedSender{Caller: other}), "4f2e47f9a58ba073773950d2b0af5724fa34a1b5aa9e5b79c558a13427d5704b"},
+		{"dispatch", callerKey(rolelease.VerifiedSender{Caller: dispatch}), "db9f486f7855af865a3f0fcb7cdc2449fab7036d3e13bb54ec71664813477839"},
+		{"dispatch-with-a-session", callerKey(rolelease.VerifiedSender{Caller: dispatchSession}), "db9f486f7855af865a3f0fcb7cdc2449fab7036d3e13bb54ec71664813477839"},
+		{"operator", callerKey(rolelease.VerifiedSender{Caller: operator}), "ae204fa6c21f795927b99067162196cc38cb35c1539c98d88b83a9031d1276c1"},
+		{"imported-message-id", keys.imported(native.MsgIDPublicationID("pub-1")), "1a4d9352f1f53bb95793c685754f1da05f0d0209d9a469263f4338a1f41cdab3"},
+		{"imported-position", keys.imported(native.PositionPublicationID(recStream, 12)), "4608e4bd7e8383f5276249b9e9da46d8dafb5b8b337b6ad474e0234f3a3be3ac"},
+		{"imported-caller-key-bytes", keys.imported(native.MsgIDPublicationID(string(preimage))), "3ede179f0eff21a0835926fe55830082577689ee93dc1349ae2579b4e18948ee"},
+		{"control-message-id", keys.control(native.MsgIDPublicationID("pub-1")), "372bee982703110770424345426a875a1880be3ab29c345215e427ba8c4c2b7f"},
+	}
+	var failed []string
+	got := map[string]string{}
+	for _, v := range vectors {
+		got[v.name] = v.got
+		if v.got != v.want {
+			failed = append(failed, "adm: key vector "+v.name+" bytes differ")
+		}
+	}
+	for _, pair := range [][2]string{
+		{"imported-caller-key-bytes", "direct-session"},
+		{"imported-message-id", "direct-session"},
+		{"imported-message-id", "dispatch"},
+		{"imported-message-id", "operator"},
+		{"control-message-id", "imported-message-id"},
+		{"control-message-id", "direct-session"},
+	} {
+		if got[pair[0]] == got[pair[1]] {
+			failed = append(failed, "adm: key vector "+pair[0]+" equals "+pair[1])
+		}
+	}
+	return failed
+}
+
+func admissionKeyFaults() []struct {
+	name, row string
+	keys      admissionKeys
+} {
+	sum := func(parts ...[]byte) string {
+		h := sha256.Sum256(slices.Concat(parts...))
+		return hex.EncodeToString(h[:])
+	}
+	prefixed := func(s string) []byte {
+		return append(binary.BigEndian.AppendUint64(nil, uint64(len(s))), s...)
+	}
+	withCaller := func(caller func(rolelease.SendingCaller, string) string) admissionKeys {
+		keys := realAdmissionKeys
+		keys.caller = caller
+		return keys
+	}
+	withImported := func(imported func(native.PublicationID) string) admissionKeys {
+		keys := realAdmissionKeys
+		keys.imported = imported
+		return keys
+	}
+	session := func(c rolelease.SendingCaller) string {
+		if c.Kind == rolelease.CallerSession {
+			return c.Session
+		}
+		return ""
+	}
+	controlUnderImported := realAdmissionKeys
+	controlUnderImported.control = rolelease.ImportedKeyHashOf
+	return []struct {
+		name, row string
+		keys      admissionKeys
+	}{
+		{"encode-the-caller-key-without-its-own-tag", "adm: key vector direct-session bytes differ", withCaller(func(c rolelease.SendingCaller, pub string) string {
+			return sum(prefixed(string(c.Kind)), prefixed(c.Identity), prefixed(session(c)), []byte{byte(native.PublicationIDKindMsgID)}, prefixed(pub))
+		})},
+		{"encode-the-caller-key-without-length-prefixes", "adm: key vector direct-session bytes differ", withCaller(func(c rolelease.SendingCaller, pub string) string {
+			return sum([]byte("envoy-role-caller-key-v1"+string(c.Kind)+c.Identity+session(c)), []byte{byte(native.PublicationIDKindMsgID)}, []byte(pub))
+		})},
+		{"hash-the-id-alone-key-as-the-plain-sha-256-of-the-id", "adm: key vector imported-caller-key-bytes equals direct-session", withImported(func(id native.PublicationID) string {
+			return sum([]byte(id.Text))
+		})},
+		{"hash-the-id-alone-key-without-its-own-tag", "adm: key vector imported-message-id bytes differ", withImported(func(id native.PublicationID) string {
+			return sum([]byte{byte(id.Kind)}, prefixed(id.Text))
+		})},
+		{"key-control-records-under-the-id-alone-tag", "adm: key vector control-message-id equals imported-message-id", controlUnderImported},
+	}
+}
+
+func admissionDecodeFaults() []struct {
+	name, row string
+	decode    valueDecoder
+} {
+	edited := func(edit func(send, control map[string]any)) valueDecoder {
+		return func(key string, value []byte) (rolelease.Record, error) {
+			var doc map[string]any
+			if info, err := rolelease.ParseKey(key); err == nil && info.Kind == rolelease.KindAdmission && json.Unmarshal(value, &doc) == nil {
+				send, _ := doc["send"].(map[string]any)
+				control, _ := doc["control"].(map[string]any)
+				edit(send, control)
+				value, _ = json.Marshal(doc, json.Deterministic(true))
+			}
+			return rolelease.DecodeValue(key, value)
+		}
+	}
+	return []struct {
+		name, row string
+		decode    valueDecoder
+	}{
+		{"accept-a-send-record-whose-caller-and-publication-id-give-another-key", "adm: caller-of-another-session refuses", func(key string, value []byte) (rolelease.Record, error) {
+			var doc struct {
+				Send *struct {
+					PublicationID string `json:"publication_id"`
+					Caller        *struct {
+						Kind     rolelease.CallerKind `json:"kind"`
+						Identity string               `json:"identity"`
+						Session  string               `json:"session"`
+					} `json:"caller"`
+				} `json:"send"`
+			}
+			info, err := rolelease.ParseKey(key)
+			if err == nil && info.Kind == rolelease.KindAdmission && json.Unmarshal(value, &doc) == nil && doc.Send != nil && doc.Send.Caller != nil {
+				caller := rolelease.SendingCaller{Kind: doc.Send.Caller.Kind, Identity: doc.Send.Caller.Identity, Session: doc.Send.Caller.Session}
+				key = rolelease.AdmissionKey(info.Generation, rolelease.SendKeyHash(caller, doc.Send.PublicationID))
+			}
+			return rolelease.DecodeValue(key, value)
+		}},
+		{"accept-a-send-record-without-origin-subject", "adm: no-origin-subject refuses", edited(func(send, _ map[string]any) {
+			if send != nil && send["origin_subject"] == nil {
+				send["origin_subject"] = recDirectOrigin
+			}
+		})},
+		{"accept-a-control-record-with-origin-subject", "adm: control-with-origin-subject refuses", edited(func(_, control map[string]any) {
+			delete(control, "origin_subject")
+		})},
+		{"accept-an-origin-subject-that-validOriginSubject-refuses", "adm: origin-subject-with-an-empty-token refuses", edited(func(send, _ map[string]any) {
+			if subject, ok := send["origin_subject"].(string); ok && strings.Contains(subject, "..") {
+				send["origin_subject"] = recDirectOrigin
+			}
+		})},
+	}
 }

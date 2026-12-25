@@ -52,27 +52,28 @@ type CopyEvidence struct {
 }
 
 // ReceiptOutcome is the outcome of a receipt or a recipient refusal in the core's own terms.
-// Unseen, Mismatched, UnknownCopy and InputClaimed carry no reason of the shared receipt answer:
-// their mapping to it is not decided here.
+// NotOwed and InputClaimed are refusals whose reasons the shared receipt answer does not carry:
+// Answer maps neither, and the role service's adapter maps each onto the shared answer.
 type ReceiptOutcome string
 
 // The receipt outcomes. Committed moves the project's position and is the one outcome that earns
 // delivery credit; Settled is the canonical no-op success with the project's current position;
 // Retry writes nothing; OtherHolder and OtherPair refuse a caller that is not the holder at the
-// lease's pair. Unseen refuses a copy whose project the holder's current token does not see,
-// Mismatched a request whose project or publication id is not the copy's, and UnknownCopy a copy
-// that neither the stream nor a record holds and that the named project's progress does not pass.
-// InputClaimed refuses a recipient refusal of a copy that the project's input owner binds, and
-// RefusalInstalled is a recipient refusal's install, answered retry until it completes.
+// lease's pair. NotOwed refuses with the reason not_owed, writes nothing and names no position,
+// floor or pending state: a copy whose project the holder's current token does not see, a request
+// whose project or publication id is not the copy's, and a copy that neither the stream nor a
+// record holds and that the named project's progress does not pass. InputClaimed refuses with the
+// reason input_claimed a recipient refusal of a copy that the project's input owner binds: it
+// writes nothing, the hold stays, and the refusal stays pending at its caller, which sends it
+// again until the host clears its claim. RefusalInstalled is a recipient refusal's install,
+// answered retry until it completes.
 const (
 	ReceiptCommitted        ReceiptOutcome = "committed"
 	ReceiptSettled          ReceiptOutcome = "settled"
 	ReceiptRetry            ReceiptOutcome = "retry"
 	ReceiptOtherHolder      ReceiptOutcome = "other_holder"
 	ReceiptOtherPair        ReceiptOutcome = "other_pair"
-	ReceiptUnseen           ReceiptOutcome = "unseen"
-	ReceiptMismatched       ReceiptOutcome = "mismatched"
-	ReceiptUnknownCopy      ReceiptOutcome = "unknown_copy"
+	ReceiptNotOwed          ReceiptOutcome = "not_owed"
 	ReceiptInputClaimed     ReceiptOutcome = "input_claimed"
 	ReceiptRefusalInstalled ReceiptOutcome = "refusal_installed"
 )
@@ -109,8 +110,7 @@ type ReceiptDecision struct {
 }
 
 // Answer returns the decision as the shared receipt answer to the receipt of receiptSeq. It
-// reports false for Unseen, Mismatched, UnknownCopy and InputClaimed, whose reasons the shared
-// answer does not carry yet.
+// reports false for NotOwed and InputClaimed, whose reasons the shared answer does not carry.
 func (d ReceiptDecision) Answer(receiptSeq uint64) (native.RoleReceiptAnswer, bool) {
 	answer := native.RoleReceiptAnswer{ReceiptSeq: receiptSeq}
 	switch d.Outcome {
@@ -233,6 +233,7 @@ type receiptCase struct {
 	state       ProjectState
 	publication string
 	stream      string
+	stored      string
 }
 
 func settledAnswer(state ProjectState, seq uint64) ReceiptDecision {
@@ -272,37 +273,34 @@ func checkReceipt(read LeaseRead, req ReceiptRequest, evidence CopyEvidence) (re
 	case evidence.Stored != nil:
 		project, ok := copyProjectOf(r.Lease.Role, *evidence.Stored)
 		if !ok || evidence.Stored.Sequence != req.Sequence {
-			return end(ReceiptMismatched)
+			return end(ReceiptNotOwed)
 		}
-		c.project, c.publication, c.stream = project, evidence.Stored.PublicationID, evidence.Stored.StreamID
+		c.project, c.publication, c.stream, c.stored = project, evidence.Stored.PublicationID, evidence.Stored.StreamID, storedStreamID(*evidence.Stored)
 	case evidence.Record != nil:
 		record := evidence.Record
 		if record.Role != r.Lease.Role || record.Copy == nil || record.Copy.Sequence != req.Sequence {
-			return end(ReceiptMismatched)
+			return end(ReceiptNotOwed)
 		}
-		c.project, c.publication, c.stream = record.Project, record.PublicationID, record.Copy.StreamID
+		c.project, c.publication, c.stream, c.stored = record.Project, record.PublicationID, record.Copy.StreamID, record.Copy.StreamID
 	default:
 		if !req.Scope.Sees(req.Project) {
-			return end(ReceiptUnseen)
+			return end(ReceiptNotOwed)
 		}
 		state := a.Projects[req.Project]
 		if req.Sequence <= state.SettledThrough() || state.Retention.Covers(req.Sequence) {
 			d := settledAnswer(state, req.Sequence)
 			return receiptCase{}, &d, nil
 		}
-		return end(ReceiptUnknownCopy)
+		return end(ReceiptNotOwed)
 	}
-	switch {
-	case !req.Scope.Sees(c.project):
-		return end(ReceiptUnseen)
-	case c.project != req.Project || c.publication != req.PublicationID:
-		return end(ReceiptMismatched)
+	if !req.Scope.Sees(c.project) || c.project != req.Project || c.publication != req.PublicationID {
+		return end(ReceiptNotOwed)
 	}
 	state, held := a.Projects[c.project]
 	switch {
 	case !held:
 		state = ProjectState{StreamID: c.stream}
-	case state.StreamID != c.stream:
+	case evidence.Stored != nil && state.StreamID != c.stream:
 		return end(ReceiptRetry)
 	}
 	c.state = state
@@ -329,11 +327,13 @@ func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan Pref
 // the caller is the holder at the lease's pair (OtherHolder, OtherPair), even for a sequence below
 // the position. It then takes the project and publication id from the leader-stored copy at the
 // named sequence, or from the copy's admission record once the copy has left the stream, never
-// from the request: a copy whose project the holder's current token does not see is Unseen, and a
-// request that names another project or publication id is Mismatched, before any no-op success.
-// A copy that neither holds is Settled only where the token sees the named project and its
-// handled position, floor or descriptor passes the sequence, and UnknownCopy otherwise. A copy
-// that a pending recipient refusal names, or that comes after one, waits for that refusal (Retry).
+// from the request: a copy whose project the holder's current token does not see, and a request
+// that names another project or publication id, is NotOwed, before any no-op success. A copy that
+// neither holds is Settled only where the token sees the named project and its handled position,
+// floor or descriptor passes the sequence, and NotOwed otherwise. A stored copy read under another
+// stream identity than the project's waits (Retry); a record's copy keeps the identity stored with
+// it. A copy that a pending recipient refusal names, or that comes after one, waits for that
+// refusal (Retry).
 // A copy at or below the project's settled bound, or inside its descriptor, is Settled with no
 // write, no delivery credit and no descriptor removed. Otherwise the copy's accepting admission
 // is completed first, and the stored-prefix rule applies through scan: an earlier data copy of

@@ -169,12 +169,14 @@ type EvidenceCopy struct {
 	SameMessage bool
 }
 
-// ExecutionEvidence is what an execution found after its turn: the action's binding, and the copies
-// that the evidence read or, once Published, the act's publish met.
+// ExecutionEvidence is what an execution found after its turn: the action's binding, the copies
+// that the evidence read or, once Published, the act's publish met, and the holder facts that it
+// observed (nil for no holder).
 type ExecutionEvidence struct {
 	Binding   *FenceBinding
 	Copies    []EvidenceCopy
 	Published bool
+	Holder    *HolderSnapshot
 }
 
 // ActStep is what an execution does after its turn.
@@ -199,21 +201,27 @@ type ActDecision struct {
 	Copy    *StoredCopy
 }
 
-// DecideAct decides an execution from the evidence found after its turn, before any policy: the
-// binding; the action's own copy, whose stamp is the action's publication digest (for a forward,
-// with its subject and forward digest verified); another publication's verified copy of the same
-// message, a forward's occurrence with another stamp or none or a keep's live copy, which makes a
-// foreign_duplicate or repeat binding; a forward occurrence whose subject or forward digest does not
-// verify, a pre-emption. Only then does refusal, the act's policy refusal, make a refused binding;
-// otherwise the act publishes.
-func DecideAct(action LegacyAction, digest string, ev ExecutionEvidence, refusal *SelectedAnswer) (ActDecision, error) {
+// DecideAct decides an execution of record's open legacy action from the evidence found after its
+// turn, before any policy: the binding; the action's own copy, whose stamp is the action's
+// publication digest (for a forward, with its subject and forward digest verified); another
+// publication's verified copy of the same message, a forward's occurrence with another stamp or
+// none or a keep's live copy, which makes a foreign_duplicate or repeat binding; a forward
+// occurrence whose subject or forward digest does not verify, a pre-emption. Only then does the
+// act's policy apply, from the delivery mode that the action records, the record's sender kind and
+// the observed holder, with no mode input: a connected_only or daemon send with no live holder
+// makes a refused binding, session_stopped, unclaimed or holder_lapsed; otherwise the act
+// publishes.
+func DecideAct(record SendRecord, digest string, ev ExecutionEvidence) (ActDecision, error) {
+	if !openAction(record) {
+		return ActDecision{}, fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
+	}
 	if b := ev.Binding; b != nil {
 		if b.Digest != digest {
 			return ActDecision{}, fmt.Errorf("%w: the binding names digest %s", ErrRecordState, b.Digest)
 		}
 		return ActDecision{Step: ActSettle, Binding: b}, nil
 	}
-	forward := action.Kind == ActionForward
+	forward := record.Action.Kind == ActionForward
 	for _, c := range ev.Copies {
 		if c.Stamp == digest && (!forward || c.SubjectOK && c.DigestOK) {
 			return ActDecision{Step: ActOwnCopy, Copy: &c.Copy}, nil
@@ -233,7 +241,7 @@ func DecideAct(action LegacyAction, digest string, ev ExecutionEvidence, refusal
 	if ev.Published {
 		return ActDecision{}, fmt.Errorf("%w: the publish met no copy that settles or pre-empts the action", ErrRecordState)
 	}
-	if refusal != nil {
+	if refusal := holderRefusal(record.SenderKind, record.Action.Mode, ev.Holder); refusal != nil {
 		binding := FenceBinding{Digest: digest, Kind: BindingRefused, Answer: refusal}
 		if _, err := EncodeFenceBinding(binding); err != nil {
 			return ActDecision{}, err

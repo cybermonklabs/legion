@@ -994,8 +994,8 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				return fmt.Errorf("the sweep at hour 72 writes back %d ends and deletes %d links, want no write-back and one delete", len(sweep.WriteBacks), len(sweep.Deletes))
 			}
 			del := sweep.Deletes[0]
-			if del.Class != rolelease.Settling || len(del.Ops) != 1 || del.Ops[0].Op != rolelease.OpDelete || del.Ops[0].Key != key || del.Ops[0].Revision != entry.Revision {
-				return fmt.Errorf("the sweep's delete is %+v, want one settling delete of %s at revision %d", del, key, entry.Revision)
+			if del.Class != "" || len(del.Ops) != 1 || del.Ops[0].Op != rolelease.OpDelete || del.Ops[0].Key != key || del.Ops[0].Revision != entry.Revision {
+				return fmt.Errorf("the sweep's delete is %+v, want one delete of %s at revision %d with no class", del, key, entry.Revision)
 			}
 			if _, err := w.links.Apply(context.Background(), del); err != nil {
 				return err
