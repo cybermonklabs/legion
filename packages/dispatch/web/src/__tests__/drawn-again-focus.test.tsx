@@ -1,16 +1,23 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: one `fireEvent.change` puts the reader's words in the box; user-event's own typing and paste let this shell's background reads land outside the harness's act, and the row needs the words, not the keystrokes. Every press of these rows is user-event's.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { api } from "../api/client";
 import { AuthGate } from "../app";
+import { decision } from "../features/decision-card/decision-fixture";
 import { answeredAsk } from "../features/inbox/ask-card-fixture";
-import { issueDetails } from "../features/issue-page/decisions-filter/decisions-fixtures";
+import {
+  decisionsRead,
+  issueDetails,
+} from "../features/issue-page/decisions-filter/decisions-fixtures";
 import { presetPath } from "../features/issue-page/issue-address";
 import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
+import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
+import { buildIssuePath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
 import { ROUTE_LOADERS } from "../route-table";
 import { nextFrame } from "./frames";
@@ -52,6 +59,9 @@ function focusedRow(): string | null {
   return document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null;
 }
 
+/** The words the reader puts in a box these rows open. */
+const DRAFT = "A draft of mine.";
+
 /** The row the Decisions view draws for the seeded open question. */
 function askRow(): Element | null {
   return document.querySelector('[data-decisions-body] [data-node-id="ask-open"]');
@@ -61,7 +71,11 @@ function askRow(): Element | null {
  *  route of the navigation loads on demand (`route-data.ts`), so a move to it leaves this page
  *  hidden under the shell's fallback until the row lets that code through. A row of this file
  *  holds a route of its own, since the loader keeps what it has loaded for the whole process. */
-function shellAt(at: string, asks: boolean, holds: "agents" | "inbox" = "inbox"): QueryClient {
+function shellAt(
+  at: string,
+  reads: "asks" | "foot" | "threads",
+  holds: "agents" | "inbox" | "machines" | "settings" = "inbox"
+): QueryClient {
   window.matchMedia = ((query: string) =>
     ({
       addEventListener: () => {},
@@ -102,7 +116,7 @@ function shellAt(at: string, asks: boolean, holds: "agents" | "inbox" = "inbox")
       legion_registry: "ok",
       people: [],
     }),
-    ...(asks
+    ...(reads === "asks"
       ? [
           spyOn(api, "listIssueAsks").mockResolvedValue([
             {
@@ -116,11 +130,13 @@ function shellAt(at: string, asks: boolean, holds: "agents" | "inbox" = "inbox")
             },
           ]),
         ]
-      : [
-          spyOn(api, "listCommentThreads").mockResolvedValue({ before: null, threads: [] }),
-          spyOn(api, "listMessageThreads").mockResolvedValue({ before: null, threads: [] }),
-          spyOn(api, "listAskThreads").mockResolvedValue({ before: null, threads: [] }),
-        ]),
+      : reads === "foot"
+        ? [spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([decision("untied")]))]
+        : [
+            spyOn(api, "listCommentThreads").mockResolvedValue(commentThreads),
+            spyOn(api, "listMessageThreads").mockResolvedValue({ before: null, threads: [] }),
+            spyOn(api, "listAskThreads").mockResolvedValue({ before: null, threads: [] }),
+          ]),
   ];
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -148,7 +164,7 @@ async function awayAndBack(to = "/"): Promise<void> {
 }
 
 test("a view with no addressed item opens on its first row again when the shell draws it again", async () => {
-  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, true);
+  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, "asks");
 
   await screen.findByTestId("issue-column");
   await act(nextFrame);
@@ -169,8 +185,8 @@ test("a view with no addressed item opens on its first row again when the shell 
   );
 });
 
-test("a box the reader opened takes the focus again when the shell draws it again", async () => {
-  shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, false, "agents");
+test("a box the reader opened keeps its words and takes the focus again when the shell draws it again", async () => {
+  shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, "threads", "agents");
 
   const reader = userEvent.setup();
   await reader.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
@@ -178,12 +194,15 @@ test("a box the reader opened takes the focus again when the shell draws it agai
     name: THREADS_WORDS.message_box,
   })) as HTMLTextAreaElement;
   await waitFor(() => expect(document.activeElement).toBe(field));
+  await act(async () => fireEvent.change(field, { target: { value: DRAFT } }));
+  expect(field.value, "the reader's words did not reach the box").toBe(DRAFT);
 
   await awayAndBack("/agents");
   expect(
     await screen.findByRole("textbox", { name: THREADS_WORDS.message_box }),
-    "the shell drew another box rather than the one the reader opened, so its words are gone too"
+    "the shell drew another box rather than the one the reader opened"
   ).toBe(field);
+  expect(field.value, "the box drawn again lost the reader's words").toBe(DRAFT);
   await act(nextFrame);
   await act(nextFrame);
   await waitFor(
@@ -194,7 +213,7 @@ test("a box the reader opened takes the focus again when the shell draws it agai
 
 test("a second visit to the row an address names takes that row again", async () => {
   const plain = `${presetPath(issue.key, "decisions")}?issue_page=new`;
-  shellAt(`${plain}&ask=ask-open`, true);
+  shellAt(`${plain}&ask=ask-open`, "asks");
 
   await screen.findByTestId("issue-column");
   await act(nextFrame);
@@ -215,4 +234,80 @@ test("a second visit to the row an address names takes that row again", async ()
   await waitFor(() => expect(focusedRow(), "the second visit took no row").toBe("ask-open"), {
     timeout: 5_000,
   });
+});
+
+test("a view that draws only its foot takes the foot's focus again when the shell draws it again", async () => {
+  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, "foot", "machines");
+
+  await screen.findByTestId("issue-column");
+  await act(nextFrame);
+  const foot = await waitFor(() => {
+    const control = document.querySelector<HTMLElement>("[data-decisions-foot] button");
+    expect(control, "the view drew no foot").not.toBeNull();
+    return control as HTMLElement;
+  });
+  expect(
+    document.querySelectorAll("[data-decisions-body] [data-node-row]"),
+    "the view drew a row, so its foot is not what the opening places"
+  ).toHaveLength(0);
+  await waitFor(() => expect(document.activeElement, "the view opened on no foot").toBe(foot), {
+    timeout: 5_000,
+  });
+
+  await awayAndBack("/machines");
+  await screen.findByTestId("issue-column");
+  await act(nextFrame);
+  await act(nextFrame);
+  expect(
+    document.querySelector("[data-decisions-foot] button"),
+    "the shell drew another foot rather than the one it had"
+  ).toBe(foot);
+  await waitFor(
+    () => expect(document.activeElement, "the view drawn again left its foot unfocused").toBe(foot),
+    { timeout: 5_000 }
+  );
+});
+
+test("a reply the reader opened in a record keeps its words and takes the focus again when the shell draws it again", async () => {
+  const thread = commentThreads.threads[0];
+  const comment = thread === undefined ? undefined : thread.comment;
+  expect(comment, "the fixture holds no comment thread").toBeDefined();
+  const entry = comment?.id ?? "";
+  shellAt(
+    `${buildIssuePath({ key: issue.key, kind: "threads", record: entry })}?issue_page=new`,
+    "threads",
+    "settings"
+  );
+
+  const reader = userEvent.setup();
+  const row = await waitFor(() => {
+    const drawn = document.querySelector<HTMLElement>(`[data-thread-entry="${entry}"]`);
+    expect(drawn, "the record drew no entry for the fixture's comment").not.toBeNull();
+    return drawn as HTMLElement;
+  });
+  const open = row.querySelector<HTMLElement>("button[data-entry-reply]");
+  expect(open, "the entry draws no Reply").not.toBeNull();
+  await reader.click(open as HTMLElement);
+  const field = await waitFor(() => {
+    const box = document.querySelector<HTMLTextAreaElement>(
+      `[data-thread-box="${entry}"] textarea`
+    );
+    expect(box, "Reply opened no box").not.toBeNull();
+    return box as HTMLTextAreaElement;
+  });
+  await waitFor(() => expect(document.activeElement, "Reply took no focus").toBe(field));
+  await act(async () => fireEvent.change(field, { target: { value: DRAFT } }));
+
+  await awayAndBack("/settings");
+  expect(
+    document.querySelector(`[data-thread-box="${entry}"] textarea`),
+    "the shell drew another box rather than the one the reader opened"
+  ).toBe(field);
+  expect(field.value, "the box drawn again lost the reader's words").toBe(DRAFT);
+  await act(nextFrame);
+  await act(nextFrame);
+  await waitFor(
+    () => expect(document.activeElement, "the reply drawn again took no focus").toBe(field),
+    { timeout: 5_000 }
+  );
 });

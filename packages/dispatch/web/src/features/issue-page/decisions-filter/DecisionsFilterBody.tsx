@@ -32,6 +32,7 @@ import {
 import { parseNodeReference } from "../../refs/routes";
 import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { useLandingLifecycle } from "../address-landing";
+import { useDrawing } from "../drawing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -291,21 +292,25 @@ export function DecisionsFilterBody({
     },
     [placeFoot]
   );
-  const footReached = useRef(false);
+  // The foot's own opening is the view's one placing where it draws no row, so it belongs to each
+  // drawing of the page (`../drawing.ts`): it holds the drawing it was reached for, not whether it
+  // was reached at all.
+  const footDrawing = useDrawing();
+  const footReached = useRef<number | undefined>(undefined);
   const footAgain = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (footReached.current) return;
+    if (footReached.current === footDrawing) return;
     if (
       opening.current?.signal.aborted === true ||
       addressActs?.current?.signal.aborted === true ||
       reveal !== undefined ||
       !focusIsLoose(body.current)
     ) {
-      footReached.current = true;
+      footReached.current = footDrawing;
       return;
     }
     if (!readsHeld) return;
-    footReached.current = true;
+    footReached.current = footDrawing;
     if (!placeFoot()) return;
     footAgain.current = requestAnimationFrame(() => {
       footAgain.current = undefined;
