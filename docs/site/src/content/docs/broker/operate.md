@@ -2922,6 +2922,39 @@ gets one until the broker is rolled forward again.
   forge a record, so its access control is part of the broker's. Whoever can tag (or annotate) a
   secret under the namespace decides who gets it, so that write access is part of the broker's too.
 
+## The airlock's TLS port
+
+An Agent Substrate actor reaches the airlock's proxy through its egress gateway, which passes the
+broker only as TLS with a matching server name. For it, the broker binds a second proxy port that
+takes proxy requests inside TLS (TLS 1.2 or later, HTTP/1.1 only), beside the cleartext port that
+`BROKER_AIRLOCK_PROXY_URL` names, which stays as it is.
+
+| Setting | What it is |
+| --- | --- |
+| `BROKER_AIRLOCK_TLS_LISTEN_ADDR` | The TLS port's `host:port`. It may not share a port with the edge ([The edge](#the-edge-device-login-from-outside-the-private-network)). |
+| `BROKER_AIRLOCK_TLS_CERT_FILE` | The PEM certificate chain the port presents, for the name the actors' clients dial and verify. |
+| `BROKER_AIRLOCK_TLS_KEY_FILE` | The PEM private key of that certificate. |
+
+The three are set together or not at all, and only on a broker whose profiles file gives the
+airlock a proxy port; otherwise the boot is refused. A certificate or key that cannot be read
+refuses the boot too. The broker reads the pair once, at start, so it serves a renewed certificate
+only after a restart: renew it, then roll the pods, before the old one ends.
+
+The port serves the same grants as the cleartext port but carries only bound hosts, and only as
+tunnels: a `CONNECT` to a host no grant of the enrollment binds, and every plain-HTTP request, is
+refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host
+and port other than the ones its grant binds), before anything is dialled. So the actor's egress policy
+stays its only allowlist, and a client that proxies through this port reaches through it only
+grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)). An actor names the port to
+`agent-secrets` in `CIPHER_AIRLOCK_TLS_URL`: `https://`, the name the certificate carries, and the
+port. A command released behind the airlock then proxies through it directly. curl verifies its
+certificate by the airlock's roots alone, the ones the release carries. git verifies it by those and
+by libcurl's built-in CA directory (the machine's roots, `/etc/ssl/certs` on Debian), since git has
+no proxy CA directory setting; a Go program by those, its own trusted roots and its CA directories
+(`/etc/ssl/certs`, or `SSL_CERT_DIR`), since Go has one root set for the proxy and the origin. So
+sign the certificate with the airlock's authority. A client that cannot use a TLS proxy, such as
+Python's `urllib` or GNU Wget, cannot use the port.
+
 ## The edge: device login from outside the private network
 
 A person outside the deployment's private network, with no way onto it, logs a machine in through
@@ -2940,7 +2973,7 @@ launcher credential the approval mints works as any other.
 
 | Setting | What it is |
 | --- | --- |
-| `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR` or `BROKER_AIRLOCK_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
+| `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR`, `BROKER_AIRLOCK_LISTEN_ADDR` or `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
 | `BROKER_EDGE_URL` | The broker's address as the edge's callers reach it, an absolute URL with no path, whose origin is not `BROKER_PUBLIC_URL`'s. The two are compared as a DPoP proof's `htu` is, the scheme and the host in any case and the scheme's default port the same as none, so `https://secrets.example:443` is refused beside `https://secrets.example`. A login made at the edge signs its request object for this audience, and every DPoP proof sent there names this URL and the path, so a proof or request object made for one port is refused at the other. |
 | `BROKER_EDGE_MACHINE_LOGIN_URL` | The page the person types the code into, which a device authorization at the edge answers as its `verification_uri` in place of `BROKER_MACHINE_LOGIN_URL`: a page the person can reach from outside. |
 | `BROKER_SIGNIN_WORKSPACE_DOMAINS` | Optional: the other domains the Workspace owns beside `BROKER_SIGNIN_DOMAIN`, separated by commas. |
@@ -3596,7 +3629,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `oidc: discover the issuer; retrying in the background, and what needs it answers 503 meanwhile issuer=<issuer URL> error=…` | At ERROR, at most once a minute for each issuer: the background read of a cluster's issuer failed. The broker tries again with a wait that doubles from 1 second to 30 seconds, and reads the issuer at most once in 5 seconds. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
-| `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after); the edge, where the deployment has one (the line below); and the metrics port. |
+| `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after), and its TLS port, where the deployment has one (`airlock TLS proxy listening addr=<host:port>`, after that); the edge, where the deployment has one (the line below); and the metrics port. |
 | `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |
 | `proxy intermediate renewal serial=<hex> at=<time>` | At INFO, on a pod on a pool, right after each `proxy intermediate` line of an intermediate it takes: the moment it will ask for the next, while it holds the intermediate of this serial. That is `renew_before` before that intermediate's end (2 days), or 5 minutes after the pod took it where that is later. `at` is in UTC, RFC 3339, with a fraction of a second where the moment has one. |
