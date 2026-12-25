@@ -16,7 +16,7 @@ body: |-
   repository (the database, the stream, a rate limit) records nothing. A results read no
   longer answers the case `github_unreadable`, and `/healthz` no longer lists
   `github.ci_reconcile`. The `ci-reconcile` and `ci-verify` leases are gone, so the lease pool
-  holds 42 connections and a Dispatch process opens at most 134 (`store.LeasePoolSize`,
+  holds 44 connections and a Dispatch process opens at most 136 (`store.LeasePoolSize`,
   `store.ConnectionsPerProcess`). A listener with `ENVOY_CI_VERIFY=on` waits for a verification
   no Dispatch process now answers, so run every listener with it off. The `ci_lane_serving` view,
   its `serving` column, the `ci_reconcile_passes` table and the routes

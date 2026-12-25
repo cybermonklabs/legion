@@ -13,6 +13,7 @@ go_library(
         "deliveries.go",
         "file.go",
         "file_at.go",
+        "graphql_wait.go",
         "issue_close_events.go",
         "labels.go",
         "legacy_ci.go",

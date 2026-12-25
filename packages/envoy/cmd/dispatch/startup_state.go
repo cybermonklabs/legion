@@ -141,6 +141,8 @@ type startupLeases struct {
 	issueAskRepair          duty.Leases
 	redeliver               duty.Leases
 	windowReconcile         duty.Leases
+	windowReadinessRepair   duty.Leases
+	windowReadinessSweep    duty.Leases
 	mergeWindow             duty.Leases
 	architectureImport      duty.Leases
 	deliveryReconcile       duty.Leases

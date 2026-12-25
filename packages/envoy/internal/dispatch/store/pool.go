@@ -546,7 +546,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-eight names are leased. The thirteen timer loops also record each pass in duty_passes
+// Thirty names are leased. The thirteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -586,6 +586,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
+//   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
+//   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
@@ -640,7 +642,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // intake holds and renewals six more, and the push sender's hold and renewal two more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
-// A serving process opens at most 134 connections (ConnectionsPerProcess, including
+// The merge window readiness repair and sweep reserve two more leases.
+// A serving process opens at most 136 connections (ConnectionsPerProcess, including
 // healthRetirementAllowance). Count serving, surge and terminating pods and other clients
 // together, and read SHOW max_connections before changing replica or roll limits.
 //
@@ -656,7 +659,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 42
+const LeasePoolSize = 44
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

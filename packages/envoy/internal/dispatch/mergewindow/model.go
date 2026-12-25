@@ -215,6 +215,7 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 	Labels                            []string
 }
 

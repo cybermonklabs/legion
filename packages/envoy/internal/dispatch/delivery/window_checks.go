@@ -351,24 +351,27 @@ func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Su
 	return settlement, nil
 }
 
-func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
-	if then == nil {
-		return tx.Commit(ctx)
+func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error, written *windowSource) error {
+	var thenErr error
+	if then != nil {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if thenErr = then(savepoint); thenErr != nil {
+			if err := savepoint.Rollback(ctx); err != nil {
+				return errors.Join(thenErr, err)
+			}
+		} else if err := savepoint.Commit(ctx); err != nil {
+			return err
+		}
 	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	if thenErr := then(savepoint); thenErr != nil {
-		if err := savepoint.Rollback(ctx); err != nil {
+	if written != nil {
+		if err := invalidateWindowReadiness(ctx, tx, *written); err != nil {
 			return errors.Join(thenErr, err)
 		}
-		return errors.Join(thenErr, tx.Commit(ctx))
 	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return errors.Join(thenErr, tx.Commit(ctx))
 }
 
 // kept for one release: ci-polling-loops

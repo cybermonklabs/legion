@@ -43,6 +43,8 @@ func (startup *startupState) reserveLeases() {
 	leases.issueAskRepair = reserve("issue ask repair")
 	leases.redeliver = reserve("webhook redelivery")
 	leases.windowReconcile = reserve("merge window reconcile")
+	leases.windowReadinessRepair = reserve("merge window GitHub readiness repair")
+	leases.windowReadinessSweep = reserve("merge window GitHub readiness sweep")
 	leases.mergeWindow = reserve("merge window")
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
