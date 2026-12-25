@@ -148,7 +148,7 @@ export function mountDraft({
     body: edit?.body ?? seededDraft(seedMentions, fallbackBody, owner),
     changed: undefined,
     replacement: "",
-    taken: false,
+    taken: edit === undefined && fallbackBody !== "",
   };
   if (held !== undefined && !(heldElsewhere && kept !== undefined)) {
     if (
