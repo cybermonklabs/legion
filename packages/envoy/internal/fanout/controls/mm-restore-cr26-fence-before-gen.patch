@@ -1,0 +1,19 @@
+Control mm-restore-cr26-fence-before-gen of copy-rules CR26: a reconcile under a change puts its
+fanout-fence in envoy_session_marks while reconcile-gen does not stand yet, so the fence can land
+before partition 0's create of reconcile-gen.
+It must fail TestTheGenerationIsWrittenInItsOrder, its row "a bucket with no reconcile-gen gets
+generation 0 first":
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheGenerationIsWrittenInItsOrder$/^a_bucket_with_no_reconcile-gen' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_restore.go
++++ b/packages/envoy/internal/fanout/scan/marks_restore.go
+@@ -669,9 +669,6 @@
+ 	sessions, heldKeys := map[string]bool{}, map[string]bool{}
+ 	var fence uint64
+ 	if r.changed != "" {
+-		if !ids.hasGeneration {
+-			return errNoGeneration
+-		}
+ 		var err error
+ 		if fence, err = s.PutFence(ctx); err != nil {
+ 			l.holdFull(holdFence, isFull(err))

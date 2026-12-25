@@ -1,0 +1,20 @@
+Control mm-vproduction-check-read-drops-skipped-step of marks-v-production (5): a check mode that leaves a step that did not run out of steps.
+It must fail TestTheCheckReadModeExitsByItsSteps:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestTheCheckReadModeExitsByItsSteps$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/check_read_report.go
++++ b/packages/envoy/infra/fanoutcmd/check_read_report.go
+@@ -95,7 +95,12 @@
+ 	if err != nil {
+ 		return checkReadReport{}, err
+ 	}
+-	steps := []checkReadStep{clusterStep, deploymentStep, labelStep, refusedStep}
++	var steps []checkReadStep
++	for _, step := range []checkReadStep{clusterStep, deploymentStep, labelStep, refusedStep} {
++		if !step.Skipped {
++			steps = append(steps, step)
++		}
++	}
+ 	ok := true
+ 	for _, step := range steps {
+ 		ok = ok && step.OK

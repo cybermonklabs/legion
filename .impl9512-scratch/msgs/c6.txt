@@ -1,0 +1,15 @@
+fix(envoy): the applied answer names a context's last mail copy below the mark, never a marker (INFRA-9512)
+
+A context whose only message below P was its registration marker was answered
+with the marker's mailbox sequence as its last copy below the mark, since the
+registration marker carries the Envoy-Source-* headers. The owner freezes the
+agent once each context's handled mailbox_seq reaches that sequence, and
+nothing makes the native position's mailbox_seq reach the registration marker
+(INFRA-8631's rule advances it past a marker only after activation, and that
+marker is the activation point), so such a session's owner could wait forever.
+
+LastBelowP now names the last mail copy below P, 0 for a context with none;
+whether a context registered since the decision was registered below P still
+reads its registration marker. A gap marker below P stays stored for the
+library to read after the resume. INFRA-9512's architect ruled this reading
+(dispatch://INFRA-9512, comment 4597cbff).

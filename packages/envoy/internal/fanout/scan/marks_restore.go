@@ -253,10 +253,12 @@ func (l *marksLoop) postRestore(sid string, c restoreChange) {
 
 // identities is what one pass of the reconcile read of the mark stores: both stores' identities
 // now, the identity each store's record names of the other ("" where the record is missing), the
-// generation reconcile-gen holds (0 where absent) and marks-reconciled, found or not.
+// generation reconcile-gen holds (0 where absent) and whether it stands, and marks-reconciled,
+// found or not.
 type identities struct {
 	now, recorded native.MarkIdentities
 	generation    uint64
+	hasGeneration bool
 	reconciled    native.MarksReconciled
 	hasReconciled bool
 }
@@ -340,7 +342,7 @@ func (l *marksLoop) readIdentities(ctx context.Context, s MarkStore) (identities
 		if err != nil {
 			return identities{}, fmt.Errorf("scan: %s does not decode: %w", native.ReconcileGenKey, err)
 		}
-		ids.generation = g.Generation
+		ids.generation, ids.hasGeneration = g.Generation, true
 	}
 	if rec, err := s.ReadFanoutKey(ctx, native.MarksReconciledKey); err == nil && rec.Found {
 		if m, err := native.DecodeMarksReconciled(rec.Value); err == nil {
@@ -652,17 +654,24 @@ func (r *reconcileRun) stale(ids identities) bool {
 	return r.ids != ids
 }
 
+// errNoGeneration is a reconcile under a change that reads no reconcile-gen: partition 0 creates it
+// before any other write of the mark core in envoy_session_marks, so the fence waits for it.
+var errNoGeneration = errors.New("scan: reconcile-gen does not stand yet; the reconcile puts its fence once partition 0 has created it")
+
 // reconcileAll is the reconcile's listings and the settle of every listed session under r's
-// change: under a change, the fence first and the record and held.* listings of every partition,
-// each at or past the fence; then the partition's own markcopy.* and markheld.* keys, a held
-// session's stored change made the union with this one. Each session it cannot settle yet stays in
-// r.left; a session that held.* named and markheld.* does not has its held.<sid> deleted once it is
-// settled.
+// change: under a change, once reconcile-gen stands, the fence first and the record and held.*
+// listings of every partition, each at or past the fence; then the partition's own markcopy.* and
+// markheld.* keys, a held session's stored change made the union with this one. Each session it
+// cannot settle yet stays in r.left; a session that held.* named and markheld.* does not has its
+// held.<sid> deleted once it is settled.
 func (l *marksLoop) reconcileAll(ctx context.Context, s MarkStore, r *reconcileRun, ids identities) error {
 	p := l.p
 	sessions, heldKeys := map[string]bool{}, map[string]bool{}
 	var fence uint64
 	if r.changed != "" {
+		if !ids.hasGeneration {
+			return errNoGeneration
+		}
 		var err error
 		if fence, err = s.PutFence(ctx); err != nil {
 			l.holdFull(holdFence, isFull(err))

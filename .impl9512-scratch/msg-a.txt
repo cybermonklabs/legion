@@ -1,0 +1,7 @@
+test(envoy): a test cluster's members stop together (INFRA-9512)
+
+Each member's stop takes its own JetStream shutdown, up to seconds on a loaded
+machine, and the cluster's cleanups ran one after another. The cluster now
+runs its members' cleanups together, so its teardown takes its slowest
+member's: the marks world's teardown went from about 4.9 s to 1.1 s. The same
+cleanups run with the same time limits and the same failure report.
