@@ -881,6 +881,81 @@ test.each([
   }
 );
 
+const judgeFunctions = ["run_child", "cmd_judge"];
+
+function judgeStandIn(dir: string, ...lines: string[]) {
+  writeFileSync(path.join(dir, "judge"), ["#!/usr/bin/env bash", ...lines, ""].join("\n"), {
+    mode: 0o755,
+  });
+}
+
+test("rig.sh judge runs judge.ts as its child, with the shell's stdin, environment and the child's status, and the tree key's check still runs after it", () => {
+  const { run, dir } = treeKeyShell("rig-tree-key-judge");
+  const reads = 'read -r line; echo "judge saw $line, work $SKILL_SCENARIOS_WORK, args $*"';
+  const said = `judge saw from-stdin, work ${dir}/work, args ${dir}/judge.ts run ${dir}/run-one\n`;
+  const judge = () =>
+    run(
+      judgeFunctions,
+      "work=$1/work bun_bin=$1/judge here=$1",
+      'cmd_judge "$1/run-one" <<<from-stdin'
+    );
+  judgeStandIn(dir, reads, `echo tree-two >${JSON.stringify(path.join(dir, "key"))}`);
+  expect(judge()).toEqual({ code: 1, stdout: said, stderr: keyChanged, scans: 2 });
+  judgeStandIn(dir, reads, "exit 3");
+  expect(judge()).toEqual({ code: 3, stdout: said, stderr: "", scans: 2 });
+});
+
+test("a TERM to rig.sh judge reaches judge.ts, and the shell exits 143 after the tree key's check", () => {
+  const { run, dir } = treeKeyShell("rig-tree-key-judge-term");
+  const ready = path.join(dir, "ready");
+  rmSync(ready, { force: true });
+  judgeStandIn(
+    dir,
+    `trap 'echo "judge stopped by TERM"; exit 7' TERM`,
+    `echo tree-two >${JSON.stringify(path.join(dir, "key"))}`,
+    `echo "$$" >${JSON.stringify(`${ready}.tmp`)} && mv ${JSON.stringify(`${ready}.tmp`)} ${JSON.stringify(ready)}`,
+    "while :; do sleep 0.02; done"
+  );
+  expect(
+    run(
+      judgeFunctions,
+      "work=$1/work bun_bin=$1/judge here=$1",
+      '( until [ -s "$1/ready" ]; do sleep 0.02; done; kill -TERM "$$" ) &',
+      'cmd_judge "$1/run-one"'
+    )
+  ).toEqual({ code: 143, stdout: "judge stopped by TERM\n", stderr: keyChanged, scans: 2 });
+  const child = Number(readFileSync(ready, "utf8"));
+  expect(() => process.kill(child, 0)).toThrow();
+});
+
+test("stop_run, run by the EXIT trap in the shell itself, closes rpc_fd so its peer sees EOF before the run's process is killed, and waits for that process's own status", () => {
+  const { run, dir } = treeKeyShell("rig-tree-key-stop-run-live");
+  const marks = path.join(dir, "marks");
+  rmSync(marks, { force: true });
+  expect(
+    run(
+      ["memory_cap_remove", "stop_panes", "stop_run"],
+      `d=$1 session='' R=''; for pid in ${runPids}; do printf -v "$pid" ''; done`,
+      'rm -f "$d/rpc.in" "$d/eof" && mkfifo "$d/rpc.in"',
+      '{ cat "$d/rpc.in" >/dev/null; : >"$d/eof"; } &',
+      `bash -c 'trap "exit 42" TERM; while :; do sleep 0.02; done' &`,
+      "omp_pid=$!",
+      'exec {rpc_fd}>"$d/rpc.in"',
+      [
+        "stop_tree() {",
+        '  local i; for i in $(seq 100); do [ ! -e "$d/eof" ] || break; sleep 0.02; done',
+        '  if [ -e "$d/eof" ]; then echo "the peer saw EOF before the kill"; else echo "the kill came before the peer saw EOF"; fi >>"$d/marks"',
+        '  kill -TERM "$1"',
+        "}",
+      ].join("\n"),
+      'wait() { local s=0; builtin wait "$@" || s=$?; echo "wait $s" >>"$d/marks"; return "$s"; }',
+      "on_exit stop_run",
+      treeTwo
+    )
+  ).toEqual({ code: 1, stdout: "", stderr: keyChanged, scans: 2 });
+  expect(readFileSync(marks, "utf8")).toBe("the peer saw EOF before the kill\nwait 42\n");
+});
+
 test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and its key verb reads the tree", () => {
   const label = freshDir("given-tree-key-label");
   const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");

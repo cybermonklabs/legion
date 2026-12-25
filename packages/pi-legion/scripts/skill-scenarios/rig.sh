@@ -1462,6 +1462,39 @@ finalize_exit() {
   exit "$status"
 }
 
+# An exec would replace the shell and skip its EXIT trap, and so the tree key's check, so the shell
+# runs the command as its child: with the shell's stdin, stdout, stderr and environment, in a process
+# group of its own so that HUP, INT and TERM reach it once, forwarded by the shell. The shell waits for
+# it, returns its status, or exits 129, 130 or 143 for a forwarded signal, through the EXIT trap.
+run_child() {
+  local child='' signal='' forwarded='' status traps
+  traps=$(trap -p HUP INT TERM)
+  trap 'signal=HUP; [ -z "$child" ] || { kill -HUP "$child" 2>/dev/null || true; forwarded=1; }' HUP
+  trap 'signal=INT; [ -z "$child" ] || { kill -INT "$child" 2>/dev/null || true; forwarded=1; }' INT
+  trap 'signal=TERM; [ -z "$child" ] || { kill -TERM "$child" 2>/dev/null || true; forwarded=1; }' TERM
+  set -m
+  "$@" <&0 &
+  child=$!
+  set +m
+  # A signal that came before the child's pid was known still reaches the child.
+  [ -z "$signal" ] || [ -n "$forwarded" ] || kill "-$signal" "$child" 2>/dev/null || true
+  status=0
+  wait "$child" || status=$?
+  # A trapped signal ends the wait before the child ends.
+  while kill -0 "$child" 2>/dev/null; do
+    status=0
+    wait "$child" || status=$?
+  done
+  trap - HUP INT TERM
+  eval "$traps"
+  case $signal in
+  HUP) exit 129 ;;
+  INT) exit 130 ;;
+  TERM) exit 143 ;;
+  esac
+  return "$status"
+}
+
 skill_reads() {
   local dir=$1/skills/$2 file
   [ -f "$dir/SKILL.md" ] || fail "$1 has no skill $2"
@@ -2380,7 +2413,7 @@ cmd_judge_omp() {
 
 cmd_judge() {
   [ $# -ge 1 ] || fail "usage: rig.sh judge <run dir>..."
-  SKILL_SCENARIOS_WORK=$work exec "$bun_bin" "$here/judge.ts" run "$@"
+  SKILL_SCENARIOS_WORK=$work run_child "$bun_bin" "$here/judge.ts" run "$@"
 }
 
 g() {
