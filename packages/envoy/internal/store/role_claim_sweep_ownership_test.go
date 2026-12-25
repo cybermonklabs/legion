@@ -82,7 +82,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if holder := holderOf(reg, ownWrite); holder != "" {
 			t.Fatalf("the view still names %q the holder of %s after its release", holder, ownWrite)
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	t.Run("a claim the view still names the session's that another session has taken is kept", func(t *testing.T) {
@@ -104,7 +104,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if entry.Revision() != revision {
 			t.Fatalf("%s's claim is at revision %d after the deregistration, want the %d %s wrote", takenBefore, entry.Revision(), revision, otherHolder)
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	t.Run("a claim another session takes between the sweep's read and its delete is kept", func(t *testing.T) {
@@ -126,7 +126,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 			t.Fatalf("the sweep made %d Deletes on %s, want the one it lost", deletes, takenDuring)
 		}
 		assertRoleHolder(t, reg, takenDuring, otherHolder)
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 }
 
@@ -214,7 +214,7 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 		}
 		assertTheNewHoldersClaimStands(t, rawRoles, taken, takenRevision())
 		assertRoleHolder(t, reg, unchanged, "")
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 }
 
@@ -256,7 +256,7 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	}
 	assertRoleHolder(t, reg, held, session)
 	assertRoleHolder(t, reg, unnamed, session)
-	assertInterestMissing(t, reg, session)
+	assertInterestTopicsForSession(t, reg, session)
 
 	if _, err := reg.Upsert(Interest{SessionID: session, MachineID: "m1"}, []string{recorded}); err != nil {
 		t.Fatalf("register %s's interests again: %v", session, err)
@@ -267,7 +267,7 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	}
 	assertRoleHolder(t, reg, held, "")
 	assertRoleHolder(t, reg, unnamed, session)
-	assertInterestMissing(t, reg, session)
+	assertInterestTopicsForSession(t, reg, session)
 }
 
 func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
@@ -366,7 +366,7 @@ func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
 			for _, role := range []string{before, hidden, after} {
 				assertClaimFreed(t, reg, role)
 			}
-			assertInterestMissing(t, reg, holder)
+			assertInterestTopicsForSession(t, reg, holder)
 			if asked[hidden] != 1 {
 				t.Errorf("the fallback judged %s %d times, want once", hidden, asked[hidden])
 			}

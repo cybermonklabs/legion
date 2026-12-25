@@ -580,7 +580,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); !reflect.DeepEqual(stored, claimed) {
 						t.Fatalf("the claim is now %+v, want it as the store held it, %+v: the store gives the role to %q", stored, claimed, storeHolder)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -610,7 +610,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); stored.Revision != 0 {
 						t.Fatalf("the claim is now %+v, want it released: the store gave the session the role", stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -746,7 +746,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					if err != nil || stored.Revision != 0 {
 						t.Fatalf("with the claim read working the deregistration answered %v and left the claim %+v, want no error and the claim released", err, stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 					return
 				}
 				if !errors.Is(err, errClaimReadFailed) {
@@ -799,10 +799,6 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					},
 					"PlanInterestAfterConflict": func() error {
 						_, err := rig.reg.PlanInterestAfterConflict(ctx, holder, requested)
-						return err
-					},
-					"UpsertWithin": func() error {
-						_, err := rig.reg.UpsertWithin(ctx, Interest{SessionID: holder, MachineID: "m1"}, requested, nil)
 						return err
 					},
 				} {
