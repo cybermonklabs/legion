@@ -2101,6 +2101,8 @@ lets a later reader check a fact.
 
 ## build-dispatch-build.sh
 
+`//packages/envoy/scripts:build_dispatch_build_test` declares its `tar` tool and runs the archive checks under CI's restricted tool path.
+
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
