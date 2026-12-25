@@ -185,11 +185,14 @@ func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
 
 func setsAnIdentityColumn(text string) bool {
 	var tokens []pgmigrate.Token
-	pgmigrate.WalkTokens(text, func(token pgmigrate.Token) {
+	failure := pgmigrate.WalkTokens(text, func(token pgmigrate.Token) {
 		if token.Kind != pgmigrate.TokenSpace && token.Kind != pgmigrate.TokenComment {
 			tokens = append(tokens, token)
 		}
 	})
+	if failure >= 0 {
+		return false
+	}
 	read := sqlReader{text: text, tokens: tokens}
 	for at := range tokens {
 		if list, ok := read.issueSetList(at); ok && read.assignsAnIdentityColumn(list) {
