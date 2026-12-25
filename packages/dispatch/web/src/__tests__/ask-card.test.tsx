@@ -700,6 +700,57 @@ test("a change of an ask's reference count alone draws the card's count again an
   }
 });
 
+test("in the conversation, a change of an ask's reference count alone does not draw the card's body again", async () => {
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }], referenced_by_count: 0 });
+  const thread = emptyThread(input);
+  const { ask: _seeded, ...threadFields } = await thread();
+  const body = spyOn(askBody, "AskBody");
+  const card = (shown: typeof input, seededAt: number) => (
+    <AskCard
+      ask={shown}
+      getAskThread={thread}
+      initialThread={{ ask: shown, ...threadFields }}
+      initialThreadUpdatedAt={seededAt}
+      thread="collapsed"
+      variant="compact"
+    />
+  );
+  const { queryClient, view } = renderCard(card(input, 1_000));
+  const draw = (shown: typeof input, seededAt: number) =>
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>{card(shown, seededAt)}</QueryClientProvider>
+      </MemoryRouter>
+    );
+
+  try {
+    await view.findByRole("radio", { name: "Ship" });
+    await afterFrameAndTasks();
+    const drawn = body.mock.calls.length;
+    draw({ ...input, referenced_by_count: 2 }, 2_000);
+    expect(await view.findByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+    expect(body, "the card's body is not drawn again").toHaveBeenCalledTimes(drawn);
+  } finally {
+    view.unmount();
+    body.mockRestore();
+  }
+});
+
+test("an answered ask shows the reference count of its loaded thread when the list's count is older", async () => {
+  const listed = answered(ask({ referenced_by_count: 0 }), null, "Ship it.");
+  const loaded = { ...listed, referenced_by_count: 2 };
+  const thread = emptyThread(loaded);
+  const { view } = renderCard(
+    <AskCard ask={listed} getAskThread={thread} initialThread={await thread()} />
+  );
+
+  try {
+    expect(await view.findByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("AskCard submits the selected single option with the revision the human reviewed", async () => {
   const user = userEvent.setup();
   const submitted: Array<{ id: string; input: AnswerAskInput }> = [];

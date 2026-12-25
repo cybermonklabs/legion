@@ -76,7 +76,7 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
 
 const ReferencedByCount = createContext<number | undefined>(undefined);
 
-function sameAskBesidesCount(previous: OwnedAsk, next: OwnedAsk): boolean {
+function sameAskBesidesCount(previous: object, next: object): boolean {
   if (previous === next) return true;
   const before = previous as unknown as Record<string, unknown>;
   const after = next as unknown as Record<string, unknown>;
@@ -86,7 +86,9 @@ function sameAskBesidesCount(previous: OwnedAsk, next: OwnedAsk): boolean {
   return true;
 }
 
-function sameCardBesidesCount(previous: AskCardProps, next: AskCardProps): boolean {
+function sameSeedBesidesCount(previous: AskRead | undefined, next: AskRead | undefined): boolean {
+  if (previous === next) return true;
+  if (previous === undefined || next === undefined) return false;
   const before = previous as unknown as Record<string, unknown>;
   const after = next as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
@@ -94,6 +96,24 @@ function sameCardBesidesCount(previous: AskCardProps, next: AskCardProps): boole
       key === "ask"
         ? sameAskBesidesCount(previous.ask, next.ask)
         : Object.is(before[key], after[key]);
+    if (!same) return false;
+  }
+  return true;
+}
+
+function sameCardBesidesCount(previous: AskCardProps, next: AskCardProps): boolean {
+  const before = previous as unknown as Record<string, unknown>;
+  const after = next as unknown as Record<string, unknown>;
+  const sameSeed = sameSeedBesidesCount(previous.initialThread, next.initialThread);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const same =
+      key === "ask"
+        ? sameAskBesidesCount(previous.ask, next.ask)
+        : key === "initialThread"
+          ? sameSeed
+          : key === "initialThreadUpdatedAt"
+            ? sameSeed || Object.is(before[key], after[key])
+            : Object.is(before[key], after[key]);
     if (!same) return false;
   }
   return true;
@@ -110,11 +130,15 @@ export function AskCard(props: AskCardProps): ReactNode {
 function AskReferences({
   fallback,
   reference,
+  threadCount,
 }: {
   fallback: number;
   reference: PagedReferenceRoute | undefined;
+  threadCount: number | undefined;
 }): ReactNode {
-  const count = useContext(ReferencedByCount) ?? fallback;
+  const listed = useContext(ReferencedByCount);
+  const count =
+    threadCount === undefined ? (listed ?? fallback) : Math.max(listed ?? 0, threadCount);
   const [open, setOpen] = useState(false);
   const panelId = useId();
   if (reference === undefined || count === 0) return null;
@@ -204,7 +228,11 @@ const DrawnAskCard = memo(function DrawnAskCard({
   const [threadOrder] = useThreadOrder();
   const answerFirst = composerFirst(threadOrder);
   const referencedByNode = (
-    <AskReferences fallback={displayedAsk.referenced_by_count ?? 0} reference={reference} />
+    <AskReferences
+      fallback={displayedAsk.referenced_by_count ?? 0}
+      reference={reference}
+      threadCount={displayedAsk === ask ? undefined : (displayedAsk.referenced_by_count ?? 0)}
+    />
   );
   const cardInstance = useId();
   const answerQuoteKey = useMemo<MutationKey>(
