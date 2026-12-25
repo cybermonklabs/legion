@@ -86,7 +86,7 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		m.replay(c, j)
 		return true
 	}
-	if m.nextInherited(c) {
+	if m.nextInherited(c, now) {
 		return true
 	}
 	if !c.reading {

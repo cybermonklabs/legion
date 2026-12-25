@@ -467,8 +467,10 @@ func gapHeader(stream, kind string) map[string][]string {
 	}
 }
 
+// storedAt is when the rig's stream stored its message at seq: a time whose ninth fractional digit
+// is not zero, which any rounding changes.
 func storedAt(seq uint64) time.Time {
-	return t0.Add(time.Duration(seq) * time.Second)
+	return t0.Add(time.Duration(seq)*time.Second + 123456789*time.Nanosecond)
 }
 
 // republished is the frame NATS republishes of the copy stored at seq on mailbox: the stored

@@ -107,15 +107,21 @@ body: |-
   start, once for each such marker, since the pair can have moved and come back.
   A tail answer that offers predecessor mail starts an inherited read, also
   after activation; its frames are taken only as catch-up frames of that
-  request for the predecessors its answer covers, each copy reaches the host's
-  durable record or catch-up's dead-letter intake before its progress is
-  reported in the next tail check or inherited read, a copy whose dead letter
-  catch-up refused for good reports none of its own, catch-up writes the
-  progress key, and neither `read_seq` nor `mailbox_seq` takes a predecessor's
-  sequence. A predecessor's retention gap item is reported as a `retention`
+  request for the predecessors its answer covers. Each completed contiguous
+  prefix is reported in the next tail check or inherited read: a copy is
+  handled, durably dead-lettered, or excluded by an explicit `bad_request` or
+  `copy_not_found` answer. Exclusion creates no handled/refused record or role
+  receipt. Catch-up validates and writes the progress key, and neither
+  `read_seq` nor `mailbox_seq` takes a predecessor's sequence.
+  A predecessor's retention gap item is reported as a `retention`
   gap of that predecessor's mailbox at the item's sequence, and its progress
   passes the item only after the host answers. A page larger than the live
-  buffer is taken as handled prefixes.
+  buffer is taken as handled prefixes. A truncated prefix that moves no
+  progress retries after `Periods.Retry`, letting the context's own read run
+  between attempts; the two reads never overlap.
+  Pending host work, lost answers and nonterminal refusals remain barriers;
+  only an explicit terminal answer lets predecessor progress pass an
+  excluded copy, including that copy alone.
   After a mailbox restore, a context activates at the first marker of its
   registration in force stored above the tail answer's `restored_through`, and
   above the `mailbox_seq` it held when its view last started again, and never

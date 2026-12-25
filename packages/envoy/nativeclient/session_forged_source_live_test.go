@@ -11,9 +11,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,52 +45,54 @@ type deadLetterCall struct {
 // letter only when the test calls answer or refuse, so a test sees where the session's position
 // stands while the dead letter is not yet durable.
 type deadLetterIntake struct {
-	t       *testing.T
-	letters *recorded[deadLetterCall]
-	stored  atomic.Uint64
+	r        *liveRig
+	failures *recorded[error]
+	letters  *recorded[deadLetterCall]
+	stored   atomic.Uint64
 }
 
-// serveDeadLetters subscribes the stand-in to the dead-letter subject of context cid, and records
-// each dead letter it decodes with the contracts' codec.
-func (s *mailboxCatchup) serveDeadLetters(t *testing.T, cid string) *deadLetterIntake {
+// serveDeadLetters subscribes an intake to the dead-letter subject of the rig's context, which
+// records each dead letter it decodes with the contracts' codec, and in failures each it cannot.
+func (r *liveRig) serveDeadLetters(failures *recorded[error]) *deadLetterIntake {
+	t := r.t
 	t.Helper()
-	in := &deadLetterIntake{t: t, letters: &recorded[deadLetterCall]{}}
-	conn := s.r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
-	subject := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, cid)
+	in := &deadLetterIntake{r: r, failures: failures, letters: &recorded[deadLetterCall]{}}
+	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
+	subject := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
 	if _, err := conn.Subscribe(subject, func(msg *nats.Msg) {
 		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRequest](msg.Data)
 		if err != nil {
-			s.failures.add(fmt.Errorf("%s: %w", listenerwire.CatchupVerbDeadLetter, err))
+			failures.add(fmt.Errorf("%s: %w", listenerwire.CatchupVerbDeadLetter, err))
 			return
 		}
 		in.letters.add(deadLetterCall{req: req, msg: msg})
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in to %s: %v", subject, err)
 	}
-	s.r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
 	return in
 }
 
 // answer answers dead letter c with the record the intake stored for it.
 func (in *deadLetterIntake) answer(c deadLetterCall) {
-	in.t.Helper()
+	in.r.t.Helper()
 	in.respond(c, listenerwire.CatchupDeadLetterAnswer{RequestID: c.req.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: in.stored.Add(1)}})
 }
 
 // refuse answers dead letter c with refusal.
 func (in *deadLetterIntake) refuse(c deadLetterCall, refusal listenerwire.CatchupRefusal) {
-	in.t.Helper()
+	in.r.t.Helper()
 	in.respond(c, listenerwire.CatchupDeadLetterAnswer{RequestID: c.req.RequestID, Refusal: &refusal})
 }
 
 func (in *deadLetterIntake) respond(c deadLetterCall, answer listenerwire.CatchupDeadLetterAnswer) {
-	in.t.Helper()
+	in.r.t.Helper()
 	data, err := listenerwire.EncodeCatchup(answer)
 	if err != nil {
-		in.t.Fatal(err)
+		in.r.t.Fatal(err)
 	}
 	if err := c.msg.Respond(data); err != nil {
-		in.t.Fatalf("answer the dead letter %+v: %v", c.req, err)
+		in.r.t.Fatalf("answer the dead letter %+v: %v", c.req, err)
 	}
 }
 
@@ -101,6 +105,86 @@ func (in *deadLetterIntake) of(seq uint64) []deadLetterCall {
 		}
 	}
 	return calls
+}
+
+// refusedMail is a stored copy that the session must refuse: its sequence, what else its frame
+// names it by, and its publication digest.
+type refusedMail struct {
+	seq      uint64
+	identity string
+	storedAt time.Time
+	digest   string
+}
+
+// mailAt is the copy ENVOY_MAILBOXES holds at seq.
+func (r *liveRig) mailAt(seq uint64) refusedMail {
+	r.t.Helper()
+	stored, err := (&bus.Client{Conn: r.operator.Conn()}).MessageAt(testwait.Context(r.t), native.MailboxStream, seq)
+	if err != nil {
+		r.t.Fatalf("read the copy at %d: %v", seq, err)
+	}
+	return refusedMail{seq: seq, identity: r.writer.MailboxIdentity(), storedAt: stored.Time, digest: nats.Header(stored.Header).Get(native.HeaderPublicationDigest)}
+}
+
+// storeRefused stores the refused copy of a dead-letter case with store, before any session reads
+// the mailbox, and returns it with a snapshot of the mailbox stream from before it. The server sets
+// a copy's stored time, and the ninth fractional digit of one in ten is zero, so that a library that
+// rounds the time could send it unchanged. The stream is then restored from the snapshot and the
+// copy stored again: a deletion would leave a hole, which a read reports as a retention gap.
+func (r *liveRig) storeRefused(store func() uint64) (refusedMail, testnats.StreamSnapshot) {
+	r.t.Helper()
+	before := r.snapshot(native.MailboxStream)
+	refused := testwait.Until(r.t, "a refused copy stored at a time whose ninth fractional digit is not zero", func() (refusedMail, bool) {
+		mail := r.mailAt(store())
+		if mail.storedAt.Nanosecond()%10 != 0 {
+			return mail, true
+		}
+		r.restore(native.MailboxStream, before)
+		return mail, false
+	})
+	return refused, before
+}
+
+// namedBy fails t unless dead letter req names m as its frame did: by its sequence, its identity and
+// its stored time, to the nanosecond.
+func (m refusedMail) namedBy(t *testing.T, req listenerwire.CatchupDeadLetterRequest) {
+	t.Helper()
+	if req.MailboxSeq != m.seq || req.MailboxStreamID != m.identity || !req.StoredAt.Equal(m.storedAt) {
+		t.Fatalf("the dead letter %+v, want it to name the refused copy at %d of %s, stored at %s", req, m.seq, m.identity, m.storedAt.Format(time.RFC3339Nano))
+	}
+}
+
+// letter waits for the nth (from 1) dead letter of refused copy m that the intake took, moving the
+// session's clock to each retry it arms meanwhile, and requires it to name m (namedBy). It fails the
+// test at once when the session, on tap, writes a position at or past m before it comes.
+func (in *deadLetterIntake) letter(tap *wireTap, m refusedMail, nth int) deadLetterCall {
+	t := in.r.t
+	t.Helper()
+	var letter deadLetterCall
+	in.r.until(fmt.Sprintf("dead letter %d of copy %d", nth, m.seq), func() bool {
+		if failures := in.failures.all(); len(failures) != 0 {
+			t.Fatalf("the stand-in failed: %v", failures)
+		}
+		in.r.unpassed(tap, m.seq)
+		letters := in.of(m.seq)
+		if len(letters) < nth {
+			return false
+		}
+		letter = letters[nth-1]
+		return true
+	})
+	m.namedBy(t, letter.req)
+	return letter
+}
+
+// unpassed fails the test when the session, on tap, has written a position at or past seq.
+func (r *liveRig) unpassed(tap *wireTap, seq uint64) {
+	r.t.Helper()
+	for _, p := range positionsWritten(r.t, tap.carried.all(), r.ctx) {
+		if p.MailboxSeq >= seq || p.ReadSeq >= seq {
+			r.t.Fatalf("with no dead letter of copy %d stored, the session wrote %q", seq, writeLine(p))
+		}
+	}
 }
 
 // sourcedCopy is a copy fan-out's stand-in plants: its Envoy-Origin-Subject, its envelope's source
@@ -131,7 +215,7 @@ type forgedRig struct {
 func newForgedRig(t *testing.T) *forgedRig {
 	t.Helper()
 	r, c, tap := withheldStart(t)
-	return &forgedRig{liveRig: r, c: c, dl: c.serveDeadLetters(t, r.ctx), tap: tap}
+	return &forgedRig{liveRig: r, c: c, dl: r.serveDeadLetters(c.failures), tap: tap}
 }
 
 // failed fails the test at once when the stand-in failed to answer.

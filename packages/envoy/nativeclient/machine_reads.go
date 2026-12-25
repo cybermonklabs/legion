@@ -164,7 +164,7 @@ func (m *Machine) startRead(c *contextState) {
 // no such copy. A new attempt after a lost frame or answer reports its gap again; one attempt
 // reports it once.
 func (m *Machine) sendRead(c *contextState, now time.Time) {
-	if !c.reading || c.attempt != nil || c.inherited.wanted || c.inherited.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
+	if !c.reading || c.attempt != nil || c.inherited.wanted && !c.inherited.hold || c.inherited.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
 		return
 	}
 	if !c.idle() || len(c.notices) > 0 {

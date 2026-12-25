@@ -117,7 +117,10 @@ func TestMachineInheritedRetriesLostUnavailableAndBrokenChains(t *testing.T) {
 			case "unavailable":
 				wait := uint64(1000)
 				effects = r.step(nativeclient.InheritedAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupInheritedAnswer{RequestID: req.Request.Request, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait}}})
-				effects = r.fire(nativeclient.TimerInherited, r.armedAt(effects, nativeclient.TimerInherited))
+				retry := r.armedAt(effects, nativeclient.TimerInherited)
+				own := one[nativeclient.SendCatchup](t, effects)
+				none[nativeclient.SendInherited](t, r.readDone(own.Request.RequestID, 10, 10))
+				effects = r.fire(nativeclient.TimerInherited, retry)
 			case "chain", "missing-last":
 				last := uint64(7)
 				if failure == "missing-last" {
@@ -150,7 +153,8 @@ func TestMachineInheritedRefusalWaitsForAcknowledgementWithoutPositionWrite(t *t
 	t.Parallel()
 	r := newRig(t, activatedAt(10))
 	_, d := refusedInherited(r, inheritedOffer(r))
-	if d.Request.Reason != nativeclient.CountAgentInputRefused || d.Request.MailboxSeq != 20 {
+	namesCopy(t, d, streamA, 20)
+	if d.Request.Reason != nativeclient.CountAgentInputRefused {
 		t.Fatalf("inherited family refusal: %+v", d.Request)
 	}
 	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
@@ -193,14 +197,11 @@ func refusedInherited(r *rig, req nativeclient.SendInherited) (map[string][]stri
 	return header, one[nativeclient.SendDeadLetter](r.t, effects)
 }
 
-// libs-v-protocol-go, the dead-letter case d5: catch-up refuses for good the dead letter of a
-// predecessor's copy, as it does d1's. The refusal ends as d1's does, and the predecessor's next
-// copy goes to the host. While the host holds that copy a tail check reports no progress of the
-// predecessor, so none for the refused copy alone; the next inherited read reports the copy after
-// it. The context's own position stays. The bugs it catches are a client that asks again for a
-// predecessor's copy alone, one that reports a copy with no record as passed, and one that takes
-// the predecessor's sequence as its own.
-func TestMachineInheritedRefusalRefusedForGoodReportsNoProgressOfItsOwn(t *testing.T) {
+// libs-v-protocol-go, the dead-letter case d5: a terminal refusal excludes the predecessor's copy
+// from delivery and reports progress through it, without a native receipt. While the host holds
+// the next copy a tail check reports only the excluded prefix. Catches: retrying a terminal
+// refusal, stopping predecessor progress at it, or taking a predecessor's sequence as native.
+func TestMachineInheritedRefusalRefusedForGoodReportsExcludedProgress(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(10))
 	header, dl := refusedInherited(r, inheritedOffer(r))
@@ -211,8 +212,8 @@ func TestMachineInheritedRefusalRefusedForGoodReportsNoProgressOfItsOwn(t *testi
 		t.Fatalf("delivered %+v, want the predecessor's copy 30", d.Copy)
 	}
 	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
-	if progress := inheritedTailProgress(tail.Request); len(progress) != 0 {
-		t.Fatalf("a tail check reported %+v for a refused copy with no record", progress)
+	if progress := inheritedTailProgress(tail.Request); !slices.Equal(progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
+		t.Fatalf("a tail check reported %+v, want only the terminally excluded copy 20", progress)
 	}
 	r.tailOK(tail.Request.RequestID, streamA, 10)
 	effects = r.host(d.Ticket, nativeclient.HostApplied)
@@ -221,6 +222,130 @@ func TestMachineInheritedRefusalRefusedForGoodReportsNoProgressOfItsOwn(t *testi
 	if !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 30}}) || r.view().ReadSeq != 10 || r.view().MailboxSeq != 10 {
 		t.Fatalf("after copy 30 the read reports %+v at %+v, want copy 30 and the context's own position at 10", next.Request, r.view())
 	}
+}
+
+// With capacity one, the completed terminal exclusion of A must let the next inherited page reach
+// good copy B without waiting for expiry. Lost and unavailable answers leave A as a barrier, and
+// pending host work prevents a later refusal from being processed. Catches: the old no-progress
+// rule, advancing to an unprocessed covered tail, and reporting progress through unfinished work.
+func TestMachineInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *testing.T) {
+	t.Parallel()
+	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalBadRequest, listenerwire.CatchupRefusalCopyNotFound} {
+		t.Run(string(code), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) { cfg.BufferFrames = 1 })
+			started := r.now
+			req := inheritedOffer(r)
+			p := inheritedMailbox(t, r, "predecessor")
+			header := copyHeaderOf(t, p, streamA, 20, familySubject(t, "predecessor", native.AgentInputInstruction), "INFRA")
+			none[nativeclient.Deliver](t, r.live(serviceFrame(t, header, p, 20, streamA, req.Request.Request, 0, envelopeBody(t, 20))))
+			wantCounts(t, r.live(r.catchCopy(req.Request.Request, p, 30, 20)), nativeclient.CountBufferOverflow)
+			dl := one[nativeclient.SendDeadLetter](t, inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, ""))
+			effects := r.deadLetterRefused(dl, code)
+			passedUnrecorded(t, effects, dl, code, p, header)
+			next := one[nativeclient.SendInherited](t, effects)
+			if next.Request.From != "" || !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
+				t.Fatalf("after excluding A the next page is %+v, want progress through 20 alone, not the unprocessed covered tail 30", next.Request)
+			}
+			none[nativeclient.SendReceipt](t, effects)
+			r.live(r.catchCopy(next.Request.Request, p, 30, 0))
+			effects = inheritedResult(r, next.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, "")
+			d := one[nativeclient.Deliver](t, effects)
+			if d.Copy.MailboxSeq != 30 || d.Copy.MailboxSubject != p || !r.now.Equal(started) {
+				t.Fatalf("delivered %+v at %s, want good B at 30 immediately after the terminal exclusion", d.Copy, r.now)
+			}
+			none[nativeclient.WritePosition](t, effects)
+			if v := r.view(); v.ReadSeq != 10 || v.MailboxSeq != 10 || v.SourceSeq != 10 {
+				t.Fatalf("terminal predecessor exclusion changed the native position: %+v", v)
+			}
+		})
+	}
+	t.Run("unavailable then lost then bad_request", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) {
+			cfg.BufferFrames = 1
+			cfg.Periods.Heartbeat = time.Minute
+			cfg.Periods.CatchupAnswer = 10 * time.Minute
+		})
+		started := r.now
+		req := inheritedOffer(r)
+		p := inheritedMailbox(t, r, "predecessor")
+		header := copyHeaderOf(t, p, streamA, 20, familySubject(t, "predecessor", native.AgentInputInstruction), "INFRA")
+		r.live(serviceFrame(t, header, p, 20, streamA, req.Request.Request, 0, envelopeBody(t, 20)))
+		wantCounts(t, r.live(r.catchCopy(req.Request.Request, p, 30, 20)), nativeclient.CountBufferOverflow)
+		dl := one[nativeclient.SendDeadLetter](t, inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, ""))
+		wait := uint64(90000)
+		effects := r.step(nativeclient.DeadLetterAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupDeadLetterAnswer{
+			RequestID: dl.Request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait},
+		}})
+		none[nativeclient.Deliver](t, effects)
+		none[nativeclient.SendInherited](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+		tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, started.Add(time.Minute)))
+		if progress := inheritedTailProgress(tail.Request); len(progress) != 0 {
+			t.Fatalf("unavailable A reported progress %+v", progress)
+		}
+		r.tailOK(tail.Request.RequestID, streamA, 10)
+		second := one[nativeclient.SendDeadLetter](t, r.fire(nativeclient.TimerDeadLetter, started.Add(90*time.Second)))
+		tail = one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, started.Add(2*time.Minute)))
+		if progress := inheritedTailProgress(tail.Request); len(progress) != 0 {
+			t.Fatalf("unanswered A reported progress %+v", progress)
+		}
+		r.tailOK(tail.Request.RequestID, streamA, 10)
+		effects = r.fire(nativeclient.TimerDeadLetter, started.Add(90*time.Second+10*time.Minute))
+		none[nativeclient.Deliver](t, effects)
+		none[nativeclient.SendInherited](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+		third := one[nativeclient.SendDeadLetter](t, effects)
+		if second.Request.RequestID == dl.Request.RequestID || third.Request.RequestID == second.Request.RequestID {
+			t.Fatal("an unavailable or lost dead-letter attempt reused its request id")
+		}
+		tail = one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now))
+		if progress := inheritedTailProgress(tail.Request); len(progress) != 0 {
+			t.Fatalf("lost A reported progress %+v before its terminal answer", progress)
+		}
+		r.tailOK(tail.Request.RequestID, streamA, 10)
+		effects = r.deadLetterRefused(third, listenerwire.CatchupRefusalBadRequest)
+		passedUnrecorded(t, effects, third, listenerwire.CatchupRefusalBadRequest, p, header)
+		next := one[nativeclient.SendInherited](t, effects)
+		if !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
+			t.Fatalf("terminal answer reported %+v, want excluded A alone", next.Request.Progress)
+		}
+		r.live(r.catchCopy(next.Request.Request, p, 30, 0))
+		d := one[nativeclient.Deliver](t, inheritedResult(r, next.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, ""))
+		if d.Copy.MailboxSeq != 30 {
+			t.Fatalf("delivered %+v, want B at 30 after the terminal answer", d.Copy)
+		}
+	})
+	t.Run("earlier host call", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) { cfg.BufferFrames = 3 })
+		req := inheritedOffer(r)
+		p := inheritedMailbox(t, r, "predecessor")
+		r.live(r.catchCopy(req.Request.Request, p, 20, 0))
+		header := copyHeaderOf(t, p, streamA, 30, familySubject(t, "predecessor", native.AgentInputInstruction), "INFRA")
+		r.live(serviceFrame(t, header, p, 30, streamA, req.Request.Request, 20, envelopeBody(t, 30)))
+		r.live(r.catchCopy(req.Request.Request, p, 40, 30))
+		effects := inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 40}}, "")
+		d := one[nativeclient.Deliver](t, effects)
+		none[nativeclient.SendDeadLetter](t, effects)
+		tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+		if progress := inheritedTailProgress(tail.Request); len(progress) != 0 {
+			t.Fatalf("pending earlier host call was passed by progress %+v", progress)
+		}
+		none[nativeclient.SendDeadLetter](t, r.tailOK(tail.Request.RequestID, streamA, 10))
+		dl := one[nativeclient.SendDeadLetter](t, r.host(d.Ticket, nativeclient.HostApplied))
+		effects = r.deadLetterRefused(dl, listenerwire.CatchupRefusalBadRequest)
+		none[nativeclient.WritePosition](t, effects)
+		b := one[nativeclient.Deliver](t, effects)
+		if b.Copy.MailboxSeq != 40 {
+			t.Fatalf("delivered %+v after A0 and excluded A, want B at 40", b.Copy)
+		}
+		tail = one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+		if progress := inheritedTailProgress(tail.Request); !slices.Equal(progress, native.ProgressReport{{Session: "predecessor", LastSeq: 30}}) {
+			t.Fatalf("completed prefix reported %+v, want applied 20 and excluded 30 while B is pending", progress)
+		}
+	})
 }
 
 // Catch-up reads the context's registration before it takes a predecessor's dead letter, so it can
@@ -311,6 +436,126 @@ func TestMachineInheritedOversizedPageMakesBoundedDurableProgress(t *testing.T) 
 			}
 		})
 	}
+}
+
+// An unavailable inherited read leaves its frames unprocessed and retries after its interval.
+// Across five refusals, a buffered own copy reaches the host during the retry wait; neither read
+// starts beside the other, and a due inherited retry waits for the own read to finish. A completed
+// prefix whose progress a tail check already reported continues at once even if an unexpected
+// endpoint code excludes no further copy. Catches: immediate retries, starving buffered own mail,
+// overlapping reads, and mistaking reported progress for none.
+func TestMachineInheritedPageWithNoProgressWaitsBeforeItIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	refusedAt := func(r *rig, id string, seq, last uint64) message {
+		p := inheritedMailbox(t, r, "predecessor")
+		return serviceFrame(t, copyHeaderOf(t, p, streamA, seq, familySubject(t, "predecessor", native.AgentInputInstruction), "INFRA"), p, seq, streamA, id, last, envelopeBody(t, seq))
+	}
+	t.Run("none moved", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) { cfg.BufferFrames = 2 })
+		req := inheritedOffer(r).Request
+		for round := range 5 {
+			effects := r.live(refusedAt(r, req.Request, 20, 0))
+			none[nativeclient.Deliver](t, effects)
+			none[nativeclient.SendDeadLetter](t, effects)
+			none[nativeclient.SendCatchup](t, effects)
+			if round == 0 {
+				effects = r.live(r.liveCopy(11, 10))
+				none[nativeclient.Deliver](t, effects)
+				none[nativeclient.SendCatchup](t, effects)
+				if !slices.Contains(r.view().Live, uint64(11)) {
+					t.Fatalf("own copy 11 is not buffered while the inherited read waits: %+v", r.view())
+				}
+			}
+			wait := uint64(nativeclient.DefaultRetry / time.Millisecond)
+			effects = r.step(nativeclient.InheritedAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupInheritedAnswer{
+				RequestID: req.Request,
+				Refusal:   &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait},
+			}})
+			none[nativeclient.SendDeadLetter](t, effects)
+			none[nativeclient.SendInherited](t, effects)
+			at := r.armedAt(effects, nativeclient.TimerInherited)
+			if want := r.now.Add(nativeclient.DefaultRetry); !at.Equal(want) {
+				t.Fatalf("round %d: the page goes again at %s, want Periods.Retry from its end, %s", round, at, want)
+			}
+			if round == 0 {
+				own := one[nativeclient.SendCatchup](t, effects)
+				none[nativeclient.Deliver](t, effects)
+				effects = r.readDone(own.Request.RequestID, 10, 10)
+				d := one[nativeclient.Deliver](t, effects)
+				if d.Copy.MailboxSubject != r.mailbox || d.Copy.MailboxSeq != 11 || !r.now.Before(at) {
+					t.Fatalf("delivered %+v at %s, want buffered own copy 11 before the inherited retry at %s", d.Copy, r.now, at)
+				}
+				none[nativeclient.SendInherited](t, effects)
+				effects = r.host(d.Ticket, nativeclient.HostApplied)
+				none[nativeclient.SendInherited](t, effects)
+				w := one[nativeclient.WritePosition](t, effects)
+				none[nativeclient.SendInherited](t, r.written(w.Write))
+				none[nativeclient.SendInherited](t, r.fire(nativeclient.TimerInherited, at.Add(-time.Nanosecond)))
+				effects = r.fire(nativeclient.TimerInherited, at)
+			} else if round == 1 {
+				none[nativeclient.SendCatchup](t, effects)
+				own := one[nativeclient.SendCatchup](t, r.live(r.liveCopy(13, 12)))
+				none[nativeclient.SendInherited](t, r.fire(nativeclient.TimerInherited, at.Add(-time.Nanosecond)))
+				none[nativeclient.SendInherited](t, r.fire(nativeclient.TimerInherited, at))
+				d12 := one[nativeclient.Deliver](t, r.live(r.catchCopy(own.Request.RequestID, r.mailbox, 12, 11)))
+				w12 := one[nativeclient.WritePosition](t, r.host(d12.Ticket, nativeclient.HostApplied))
+				none[nativeclient.SendInherited](t, r.written(w12.Write))
+				d13 := one[nativeclient.Deliver](t, r.readDone(own.Request.RequestID, 12, 12))
+				if d13.Copy.MailboxSubject != r.mailbox || d13.Copy.MailboxSeq != 13 {
+					t.Fatalf("delivered %+v, want buffered own copy 13 after own read 12", d13.Copy)
+				}
+				w13 := one[nativeclient.WritePosition](t, r.host(d13.Ticket, nativeclient.HostApplied))
+				effects = r.written(w13.Write)
+			} else {
+				none[nativeclient.SendCatchup](t, effects)
+				none[nativeclient.SendInherited](t, r.fire(nativeclient.TimerInherited, at.Add(-time.Nanosecond)))
+				effects = r.fire(nativeclient.TimerInherited, at)
+			}
+			none[nativeclient.SendCatchup](t, effects)
+			again := one[nativeclient.SendInherited](t, effects).Request
+			if again.Request == req.Request || again.From != req.From || len(again.Progress) != 0 {
+				t.Fatalf("round %d: the page asked again %+v, want it from the same start with no progress", round, again)
+			}
+			req = again
+		}
+	})
+	t.Run("truncated without progress", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) { cfg.BufferFrames = 1 })
+		req := inheritedOffer(r).Request
+		r.live(refusedAt(r, req.Request, 20, 0))
+		wantCounts(t, r.live(refusedAt(r, req.Request, 30, 20)), nativeclient.CountBufferOverflow)
+		dl := one[nativeclient.SendDeadLetter](t, inheritedResult(r, req.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, ""))
+		effects := r.deadLetterRefused(dl, listenerwire.CatchupRefusalNotNative)
+		none[nativeclient.SendInherited](t, effects)
+		at := r.armedAt(effects, nativeclient.TimerInherited)
+		if want := r.now.Add(nativeclient.DefaultRetry); !at.Equal(want) {
+			t.Fatalf("the truncated page goes again at %s, want Periods.Retry %s", at, want)
+		}
+		own := one[nativeclient.SendCatchup](t, effects)
+		none[nativeclient.SendInherited](t, r.readDone(own.Request.RequestID, 10, 10))
+		again := one[nativeclient.SendInherited](t, r.fire(nativeclient.TimerInherited, at)).Request
+		if again.Request == req.Request || again.From != req.From || len(again.Progress) != 0 {
+			t.Fatalf("the truncated page asked again %+v, want it from the same start with no progress", again)
+		}
+	})
+	t.Run("moved and reported", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) { cfg.BufferFrames = 2 })
+		req := inheritedOffer(r).Request
+		r.live(r.catchCopy(req.Request, inheritedMailbox(t, r, "predecessor"), 20, 0))
+		r.live(refusedAt(r, req.Request, 30, 20))
+		wantCounts(t, r.live(refusedAt(r, req.Request, 40, 30)), nativeclient.CountBufferOverflow)
+		d := one[nativeclient.Deliver](t, inheritedResult(r, req.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 40}}, ""))
+		dl := one[nativeclient.SendDeadLetter](t, r.host(d.Ticket, nativeclient.HostApplied))
+		tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+		if progress := inheritedTailProgress(tail.Request); !slices.Equal(progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
+			t.Fatalf("the tail check reported %+v, want copy 20", progress)
+		}
+		r.tailOK(tail.Request.RequestID, streamA, 10)
+		one[nativeclient.SendInherited](t, r.deadLetterRefused(dl, listenerwire.CatchupRefusalNotNative))
+	})
 }
 
 func TestMachineInheritedHostAnswerOfReplacedIdentityReportsNoOldProgress(t *testing.T) {
