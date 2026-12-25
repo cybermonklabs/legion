@@ -139,9 +139,10 @@ if [ "$caps" != default ]; then
   [ -f "$caps" ] || case_error "$target: missing caps runfile $caps"
 fi
 
-# Use the public launcher's PID to distinguish concurrent converter reports. The
-# converter opens the report exclusively and writes its XML before returning.
-record=$outputs/casecap/go-$$.jsonl
+record=$outputs/casecap/go-cases.jsonl
+if [ -n "$native" ]; then
+  record=$outputs/casecap/go-$$.jsonl
+fi
 [ ! -e "$record" ] || case_error "$target: stale report $record"
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
