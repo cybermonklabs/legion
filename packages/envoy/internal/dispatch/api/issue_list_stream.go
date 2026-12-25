@@ -21,7 +21,7 @@ import (
 // The stream's limits and names.
 const (
 	defaultIssueStreamBlockSize        = 500
-	defaultIssueStreamBlockCap         = 4000
+	defaultIssueStreamBlockCap         = 2000
 	defaultIssueStreamStatementTimeout = 30 * time.Second
 	issueStreamWorkMem                 = "16MB"
 	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
