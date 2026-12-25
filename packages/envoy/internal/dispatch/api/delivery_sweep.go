@@ -57,9 +57,6 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	}
 	s.detached.Begin(1)
 	defer s.detached.Done()
-	if err := s.settleLapsedSideQuestions(ctx); err != nil {
-		return sweepPassError(ctx, err)
-	}
 	owed, err := s.owedSideQuestions(ctx)
 	if err != nil {
 		return sweepPassError(ctx, err)
