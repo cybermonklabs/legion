@@ -39,13 +39,15 @@ clean_git -C "$checkout" config filter.caller.smudge "sed s/A/B/"
 printf 'a.go filter=caller\n' >"$checkout/.git/info/attributes"
 other=$(printf 'const R = 2\n' | clean_git -C "$checkout" hash-object -w --stdin)
 clean_git -C "$checkout" replace -f "$(clean_git -C "$checkout" rev-parse "$sha:r.go")" "$other"
-printf '[core]\n\tautocrlf = true\n' >"$work/home/.gitconfig"
+mkdir -p "$work/template/info"
+printf 'a.go text eol=crlf\n' >"$work/template/info/attributes"
+printf '[core]\n\tautocrlf = true\n[init]\n\ttemplateDir = %s\n' "$work/template" >"$work/home/.gitconfig"
 printf '*.txt text eol=crlf\n' >"$work/home/.config/git/attributes"
 
 cat >"$work/bin/bun" <<STUB
 #!/usr/bin/env bash
 if [[ "\$*" == *build:web* ]]; then
-  cp -- ../../a.go ../../r.go ../../l.txt "$work/capture/"
+  cp -- ../../a.go ../../r.go ../../l.txt "\$CAPTURE/"
   mkdir -p web/dist/assets
   printf '<script type="module" crossorigin src="/assets/entry.js"></script>\n' >web/dist/index.html
   printf 'entry\n' >web/dist/assets/entry.js
@@ -63,15 +65,28 @@ plain=$(cd "$checkout" && env -i PATH="$PATH" HOME="$work/home" git archive "$sh
 check "the plain archive applies the checkout's filter" "$(contains "$plain" "const B = 1")"
 check "the plain archive follows the checkout's replace ref" "$(contains "$plain" "const R = 2")"
 
-echo "the build's archive holds each file as the commit stores it"
-status=0
-out=$(env -i PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work" \
-  "$script_dir/build-dispatch-build.sh" --commit "$sha" --repo "$checkout" --web-only --out "$work/build" 2>&1) || status=$?
-check "it builds" "$(is "$status" 0)"
-check "a.go is as committed, with no filter of the checkout" "$(is "$(od -An -c "$work/capture/a.go")" "$(printf 'const A = 1\n' | od -An -c)")"
-check "r.go is as committed, with no replace ref of the checkout" "$(is "$(od -An -c "$work/capture/r.go")" "$(printf 'const R = 1\n' | od -An -c)")"
-check "l.txt, which the partial clone lacked, is fetched and as committed, with no attribute or autocrlf of the caller" \
-  "$(is "$(od -An -c "$work/capture/l.txt")" "$(printf 'fetched on demand\n' | od -An -c)")"
-check "the build names its commit" "$(contains "$out" "built $sha ($sha) in ")"
+# build <case> <what the caller sets> [VAR=value...]: builds the commit from the checkout, in the
+# caller's environment and each VAR=value, and checks that each file reached the build as the commit
+# stores it.
+build() {
+  local case=$1 what=$2 status=0 out
+  shift 2
+  mkdir -p "$work/capture-$case"
+  echo "the build's archive holds each file as the commit stores it ($what)"
+  out=$(env -i PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work" CAPTURE="$work/capture-$case" "$@" \
+    "$script_dir/build-dispatch-build.sh" --commit "$sha" --repo "$checkout" --web-only --out "$work/build-$case" 2>&1) || status=$?
+  check "it builds" "$(is "$status" 0)"
+  check "a.go is as committed, with no filter of the checkout or attribute of the caller's template" \
+    "$(is "$(od -An -c "$work/capture-$case/a.go")" "$(printf 'const A = 1\n' | od -An -c)")"
+  check "r.go is as committed, with no replace ref of the checkout" \
+    "$(is "$(od -An -c "$work/capture-$case/r.go")" "$(printf 'const R = 1\n' | od -An -c)")"
+  check "l.txt, which the partial clone lacked, is fetched and as committed, with no attribute or autocrlf of the caller" \
+    "$(is "$(od -An -c "$work/capture-$case/l.txt")" "$(printf 'fetched on demand\n' | od -An -c)")"
+  check "the build names its commit" "$(contains "$out" "built $sha ($sha) in ")"
+}
 
-summary "build-dispatch-build.sh archives the commit with no configuration, attribute or replace ref of the checkout or the caller"
+build own "the caller's HOME"
+build git-dir "and GIT_DIR names the checkout" GIT_DIR="$checkout/.git"
+build common-dir "and GIT_COMMON_DIR names the checkout" GIT_COMMON_DIR="$checkout/.git"
+
+summary "build-dispatch-build.sh archives the commit with no configuration, template, attribute or replace ref of the checkout or the caller"

@@ -198,18 +198,23 @@ else
   trap 'rm -rf -- "$archive_git"' EXIT
   objects=$(git -C "$source_repo" rev-parse --path-format=absolute --git-path objects) ||
     fail "git could not name the object directory of $source_repo."
-  git init -q --bare "$archive_git" || fail "git could not make the repository the archive of $sha is read from."
+  archive_env=(GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1)
+  for name in PATH HOME; do
+    [[ -z "${!name+set}" ]] || archive_env+=("$name=${!name}")
+  done
+  env -i "${archive_env[@]}" git init -q --bare --template= "$archive_git" ||
+    fail "git could not make the repository the archive of $sha is read from."
   printf '%s\n' "$objects" >"$archive_git/objects/info/alternates"
   if promisor=$(git -C "$source_repo" config --get extensions.partialClone); then
     promisor_url=$(git -C "$source_repo" remote get-url "$promisor") ||
       fail "$source_repo is a partial clone of the remote $promisor, which names no URL."
     for setting in core.repositoryformatversion=1 extensions.partialClone="$promisor" \
       "remote.$promisor.url=$promisor_url" "remote.$promisor.promisor=true"; do
-      git -C "$archive_git" config "${setting%%=*}" "${setting#*=}" ||
+      env -i "${archive_env[@]}" git --git-dir="$archive_git" config "${setting%%=*}" "${setting#*=}" ||
         fail "git could not set ${setting%%=*} in the repository the archive of $sha is read from."
     done
   fi
-  GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 git -C "$archive_git" -c core.attributesFile=/dev/null \
+  env -i "${archive_env[@]}" git --git-dir="$archive_git" -c core.attributesFile=/dev/null \
     -c core.autocrlf=false -c core.eol=lf archive "$sha" | tar -x -C "$out/src" ||
     fail "the archive of $sha did not extract into $out/src."
 fi
