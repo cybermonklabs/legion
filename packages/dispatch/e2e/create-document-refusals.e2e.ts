@@ -17,7 +17,9 @@ import {
   patchIssue,
 } from "./api";
 import { barAction } from "./filters";
+import { sql } from "./psql";
 import { resetDatabase } from "./reset";
+import { expectMountedRows, readsOf, WINDOW_VIEWPORT } from "./row-window";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {
@@ -175,4 +177,66 @@ test("a project refuses a title it already holds and takes one whose slug is a r
   await form.getByRole("button", { name: "Create" }).click();
   await expect(page).toHaveURL("/projects/CORE/documents/plan-md");
   expect((await getProjectArtifact("CORE", "plan-md")).name).toBe("Plan.md");
+});
+
+const DOCUMENT_ROW_FLOOR_PX = 40;
+
+const OVERSCAN = 12;
+
+const MOST_DOCUMENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / DOCUMENT_ROW_FLOOR_PX) + 2 * OVERSCAN;
+
+// SLOW(>=2s): 1,000 project documents seeded in SQL and three pages scrolled through.
+test("project Documents mount one window of a thousand documents, and a title held beyond the first page is refused", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await sql(`
+    insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+    select null, 'CORE', 'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"user","id":"alice"}'
+      from generate_series(1, 1000) n
+  `);
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const order: string[] = [];
+  const pageRead = (url: URL) =>
+    url.pathname === "/api/v2/projects/CORE/artifacts" &&
+    url.searchParams.get("issue") === "none" &&
+    url.searchParams.has("offset");
+  page.on("response", async (response) => {
+    if (response.request().method() !== "GET" || !pageRead(new URL(response.url()))) return;
+    const body = (await response.json()) as { items: { id: string }[] };
+    order.push(...body.items.map((item) => item.id));
+  });
+  const reads = readsOf(
+    page,
+    (request) => request.method() === "GET" && pageRead(new URL(request.url()))
+  );
+
+  await page.goto("/projects/CORE/documents");
+  const mounted = page.locator('section[aria-label="Project documents"] li[aria-label^="Note "]');
+  await expect(mounted.first()).toBeVisible();
+  expect(await mounted.count(), "Documents mount more than one window of rows").toBeLessThanOrEqual(
+    MOST_DOCUMENT_ROWS
+  );
+  const list = page.getByRole("list", { name: "1000 project documents" });
+  await expect.poll(() => order.length).toBe(50);
+  const rows = { key: "data-window-row", rows: '[aria-label="1000 project documents"] > li' };
+  await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order });
+  expect(reads, "a page was read before the reader reached the end").toHaveLength(1);
+
+  for (const pages of [2, 3]) {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => reads.length).toBe(pages);
+    await expect.poll(() => order.length).toBe(pages * 50);
+    await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order });
+  }
+  await expect(list.locator(`[data-window-row="${order[0]}"]`)).toHaveCount(0);
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.getByRole("button", { name: "New document" }).click();
+  const form = newDocumentForm(page);
+  await form.getByRole("textbox", { name: "Title" }).fill("Note 999");
+  await form.getByRole("button", { name: "Create" }).click();
+  await expect(form.getByRole("alert")).toHaveText(
+    "A document on this project already holds that title: Note 999."
+  );
 });
