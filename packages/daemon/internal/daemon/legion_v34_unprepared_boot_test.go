@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -235,21 +237,37 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		}
 		return n
 	}
-	sent := func() bool {
-		return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
+	startsSettled := func(logs *syncBuffer, since time.Time, boot string) {
+		t.Helper()
+		var last string
+		if !testwait.Holds(2*time.Minute, 50*time.Millisecond, func() bool {
+			read := len(loggedMessages(t, logs.String(), "boot_read_summary")) > 0
+			paid := slices.ContainsFunc(loggedLines(t, logs.String(), "admission: pass"), func(line map[string]any) bool {
+				began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"]))
+				return err == nil && began.After(since)
+			})
+			queued := textRows(t, pool, `select kind || ' ' || coalesce(payload->>'op', payload->>'kind', '') from outbox
+				where issue = $1 and kind in ('supervise', 'notice') order by id`, key)
+			last = fmt.Sprintf("start reads ended: %v; an admission pass began after the boot: %v; starts and notices still queued: %q", read, paid, queued)
+			return read && paid && len(queued) == 0
+		}) {
+			t.Fatalf("the %s boot did not finish its start processing: %s", boot, last)
+		}
 	}
-	third := startDaemon(t, cfg, o)
+	thirdLogs, thirdAt := &syncBuffer{}, time.Now()
+	third := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(thirdLogs, nil)))
 	booted(3)
 	testwait.Eventually(t, "the architect to receive the notice of the added implementer", func() bool { return received() == 1 })
-	testwait.Eventually(t, "the third boot to launch "+string(implementer), func() bool { return len(launchesOf(rt, implementer)) > 0 })
+	startsSettled(thirdLogs, thirdAt, "third")
 	third.stop()
 	rebindHeldPorts(t, &cfg)
 	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
 		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the implementer of %s", implementer, len(launched), launched, key)
 	}
-	fourth := startDaemon(t, cfg, o)
+	fourthLogs, fourthAt := &syncBuffer{}, time.Now()
+	fourth := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(fourthLogs, nil)))
 	booted(4)
-	testwait.Eventually(t, "the fourth boot's outbox to hold no notice of "+key, sent)
+	startsSettled(fourthLogs, fourthAt, "fourth")
 	fourth.stop()
 	if n := received(); n != 1 {
 		t.Fatalf("the architect received the notice of the added implementer %d times after the fourth boot, want once", n)
@@ -292,13 +310,17 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 	if inputPassed {
 		name, inputState = name+"_passed", record.TaskDone
 	}
+	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == bootFixtureLastMigration })
+	if cut < 0 {
+		t.Fatalf("no embedded migration has version %d, the newest of legion-v34.1.0", bootFixtureLastMigration)
+	}
 	dsn := testdb.Database(t, name)
 	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, all)
+	applyMigrationsByHand(t, st, all[:cut+1])
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()
@@ -354,8 +376,13 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", time.Now().UTC()); err != nil {
 			return err
 		}
-		return records.KeepWaitedStart(ctx, tx, key, 1, "d",
-			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: "Continue with the saved review brief."})
+		if err := records.KeepWaitedStart(ctx, tx, key, 1, "d",
+			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: "Continue with the saved review brief."}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('task_branch', $1, '{"generation":1,"task":"d","attempt":1}'::jsonb, 0, now(), '')`, key)
+		return err
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
@@ -386,6 +413,10 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 	booted(1)
 	first.stop()
 	rebindHeldPorts(t, &cfg)
+	if got := textRows(t, pool, `select concat_ws(' ', (select count(*) from schema_version where version = 20261224031758),
+		(select count(*) from task_branch_rows_removed where issue = $1), (select count(*) from outbox where issue = $1 and kind = 'task_branch'))`, key); !slices.Equal(got, []string{"1 1 0"}) {
+		t.Fatalf("after the first boot the task-preparation migration, d's kept branch row and its queued ones = %q, want \"1 1 0\": the boot upgrades the legion-v34.1.0 store", got)
+	}
 	if !inputPassed {
 		if got := textRows(t, pool, `select state || ' ' || step_wait from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running join"}) {
 			t.Fatalf("task d stands %q after the first boot, want still running and waiting for its join: its input a has not passed", got)
