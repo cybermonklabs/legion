@@ -36,6 +36,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
+    "fixtures/references-sections.json",
     "fixtures/role-claim.json",
     "fixtures/role-notices/session.json",
 ]
@@ -166,6 +167,12 @@ filegroup(
     name = "daemon_api_fixtures",
     srcs = glob(["fixtures/daemon-api/**"]),
     visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "envoy_json_fixtures",
+    srcs = glob(["fixtures/envoy-json/*/*.json"]),
+    visibility = ["//packages/envoy/envoyjsontest:__pkg__"],
 )
 
 filegroup(
@@ -591,6 +598,7 @@ exports_files(
         "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
+        "fixtures/references-sections.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
