@@ -100,8 +100,8 @@ func TestSearchWithoutRerankerMatchesBaseline(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	first := createInteractionIssue(t, handler, "PARITY", "Cormorant roster", "").Key
-	second := createInteractionIssue(t, handler, "PARITYT", first+" cormorant inventory", "").Key
-	query := url.Values{"q": {first + " cormorant"}, "kind": {"issue"}}.Encode()
+	second := createInteractionIssue(t, handler, "PARITYT", "Cormorant inventory", "").Key
+	query := url.Values{"q": {"cormorant roster"}, "kind": {"issue"}}.Encode()
 
 	for _, row := range []struct {
 		name, path, query, results string
