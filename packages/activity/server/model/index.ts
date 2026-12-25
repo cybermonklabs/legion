@@ -1,5 +1,6 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import type { ReadCut, Sources, TranscriptSpan } from "../sources/types";
+import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import type { MarkerRecord, ReadCut, Sources, TranscriptSpan } from "../sources/types";
 import {
   type ActivityPointCache,
   loadActivityPoints,
@@ -17,6 +18,32 @@ import {
 import { createWorkStager, publishWorkSums, stageWorkSumsSql } from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
+
+const utc = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+/** Plain words for why the writer could not read a project's stage marks. */
+export function stageMarksCause(error: unknown) {
+  if (error instanceof StoreUnavailableError) return "the store did not answer";
+  if (error instanceof StoreResponseError) {
+    if (error.clickHouseCode === 241)
+      return "the store refused the read because it ran out of memory (ClickHouse 241)";
+    return error.clickHouseCode === undefined
+      ? `the store refused the read (HTTP ${error.status})`
+      : `the store refused the read (ClickHouse ${error.clickHouseCode})`;
+  }
+  return "the store's answer could not be read";
+}
+
+/** The coverage note for a project whose stage marks the writer could not read since `since`. */
+export function stageMarksMissingDetail(project: string, since: number, cause: string) {
+  return `Stage marks of ${project} are missing since ${utc.format(since)} UTC: ${cause}.`;
+}
 
 export interface TimeRange {
   from: number;
@@ -300,6 +327,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const walCheckpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)");
   const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
+  // The projects the generation knows, whose stage marks the writer reads one at a time.
+  const knownProjects = db.query<{ project: string }, []>(
+    "SELECT DISTINCT project FROM stage_issues"
+  );
+  const memberIssueKeys = db.query<{ issue_key: string }, []>(
+    "SELECT DISTINCT issue_key FROM stage_memberships"
+  );
+  const missingStageMarks = db.query<{ project: string; since: number }, []>(
+    "SELECT project, since FROM stage_marks_missing"
+  );
   // Readers count these per selection. The causes are the keys of `uncountedWork` in selection.ts.
   const clearUncountedWork = db.query("DELETE FROM uncounted_work");
   const uncountedWork = db.query(`INSERT INTO uncounted_work
@@ -549,6 +586,57 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             row.sessionId ?? null
           );
         }
+        // Stage marks are marks, not measures: a project whose read fails publishes without its
+        // stage marks, and the coverage says so. (The reader retries an unavailable store; a
+        // read the store refuses, such as one past its memory limit, fails at once.)
+        // Every other read keeps the rule that a failure keeps the last whole generation.
+        const stageGaps = new Map<string, { since: number; cause: string }>();
+        if (sources.stageMarkers) {
+          operation = "reading stage marks";
+          const projects = new Set(knownProjects.all().map(({ project }) => project));
+          for (const { issue_key: key } of memberIssueKeys.all()) {
+            const separator = key.lastIndexOf("-");
+            if (separator > 0) projects.add(key.slice(0, separator));
+          }
+          const missing = new Map(
+            missingStageMarks.all().map(({ project, since }) => [project, since])
+          );
+          // The view files each visit under one project, but a visit that two project reads
+          // both return must not fail the publish on the markers key.
+          const stored = new Set<string>();
+          for (const project of [...projects].sort()) {
+            const rows: MarkerRecord[] = [];
+            try {
+              for await (const row of sources.stageMarkers(sessionCut, project, signal)) {
+                signal.throwIfAborted();
+                rows.push(row);
+              }
+            } catch (error) {
+              if (signal.aborted) throw error;
+              stageGaps.set(project, {
+                since: missing.get(project) ?? observedAt,
+                cause: stageMarksCause(error),
+              });
+              console.error(`Activity could not read the stage marks of ${project}.`, error);
+              continue;
+            }
+            for (const row of rows) {
+              const key = `${row.issueKey}\u0000${row.id}`;
+              if (stored.has(key)) continue;
+              stored.add(key);
+              marker.run(row.issueKey, row.id, row.at, row.kind, row.label, row.href, null, null);
+            }
+          }
+        }
+        for (const [project, { since, cause }] of stageGaps)
+          coverage.run(
+            "stage marks",
+            null,
+            null,
+            "partial",
+            stageMarksMissingDetail(project, since, cause),
+            null
+          );
         for (const { issue_key: key } of missingIssueKeys.all()) {
           const separator = key.lastIndexOf("-");
           if (separator < 1) throw new Error("Cannot determine the project of a referenced issue.");
@@ -635,6 +723,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           extents.clear();
         }
         const apply: WriteGeneration[] = [];
+        // The gaps take effect with the generation: a project that reads again loses its row.
+        if (sources.stageMarkers)
+          apply.push((written) => {
+            written.run("DELETE FROM stage_marks_missing");
+            const keep = written.query("INSERT INTO stage_marks_missing VALUES (?, ?)");
+            for (const [project, { since }] of stageGaps) keep.run(project, since);
+            return undefined;
+          });
         operation = "preparing surface data";
         if (steps.length > 0) {
           const inputs: RefreshInputs = {
