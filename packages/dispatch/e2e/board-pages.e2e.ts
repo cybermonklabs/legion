@@ -236,6 +236,28 @@ test("each Board column mounts one window of its cards, and a column far off scr
   const landed = `WIN-${walked + 1}`;
   expect(opened, "the walk's last card was mounted at the start").not.toContain(landed);
   const card = triage.getByRole("article", { name: `${landed} Card ${walked + 1}` });
+  console.log(
+    "DIAG walk",
+    JSON.stringify(
+      await page.evaluate((key) => {
+        const active = document.activeElement;
+        const target = document.querySelector(`[data-board-card="${key}"]`);
+        const column = document.querySelector('section[data-board-column="triage"]');
+        const mounted = [...(column?.querySelectorAll("[data-board-card]") ?? [])].map((each) =>
+          each.getAttribute("data-board-card")
+        );
+        return {
+          active: active?.getAttribute("data-board-card") ?? active?.tagName ?? null,
+          mounted: [mounted[0], mounted.at(-1), mounted.length],
+          scrollY: window.scrollY,
+          target:
+            target === null
+              ? null
+              : { inert: target.closest("[inert]") !== null, top: target.getBoundingClientRect().top },
+        };
+      }, landed)
+    )
+  );
   await expect(card).toBeFocused();
   await expect(card).toBeInViewport();
   await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });

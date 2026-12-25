@@ -254,6 +254,27 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(page).toHaveURL(new RegExp(`/issues/${alpha.key}$`));
     await page.goBack();
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
+    await nextFrames(page);
+    console.log(
+      "DIAG goBack",
+      JSON.stringify(
+        await page.evaluate(() => {
+          const column = document.querySelector('section[data-board-column="todo"]');
+          const box = column?.getBoundingClientRect();
+          return {
+            active:
+              document.activeElement?.getAttribute("data-board-card") ?? document.activeElement?.tagName,
+            cards: [...(column?.querySelectorAll("[data-board-card]") ?? [])].map((each) => ({
+              inert: each.closest("[inert]") !== null,
+              key: each.getAttribute("data-board-card"),
+            })),
+            column: box === undefined ? null : [box.left, box.top, box.width, box.height],
+            scrollY: window.scrollY,
+            viewport: [window.innerWidth, window.innerHeight],
+          };
+        })
+      )
+    );
     await expect(alphaCard).toBeVisible();
 
     let navigations = 0;
