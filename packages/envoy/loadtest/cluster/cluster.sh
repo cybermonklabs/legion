@@ -3050,7 +3050,11 @@ ensure_daemons() {
 stop_daemon() {
   local name=$1 pid i
   if pid=$(daemon_pid "$name"); then
-    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    if [ "$name" = sampler ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+    else
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    fi
     for ((i = 0; i < 100; i++)); do
       kill -0 "$pid" 2>/dev/null || break
       sleep 0.1
@@ -3230,27 +3234,71 @@ sample_pod_loop() {
   done
 }
 
+stop_sampler_tree() {
+  local pid=$1 parent=$2 stat start child
+  local -a fields kids=()
+  { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 0
+  read -ra fields <<<"${stat##*) }"
+  [ "${fields[1]}" = "$parent" ] || return 0
+  start=${fields[19]}
+  kill -STOP -- "$pid" 2>/dev/null || return 0
+  while :; do
+    { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 0
+    read -ra fields <<<"${stat##*) }"
+    if [ "${fields[1]}" != "$parent" ] || [ "${fields[19]}" != "$start" ]; then
+      kill -CONT -- "$pid" 2>/dev/null || true
+      return 0
+    fi
+    case ${fields[0]} in
+      T | t) break ;;
+      Z | X) return 0 ;;
+    esac
+  done
+  for stat in /proc/"$pid"/task/*/children; do
+    kids=()
+    { read -ra kids <"$stat"; } 2>/dev/null || true
+    for child in "${kids[@]}"; do stop_sampler_tree "$child" "$pid"; done
+  done
+  kill -KILL -- "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+sampler_exit() {
+  local rc=$? child kids=()
+  trap - EXIT
+  trap '' TERM
+  { read -ra kids <"/proc/$BASHPID/task/$BASHPID/children"; } 2>/dev/null || true
+  for child in "${kids[@]}"; do stop_sampler_tree "$child" "$BASHPID"; done
+  rm -f -- "$RUN_DIR/sampler.pid"
+  exit "$rc"
+}
+
 cmd__sampler() {
   parse "namespace run" "" "$@"
   use_run any-run
+  local -
+  set -m
+  trap sampler_exit EXIT
+  trap 'exit 143' TERM
   printf '%s\n' "$$" >"$RUN_DIR/sampler.pid"
   local role roles=("${SAMPLE_ROLES[@]}")
   [ "$(state '.database // "incluster"')" != cloudsql ] || roles=("${roles[@]/postgres/}")
   for role in "${roles[@]}"; do
     case $role in
       "") ;;
-      dispatch | pprof) sample_dispatch_loop "$role" "$RUN_DIR/cgroup.jsonl" & ;;
-      *) sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl" & ;;
+      dispatch | pprof) (set +m; sample_dispatch_loop "$role" "$RUN_DIR/cgroup.jsonl") & ;;
+      *) (set +m; sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl") & ;;
     esac
   done
-  hub_store_watch "$RUN_DIR/$HUB_STORE_READINGS" "$RUN_DIR/$HUB_STREAM_READINGS" &
+  (set +m; hub_store_watch "$RUN_DIR/$HUB_STORE_READINGS" "$RUN_DIR/$HUB_STREAM_READINGS") &
   sampler_wait
 }
 
 sampler_wait() {
   local misses=0 why=""
   while [ -z "$why" ]; do
-    sleep 60
+    sleep 60 &
+    wait "$!"
     if [ ! -d "$RUN_DIR" ]; then
       why="the run directory $RUN_DIR is gone"
     elif daemon_alive heartbeat; then
@@ -3260,9 +3308,6 @@ sampler_wait() {
     fi
   done
   note "sampler: $why; stopping every role loop with its kubectl exec, and exiting"
-  rm -f -- "$RUN_DIR/sampler.pid"
-  trap '' TERM
-  kill -TERM -- "-$$" 2>/dev/null || true
   exit 0
 }
 
@@ -5588,17 +5633,18 @@ drive_pod_wait() {
 
 drive_sample_start() {
   local out=$DRIVE_DIR/drive-cgroup.jsonl shell_pid=$BASHPID shell_start
+  local -
+  set -m
   shell_start=$(proc_start "$shell_pid")
-  sample_role_loop drive "$out" "$shell_pid" "$shell_start" &
+  (set +m; sample_role_loop drive "$out" "$shell_pid" "$shell_start") &
   DRIVE_SAMPLER=$!
 }
 
 drive_sample_stop() {
-  local pid=$DRIVE_SAMPLER kids=()
+  local pid=$DRIVE_SAMPLER
   [ -n "$pid" ] || return 0
   DRIVE_SAMPLER=""
-  read -ra kids 2>/dev/null <"/proc/$pid/task/$pid/children" || true
-  kill -TERM -- "$pid" "${kids[@]}" 2>/dev/null || true
+  stop_sampler_tree "$pid" "$BASHPID"
   wait "$pid" 2>/dev/null || true
 }
 

@@ -206,6 +206,8 @@ Browser typing, an option of a manual step or replay, needs a copy brought up wi
 Keep run commands in the PID namespace that started the copy. Use `status` to inspect the lock and `hold` to keep an idle copy for later steps.
 If a worker dies, a stale heartbeat does not prove abandonment. Confirm that the run is abandoned before using `down --run ID` to delete its resources.
 
+The sampler stops its role loops, pod lookups and exec streams before exiting after heartbeat loss or a TERM from `down`, including timeout-wrapped calls in other process groups.
+
 ## VM deployment
 
 Use the [example deployment file](vm/deployment.example.json) to prepare a private configuration for a provisioned VM and Cloud SQL test deployment.

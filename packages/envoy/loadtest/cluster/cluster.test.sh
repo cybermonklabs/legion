@@ -744,6 +744,12 @@ case $verb in
           fi
           exit 0
         fi
+        if [ -n "${FAKE_SAMPLER_LOOKUP_GATE:-}" ] && [[ $sel == *dispatch-loadtest/role=* ]]; then
+          printf '%s\n' "$$" >"$FAKE_SAMPLER_LOOKUP_GATE.$$.ready"
+          while [ ! -e "$FAKE_SAMPLER_LOOKUP_GATE.go" ] && [ -d "$FAKE_DIR" ]; do
+            read -r -t 0.1 || :
+          done <>"$FAKE_DIR/sample-hold"
+        fi
         file=$FAKE_DIR/pods.json
         if [[ $sel =~ dispatch-loadtest/role=([a-z-]+) ]]; then
           file=$FAKE_DIR/pods.role.${BASH_REMATCH[1]}.json
@@ -3157,7 +3163,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_FAST_SLEEP FAKE_TYPING_RC \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
-  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
+  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
@@ -4343,6 +4349,57 @@ pass "the heartbeat stops once no command of its run is alive, so an abandoned r
 }
 
 part_daemons() {
+
+(
+  set +m
+  setsid "$real_sleep" 60 </dev/null >/dev/null 2>&1 &
+  other_sampler=$! other_owner=$BASHPID
+  trap 'if [ "$BASHPID" = "$other_owner" ]; then kill "$other_sampler" 2>/dev/null || true; wait "$other_sampler" 2>/dev/null || true; fi' EXIT
+  for boundary_end in heartbeat term drive; do
+    (
+      reset_fake
+      export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-boundary-$boundary_end FAKE_FAST_SLEEP=60
+      boundary_run=lt-20261225t000000-abcd
+      boundary_dir=$LOADTEST_CLUSTER_ROOT/$boundary_run
+      export FAKE_SAMPLER_LOOKUP_GATE=$fake/sampler-boundary-$boundary_end FAKE_SLEEP_GATE=$fake/sampler-boundary-$boundary_end.sleep
+      mkdir -p "$boundary_dir/tmp" "$boundary_dir/logs"
+      printf '{"namespace":"%s"}\n' "$ns" >"$boundary_dir/state.json"
+      set +m
+      if [ "$boundary_end" = drive ]; then
+        setsid bash -c 'source "$1"
+          NS=$2
+          set_run "$3"
+          DRIVE_DIR=$RUN_DIR
+          drive_sample_start
+          while [ ! -e "$FAKE_SLEEP_GATE" ]; do read -r -t 0.1 || :; done <>"$FAKE_DIR/sample-hold"
+          drive_sample_stop' bash "$cluster" "$ns" "$boundary_run" \
+          </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
+      else
+        setsid bash -c 'source "$1"; SAMPLE_ROLES=(dispatch postgres); main _sampler --namespace "$2" --run "$3"' \
+          bash "$cluster" "$ns" "$boundary_run" </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
+      fi
+      boundary_pid=$!
+      boundary_ready() { compgen -G "$FAKE_SAMPLER_LOOKUP_GATE.*.ready" >/dev/null; }
+      wait_for "the sampler's pod lookup to be in flight before $boundary_end shutdown" boundary_ready
+      if [ "$boundary_end" = term ]; then
+        kill -TERM "$boundary_pid"
+      else
+        : >"$FAKE_SLEEP_GATE"
+      fi
+      for ((i = 0; i < 100; i++)); do
+        session_gone "$boundary_pid" >/dev/null && break
+        "$real_sleep" 0.05
+      done
+      session_gone "$boundary_pid" >/dev/null ||
+        fail "$boundary_end shutdown left the sampler's in-flight pod lookup or role loop running: $(session_live "$boundary_pid")"
+      [ ! -e "$boundary_dir/sampler.pid" ] ||
+        fail "$boundary_end shutdown left the sampler's pidfile after an in-flight pod lookup"
+    )
+  done
+  kill -0 "$other_sampler" 2>/dev/null ||
+    fail "stopping a sampler also stopped another session"
+)
+pass "heartbeat loss, TERM and drive shutdown end their sampler's role loops with pod lookups in flight"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-stop FAKE_FAST_SLEEP=60

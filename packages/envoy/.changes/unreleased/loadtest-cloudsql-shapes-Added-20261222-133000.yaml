@@ -138,6 +138,8 @@ body: |-
   Harness test targets compile shared helpers independently, run neighbour schema/profile cases
   once, and separate the recall test's real build from campaign simulations without extending
   their time limits.
+  The cluster sampler stops its descendant role loops, pod lookups and exec streams on heartbeat
+  loss or TERM, including calls in another process group. Drive sampling uses the same shutdown.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502
