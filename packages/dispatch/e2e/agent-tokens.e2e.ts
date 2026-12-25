@@ -1649,3 +1649,39 @@ test("the new token's one-time value stands in view once the New token dialog cl
     "the token's one-time value, once the dialog closed"
   ).toBeInViewport();
 });
+
+test("tester days: at 390 px whether a 6-day card's third line holds the days left in full @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  await mintAsAlice({
+    expires_at: new Date(Date.now() + 6 * DAY_MS + 3_600_000).toISOString(),
+    name: "Six days left",
+  });
+  await page.goto("/settings");
+  const card = tokenCard(page, "Six days left");
+  await expect(card).toHaveCount(1);
+  const read = await card.evaluate((root) => {
+    const line = root.querySelector("p") as HTMLElement;
+    const time = line.querySelector("time[datetime]:last-of-type") as HTMLElement;
+    const spans = [...time.querySelectorAll("span")] as HTMLElement[];
+    const shown = (span: HTMLElement) => getComputedStyle(span).display !== "none";
+    const before = {
+      viewport: window.innerWidth,
+      cardWidth: root.getBoundingClientRect().width,
+      lineClient: line.clientWidth,
+      lineScroll: line.scrollWidth,
+      text: line.textContent,
+      shownForm: spans.filter(shown).map((span) => span.textContent),
+    };
+    for (const span of spans) span.style.display = shown(span) ? "none" : "inline";
+    const after = {
+      lineClient: line.clientWidth,
+      lineScroll: line.scrollWidth,
+      text: line.innerText,
+      shownForm: spans.filter(shown).map((span) => span.textContent),
+    };
+    return { before, after, longFits: after.lineScroll <= after.lineClient };
+  });
+  writeFileSync(testInfo.outputPath("six-days-third-line.json"), JSON.stringify(read, null, 2));
+  await card.screenshot({ path: testInfo.outputPath("tester-six-days-card-390-long.png") });
+});
