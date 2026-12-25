@@ -28,7 +28,6 @@ IMAGE_TAGS = {
 BUILT_IMAGE_LOADERS = [
     "//packages/envoy:intake_receiver_image_built_load",
     "//packages/envoy:smoke_image_built_load",
-    "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load",
 ]
 
 BUILT_IMAGE_LOADER_SUFFIX = "_built_load"
