@@ -62,6 +62,10 @@ module task_graph {
     merged: bool,                  // I merged
     notices: Set[(str, str)],      // (waiting task, removed task) its architect was told of (R5)
     mergeOk: bool,                 // at the merge, R6 held in its true sense
+    // rule 13: graph edits (needs, waits, blocked_by and parent links) and their per-issue checks
+    blockedBy: Set[(str, str)],    // (i, j): issue i is blocked by issue j, so i waits for j
+    parents: Set[(str, str)],      // (c, p): issue c's parent is p, so p waits for c
+    pend: str -> int,              // per edit: the plan version its unlocked check read, or -1
     faults: int,
   }
 
@@ -104,16 +108,19 @@ module task_graph {
     st.saved.keys().contains(cur(st, t)) and
     ups(st, t).exists(u => getOr(st.saved.get(cur(st, t)), u, -1) != rnd(st, u))
   def doneD(st: State, t: str): bool = passedD(st, t) and not(staleD(st, t))
-  /// An issue is done when its merge task merged.
-  def issueDone(st: State, i: str): bool = if (i == "I") st.merged else passedD(st, "MX")
+  /// An issue is done when its merge task merged, and (parent links) its child issues are done.
+  def baseDone(st: State, i: str): bool = if (i == "I") st.merged else passedD(st, "MX")
+  def issueDone(st: State, i: str): bool =
+    baseDone(st, i) and st.parents.forall(p => p._2 != i or baseDone(st, p._1))
   /// A need is met by a done task of a plan or a done issue; a need on a task another issue's plan
-  /// dropped waits (TOLD).
+  /// dropped waits (TOLD). A task of an issue blocked by another (blocked_by) waits for that issue.
   /// R6: M starts only on fresh passes of T and R (each began on the current rounds upstream);
   /// without R6 a pass of the latest round suffices.
   def readyD(st: State, t: str): bool =
     needsOf(st, t).forall(n =>
       if (ISSUES.contains(n)) issueDone(st, n)
-      else inPlan(st, n) and (if (not(on("R6")) and t == "M") passedD(st, n) else doneD(st, n)))
+      else inPlan(st, n) and (if (not(on("R6")) and t == "M") passedD(st, n) else doneD(st, n))) and
+    st.blockedBy.forall(b => b._1 != issueOf(t) or issueDone(st, b._2))
 
   // ---- truth ----
 
@@ -416,14 +423,16 @@ module task_graph {
   pure def crossWaitsOn(st: State, n: str): Set[(str, str)] =
     st.needs.keys().filter(t => issueOf(t) != issueOf(n) and needsOf(st, t).contains(n)).map(t => (t, n))
 
-  /// What n waits on: a task waits on its needs, an issue on its merge task.
-  pure def deps(needs: str -> Set[str], n: str): Set[str] =
-    if (ISSUES.contains(n)) Set(mergeOf(n)) else getOr(needs, n, NO_TASKS)
-  /// Whether the waits of these plans form a loop (paths up to 12 waits long).
-  pure def hasLoop(needs: str -> Set[str]): bool =
-    needs.keys().exists(t => {
-      val reach = range(0, 12).foldl(deps(needs, t), (acc, i) =>
-        acc.union(acc.map(u => deps(needs, u)).flatten()))
+  /// What n waits on: a task waits on its needs and on the issues its issue is blocked by (as
+  /// readyD reads them); an issue waits on its merge task and its child issues.
+  pure def depsG(needs: str -> Set[str], bl: Set[(str, str)], par: Set[(str, str)], n: str): Set[str] =
+    if (ISSUES.contains(n)) Set(mergeOf(n)).union(par.filter(p => p._2 == n).map(p => p._1))
+    else getOr(needs, n, NO_TASKS).union(bl.filter(b => b._1 == issueOf(n)).map(b => b._2))
+  /// Whether the waits and links form a loop (paths up to 12 waits long).
+  pure def loopIn(needs: str -> Set[str], bl: Set[(str, str)], par: Set[(str, str)]): bool =
+    needs.keys().union(ISSUES).exists(t => {
+      val reach = range(0, 12).foldl(depsG(needs, bl, par, t), (acc, i) =>
+        acc.union(acc.map(u => depsG(needs, bl, par, u)).flatten()))
       reach.contains(t)
     })
 
@@ -433,16 +442,69 @@ module task_graph {
     val needs2 = s.needs.set("Y", needsOf(s, "Y").union(Set("I")))
     all {
       inPlan(s, "Y"), not(s.merged), not(needsOf(s, "Y").contains("I")),
-      s' = if (on("LOOP") and hasLoop(needs2)) { ...s, faults: s.faults + 1 }
+      s' = if (on("LOOP") and loopIn(needs2, s.blockedBy, s.parents)) { ...s, faults: s.faults + 1 }
            else { ...s, needs: needs2, version: s.version + 1, faults: s.faults + 1 },
     }
   }
+
+  /// Rule 13 (brief version 26): issues run at the same time, so nothing serializes two issues'
+  /// transactions except a shared lock. Five graph edits; with A waiting for task Y, none forms a
+  /// loop alone, and these pairs do: wI and wX (B -> X -> MX -> Y -> B); bIX and wX (Y -> B -> X ->
+  /// MX -> Y); wI and pIX (B -> X -> I -> M -> ... -> J -> B); nI and wX (A -> Y -> B -> A).
+  ///   wI: I's plan, B waits for the whole issue X.   wX: X's plan, Y waits for task B.
+  ///   nI: I's plan, B needs A (a need inside one issue).
+  ///   bIX: I is blocked by X (I's tasks wait for X). pIX: I's parent becomes X (X waits for I).
+  pure val EDITS = Set("wI", "wX", "nI", "bIX", "pIX")
+  /// A wait that names another issue, or a blocked_by or parent link.
+  pure def crossEdit(e: str): bool = e != "nI"
+  pure def present(st: State, e: str): bool =
+    if (e == "wI") needsOf(st, "B").contains("X") else if (e == "wX") needsOf(st, "Y").contains("B")
+    else if (e == "nI") needsOf(st, "B").contains("A") else if (e == "bIX") st.blockedBy.contains(("I", "X"))
+    else st.parents.contains(("I", "X"))
+  pure def addTo(st: State, t: str, n: str): str -> Set[str] =
+    if (st.needs.keys().contains(t)) st.needs.set(t, st.needs.get(t).union(Set(n))) else st.needs
+  pure def applyEdit(st: State, e: str): State =
+    if (e == "wI") { ...st, needs: addTo(st, "B", "X"), version: st.version + 1 }
+    else if (e == "wX") { ...st, needs: addTo(st, "Y", "B"), version: st.version + 1 }
+    else if (e == "nI") { ...st, needs: addTo(st, "B", "A"), version: st.version + 1 }
+    else if (e == "bIX") { ...st, blockedBy: st.blockedBy.union(Set(("I", "X"))), version: st.version + 1 }
+    else { ...st, parents: st.parents.union(Set(("I", "X"))), version: st.version + 1 }
+  pure def loopAfter(st: State, e: str): bool = {
+    val st2 = applyEdit(st, e)
+    loopIn(st2.needs, st2.blockedBy, st2.parents)
+  }
+  /// LOCK (owner, 23:53Z; brief version 26 rule 13): every edit that adds or changes a need, a wait
+  /// or a merge mark, and every blocked_by and parent edit, takes the lock first; then the read of
+  /// the plans and links, the loop check (LOOP) and the write are one transaction. LOCKCROSS (the
+  /// control): only waits that name another issue, and the links, take it. Without the lock an
+  /// edit's own issue's transaction checks the plans as it sees them and writes later.
+  def locked(e: str): bool = on("LOCK") or (on("LOCKCROSS") and crossEdit(e))
+  def canEdit(st: State, e: str): bool =
+    EDITS.contains(e) and not(present(st, e)) and st.pend.get(e) < 0 and not(st.merged) and
+    (e == "wX" or e == "bIX" or inPlan(st, "B")) and (e != "wX" or inPlan(st, "Y"))
+  def editLockedOf(st: State, e: str): State =
+    if (on("LOOP") and loopAfter(st, e)) { ...st, faults: st.faults + 1 } else { ...applyEdit(st, e), faults: st.faults + 1 }
+  def editCheckOf(st: State, e: str): State =
+    if (on("LOOP") and loopAfter(st, e)) { ...st, faults: st.faults + 1 } else { ...st, pend: st.pend.set(e, st.version), faults: st.faults + 1 }
+  def editWriteOf(st: State, e: str): State = { ...applyEdit(st, e), pend: st.pend.set(e, -1) }
+  def canEditLocked(st: State, e: str): bool = canEdit(st, e) and locked(e)
+  def canEditCheck(st: State, e: str): bool = canEdit(st, e) and not(locked(e))
+  def canEditWrite(st: State, e: str): bool = EDITS.contains(e) and st.pend.get(e) >= 0
+  action graphEdit = {
+    nondet e = EDITS.oneOf()
+    any {
+      all { canEditLocked(s, e), s' = editLockedOf(s, e) },
+      all { canEditCheck(s, e), s' = editCheckOf(s, e) },
+    }
+  }
+  action editWrite = { nondet e = EDITS.oneOf() all { canEditWrite(s, e), s' = editWriteOf(s, e) } }
 
   pure def initState(ref: str): State = {
     needs: plan1(ref), version: 1, reports: Set(), voided: Set(),
     up: true, round: ALL_TASKS.mapBy(t => 0), saved: Map(), inflight: Set(), settled: Set(),
     waiting: Set(), ciOrig: Map(), briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
-    began: Map(), sent: Set(), accepted: Set(), merged: false, notices: Set(), mergeOk: true, faults: 0,
+    began: Map(), sent: Set(), accepted: Set(), merged: false, notices: Set(), mergeOk: true,
+    blockedBy: Set(), parents: Set(), pend: EDITS.mapBy(e => -1), faults: 0,
   }
 
   /// A waits for task Y of issue X, or for the whole issue X.
@@ -462,8 +524,9 @@ module task_graph {
       // reaches faults late in a run. The reachable states are the same.
       nondet coin = 0.to(7).oneOf()
       all { coin == 0, s.faults < MAX_FAULTS,
-            any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan, dropCross, addLoop, ciFail } }
+            any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan, dropCross, addLoop, ciFail, graphEdit } }
     },
+    editWrite,
   }
 
   // ---- named steps for the scripted runs in task_graph_test.qnt ----
@@ -509,6 +572,9 @@ module task_graph {
     val rs = s.sent.filter(r => r.task == t)
     all { rs != Set(), s' = { ...s, reports: store(s.reports, oldest(rs)), faults: s.faults + 1 } }
   }
+  action editAs(e: str): bool = all { canEditLocked(s, e), s' = editLockedOf(s, e) }
+  action editCheckAs(e: str): bool = all { canEditCheck(s, e), s' = editCheckOf(s, e) }
+  action editWriteAs(e: str): bool = all { canEditWrite(s, e), s' = editWriteOf(s, e) }
 
   // ---- properties ----
 
@@ -562,6 +628,9 @@ module task_graph {
       s.ciOrig.get(a).exists(k => k._1 != "C" and not(s.sent.exists(r => r.task == k._1 and r.round == k._2)))
         implies not(s.sent.exists(r => r.task == "A" and r.round == a + 1))) and
     s.briefs.keys().forall(k => s.briefs.get(k).forall(r => attemptOf(s, r, k._1) == k._2 - 1))
+
+  /// P8 (rule 13): the plans' waits and the issues' blocked_by and parent links never form a loop.
+  val p8 = not(loopIn(s.needs, s.blockedBy, s.parents))
 
   /// A witness that the model can merge at all.
   val mergedWitness = not(s.merged)

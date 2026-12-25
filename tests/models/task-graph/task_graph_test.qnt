@@ -3,7 +3,7 @@
 /// rule left out, and the same runs with every rule in force.
 
 module task_graph_test_no_r1 {
-  import task_graph(RULES = Set("R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run lateReportHidesCurrentTest =
     M::initWith("Y")
@@ -38,7 +38,7 @@ module task_graph_test_no_r1 {
 }
 
 module task_graph_test_no_r3 {
-  import task_graph(RULES = Set("R1", "R2", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run firstFailureReopensTest =
     M::initWith("Y")
@@ -68,7 +68,7 @@ module task_graph_test_no_r3 {
 }
 
 module task_graph_test_no_merge {
-  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run setsKeptApartTest =
     M::initWith("Y")
@@ -101,7 +101,7 @@ module task_graph_test_no_merge {
 }
 
 module task_graph_test_no_r4 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidedPassStallsTest =
     M::initWith("Y")
@@ -134,7 +134,7 @@ module task_graph_test_no_r4 {
 }
 
 module task_graph_test_no_r6 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run stalePassMergesTest =
     M::initWith("Y")
@@ -179,7 +179,7 @@ module task_graph_test_no_r6 {
 }
 
 module task_graph_test_no_mc {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidAfterStartMergesTest =
     M::initWith("Y")
@@ -212,7 +212,7 @@ module task_graph_test_no_mc {
 }
 
 module task_graph_test_no_told {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run droppedWaitUntoldTest =
     M::initWith("Y")
@@ -221,7 +221,7 @@ module task_graph_test_no_told {
 }
 
 module task_graph_test_no_ciopen {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run ciFixClosesEarlyTest =
     M::initWith("Y")
@@ -251,7 +251,7 @@ module task_graph_test_no_ciopen {
 }
 
 module task_graph_test_no_cifold {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run checkFailureReopensAgainTest =
     M::initWith("Y")
@@ -281,7 +281,7 @@ module task_graph_test_no_cifold {
 }
 
 module task_graph_test_no_cishare {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run mergedSetStartsSecondFixTest =
     M::initWith("Y")
@@ -312,7 +312,7 @@ module task_graph_test_no_cishare {
 }
 
 module task_graph_test_all {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCK"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidedPassBlocksMergeTest =
     M::initWith("Y")
@@ -631,4 +631,95 @@ module task_graph_test_all {
     .then(M::failAs("R", Set("A", "B")))
     .then(M::mv("close", "C"))
     .expect(M::p7 and M::p6 and M::s.round.get("A") == 1 and M::s.round.get("B") == 1)
+
+  run oneWaitEditAloneTest =
+    M::initWith("Y")
+    .then(M::editAs("wI"))
+    .expect(M::p8 and M::p3 and M::s.needs.get("B").contains("X"))
+
+  run noEditSkipsTheLockTest =
+    M::initWith("Y")
+    .expect(not(M::canEditCheck(M::s, "wI")) and not(M::canEditCheck(M::s, "wX")) and not(M::canEditCheck(M::s, "nI")) and not(M::canEditCheck(M::s, "bIX")) and not(M::canEditCheck(M::s, "pIX")))
+
+  run lockedWaitEditsSecondRefusedTest =
+    M::initWith("Y")
+    .then(M::editAs("wI"))
+    .then(M::editAs("wX"))
+    .expect(M::p8 and M::p3 and M::s.needs.get("B").contains("X") and not(M::s.needs.get("Y").contains("B")))
+
+  run lockedBlockedByThenWaitRefusedTest =
+    M::initWith("Y")
+    .then(M::editAs("bIX"))
+    .then(M::editAs("wX"))
+    .expect(M::p8 and M::p3 and M::s.blockedBy.contains(("I", "X")) and not(M::s.needs.get("Y").contains("B")))
+
+  run lockedWaitThenParentRefusedTest =
+    M::initWith("Y")
+    .then(M::editAs("wI"))
+    .then(M::editAs("pIX"))
+    .expect(M::p8 and M::p3 and M::s.needs.get("B").contains("X") and not(M::s.parents.contains(("I", "X"))))
+
+  run lockedNeedThenWaitRefusedTest =
+    M::initWith("Y")
+    .then(M::editAs("nI"))
+    .then(M::editAs("wX"))
+    .expect(M::p8 and M::p3 and M::s.needs.get("B").contains("A") and not(M::s.needs.get("Y").contains("B")))
+}
+
+module task_graph_test_no_lock {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run concurrentWaitEditsFormLoopTest =
+    M::initWith("Y")
+    .then(M::editCheckAs("wI"))
+    .then(M::editCheckAs("wX"))
+    .then(M::editWriteAs("wI"))
+    .then(M::editWriteAs("wX"))
+    .expect(not(M::p8) and not(M::p3) and M::s.needs.get("B").contains("X") and M::s.needs.get("Y").contains("B"))
+
+  run blockedByAndWaitFormLoopTest =
+    M::initWith("Y")
+    .then(M::editCheckAs("bIX"))
+    .then(M::editCheckAs("wX"))
+    .then(M::editWriteAs("bIX"))
+    .then(M::editWriteAs("wX"))
+    .expect(not(M::p8) and not(M::p3) and M::s.blockedBy.contains(("I", "X")) and M::s.needs.get("Y").contains("B"))
+
+  run waitAndParentFormLoopTest =
+    M::initWith("Y")
+    .then(M::editCheckAs("wI"))
+    .then(M::editCheckAs("pIX"))
+    .then(M::editWriteAs("wI"))
+    .then(M::editWriteAs("pIX"))
+    .expect(not(M::p8) and not(M::p3) and M::s.needs.get("B").contains("X") and M::s.parents.contains(("I", "X")))
+
+  run editAfterOtherWrittenRefusedTest =
+    M::initWith("Y")
+    .then(M::editCheckAs("wI"))
+    .then(M::editWriteAs("wI"))
+    .then(M::editCheckAs("wX"))
+    .expect(M::p8 and M::s.needs.get("B").contains("X") and M::s.pend.get("wX") == -1)
+}
+
+module task_graph_test_lock_cross {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE", "LOCKCROSS"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run crossEditsStillRefusedTest =
+    M::initWith("Y")
+    .then(M::editAs("bIX"))
+    .then(M::editAs("wX"))
+    .expect(M::p8 and M::p3 and M::s.blockedBy.contains(("I", "X")) and not(M::s.needs.get("Y").contains("B")))
+
+  run inIssueNeedClosesLoopTest =
+    M::initWith("Y")
+    .then(M::editCheckAs("nI"))
+    .then(M::editAs("wX"))
+    .then(M::editWriteAs("nI"))
+    .expect(not(M::p8) and not(M::p3) and M::s.needs.get("B").contains("A") and M::s.needs.get("Y").contains("B"))
+
+  run inIssueNeedAfterWaitRefusedTest =
+    M::initWith("Y")
+    .then(M::editAs("wX"))
+    .then(M::editCheckAs("nI"))
+    .expect(M::p8 and M::s.pend.get("nI") == -1 and not(M::s.needs.get("B").contains("A")))
 }
