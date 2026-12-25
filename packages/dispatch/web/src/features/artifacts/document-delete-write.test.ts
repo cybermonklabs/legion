@@ -1,13 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import { keptTab } from "../../__tests__/kept-sends-harness";
+import { signedInClient } from "../../__tests__/reloaded-write";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
-import { SendStoppedError, writeUnderKey } from "../writes/keyed-write";
-import {
-  DeleteModeRefused,
-  type DocumentDeleteDecision,
-  DocumentDeleteUnconfirmed,
-  deleteConfirmedDocument,
-} from "./document-delete-write";
+import { Writes } from "../writes/write-store";
+import type { DocumentDeleteOwner } from "./document-delete-kind";
+import { DeleteModeRefused, DocumentDeleteUnconfirmed } from "./document-delete-write";
 
 const target = "/api/v1/artifacts/notes";
 const byId = `${target}/text`;
@@ -15,6 +13,25 @@ const issueList = "/api/v1/issues/CORE-1/artifacts?include_deleted=true";
 const projectList = "/api/v1/projects/CORE/artifacts?include_deleted=true&unlinked=true";
 const issueOwner = { kind: "issue", key: "CORE-1" } as const;
 const projectOwner = { kind: "project", key: "CORE" } as const;
+
+function signedInDelete(owner?: DocumentDeleteOwner) {
+  const tab = keptTab();
+  const writes = new Writes(signedInClient(), tab.page());
+  return {
+    writes,
+    confirm: () =>
+      writes.confirmDocumentDelete({
+        id: "notes",
+        label: "Delete Notes",
+        approval: { recoverable: true, deleteCount: 0 },
+        ...(owner === undefined ? {} : { owner }),
+      }),
+    close: () => {
+      writes.clear();
+      tab.close();
+    },
+  };
+}
 const issueArtifact: Artifact = {
   id: "notes",
   issue_key: "CORE-1",
@@ -97,28 +114,25 @@ test.each(cases)("a missing-route retry reads the document again and sees $label
     Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
   );
 
+  const page = signedInDelete(issueOwner);
   try {
-    const error = await deleteConfirmedDocument(
-      { id: "notes", recoverable: true, owner: issueOwner },
-      { key: "delete-notes" },
-      { attempted: false }
-    ).catch((cause: unknown) => cause);
+    const error = await page.confirm().settled.catch((cause: unknown) => cause);
     const prefix = [`GET ${byId}`, `DELETE ${target}`, `GET ${byId}`];
-    if (row.label === "a changed mode") {
+    if (row.label === "a changed mode" || row.label === "a newer restored generation") {
       expect(error).toBeInstanceOf(DeleteModeRefused);
-      expect(error).toMatchObject({ recoverable: false });
+      expect(error).toMatchObject({
+        observed: { recoverable: false, deleteCount: row.label === "a changed mode" ? 0 : 1 },
+      });
       expect(requests).toEqual(prefix);
-    } else if (list !== undefined) {
-      if (list.length === 0) expect(error).toBeUndefined();
-      else expect(error).toBeInstanceOf(DocumentDeleteUnconfirmed);
-      expect(requests).toEqual([...prefix, `GET ${issueList}`]);
-    } else {
+    } else if (row.label === "the same mode") {
       expect(error).toBeUndefined();
-      expect(requests).toEqual(
-        row.label === "the same mode" ? [...prefix, `DELETE ${target}`] : prefix
-      );
+      expect(requests).toEqual([...prefix, `DELETE ${target}`]);
+    } else {
+      expect(error).toBeInstanceOf(Error);
+      expect(requests).toEqual(prefix);
     }
   } finally {
+    page.close();
     fetch.mockRestore();
   }
 });
@@ -179,35 +193,41 @@ test.each([
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
   );
-  const decision = { id: "notes", recoverable: true, owner: issueOwner };
-  const attempt = { attempted: false };
+  const page = signedInDelete(issueOwner);
   try {
-    const result = await writeUnderKey(
-      (bounds) => deleteConfirmedDocument(decision, bounds, attempt),
-      "delete-notes",
-      { carried: null }
-    ).then(
-      () => ({ done: true }),
-      (error: unknown) => ({ done: false, error })
-    );
+    const first = await page.confirm().settled.catch((error: unknown) => error);
+    if (!committed) expect(first).toBeInstanceOf(DocumentDeleteUnconfirmed);
+    const notice = page.writes.rows()[0];
+    const retry = notice === undefined ? undefined : page.writes.retryDocumentDelete(notice.id);
+    const result =
+      retry === undefined ? first : await retry.settled.catch((error: unknown) => error);
     if (committed) {
-      expect(result).toEqual({ done: true });
+      expect(result).toBeUndefined();
       expect(trace).toEqual(["GET 0", "DELETE", "other tab restored", "GET 1"]);
     } else if (textIsGone) {
-      expect(result).toEqual({ done: true });
-      expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "DELETE", "GET absent", "GET owner list"]);
+      expect(result).toBeUndefined();
+      expect(trace).toEqual([
+        "GET 0",
+        "DELETE",
+        "GET 0",
+        "GET 0",
+        "DELETE",
+        "GET absent",
+        "GET owner list",
+      ]);
     } else {
-      expect(result).toMatchObject({ done: false, error: { cause: { status: 404 } } });
-      expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "DELETE", "GET 0"]);
+      expect(result).toBeInstanceOf(DocumentDeleteUnconfirmed);
+      expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "GET 0", "DELETE", "GET 0"]);
     }
   } finally {
+    page.close();
     fetch.mockRestore();
   }
 });
 
 const readbackCases: {
   readonly label: string;
-  readonly owner?: DocumentDeleteDecision["owner"];
+  readonly owner?: DocumentDeleteOwner;
   readonly list?: { readonly url: string; readonly answer: () => Response };
   readonly answer?: () => Response;
   readonly done: boolean;
@@ -273,7 +293,6 @@ const readbackCases: {
 
 test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => {
   const requests: string[] = [];
-  const attempt = { attempted: false };
   const answers = [
     () => Response.json({ ...text, document_delete: true }),
     () => Response.json({ code: "ARTIFACT_NOT_FOUND", error: missingDeleteBody }, { status: 404 }),
@@ -290,17 +309,9 @@ test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
   );
+  const page = signedInDelete(row.owner);
   try {
-    const error = await writeUnderKey(
-      (bounds) =>
-        deleteConfirmedDocument(
-          { id: "notes", recoverable: true, owner: row.owner },
-          bounds,
-          attempt
-        ),
-      "delete-notes",
-      { carried: null }
-    ).catch((cause: unknown) => cause);
+    const error = await page.confirm().settled.catch((cause: unknown) => cause);
     if (row.done) {
       expect(error).toBeUndefined();
     } else {
@@ -321,33 +332,43 @@ test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => 
       ...(row.list === undefined ? [] : [`GET ${row.list.url}`]),
     ]);
   } finally {
+    page.close();
     fetch.mockRestore();
   }
 });
 
 test("an unavailable check after a sent Delete still names the owner's list", async () => {
-  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(undefined);
-  const remove = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
+  const page = signedInDelete(issueOwner);
+  const read = spyOn(api, "getArtifactDeleteMode")
+    .mockResolvedValueOnce({ recoverable: true, deleteCount: 0 })
+    .mockResolvedValueOnce({ recoverable: true, deleteCount: 0 })
+    .mockResolvedValue(undefined);
+  const receive = async () => new Response("Not found", { status: 404 });
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
   try {
-    const result = await deleteConfirmedDocument(
-      { id: "notes", recoverable: true, owner: issueOwner },
-      { key: "delete-notes" },
-      { attempted: true }
-    ).catch((cause: unknown) => cause);
+    const first = page.confirm();
+    expect(await first.settled.catch((error: unknown) => error)).toBeInstanceOf(
+      DocumentDeleteUnconfirmed
+    );
+    const retry = page.writes.retryDocumentDelete(first.id);
+    if (retry === undefined) throw new Error("The result did not offer Retry.");
+    const result = await retry.settled.catch((error: unknown) => error);
     expect(result).toBeInstanceOf(DocumentDeleteUnconfirmed);
     expect(result).toHaveProperty("message", expect.stringContaining(issueOwner.key));
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(remove).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
+    page.close();
     read.mockRestore();
-    remove.mockRestore();
+    fetch.mockRestore();
   }
 });
 
 test.each(["Stop trying", "Cancel"])(
-  "%s prevents a late owner list from finishing Delete",
+  "%s controls whether an exact in-flight owner list can finish Delete",
   async (action) => {
-    const abort = new AbortController();
     const requested = Promise.withResolvers<AbortSignal | null | undefined>();
     const ownerAnswer = Promise.withResolvers<unknown>();
     const requests: string[] = [];
@@ -367,19 +388,23 @@ test.each(["Stop trying", "Cancel"])(
     const fetch = spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
     );
+    const page = signedInDelete(issueOwner);
     try {
-      const result = deleteConfirmedDocument(
-        { id: "notes", recoverable: true, owner: issueOwner },
-        { key: "delete-notes", ...(action === "Stop trying" ? { stopSignal: abort.signal } : {}) },
-        { attempted: false },
-        action === "Cancel" ? { cancelled: abort.signal } : undefined
-      ).catch((cause: unknown) => cause);
+      const press = page.confirm();
+      const result = press.settled.catch((cause: unknown) => cause);
       const signal = await Promise.race([requested.promise, result]);
       expect(signal).toBeInstanceOf(AbortSignal);
-      abort.abort();
-      expect(signal).toHaveProperty("aborted", true);
+      if (action === "Stop trying") expect(page.writes.stop(press.id)).toBe(true);
+      else page.writes.closeDocumentDelete(press.id);
+      expect(signal).toHaveProperty("aborted", action === "Stop trying");
       ownerAnswer.resolve([]);
-      expect(await result).toBeInstanceOf(SendStoppedError);
+      if (action === "Stop trying") {
+        expect(await result).toHaveProperty("message", expect.stringContaining(issueOwner.key));
+        expect(page.writes.rows()).toMatchObject([{ id: press.id, status: "refused" }]);
+      } else {
+        expect(await result).toBeUndefined();
+        expect(page.writes.rows()).toEqual([]);
+      }
       expect(requests).toEqual([
         `GET ${byId}`,
         `DELETE ${target}`,
@@ -387,6 +412,7 @@ test.each(["Stop trying", "Cancel"])(
         `GET ${issueList}`,
       ]);
     } finally {
+      page.close();
       ownerAnswer.resolve([]);
       fetch.mockRestore();
     }

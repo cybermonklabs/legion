@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -10,15 +20,16 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { DeletedDocument } from "./DeletedDocument";
 
@@ -156,9 +167,7 @@ function Page({
 }
 
 function renderPage(path: string, isClosed = false, documentDelete = false) {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
+  const queryClient = signedInClient();
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
@@ -412,6 +421,17 @@ test("a pointer press of Cancel that puts the focus on the page's main element, 
   }
 });
 
+function deleteAtWire(answer: (id: string, bounds: WriteBounds) => Promise<void>) {
+  const wire = mock(answer);
+  const stub = spyOn(api, "deleteArtifact").mockImplementation(async (id, bounds, guard) => {
+    const receipt = (await guard.prepare("first", bounds.stopSignal))();
+    const result = wire(id, bounds);
+    receipt.started();
+    await result;
+  });
+  return { wire, restore: () => stub.mockRestore() };
+}
+
 async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("button", { name: "Delete" }));
   const dialog = await screen.findByRole("dialog", { name: /^Delete / });
@@ -439,7 +459,7 @@ test.each([
     const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
       Promise.resolve(stored)
     );
-    const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+    const { wire: deleteArtifact, restore } = deleteAtWire(() => {
       stored = [];
       return Promise.resolve();
     });
@@ -463,7 +483,7 @@ test.each([
     } finally {
       view.unmount();
       listArtifacts.mockRestore();
-      deleteArtifact.mockRestore();
+      restore();
     }
   }
 );
@@ -479,8 +499,8 @@ test("Remove hands the focus on once its write lands", async () => {
   const getIssue = spyOn(api, "getIssue")
     .mockResolvedValueOnce(current)
     .mockReturnValue(read.promise);
-  const remove = spyOn(api, "deleteArtifact").mockReturnValue(write.promise);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { wire: remove, restore } = deleteAtWire(() => write.promise);
+  const client = signedInClient();
   const stopFixup = emulateChromiumFocusFixup();
   function IssueDocument(): ReactNode {
     const issue = useQuery({
@@ -538,7 +558,7 @@ test("Remove hands the focus on once its write lands", async () => {
     view.unmount();
     client.clear();
     getIssue.mockRestore();
-    remove.mockRestore();
+    restore();
   }
 });
 
@@ -546,9 +566,9 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
   const refusal = "artifact lauch-notes (Lauch notes) is not untouched: it holds written text";
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal })
-  );
+  const { restore } = deleteAtWire(async () => {
+    throw new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal });
+  });
   const view = renderPage(documentPath);
 
   try {
@@ -561,7 +581,7 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
+    restore();
   }
 });
 
@@ -570,9 +590,9 @@ test("a delete refused as deleted shows the server's words in the dialog", async
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
   const refusal =
     "artifact lauch-notes (Lauch notes) was deleted by user bob at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet";
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new ApiError(410, { code: "ARTIFACT_DELETED", error: refusal })
-  );
+  const { restore } = deleteAtWire(async () => {
+    throw new ApiError(410, { code: "ARTIFACT_DELETED", error: refusal });
+  });
   const view = renderPage(documentPath);
 
   try {
@@ -584,7 +604,7 @@ test("a delete refused as deleted shows the server's words in the dialog", async
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
+    restore();
   }
 });
 
@@ -595,7 +615,7 @@ test("while the delete is out, the dialog stays open and its Delete is held", as
     Promise.resolve(stored)
   );
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(async () => {
+  const { wire: deleteArtifact, restore } = deleteAtWire(async () => {
     await landed;
     stored = [];
   });
@@ -618,13 +638,12 @@ test("while the delete is out, the dialog stays open and its Delete is held", as
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
+    restore();
   }
 });
 
 test("Delete after a stopped delete that landed checks the missing document without resending", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
+  const user = userEvent.setup();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve(stored)
@@ -635,11 +654,10 @@ test("Delete after a stopped delete that landed checks the missing document with
       ? Promise.reject(new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND" }))
       : Promise.resolve(documentDeleteMode(false))
   );
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+  const answer = Promise.withResolvers<void>();
+  const { wire: deleteArtifact, restore } = deleteAtWire(() => {
     stored = [];
-    return Promise.reject(
-      new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
-    );
+    return answer.promise;
   });
   const receive = async (input: RequestInfo | URL) => {
     expect(input).toBe("/api/v1/issues/CORE-1/artifacts?include_deleted=true");
@@ -649,18 +667,22 @@ test("Delete after a stopped delete that landed checks the missing document with
     Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
   );
   const view = renderPage(documentPath);
-  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = writesOf(view.queryClient);
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     await deleteThrough(user);
-    await stopTheLateWrite(view.queryClient);
-    expect(screen.getByRole("alert")).not.toBeNull();
+    await waitFor(() => expect(deleteArtifact).toHaveBeenCalledTimes(1));
+    act(() => expect(writes.stop(writes.rows()[0]?.id ?? 0)).toBe(true));
+    await act(async () =>
+      answer.reject(new NetworkError("/api/v1/artifacts/artifact-1", new Error("No answer")))
+    );
+    await screen.findByRole("alert");
     const stopped = deleteArtifact.mock.calls.length;
 
     answering = true;
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await tick(1_000);
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull());
 
     expect(deleteArtifact).toHaveBeenCalledTimes(stopped);
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -669,9 +691,9 @@ test("Delete after a stopped delete that landed checks the missing document with
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
+    restore();
     fetch.mockRestore();
-    realClock();
+    answer.resolve();
   }
 });
 
@@ -688,12 +710,12 @@ test("after a refused delete, the next document's page shows no refusal and its 
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve(stored)
   );
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new ApiError(409, {
+  const { wire: deleteArtifact, restore } = deleteAtWire(async () => {
+    throw new ApiError(409, {
       code: "ARTIFACT_NOT_UNTOUCHED",
       error: "artifact lauch-notes (Lauch notes) is not untouched: it holds written text",
-    })
-  );
+    });
+  });
   const view = renderPage(documentPath);
 
   try {
@@ -718,7 +740,7 @@ test("after a refused delete, the next document's page shows no refusal and its 
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
+    restore();
   }
 });
 
@@ -729,7 +751,7 @@ test("a delete that lands after the reader moved to another document leaves them
     Promise.resolve(stored)
   );
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(async () => {
+  const { wire: deleteArtifact, restore } = deleteAtWire(async () => {
     await landed;
     stored = [releaseNotes];
   });
@@ -744,13 +766,13 @@ test("a delete that lands after the reader moved to another document leaves them
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await screen.findByRole("heading", { name: "Release notes" });
     await act(async () => land());
-    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(writesOf(view.queryClient).rows()).toEqual([]));
 
     expect(screen.getByTestId("location").textContent).toBe(pathOf(releaseNotes));
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
+    restore();
   }
 });
 
@@ -900,34 +922,31 @@ test("after a stopped correction, the next document's page shows none of it and 
   }
 });
 
-test("a delete the reader stopped says Delete makes it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
+test("a stopped Delete without a reply explains where to check instead of saying it failed", async () => {
+  const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
-  );
+  const answer = Promise.withResolvers<void>();
+  const { wire, restore } = deleteAtWire(() => answer.promise);
   const view = renderPage(documentPath);
-  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = writesOf(view.queryClient);
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     const dialog = await deleteThrough(user);
-    await stopTheLateWrite(view.queryClient);
-
-    expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the delete of “Lauch notes”", "made", {
-        again: "Delete",
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+    await waitFor(() => expect(wire).toHaveBeenCalledTimes(1));
+    act(() => expect(writes.stop(writes.rows()[0]?.id ?? 0)).toBe(true));
+    await act(async () =>
+      answer.reject(new NetworkError("/api/v1/artifacts/artifact-1", new Error("No answer")))
     );
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Could not confirm the document was deleted.");
+    expect(alert).toHaveTextContent("Check the Artifacts tab on CORE-1.");
     expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
-    realClock();
+    restore();
+    answer.resolve();
   }
 });
 

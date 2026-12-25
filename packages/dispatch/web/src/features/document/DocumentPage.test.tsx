@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
-import { documentDeleteMode } from "../../__tests__/document-delete-mode";
+import { documentDeleteFetch, documentDeleteMode } from "../../__tests__/document-delete-mode";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -339,8 +339,9 @@ test("a project's delete keeps its dialog when the address read returns 410 befo
     if (options?.include_deleted) return Promise.resolve([deleted]);
     return liveListReads++ === 0 ? Promise.resolve([artifact]) : listReply.promise;
   });
-  const remove = spyOn(api, "deleteArtifact").mockImplementation(async () => {
+  const remove = documentDeleteFetch(artifact.id, () => {
     projectArtifact.mockRejectedValue(gone);
+    return new Response(null, { status: 204 });
   });
   function ProjectListRead() {
     useQuery({

@@ -229,6 +229,7 @@ export type ReferenceSourceKind = NonNullable<
 >;
 
 export const REQUEST_DEADLINE_MS = 30_000;
+const ARTIFACT_DELETE_DEADLINE_MS = 15_000;
 
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
@@ -258,9 +259,20 @@ export interface RequestBounds {
 
 export class WriteRetryCheckError extends Error {
   constructor(cause: unknown) {
-    super("The check before retrying the write failed.", { cause });
+    super("The document delete check failed.", { cause });
     this.name = "WriteRetryCheckError";
   }
+}
+
+export class ArtifactDeleteCheckChanged extends WriteRetryCheckError {
+  constructor() {
+    super(undefined);
+    this.name = "ArtifactDeleteCheckChanged";
+  }
+}
+
+function retryCheckError(cause: unknown): WriteRetryCheckError {
+  return cause instanceof WriteRetryCheckError ? cause : new WriteRetryCheckError(cause);
 }
 
 export const WRITE_METHODS = ["DELETE", "PATCH", "POST", "PUT"] as const;
@@ -288,9 +300,25 @@ export interface WriteBounds extends RequestBounds {
   readonly key: string;
   readonly login?: string;
   readonly sent?: (request: WriteRequest) => void;
-  readonly beforeRetry?: (signal: AbortSignal | undefined) => Promise<void>;
   readonly stopSignal?: AbortSignal | undefined;
   readonly progress?: (loaded: number, total: number) => void;
+}
+
+export interface ArtifactDeleteWireGuard {
+  prepare(
+    reason: "first" | "no-route",
+    signal: AbortSignal | undefined
+  ): Promise<() => ArtifactDeleteWireReceipt>;
+}
+
+export interface ArtifactDeleteWireReceipt {
+  started(): void;
+  routeNotOffered(error: ApiError): void;
+}
+
+interface ArtifactDeleteExchange {
+  readonly guard: ArtifactDeleteWireGuard;
+  readonly stopSignal: AbortSignal | undefined;
 }
 
 export class AnswerNotKeptError extends Error {
@@ -991,7 +1019,7 @@ export class DispatchApiClient {
     uploaded?: (loaded: number, total: number) => void,
     bodyRead: "exchange" | "caller" = "exchange",
     trees = true,
-    beforeRetry?: WriteBounds["beforeRetry"]
+    artifactDelete?: ArtifactDeleteExchange
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1018,7 +1046,7 @@ export class DispatchApiClient {
             uploaded,
             undefined,
             trees,
-            beforeRetry
+            artifactDelete
           )
         );
       } catch (error) {
@@ -1059,7 +1087,7 @@ export class DispatchApiClient {
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
           trees,
-          beforeRetry
+          artifactDelete
         )
       );
     } catch (error) {
@@ -1132,7 +1160,7 @@ export class DispatchApiClient {
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
     trees = true,
-    beforeRetry?: WriteBounds["beforeRetry"]
+    artifactDelete?: ArtifactDeleteExchange
   ): Promise<Response> {
     const build = runningBuild();
     const sent = {
@@ -1149,52 +1177,85 @@ export class DispatchApiClient {
       arrived?.();
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
-    let retry = false;
+    const stop = artifactDelete?.stopSignal;
+    const checkSignal =
+      stop === undefined
+        ? (init.signal ?? undefined)
+        : init.signal == null
+          ? stop
+          : AbortSignal.any([init.signal, stop]);
+    let reason: "first" | "no-route" = "first";
     const attempt = async (): Promise<Response> => {
-      if (beforeRetry !== undefined) {
-        if (retry) {
-          try {
-            await beforeRetry(init.signal ?? undefined);
-            init.signal?.throwIfAborted();
-          } catch (error) {
-            throw new WriteRetryCheckError(error);
-          }
-        }
-        retry = true;
-      }
       let answer: Response;
-      const observed = beginRead(path);
+      let receipt: ArtifactDeleteWireReceipt | undefined;
+      let observed: number | undefined;
       try {
         const header = timing?.attempt();
         const outgoing: RequestInit =
           header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
         const upload = uploadFor(outgoing, this.upload);
-        answer =
-          upload === undefined
-            ? await this.fetchImpl(path, outgoing)
-            : await upload(path, outgoing, progress);
+        if (artifactDelete !== undefined) {
+          try {
+            for (;;) {
+              checkSignal?.throwIfAborted();
+              const commit = await artifactDelete.guard.prepare(reason, checkSignal);
+              checkSignal?.throwIfAborted();
+              try {
+                receipt = commit();
+                break;
+              } catch (error) {
+                if (!(error instanceof ArtifactDeleteCheckChanged)) throw error;
+              }
+            }
+          } catch (error) {
+            throw retryCheckError(error);
+          }
+        }
+        observed = beginRead(path);
+        // Saving permission and starting fetch must stay in the same turn.
+        const inFlight =
+          upload === undefined ? this.fetchImpl(path, outgoing) : upload(path, outgoing, progress);
+        try {
+          receipt?.started();
+        } catch (error) {
+          void inFlight.catch(() => {});
+          throw retryCheckError(error);
+        }
+        answer = await inFlight;
       } catch (error) {
-        endRead(observed, 0);
-        if (init.signal?.aborted === true) throw error;
+        if (observed !== undefined) endRead(observed, 0);
+        if (error instanceof WriteRetryCheckError || init.signal?.aborted === true) throw error;
         unreachable(routeOf(init.method, path));
         throw new NetworkError(path, error);
       }
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
+      const observation = observed;
       const response = watchBody(
         answer,
-        (bytes) => endRead(observed, bytes),
+        (bytes) => endRead(observation, bytes),
         arrived,
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const error = await errorFrom(response);
+        if (receipt !== undefined && isNoRoute(error)) {
+          try {
+            receipt.routeNotOffered(error);
+          } catch (cause) {
+            throw retryCheckError(cause);
+          }
+          reason = "no-route";
+        }
+        throw error;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
       exhausted: notOfferedYetError,
-      signal: init.signal,
+      signal: checkSignal ?? init.signal,
       sleep: this.wait,
     });
   }
@@ -1239,10 +1300,27 @@ export class DispatchApiClient {
 
   send<T>(
     request: WriteRequest<T>,
-    { beforeRetry, deadlineMs, key, login, progress, sent }: WriteBounds,
+    bounds: WriteBounds,
     timingRoute?: WritePressRoute
   ): Promise<T> {
+    return this.sendWrite(request, bounds, timingRoute);
+  }
+
+  private sendWrite<T>(
+    request: WriteRequest<T>,
+    { deadlineMs, key, login, progress, sent, stopSignal }: WriteBounds,
+    timingRoute?: WritePressRoute,
+    guard?: ArtifactDeleteWireGuard
+  ): Promise<T> {
     const { body, method, path } = request;
+    if (
+      guard === undefined &&
+      method === "DELETE" &&
+      /^\/api\/v1\/artifacts\/[^/?#]+(?:[?#]|$)/u.test(path)
+    ) {
+      return Promise.reject(retryCheckError(new Error("Document delete requires a wire guard.")));
+    }
+    const artifactDelete = guard === undefined ? undefined : { guard, stopSignal };
     const keyed = goesUnderKey(method);
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
@@ -1263,8 +1341,15 @@ export class DispatchApiClient {
       ...(keepalive ? { keepalive: true } : {}),
       method,
     };
-    sent?.(request);
+    if (artifactDelete === undefined) sent?.(request);
     const read = async (response: Response): Promise<T> => {
+      if (artifactDelete !== undefined) {
+        if (response.status !== 204) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Document delete answered with HTTP ${response.status}, not 204.`);
+        }
+        return undefined as T;
+      }
       let text: string;
       try {
         text = await response.text();
@@ -1292,13 +1377,15 @@ export class DispatchApiClient {
     return this.exchange(
       path,
       init,
-      deadlineMs,
+      artifactDelete === undefined
+        ? deadlineMs
+        : Math.min(deadlineMs ?? ARTIFACT_DELETE_DEADLINE_MS, ARTIFACT_DELETE_DEADLINE_MS),
       read,
       timing,
       progress,
       "exchange",
       true,
-      beforeRetry
+      artifactDelete
     );
   }
 
@@ -2061,8 +2148,13 @@ export class DispatchApiClient {
     return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
   }
 
-  async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
+  deleteArtifact(id: string, bounds: WriteBounds, guard: ArtifactDeleteWireGuard): Promise<void> {
+    return this.sendWrite(
+      writeRequest("delete", "/api/v1/artifacts/{id}", { id }),
+      bounds,
+      undefined,
+      guard
+    );
   }
 
   restoreArtifact(id: string, bounds: WriteBounds) {

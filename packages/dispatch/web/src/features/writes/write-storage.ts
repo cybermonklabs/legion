@@ -8,6 +8,14 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import {
+  DOCUMENT_DELETE,
+  type DurableDeleteRecord,
+  deleteActive,
+  isDocumentDeleteRequest,
+  isDurableDelete,
+  migrateDocumentDelete,
+} from "../artifacts/document-delete-kind";
+import {
   keySpent,
   SendExpiredError,
   SendInterruptedError,
@@ -200,6 +208,22 @@ export function requestFrom(kept: KeptRequest, file?: File): WriteRequest | unde
   return { ...request, body };
 }
 
+export interface ManagedDeleteSlot {
+  readonly raw: string;
+  readonly record: DurableDeleteRecord;
+  readonly migrationFailed?: true;
+}
+
+function isManagedEnvelope(value: unknown): boolean {
+  return (
+    shape.record({ kind: shape.oneOf(DOCUMENT_DELETE) })(value) &&
+    (!("version" in value) || value.version !== FORMAT_VERSION)
+  );
+}
+function readEntryIfPresent(storage: Storage | undefined, name: string): unknown {
+  return storage === undefined ? undefined : readEntry(storage, name);
+}
+
 export class WriteStorage {
   readonly #storage: Storage | undefined;
   readonly #unload: EventTarget;
@@ -217,8 +241,14 @@ export class WriteStorage {
   }
 
   keep(write: KeptWrite): boolean {
-    if (this.#retired) return false;
+    if (
+      this.#retired ||
+      write.kind === DOCUMENT_DELETE ||
+      (write.request !== null && isDocumentDeleteRequest(write.request))
+    )
+      return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
+    if (isManagedEnvelope(readEntryIfPresent(this.#storage, name))) return false;
     let kept = this.#storage !== undefined;
     try {
       this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
@@ -232,13 +262,17 @@ export class WriteStorage {
 
   keepNothing(write: Pick<KeptWrite, "key" | "presentation" | "state">): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
+    const name = `${ENTRY_PREFIX}${write.key}`;
+    if (isManagedEnvelope(readEntryIfPresent(this.#storage, name))) return;
+    removeEntry(this.#storage, name);
     this.#confirm(write.key, WriteStorage.#settled(write));
   }
 
   forget(key: string): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${key}`);
+    const name = `${ENTRY_PREFIX}${key}`;
+    if (isManagedEnvelope(readEntryIfPresent(this.#storage, name))) return;
+    removeEntry(this.#storage, name);
     this.#confirm(key, true);
   }
 
@@ -246,17 +280,97 @@ export class WriteStorage {
     return this.#unconfirmed.size > 0;
   }
 
-  load(login: string): KeptWrite[] {
+  readManaged(key: string, login: string): ManagedDeleteSlot | undefined {
+    if (this.#retired || this.#storage === undefined) return undefined;
+    try {
+      const raw = this.#storage.getItem(`${ENTRY_PREFIX}${key}`);
+      if (raw === null) return undefined;
+      const record: unknown = JSON.parse(raw);
+      if (isDurableDelete(record) && record.key === key && record.login === login) {
+        return { raw, record };
+      }
+    } catch {}
+    return undefined;
+  }
+
+  replaceManaged(
+    expected: ManagedDeleteSlot | undefined,
+    record: DurableDeleteRecord
+  ): ManagedDeleteSlot | undefined {
+    if (
+      expected !== undefined &&
+      (expected.record.key !== record.key ||
+        expected.record.login !== record.login ||
+        record.revision !== expected.record.revision + 1)
+    ) {
+      return undefined;
+    }
+    return this.#saveManaged(expected?.raw ?? null, record);
+  }
+
+  #saveManaged(
+    expected: string | null,
+    record: DurableDeleteRecord
+  ): ManagedDeleteSlot | undefined {
+    const storage = this.#storage;
+    if (this.#retired || storage === undefined || !isDurableDelete(record)) return undefined;
+    const name = `${ENTRY_PREFIX}${record.key}`;
+    try {
+      if (storage.getItem(name) !== expected) return undefined;
+      const raw = JSON.stringify(record);
+      storage.setItem(name, raw);
+      const outstanding =
+        record.phase === "X" && record.outcome === undefined && record.attempts > 0;
+      this.#confirm(record.key, !deleteActive(record) && !outstanding);
+      return { raw, record };
+    } catch {
+      return undefined;
+    }
+  }
+
+  removeManaged({ raw, record }: ManagedDeleteSlot): boolean {
+    if (this.#retired || this.#storage === undefined) return false;
+    const name = `${ENTRY_PREFIX}${record.key}`;
+    try {
+      if (this.#storage.getItem(name) !== raw) return false;
+      this.#storage.removeItem(name);
+      this.#confirm(record.key, true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  managedInactive(key: string): void {
+    this.#confirm(key, true);
+  }
+
+  load(login: string, managed?: (slot: ManagedDeleteSlot) => void, ordinary = true): KeptWrite[] {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return [];
     const loaded: KeptWrite[] = [];
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const entry = readEntry(storage, name);
-      if (
-        !keptEntryShape(entry) ||
-        `${ENTRY_PREFIX}${entry.key}` !== name ||
-        entry.login !== login
-      ) {
+      let raw: string | null;
+      let entry: unknown;
+      try {
+        raw = storage.getItem(name);
+      } catch {
+        continue;
+      }
+      if (raw === null) continue;
+      try {
+        entry = JSON.parse(raw);
+      } catch {
+        removeEntry(storage, name);
+        continue;
+      }
+      if (isManagedEnvelope(entry)) {
+        if (!isDurableDelete(entry) || `${ENTRY_PREFIX}${entry.key}` !== name)
+          removeEntry(storage, name);
+        else if (entry.login === login) managed?.({ raw, record: entry });
+        continue;
+      }
+      if (!keptEntryShape(entry) || `${ENTRY_PREFIX}${entry.key}` !== name) {
         removeEntry(storage, name);
         continue;
       }
@@ -264,13 +378,26 @@ export class WriteStorage {
       const derived = write.sent && write.request !== null ? write.request.method : null;
       const carried = keptCarried === undefined ? derived : keptCarried;
       const method = write.request?.method ?? carried;
-      loaded.push({
+      const normalized: KeptWrite = {
         ...write,
         carried,
         keyed: keyed ?? (method === null || goesUnderKey(method)),
         made: made ?? DEFAULT_MADE,
         ...(subject === undefined ? {} : { subject }),
-      });
+      };
+      const record = migrateDocumentDelete(normalized);
+      if (record !== undefined) {
+        if (entry.login === login) {
+          if (record === null) removeEntry(storage, name);
+          else {
+            const migrated = this.#saveManaged(raw, record);
+            managed?.(migrated ?? { raw, record, migrationFailed: true });
+          }
+        }
+      } else if (ordinary) {
+        if (entry.login === login) loaded.push(normalized);
+        else removeEntry(storage, name);
+      }
     }
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);
   }
@@ -278,6 +405,54 @@ export class WriteStorage {
   clear(): void {
     if (this.#retired) return;
     this.#dropAll();
+  }
+
+  dropManagedLogin(login: string): void {
+    const storage = this.#storage;
+    if (storage === undefined || this.#retired) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const key = name.slice(ENTRY_PREFIX.length);
+      const slot = this.readManaged(key, login);
+      if (slot !== undefined) this.removeManaged(slot);
+      else {
+        const entry = readEntry(storage, name);
+        if (
+          keptEntryShape(entry) &&
+          entry.key === key &&
+          entry.login === login &&
+          (entry.kind === DOCUMENT_DELETE ||
+            (entry.request !== null && isDocumentDeleteRequest(entry.request)))
+        ) {
+          removeEntry(storage, name);
+        }
+      }
+    }
+  }
+
+  clearOrdinary(): void {
+    if (this.#retired || this.#storage === undefined) return;
+    for (const name of entryNames(this.#storage, ENTRY_PREFIX)) {
+      let raw: string | null;
+      try {
+        raw = this.#storage.getItem(name);
+      } catch {
+        continue;
+      }
+      if (raw === null) continue;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(raw);
+      } catch {}
+      if (
+        isManagedEnvelope(entry) ||
+        (keptEntryShape(entry) &&
+          (entry.kind === DOCUMENT_DELETE ||
+            (entry.request !== null && isDocumentDeleteRequest(entry.request))))
+      )
+        continue;
+      removeEntry(this.#storage, name);
+      this.#confirm(name.slice(ENTRY_PREFIX.length), true);
+    }
   }
 
   retire(): void {

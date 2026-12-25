@@ -46,7 +46,6 @@ import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
-import { normalizeSavedDocumentDelete } from "./features/artifacts/document-delete-kind";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -858,7 +857,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       identifyBrowserUser(undefined, signingOut);
       void queryClient.resetQueries({ queryKey: ["whoami"] });
       queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-      writesOf(queryClient).signedOut(signingOut);
+      writesOf(queryClient).signedOut(signingOut, false);
       signIns.signedOut(signingOut);
     },
     method: "POST",
@@ -1137,7 +1136,7 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {
-    writesOf(queryClient).resume(login, normalizeSavedDocumentDelete);
+    writesOf(queryClient).resume(login);
   }, [login, queryClient]);
   const githubAccount = useQuery(githubAccountQuery(user.principal_key));
   useGitHubAccountSharing(user.principal_key, githubAccount.data);
@@ -1187,27 +1186,45 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
   const held = writes.heldSignOut(login);
-  const signedInNow = async () =>
+  const generation = writes.managedHold(login);
+  const signedInNow = () =>
     api.whoAmI().then(
       (user) => user.login,
-      (error: unknown) => (isNoIdentity(error) ? null : login)
+      (error: unknown) => (isNoIdentity(error) ? null : undefined)
     );
   let who = await signedInNow();
-  if (who === login) {
+  if (who === login || who === undefined) {
     const settled = Promise.withResolvers<void>();
     setTimeout(settled.resolve, SIGN_OUT_SETTLE_MS);
     await settled.promise;
     who = await signedInNow();
   }
-  if (who === null) writes.dropLogin(login);
-  else if (who === login) writes.releaseUnsettled(login, held);
+  writes.expectManagedIdentity(login, generation);
+  writes.resolveManagedHold(login, generation, who);
+  if (who === null && writes.heldSignOut(login) === held) writes.dropLogin(login, false);
+  else if (who === login || who === undefined) writes.releaseUnsettled(login, held);
   else writes.release(login, held);
-  if (who !== login) void askSignInAgain(queryClient);
+  if (who !== undefined && who !== login && writes.managedHold(login) === undefined) {
+    void askSignInAgain(queryClient);
+  }
 }
 
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
-  const whoAmI = useQuery(whoAmIQuery());
+  const whoAmI = useQuery({
+    ...whoAmIQuery(),
+    queryFn: async ({ signal }) => {
+      const verified = writesOf(queryClient).managedIdentityRead();
+      try {
+        const user = await api.whoAmI();
+        if (!signal.aborted) verified(user.login);
+        return user;
+      } catch (error) {
+        if (!signal.aborted && isNoIdentity(error)) verified(null);
+        throw error;
+      }
+    },
+  });
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
   useEffect(() => {
     if (!signedOut) return;
@@ -1244,11 +1261,15 @@ export function AuthGate(): ReactNode {
       changed: () => void askSignInAgain(queryClient),
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
-        writes.dropLogin(signedOut);
+        writes.dropLogin(signedOut, false);
+        void writes.verifyManagedIdentity(signedOut);
         identifyBrowserUser(undefined, signedOut);
       },
       signingOut: (signingOut) => writes.holdFor(signingOut),
-      stillSignedIn: (still) => writes.release(still),
+      stillSignedIn: (still) => {
+        writes.release(still);
+        void writes.verifyManagedIdentity(still);
+      },
       unsent: (of) => unsentChanges(writes.rows(), of),
     });
   }, [queryClient]);

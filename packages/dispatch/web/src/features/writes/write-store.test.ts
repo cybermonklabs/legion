@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
   type KeptTab,
   keptTab,
@@ -20,11 +20,9 @@ import {
   RequestTimeoutError,
   type WriteBounds,
   type WriteRequest,
-  writeRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
-import { normalizeSavedDocumentDelete } from "../artifacts/document-delete-kind";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -1459,20 +1457,20 @@ test("a sign-out out holds its person's writes until Dispatch answers it", async
 });
 
 test.each([
-  { action: "pressing Stop", stop: true, trace: ["GET"] },
-  { action: "leaving it alone", stop: false, trace: ["GET", "GET", "DELETE"] },
-])("a sign-out hold on a saved legacy Delete ends after $action", async ({ stop, trace }) => {
-  await onFakeClock(async () => {
+  { kind: "write", detail: null },
+  { kind: "document-delete", detail: { id: "notes", recoverable: false, deleteCount: 0 } },
+])(
+  "a legacy $kind Delete cannot send after read-only recovery or a hold",
+  async ({ kind, detail }) => {
     const { tab, writes } = storeOf();
     const key = "legacy-delete";
-    const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: "notes" });
     tab.storage.setItem(
       `dispatch.write:${key}`,
       JSON.stringify({
         version: 1,
         key,
-        kind: "write",
-        detail: null,
+        kind,
+        detail,
         login: "alice",
         label: "Delete Notes",
         presentation: "indicator",
@@ -1480,78 +1478,43 @@ test.each([
         pressedAt: Date.now(),
         sent: true,
         carried: "DELETE",
-        request,
+        request: { method: "DELETE", path: "/api/v1/artifacts/notes" },
         state: { status: "late", stopping: false },
       })
     );
     const firstRead = Promise.withResolvers<void>();
     const requests: string[] = [];
     const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
-      const method = init?.method ?? "GET";
-      if (path === `${request.path}/text` && method === "GET") {
-        requests.push(method);
-        if (requests.length === 1) await firstRead.promise;
-        return Response.json({
-          markdown: "",
-          version: 1,
-          unsettled: false,
-          token: "sha256:empty",
-          document_delete: false,
-          delete_count: 0,
-        });
-      }
-      if (path === request.path && method === "DELETE") {
-        requests.push(method);
-        return new Response(null, { status: 204 });
-      }
-      throw new Error(`Unexpected ${method} ${String(path)}`);
+      requests.push(`${init?.method ?? "GET"} ${path}`);
+      await firstRead.promise;
+      return Response.json({ document_delete: false, delete_count: 0 });
     };
     const fetch = spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
     );
     try {
-      writes.resume("alice", normalizeSavedDocumentDelete);
+      writes.resume("alice");
       await settle();
-      const late = row(writes);
-      if (late === undefined) throw new Error("The saved Delete did not resume.");
-      expect(late).toMatchObject({ key, resumed: true, status: "late", stopping: false });
-      expect(requests).toEqual(["GET"]);
-
-      writes.holdFor("alice");
-      expect(row(writes)?.signingOutElsewhere).toBe(true);
-      if (stop) {
-        expect(writes.stop(late.id)).toBe(true);
-        expect(row(writes)).toMatchObject({ status: "late", stopping: true });
-      }
-      writes.release("alice", writes.heldSignOut("alice"));
-      expect(row(writes)?.signingOutElsewhere).toBe(false);
-      expect(requests).toEqual(["GET"]);
-      firstRead.resolve();
-      await onRealTurns(() => {
-        const current = row(writes);
-        return current === undefined || current.status === "refused";
-      }, "the saved Delete reached an outcome");
-
-      const ended = row(writes);
-      expect({ requests, status: ended?.status }).toEqual({
-        requests: [...trace],
-        status: stop ? "refused" : undefined,
+      const notice = row(writes);
+      if (notice === undefined) throw new Error("The saved Delete did not leave a notice.");
+      expect(notice).toMatchObject({ key, resumed: true, status: "refused" });
+      expect(requests).toEqual(["GET /api/v1/artifacts/notes/text"]);
+      expect(tab.kept(key)).toMatchObject({
+        version: 2,
+        phase: "U",
+        approval: null,
+        priorPossible: true,
       });
-      if (stop) {
-        expect(ended).toMatchObject({ id: late.id, key, sent: true, status: "refused" });
-        const refusal = ended?.status === "refused" && ended.refusal;
-        expect(refusal).toBeInstanceOf(SendStoppedError);
-        expect(refusal).not.toBeInstanceOf(SendInterruptedError);
-        expect(tab.kept(key)).toMatchObject({
-          sent: true,
-          state: { status: "refused", refusal: { kind: "stopped" } },
-        });
-
-        writes.retry(late.id);
-        await onRealTurns(() => writes.rows().length === 0, "the explicit Retry cleared the row");
-        expect(requests).toEqual(["GET", "GET", "DELETE"]);
-        expect(writes.rows()).toEqual([]);
-      }
+      writes.holdFor("alice");
+      expect(writes.stop(notice.id)).toBe(false);
+      writes.release("alice");
+      writes.resolveManagedHold("alice", writes.managedHold("alice"), "alice");
+      firstRead.resolve();
+      await settle();
+      writes.retry(notice.id);
+      await settle();
+      expect(row(writes)).toMatchObject({ id: notice.id, key, status: "refused" });
+      expect(requests).toEqual(["GET /api/v1/artifacts/notes/text"]);
     } finally {
       writes.clear();
       firstRead.resolve();
@@ -1559,8 +1522,56 @@ test.each([
       fetch.mockRestore();
       tab.close();
     }
-  });
-});
+  }
+);
+
+test.each(["alice", "bob", null])(
+  "an outdated identity result (%j) cannot alter a new Delete hold",
+  async (identity) => {
+    const { tab, writes } = storeOf();
+    const requests: string[] = [];
+    const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(`${init?.method ?? "GET"} ${path}`);
+      return init?.method === "DELETE"
+        ? new Response(null, { status: 204 })
+        : Response.json({ document_delete: true, delete_count: 7 });
+    };
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+    );
+    try {
+      writes.holdFor("alice");
+      const old = writes.managedHold("alice");
+      const press = writes.confirmDocumentDelete({
+        id: "notes",
+        label: "Delete Notes",
+        approval: { recoverable: true, deleteCount: 7 },
+      });
+      const key = row(writes)?.key ?? "";
+      const raw = tab.storage.getItem(`dispatch.write:${key}`);
+      expect(JSON.parse(raw ?? "null")).toMatchObject({ phase: "N", turn: 1 });
+      writes.holdFor("alice");
+      const current = writes.managedHold("alice");
+      expect(current).not.toBe(old);
+      writes.release("alice");
+      writes.resolveManagedHold("alice", old, identity);
+      writes.resolveManagedHold("alice", current, undefined);
+      await settle();
+      expect(tab.storage.getItem(`dispatch.write:${key}`)).toBe(raw);
+      expect(requests).toEqual([]);
+      writes.resolveManagedHold("alice", current, "alice");
+      await press.settled;
+      expect(requests).toEqual([
+        "GET /api/v1/artifacts/notes/text",
+        "DELETE /api/v1/artifacts/notes",
+      ]);
+    } finally {
+      writes.clear();
+      fetch.mockRestore();
+      tab.close();
+    }
+  }
+);
 
 test("a sign-out discarded while it waits its turn lets the writes it held go on", async () => {
   await onFakeClock(async () => {

@@ -4,11 +4,15 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import {
   ApiError,
+  ArtifactDeleteCheckChanged,
   api,
   goesUnderKey,
+  isNoIdentity,
+  isNoRoute,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
+  WriteRetryCheckError,
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
@@ -22,6 +26,24 @@ import {
 } from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
+import {
+  type DeleteEvent,
+  type DeleteIntent,
+  DOCUMENT_DELETE,
+  type DurableDeleteRecord,
+  deleteActive,
+  deleteMayHaveSent,
+  deleteWasSent,
+  isDocumentDeleteRequest,
+  projectDelete,
+  transitionDelete,
+} from "../artifacts/document-delete-kind";
+import {
+  DELETE_NOT_KEPT,
+  deleteRefusal,
+  driveDocumentDelete,
+  verifySavedDelete,
+} from "../artifacts/document-delete-write";
 import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
@@ -30,6 +52,7 @@ import {
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendInterruptedError,
   SendStoppedError,
   WriteBoundError,
   WriteConfirmationRequiredError,
@@ -45,6 +68,7 @@ import {
   type KeptWrite,
   keptRefusal,
   keptRequest,
+  type ManagedDeleteSlot,
   type Presentation,
   refusalFrom,
   requestFrom,
@@ -82,6 +106,7 @@ export interface WriteBase<D = unknown> {
   readonly resumed: boolean;
   readonly signingOutElsewhere: boolean;
   readonly detail: D;
+  readonly managed?: { readonly stop: boolean; readonly discard: boolean };
 }
 
 export type Write<D = unknown> = WriteBase<D> & WriteState;
@@ -111,6 +136,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     made,
     presentation,
     pressedAt,
+    ...(write.managed === undefined ? {} : { managed: write.managed }),
     pressedKey,
     resumed,
     retried,
@@ -347,6 +373,18 @@ interface Keeping {
   readonly settled: Promise<void>;
 }
 
+interface ManagedDelete {
+  slot: ManagedDeleteSlot;
+  running: boolean;
+  awaitingReply: boolean;
+  claimed: boolean;
+}
+
+export interface ManagedDeletePress {
+  readonly id: number;
+  readonly settled: Promise<void>;
+}
+
 interface Entry {
   write: Write;
   attempt: Attempt<unknown>;
@@ -366,8 +404,10 @@ interface Entry {
   takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
   replaces: readonly string[];
   readonly endsWithSession: boolean;
+  readonly managedSignOut?: number | undefined;
   readonly inline: InlineRefusal;
   out: boolean;
+  readonly managed?: ManagedDelete;
 }
 
 function picksOf(write: Write): GroupPick[] {
@@ -418,6 +458,18 @@ export class Writes {
   readonly #signingOutElsewhere = new Map<string, number>();
   #heldMark = 0;
   readonly #unsettledSignOuts = new Map<string, number>();
+  readonly #managedHolds = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly wait: PromiseWithResolvers<void>;
+      verifySame: boolean;
+    }
+  >();
+  readonly #deleteChecks = new Map<string, AbortController>();
+  readonly #managedLoaded = new Set<string>();
+  readonly #signedOutDeletes = new Set<string>();
+  #deleteViewer: string | undefined;
 
   constructor(
     client: QueryClient,
@@ -478,6 +530,14 @@ export class Writes {
 
   run<T, D, K>(spec: WriteSpec<T, D, K>): Promise<T | null> {
     const { request } = spec;
+    if (
+      spec.kind.name === DOCUMENT_DELETE ||
+      (request !== undefined && isDocumentDeleteRequest(request))
+    ) {
+      return Promise.reject(
+        new WriteConfirmationRequiredError("Open the document and confirm Delete.")
+      );
+    }
     if (spec.target !== undefined && request === undefined && spec.kind.resume === undefined) {
       return Promise.reject(
         new TypeError(
@@ -488,22 +548,15 @@ export class Writes {
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
-    const previous =
-      spec.takesPlaceOf === undefined ? undefined : this.#entries.get(spec.takesPlaceOf);
-    const carried =
-      previous?.write.status === "refused" &&
-      previous.write.key === key &&
-      previous.write.login === login &&
-      previous.write.kind === spec.kind.name &&
-      previous.write.sent
-        ? previous.request
-        : null;
     const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
+    let managedSignOut: number | undefined;
     if (spec.endsWithSession === true && login !== undefined) {
+      managedSignOut = this.#holdManaged(login);
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
     }
     const entry: Entry = {
+      managedSignOut,
       attempt:
         request === undefined
           ? spec.write
@@ -521,7 +574,7 @@ export class Writes {
       press,
       refreshesUnanswered: spec.refreshesUnanswered,
       replaces,
-      request: carried ?? request ?? null,
+      request: request ?? null,
       stop: new AbortController(),
       takenUpFrom: undefined,
       turn: undefined,
@@ -529,7 +582,7 @@ export class Writes {
       write: {
         detail: spec.detail,
         id: this.#nextId(),
-        issue: spec.issue ?? issueOfPath((carried ?? request)?.path),
+        issue: spec.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
         key,
         keyed: spec.keyed ?? goesUnderKey(request === undefined ? spec.method : request.method),
@@ -542,7 +595,7 @@ export class Writes {
         pressedKey: key,
         resumed: false,
         retried: false,
-        sent: carried !== null,
+        sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "queued",
         subject: spec.subject,
@@ -559,6 +612,7 @@ export class Writes {
 
   stop(id: number): boolean {
     const entry = this.#entries.get(id);
+    if (entry?.managed !== undefined) return this.#revokeDelete(entry, "stop");
     if (entry?.write.status !== "late" || entry.write.stopping) return false;
     entry.stop.abort();
     this.#update(entry, { ...baseOf(entry.write), status: "late", stopping: true });
@@ -569,6 +623,10 @@ export class Writes {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
+    if (entry.managed !== undefined) {
+      this.#retryDelete(entry, false, pressed);
+      return;
+    }
     if (!canRetryWrite(entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
@@ -628,6 +686,7 @@ export class Writes {
   discard(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry === undefined) return false;
+    if (entry.managed !== undefined) return this.#discardDelete(entry);
     const waiting = entry.write.status === "queued" && !entry.write.sent;
     if (entry.write.status !== "refused" && !waiting) return false;
     const discarded = new WriteDiscardedError();
@@ -647,14 +706,14 @@ export class Writes {
 
   supersede(id: number): boolean {
     const entry = this.#entries.get(id);
-    if (entry?.write.status !== "refused") return false;
+    if (entry?.write.status !== "refused" || entry.managed !== undefined) return false;
     this.#remove(entry);
     return true;
   }
 
   #handOver(id: number, key: string): readonly string[] {
     const entry = this.#entries.get(id);
-    if (entry?.write.status !== "refused") return [];
+    if (entry?.write.status !== "refused" || entry.managed !== undefined) return [];
     clearTimeout(entry.expiry);
     this.#entries.delete(id);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
@@ -667,12 +726,16 @@ export class Writes {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.write.claimed) return false;
     if (!isConflict(entry.write.refusal)) return false;
+    if (entry.managed !== undefined) entry.managed.claimed = true;
     this.#show(entry, { ...entry.write, claimed: true });
     return true;
   }
 
   claimUnsent<D, K>(spec: UnsentClaimSpec<D, K>): number {
     const { refusal, request } = spec;
+    if (spec.kind.name === DOCUMENT_DELETE || isDocumentDeleteRequest(request)) {
+      throw new WriteConfirmationRequiredError("Open the document and confirm Delete.");
+    }
     if (!isConflict(refusal)) {
       throw new TypeError(
         `${spec.label}: an unsent claim stands for a conflict (UnsentClaimSpec.refusal)`
@@ -732,6 +795,7 @@ export class Writes {
   unclaim(id: number): void {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || !entry.write.claimed) return;
+    if (entry.managed !== undefined) entry.managed.claimed = false;
     this.#show(entry, { ...entry.write, claimed: false });
     this.#supersedeUnsent("unclaimed");
   }
@@ -748,7 +812,8 @@ export class Writes {
 
   settle(id: number): boolean {
     const entry = this.#entries.get(id);
-    if (entry?.write.status !== "refused" || !entry.write.claimed) return false;
+    if (entry?.write.status !== "refused" || !entry.write.claimed || entry.managed !== undefined)
+      return false;
     this.#remove(entry);
     return true;
   }
@@ -761,7 +826,7 @@ export class Writes {
   amend<D, K>(id: number, kind: WriteKind<D, K>, change: (detail: D) => D): void {
     const entry = this.#entries.get(id);
     const write = entry === undefined ? undefined : ofKind(entry.write, kind);
-    if (entry === undefined || write?.status !== "refused") return;
+    if (entry === undefined || entry.managed !== undefined || write?.status !== "refused") return;
     this.#update(entry, { ...write, detail: change(write.detail) });
   }
 
@@ -770,6 +835,13 @@ export class Writes {
     const changed = login !== before;
     if (changed) this.#signingOut.clear();
     this.#login = login;
+    if (
+      before !== undefined &&
+      (login === undefined || login !== before) &&
+      !this.#managedHolds.has(before)
+    ) {
+      this.#holdManaged(before, true);
+    }
     if (login === undefined) {
       this.#lapsed = true;
       const unsettledUntil = before === undefined ? undefined : this.#unsettledSignOuts.get(before);
@@ -778,14 +850,23 @@ export class Writes {
         before !== undefined &&
         (this.#signingOutElsewhere.has(before) ||
           (unsettledUntil !== undefined && Date.now() <= unsettledUntil));
-      if (landed) this.dropLogin(before);
+      if (landed) this.dropLogin(before, false);
       if (changed) this.#resetKinds();
       for (const entry of [...this.#entries.values()]) this.#hold(entry);
       return;
     }
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
-    this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
+    this.#signedOutDeletes.delete(login);
+    this.#take(
+      [...this.#entries.values()].filter(
+        (entry) => entry.managed === undefined && entry.write.login !== login
+      )
+    );
+    if (this.#deleteViewer !== login) {
+      this.#deleteViewer = login;
+      this.#publish([...this.#entries.values()].filter((entry) => entry.managed !== undefined));
+    }
     if (changed) this.#resetKinds();
     void this.#files.keepOnly(login);
     this.#advanceEvery();
@@ -793,33 +874,143 @@ export class Writes {
 
   clear(): void {
     this.#take([...this.#entries.values()]);
+    for (const { wait } of this.#managedHolds.values()) wait.resolve();
+    this.#managedHolds.clear();
+    for (const check of this.#deleteChecks.values()) check.abort();
+    this.#deleteChecks.clear();
+    this.#managedLoaded.clear();
+    this.#signedOutDeletes.clear();
+    this.#deleteViewer = undefined;
     this.#signingOut.clear();
     this.#resetKinds();
     void this.#files.keepOnly(undefined);
     this.#kept.clear();
   }
 
-  signedOut(login: string): void {
-    this.clear();
+  signedOut(login: string, managed = true): void {
+    if (managed) this.#dropManagedLogin(login);
+    this.#take([...this.#entries.values()].filter((entry) => entry.managed === undefined));
+    this.#signingOut.clear();
+    this.#resetKinds();
+    void this.#files.keepOnly(undefined);
+    this.#kept.clearOrdinary();
     for (const listener of this.#signedOut) listener(login);
   }
 
-  dropLogin(login: string): void {
+  dropLogin(login: string, managed = true): void {
     this.#signingOut.delete(login);
     this.#signingOutElsewhere.delete(login);
-    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    if (managed) this.#dropManagedLogin(login);
+    this.#drop(
+      [...this.#entries.values()].filter(
+        (entry) => entry.write.login === login && entry.managed === undefined
+      )
+    );
     for (const listener of this.#signedOut) listener(login);
   }
 
   holdFor(login: string): void {
     this.#heldMark += 1;
     this.#signingOutElsewhere.set(login, this.#heldMark);
+    this.#holdManaged(login);
     this.#holdWritesOf(login);
     this.#markHeld();
   }
 
   heldSignOut(login: string): number | undefined {
     return this.#signingOutElsewhere.get(login);
+  }
+
+  managedHold(login: string): number | undefined {
+    return this.#managedHolds.get(login)?.generation;
+  }
+
+  managedIdentityRead(): (identity: string | null | undefined) => void {
+    const login = this.#login;
+    const stamp = this.#heldMark;
+    const holds = [...this.#managedHolds].map(([person, hold]) => ({
+      person,
+      generation: hold.generation,
+      verifySame: hold.verifySame,
+    }));
+    return (identity) => {
+      for (const { person, generation, verifySame } of holds) {
+        if (identity !== person || verifySame)
+          this.resolveManagedHold(person, generation, identity);
+      }
+      if (
+        typeof identity === "string" &&
+        login !== undefined &&
+        login !== identity &&
+        stamp === this.#heldMark &&
+        login === this.#login &&
+        !holds.some(({ person }) => person === login)
+      ) {
+        this.#dropManagedLogin(login);
+      }
+    };
+  }
+
+  expectManagedIdentity(login: string, generation: number | undefined): void {
+    const hold = this.#managedHolds.get(login);
+    if (hold !== undefined && hold.generation === generation) hold.verifySame = true;
+  }
+
+  async verifyManagedIdentity(login: string, generation = this.managedHold(login)): Promise<void> {
+    if (generation === undefined || this.managedHold(login) !== generation) return;
+    this.expectManagedIdentity(login, generation);
+    const identity = await api.whoAmI().then(
+      (user) => user.login,
+      (error: unknown) => (isNoIdentity(error) ? null : undefined)
+    );
+    this.resolveManagedHold(login, generation, identity);
+  }
+
+  resolveManagedHold(
+    login: string,
+    generation: number | undefined,
+    identity: string | null | undefined
+  ): void {
+    const hold = this.#managedHolds.get(login);
+    if (identity === undefined || hold === undefined || hold.generation !== generation) return;
+    if (identity !== login) {
+      this.#dropManagedLogin(login);
+      return;
+    }
+    if (this.#signingOut.has(login)) {
+      hold.verifySame = true;
+      return;
+    }
+    this.#managedHolds.delete(login);
+    hold.wait.resolve();
+    this.#markHeld();
+    this.#advanceEvery();
+  }
+
+  #holdManaged(login: string, verifySame = false): number {
+    const old = this.#managedHolds.get(login);
+    const generation = ++this.#heldMark;
+    this.#managedHolds.set(login, { generation, wait: Promise.withResolvers(), verifySame });
+    old?.wait.resolve();
+    this.#deleteChecks.get(login)?.abort();
+    this.#markHeld();
+    return generation;
+  }
+
+  #dropManagedLogin(login: string): void {
+    this.#signedOutDeletes.add(login);
+    this.#take(
+      [...this.#entries.values()].filter(
+        (entry) => entry.managed !== undefined && entry.write.login === login
+      )
+    );
+    const hold = this.#managedHolds.get(login);
+    this.#managedHolds.delete(login);
+    hold?.wait.resolve();
+    this.#deleteChecks.get(login)?.abort();
+    this.#deleteChecks.delete(login);
+    this.#managedLoaded.delete(login);
+    this.#kept.dropManagedLogin(login);
   }
 
   release(login: string, held?: number): void {
@@ -847,9 +1038,16 @@ export class Writes {
     const changed: Entry[] = [];
     for (const entry of this.#entries.values()) {
       const { login } = entry.write;
-      const held = login !== undefined && this.#signingOutElsewhere.has(login);
+      const held =
+        login !== undefined &&
+        (entry.managed === undefined
+          ? this.#signingOutElsewhere.has(login)
+          : this.#managedHolds.has(login));
       if (entry.write.signingOutElsewhere === held) continue;
-      entry.write = { ...entry.write, signingOutElsewhere: held };
+      entry.write =
+        entry.managed !== undefined && entry.turn !== undefined
+          ? this.#deleteProjection(entry, entry.managed)
+          : { ...entry.write, signingOutElsewhere: held };
       changed.push(entry);
     }
     if (changed.length > 0) this.#publish(changed);
@@ -868,13 +1066,470 @@ export class Writes {
     for (const kind of kinds.values()) kind.reset?.();
   }
 
-  resume(login: string, normalize?: (saved: KeptWrite) => KeptWrite): void {
-    if (this.#resumed) return;
+  confirmDocumentDelete(
+    intent: DeleteIntent,
+    replaces?: number,
+    press?: WritePress
+  ): ManagedDeletePress {
+    const login = signedInLogin(this.#client);
+    const key = newSendKey();
+    if (login === undefined || this.#signedOutDeletes.has(login)) {
+      return { id: 0, settled: Promise.reject(new Error("Sign in to delete the document.")) };
+    }
+    const earlier = replaces === undefined ? undefined : this.#entries.get(replaces);
+    const predecessor = earlier?.managed?.slot.record;
+    const replace =
+      earlier?.write.status === "refused" &&
+      predecessor?.login === login &&
+      predecessor.id === intent.id
+        ? { key: predecessor.key, revision: predecessor.revision }
+        : undefined;
+    const slot = this.#kept.replaceManaged(undefined, {
+      ...intent,
+      key,
+      login,
+      phase: "N",
+      version: 2,
+      kind: DOCUMENT_DELETE,
+      owner: intent.owner,
+      pressedAt: Date.now(),
+      revision: 1,
+      turn: 1,
+      wireRevision: 0,
+      attempts: 0,
+      priorPossible: false,
+      revoked: undefined,
+      outcome: undefined,
+      replaces: replace,
+    });
+    if (slot === undefined) return { id: 0, settled: Promise.reject(new Error(DELETE_NOT_KEPT)) };
+    const entry = this.#deleteEntry(slot, false);
+    if (replace !== undefined && earlier !== undefined) this.unclaim(earlier.write.id);
+    return this.#joinDelete(entry, true, pressAtStart(press));
+  }
+
+  retryDocumentDelete(id: number, press?: WritePress): ManagedDeletePress | undefined {
+    const entry = this.#entries.get(id);
+    return entry === undefined ? undefined : this.#retryDelete(entry, true, pressAtStart(press));
+  }
+
+  closeDocumentDelete(id: number): void {
+    const entry = this.#entries.get(id);
+    if (entry?.managed === undefined) return;
+    entry.managed.claimed = false;
+    this.#revokeDelete(entry, "cancel");
+    this.unclaim(id);
+  }
+
+  #deleteEntry(slot: ManagedDeleteSlot, resumed: boolean): Entry {
+    const { record } = slot;
+    const { key, login, label, pressedAt, owner } = record;
+    return {
+      attempt: () =>
+        Promise.reject(new WriteConfirmationRequiredError("Delete needs a live confirmation.")),
+      managed: { slot, running: false, awaitingReply: false, claimed: false },
+      endsWithSession: false,
+      expiry: undefined,
+      file: undefined,
+      follows: undefined,
+      held: false,
+      inline: false,
+      keeping: undefined,
+      out: false,
+      outdated: false,
+      press: undefined,
+      request: null,
+      replaces: [],
+      stop: new AbortController(),
+      takenUpFrom: undefined,
+      turn: undefined,
+      unkept: false,
+      write: {
+        detail: record,
+        id: this.#nextId(),
+        issue: owner?.kind === "issue" ? owner.key : undefined,
+        joined: this.#nextJoin(),
+        key,
+        keyed: false,
+        kind: DOCUMENT_DELETE,
+        label,
+        login,
+        made: DEFAULT_MADE,
+        presentation: "indicator",
+        pressedAt,
+        pressedKey: key,
+        resumed,
+        retried: false,
+        sent: deleteWasSent(record),
+        signingOutElsewhere: this.#managedHolds.has(login),
+        status: "queued",
+        subject: undefined,
+        target: JSON.stringify([DOCUMENT_DELETE, login, record.id]),
+        uploaded: undefined,
+      },
+    };
+  }
+
+  #joinDelete(entry: Entry, claimed: boolean, press: WritePress): ManagedDeletePress {
+    const pending = claimed ? Promise.withResolvers<void>() : undefined;
+    if (pending !== undefined) {
+      pending.promise.catch(() => {});
+      entry.press = { ...pending, resolve: () => pending.resolve() };
+    }
+    const managed = entry.managed;
+    if (managed === undefined) throw new TypeError("Expected a managed Delete.");
+    managed.claimed = claimed;
+    entry.follows = pressFollowsWrite(press);
+    entry.stop = new AbortController();
+    entry.write = this.#deleteProjection(entry, managed);
+    this.#join(entry, "sending");
+    const settled =
+      pending?.promise ?? entry.turn?.settled.promise.then(() => undefined) ?? Promise.resolve();
+    settled.catch(() => {});
+    return { id: entry.write.id, settled };
+  }
+
+  #deleteProjection(entry: Entry, managed: ManagedDelete, storageProblem?: string): Write {
+    const { record } = managed.slot;
+    const held = this.#managedHolds.has(record.login);
+    const { status, stop, discard } = projectDelete(record, {
+      enabled: storageProblem === undefined && !entry.stop.signal.aborted,
+      awaitingReply: storageProblem === undefined && managed.awaitingReply,
+      running: managed.running,
+      held,
+    });
+    const write = {
+      ...baseOf(entry.write),
+      detail: record,
+      pressedAt: record.pressedAt,
+      sent: deleteWasSent(record),
+      signingOutElsewhere: held,
+      managed: { stop, discard },
+    };
+    if (status === "late") return { ...write, status, stopping: true };
+    if (status !== "refused") return { ...write, status };
+    return {
+      ...write,
+      status: "refused",
+      refusal: deleteRefusal(record, storageProblem),
+      claimed: managed.claimed,
+    };
+  }
+
+  #retryDelete(entry: Entry, claimed: boolean, press: WritePress): ManagedDeletePress | undefined {
+    const { managed, write } = entry;
+    if (
+      managed === undefined ||
+      entry.turn !== undefined ||
+      write.status !== "refused" ||
+      !canRetryWrite(write.refusal) ||
+      signedInLogin(this.#client) !== write.login
+    )
+      return undefined;
+    if (write.login === undefined || this.#signedOutDeletes.has(write.login)) return undefined;
+    const next = transitionDelete(managed.slot.record, { type: "retry", pressedAt: Date.now() });
+    if (next === undefined) return undefined;
+    const saved = this.#kept.replaceManaged(managed.slot, next);
+    if (saved === undefined) {
+      this.#deleteStorageFailure(entry, managed);
+      return undefined;
+    }
+    entry.stop.abort();
+    managed.slot = saved;
+    entry.write = { ...write, joined: this.#nextJoin(), retried: true };
+    return this.#joinDelete(entry, claimed, press);
+  }
+
+  #startDelete(entry: Entry, managed: ManagedDelete, active: Turn): void {
+    if (managed.running) return;
+    managed.running = true;
+    this.#show(entry, this.#deleteProjection(entry, managed));
+    const stop = entry.stop.signal;
+    const { id, login, key } = managed.slot.record;
+    const owns = () => this.#entries.get(entry.write.id) === entry && entry.turn === active;
+    const interrupted = () => new WriteRetryCheckError(new SendInterruptedError());
+    const finish = (event: DeleteEvent) => {
+      if (owns()) this.#applyDelete(entry, managed, event);
+    };
+    void driveDocumentDelete(
+      id,
+      { key, login, deadlineMs: KEYED_SEND_ATTEMPT_MS, stopSignal: stop },
+      {
+        ready: async (deadline) => {
+          const waiting = deadline === undefined ? stop : AbortSignal.any([stop, deadline]);
+          for (;;) {
+            if (!owns() || waiting.aborted) throw interrupted();
+            const hold = this.#managedHolds.get(login);
+            if (hold === undefined) break;
+            const ready = Promise.withResolvers<void>();
+            const ended = () => {
+              waiting.removeEventListener("abort", ended);
+              ready.resolve();
+            };
+            waiting.addEventListener("abort", ended, { once: true });
+            void hold.wait.promise.then(ended);
+            await ready.promise;
+          }
+          if (!this.#starts(entry)) throw interrupted();
+          return {
+            record: managed.slot.record,
+            signal: AbortSignal.any([waiting, this.#deleteCheckSignal(login)]),
+          };
+        },
+        checked: (check) =>
+          owns() &&
+          !check.signal.aborted &&
+          this.#starts(entry) &&
+          managed.slot.record === check.record,
+        commit: (check) => {
+          if (
+            !owns() ||
+            stop.aborted ||
+            managed.slot.record !== check.record ||
+            signedInLogin(this.#client) !== login
+          )
+            throw interrupted();
+          if (check.signal.aborted || !this.#starts(entry)) throw new ArtifactDeleteCheckChanged();
+          const next = transitionDelete(check.record, { type: "wire" });
+          if (next === undefined) throw interrupted();
+          const saved = this.#kept.replaceManaged(managed.slot, next);
+          if (saved === undefined) {
+            this.#deleteStorageFailure(entry, managed);
+            throw interrupted();
+          }
+          managed.slot = saved;
+          managed.awaitingReply = true;
+          const wire = next.wireRevision;
+          return {
+            wire,
+            receipt: {
+              started: () => {
+                if (!owns()) return;
+                this.#show(entry, this.#deleteProjection(entry, managed));
+                this.#goOut(entry);
+              },
+              routeNotOffered: (error) => {
+                if (!owns() || managed.slot.record.wireRevision !== wire || !isNoRoute(error))
+                  throw interrupted();
+                managed.awaitingReply = false;
+                finish({ type: "route", wire });
+                if (!owns()) throw interrupted();
+              },
+            },
+          };
+        },
+        readingBack: (wire) => {
+          const { record } = managed.slot;
+          if (!owns() || record.wireRevision !== wire) return undefined;
+          managed.awaitingReply = false;
+          return stop.aborted || !this.#starts(entry)
+            ? undefined
+            : { record, signal: AbortSignal.any([stop, this.#deleteCheckSignal(login)]) };
+        },
+        finish,
+      }
+    );
+  }
+
+  #deleteCheckSignal(login: string): AbortSignal {
+    let controller = this.#deleteChecks.get(login);
+    if (controller === undefined || controller.signal.aborted) {
+      controller = new AbortController();
+      this.#deleteChecks.set(login, controller);
+    }
+    return controller.signal;
+  }
+
+  #applyDelete(entry: Entry, managed: ManagedDelete, event: DeleteEvent): boolean {
+    const next = transitionDelete(managed.slot.record, event);
+    if (next === undefined) return false;
+    const saved = this.#kept.replaceManaged(managed.slot, next);
+    if (saved === undefined) {
+      this.#deleteStorageFailure(entry, managed);
+      return false;
+    }
+    managed.slot = saved;
+    if (event.type === "revoke" && !(next.phase === "S" && next.revoked === "cancel"))
+      entry.stop.abort();
+    if (deleteActive(next) || (managed.awaitingReply && event.type === "revoke")) {
+      this.#show(entry, this.#deleteProjection(entry, managed));
+      return true;
+    }
+    managed.running = false;
+    managed.awaitingReply = false;
+    entry.stop.abort();
+    if (next.phase === "C") {
+      const { turn } = entry;
+      entry.turn = undefined;
+      this.#replaceDeleteNotice(next);
+      this.#kept.removeManaged(saved);
+      turn?.settled.resolve(undefined);
+      this.#landed(entry, undefined);
+    } else {
+      this.#endDelete(entry, managed);
+      if (next.phase === "A" && !next.priorPossible && this.#kept.removeManaged(saved))
+        this.#remove(entry);
+      const { outcome } = next;
+      if (
+        outcome?.kind === "api" &&
+        (outcome.status === 401 || outcome.code === DISPATCH_LOGIN_CHANGED)
+      ) {
+        void askSignInAgain(this.#client);
+      }
+    }
+    return true;
+  }
+
+  #endDelete(entry: Entry, managed: ManagedDelete, storageProblem?: string): void {
+    const write = this.#deleteProjection(entry, managed, storageProblem);
+    if (write.status !== "refused") return;
+    const { refusal } = write;
+    const { press, turn } = entry;
+    entry.press = undefined;
+    entry.turn = undefined;
+    this.#ended(entry, { refusal });
+    this.#show(entry, write);
+    press?.reject(refusal);
+    turn?.settled.reject(refusal);
+    this.#emit({ kind: "refused", write, refusal });
+    this.#settleOut(entry, "refused");
+    this.#advance(write.target);
+  }
+
+  #deleteStorageFailure(entry: Entry, managed: ManagedDelete): void {
+    managed.running = false;
+    managed.awaitingReply = false;
+    this.#kept.managedInactive(entry.write.key);
+    entry.stop.abort();
+    this.#endDelete(entry, managed, DELETE_NOT_KEPT);
+  }
+
+  #revokeDelete(entry: Entry, action: "cancel" | "stop"): boolean {
+    const { managed } = entry;
+    return (
+      managed !== undefined &&
+      entry.turn !== undefined &&
+      this.#applyDelete(entry, managed, {
+        type: "revoke",
+        action,
+        awaitingReply: managed.awaitingReply,
+      })
+    );
+  }
+
+  #discardDelete(entry: Entry): boolean {
+    const { managed, write } = entry;
+    if (managed === undefined || write.managed?.discard !== true) return false;
+    if (entry.turn !== undefined) {
+      if (!this.#revokeDelete(entry, "cancel")) return false;
+      if (!this.#entries.has(write.id)) {
+        this.#emit({ kind: "discarded", write });
+        return true;
+      }
+    }
+    if (!this.#kept.removeManaged(managed.slot)) {
+      this.#deleteStorageFailure(entry, managed);
+      return false;
+    }
+    entry.stop.abort();
+    this.#remove(entry);
+    this.#emit({ kind: "discarded", write });
+    this.#advance(write.target);
+    return true;
+  }
+
+  #replaceDeleteNotice(record: DurableDeleteRecord): void {
+    const { replaces, login } = record;
+    if (replaces === undefined) return;
+    const slot = this.#kept.readManaged(replaces.key, login);
+    if (
+      slot?.record.revision !== replaces.revision ||
+      slot.record.id !== record.id ||
+      deleteActive(slot.record) ||
+      !this.#kept.removeManaged(slot)
+    )
+      return;
+    const earlier = [...this.#entries.values()].find(
+      (entry) => entry.managed?.slot.raw === slot.raw
+    );
+    if (earlier !== undefined) this.#remove(earlier);
+  }
+
+  #restoreDelete(slot: ManagedDeleteSlot, now: number): void {
+    const original = slot.record;
+    const next = transitionDelete(original, { type: "restore" });
+    const saved =
+      slot.migrationFailed === true
+        ? undefined
+        : next === undefined
+          ? slot
+          : this.#kept.replaceManaged(slot, next);
+    const record = saved?.record ?? next ?? original;
+    if (record.phase === "C" || (record.phase === "A" && !record.priorPossible)) {
+      if (record.phase === "C") this.#replaceDeleteNotice(record);
+      if (saved !== undefined) this.#kept.removeManaged(saved);
+      return;
+    }
+    const entry = this.#deleteEntry(saved ?? slot, true);
+    const managed = entry.managed;
+    if (managed === undefined) return;
+    this.#entries.set(entry.write.id, entry);
+    entry.stop.abort();
+    this.#show(
+      entry,
+      this.#deleteProjection(entry, managed, saved === undefined ? DELETE_NOT_KEPT : undefined)
+    );
+    if (original.phase === "U" && original.approval !== null) return;
+    if (
+      saved === undefined ||
+      record.phase !== "U" ||
+      record.revoked !== undefined ||
+      !deleteMayHaveSent(record) ||
+      !resumesOnItsOwn(record.pressedAt, now) ||
+      !this.#starts(entry)
+    )
+      return;
+    const proof = new AbortController();
+    entry.stop = proof;
+    const signal = AbortSignal.any([
+      proof.signal,
+      this.#deleteCheckSignal(record.login),
+      AbortSignal.timeout(KEYED_SEND_ATTEMPT_MS),
+    ]);
+    void verifySavedDelete(record, signal).then(
+      (confirmed) => {
+        if (
+          confirmed &&
+          !signal.aborted &&
+          this.#entries.get(entry.write.id) === entry &&
+          managed.slot === saved &&
+          entry.turn === undefined &&
+          this.#starts(entry)
+        ) {
+          this.#applyDelete(entry, managed, { type: "proof" });
+        }
+      },
+      () => {}
+    );
+  }
+
+  resume(login: string): void {
+    const ordinary = !this.#resumed;
+    const managed = !this.#managedLoaded.has(login);
+    if (!ordinary && !managed) return;
     this.#resumed = true;
+    this.#managedLoaded.add(login);
     const now = Date.now();
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
-    for (const saved of this.#kept.load(login)) {
-      const kept = normalize?.(saved) ?? saved;
+    const loaded = this.#kept.load(
+      login,
+      (slot) => {
+        if (managed && !held.has(slot.record.key)) this.#restoreDelete(slot, now);
+      },
+      ordinary
+    );
+    if (!ordinary) return;
+    for (const kept of loaded) {
       if (held.has(kept.key)) continue;
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
@@ -976,7 +1631,7 @@ export class Writes {
 
   #join(entry: Entry, from: From): void {
     this.#entries.set(entry.write.id, entry);
-    this.#goOut(entry);
+    if (entry.managed === undefined) this.#goOut(entry);
     const settled = Promise.withResolvers<unknown>();
     settled.promise.catch(() => {});
     entry.turn = { from, settled };
@@ -1018,6 +1673,14 @@ export class Writes {
   #starts(entry: Entry): boolean {
     if (this.#lapsed) return false;
     const { login } = entry.write;
+    if (entry.managed !== undefined)
+      return (
+        login !== undefined &&
+        signedInLogin(this.#client) === login &&
+        !this.#managedHolds.has(login) &&
+        !this.#signingOut.has(login) &&
+        !this.#signedOutDeletes.has(login)
+      );
     return (
       entry.endsWithSession ||
       login === undefined ||
@@ -1028,6 +1691,10 @@ export class Writes {
   #start(entry: Entry): void {
     const { turn } = entry;
     if (turn === undefined) return;
+    if (entry.managed !== undefined) {
+      this.#startDelete(entry, entry.managed, turn);
+      return;
+    }
     entry.turn = undefined;
     const { stop } = entry;
     if (turn.from === "stopping") stop.abort();
@@ -1144,7 +1811,10 @@ export class Writes {
   }
 
   #hold(entry: Entry): void {
+    if (entry.managed !== undefined) return;
     if (entry.endsWithSession) {
+      const { login } = entry.write;
+      if (login !== undefined) this.expectManagedIdentity(login, entry.managedSignOut);
       entry.stop.abort();
       const { press, turn } = entry;
       entry.press = undefined;
@@ -1181,6 +1851,9 @@ export class Writes {
     const awaited = entry.press !== undefined;
     entry.press?.resolve(answer);
     entry.press = undefined;
+    if (entry.endsWithSession && answer !== null && entry.write.login !== undefined) {
+      this.resolveManagedHold(entry.write.login, entry.managedSignOut, null);
+    }
     if (kind?.keepsMade === true && answer !== null) {
       clearTimeout(entry.expiry);
       this.#forget(entry);
@@ -1213,7 +1886,11 @@ export class Writes {
       refusal.code === DISPATCH_LOGIN_CHANGED
     ) {
       const login = entry.write.login;
-      this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
+      this.#drop(
+        [...this.#entries.values()].filter(
+          (other) => other.write.login === login && other.managed === undefined
+        )
+      );
       void askSignInAgain(this.#client);
       return;
     }
@@ -1233,8 +1910,12 @@ export class Writes {
     this.#signOutEnded(entry);
   }
 
-  #signOutEnded({ endsWithSession, write }: Entry): void {
+  #signOutEnded({ endsWithSession, managedSignOut, write }: Entry): void {
     if (endsWithSession && write.login !== undefined && this.#signingOut.delete(write.login)) {
+      const hold = this.#managedHolds.get(write.login);
+      if (hold !== undefined && (hold.generation === managedSignOut || hold.verifySame)) {
+        void this.verifyManagedIdentity(write.login, hold.generation);
+      }
       this.#advanceEvery();
     }
   }
@@ -1313,6 +1994,10 @@ export class Writes {
   }
 
   #forget(entry: Entry): void {
+    if (entry.managed !== undefined) {
+      this.#kept.managedInactive(entry.write.key);
+      return;
+    }
     this.#kept.forget(entry.write.key);
     if (entry.takenUpFrom !== undefined) this.#kept.forget(entry.takenUpFrom.key);
     for (const name of entry.replaces) this.#kept.forget(name);
@@ -1331,6 +2016,7 @@ export class Writes {
   }
 
   #keep(entry: Entry): void {
+    if (entry.managed !== undefined) return;
     const { takenUpFrom, write } = entry;
     const state = keptState(write);
     if (write.login === undefined || state === undefined || entry.outdated) return;
@@ -1378,7 +2064,12 @@ export class Writes {
     this.#groups.publish(
       changed.map((entry): readonly [number, Write | undefined] => [
         entry.write.id,
-        this.#entries.get(entry.write.id) === entry ? entry.write : undefined,
+        this.#entries.get(entry.write.id) === entry &&
+        (entry.managed === undefined ||
+          this.#deleteViewer === undefined ||
+          entry.write.login === this.#deleteViewer)
+          ? entry.write
+          : undefined,
       ])
     );
   }

@@ -29,7 +29,7 @@ import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { writesOf } from "./features/writes/write-store";
+import { type ManagedDeletePress, writesOf } from "./features/writes/write-store";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
@@ -45,6 +45,69 @@ afterEach(() => {
 const about = (field: string, login: string) => expect.objectContaining({ [field]: login });
 
 const change = (label: string, key = `key of ${label}`): UnsentChange => ({ key, label });
+
+test("a failed local sign-out cannot release a queued document Delete until identity is verified", async () => {
+  const user = userEvent.setup();
+  const signedIn = { event_head: "0", kind: "user", login: "alice" } as const;
+  const identity = Promise.withResolvers<typeof signedIn>();
+  const checking = Promise.withResolvers<void>();
+  const logout = Promise.withResolvers<{ ok: true }>();
+  let verify = false;
+  const app = renderApp({
+    logout: () => logout.promise,
+    whoAmI: async () => {
+      if (!verify) return signedIn;
+      checking.resolve();
+      return identity.promise;
+    },
+  });
+  const writes = writesOf(app.queryClient);
+  const requests: string[] = [];
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue({
+    recoverable: true,
+    deleteCount: 7,
+  });
+  const wire = spyOn(api, "deleteArtifact").mockImplementation(async (id, bounds, guard) => {
+    const receipt = (await guard.prepare("first", bounds.stopSignal))();
+    requests.push(id);
+    receipt.started();
+  });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
+    const queued: { press?: ManagedDeletePress } = {};
+    act(() => {
+      queued.press = writes.confirmDocumentDelete({
+        id: "notes",
+        label: "Delete Notes",
+        approval: { recoverable: true, deleteCount: 7 },
+      });
+    });
+    const settled = queued.press?.settled;
+    if (settled === undefined) throw new Error("No document Delete was queued.");
+    verify = true;
+    await act(async () => {
+      logout.reject(new ApiError(403, { error: "Sign-out refused." }));
+      await checking.promise;
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+    await act(async () => {
+      identity.resolve(signedIn);
+      await settled;
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual(["notes"]);
+  } finally {
+    identity.resolve(signedIn);
+    logout.resolve({ ok: true });
+    app.teardown();
+    writes.clear();
+    wire.mockRestore();
+    read.mockRestore();
+  }
+});
 
 test("Sign out keeps the focus while the sign-out runs", async () => {
   const user = userEvent.setup();
