@@ -1359,10 +1359,17 @@ func main() {
 				slog.Any("projects", cfg.PrivateWakeProjects))
 		}
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger,
-			privateWakes: privateWakes, landed: make(chan string, owedWakeHints),
-			openOwed:  owedWakeOpener(client, cfg.NATSReplicas, logger.Slog()),
+			privateWakes: privateWakes, sharedOnly: cfg.HostListener,
 			owedWakes: newOwedWakesCounter(met), owedRetried: newOwedRetriesCounter(met), wakesLost: newWakesLostCounter(met), owedGauge: newOwedWakesGauge(met)}
-		handoff.openOwedRecords(context.Background())
+		if !cfg.HostListener {
+			handoff.landed = make(chan string, owedWakeHints)
+			if err := handoff.openOwedRecords(context.Background(), cfg.NATSReplicas); err != nil {
+				logger.Error("wake publisher refuses the start: its NATS grant must open "+bus.OwedWakeBucket,
+					slog.String("error", err.Error()))
+				client.Conn.Close()
+				os.Exit(1)
+			}
+		}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
@@ -1633,7 +1640,7 @@ func main() {
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
 
-	if handoff != nil {
+	if handoff != nil && handoff.owedStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startOwedWakes(kvLoopsCtx, handoff, owedWakeSweep))
 	}
 
@@ -1672,7 +1679,7 @@ func main() {
 	}
 
 	if edge == nil {
-		startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
+		handoff.wakeStore().startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
 	}
 
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)

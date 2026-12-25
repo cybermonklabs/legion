@@ -128,14 +128,14 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
+				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
 				return
 			case wakeKindAgent:
 				key = agentWakeID(report.Session, id.New())
 			default:
 				key = freshWakeID()
 			}
-			publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
+			wakeStore{}.publishWakeReport(context.Background(), reportClock, client, logger, report, key, func(context.Context, clock.Clock) wakeProject { return project }, nil)
 		})
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
@@ -205,8 +205,8 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", id.New()), wakeProject{})
+		wakeStore{}.publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", id.New()), testSharedRoute, nil)
 	}()
 
 	testwait.Next(t, "the report's first attempt to fail and say it is retried", logs.Stream(), func(line string) bool {
@@ -260,8 +260,8 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Cleanup(stopListener)
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
-		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", id.New()), wakeProject{})
+		wakeStore{}.publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", id.New()), testSharedRoute, nil)
 	})
 	elapsed := time.Since(started)
 	output := logs.String()
@@ -277,6 +277,8 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 		t.Fatalf("the refused report was given up after %v attempts, want 1:\n%s", refused["attempts"], output)
 	}
 }
+
+func testSharedRoute(context.Context, clock.Clock) wakeProject { return wakeProject{} }
 
 func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	t.Parallel()
@@ -465,7 +467,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Run("wake.go startListenerReadyReports: the report at the start and each at its interval on the shared subject alone", func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		startListenerReadyReports(ctx, client, logging.New("test"), 10*time.Millisecond)
+		wakeStore{}.startListenerReadyReports(ctx, client, logging.New("test"), 10*time.Millisecond)
 		testwait.Until(t, "the report at the start and one at the interval to be stored", func() (int, bool) {
 			stored := len(storedWakeCopies(t, client, wakeKindReady, "")[bus.LegionWakeTopic])
 			return stored, stored >= 2
@@ -518,6 +520,8 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		held, withheld := rig.projectCopyHeld(t, name)
 		attemptClock := clocktest.New(time.Unix(0, 0))
 		cfg.client, cfg.clock = held, attemptClock
+		owed := cfg.handoff.owedStore
+		cfg.handoff.owedStore = nil
 		handler := jetStreamDeliveryHandler(cfg)
 		released := make(chan struct{})
 		delivered := make(chan uint64, consumerMaxDeliver)
@@ -549,6 +553,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		if copies := storedWakeCopies(t, client, kind, name); len(copies[bus.LegionWakeTopic]) != 1 || len(copies[wakeRowProjectSubject]) != 0 {
 			t.Fatalf("the message was sent back with the stream holding %v of its wake, want the shared copy alone", copies)
 		}
+		cfg.handoff.owedStore = owed
 		withheld.Release()
 		close(released)
 		if answer.delay > 0 {
@@ -596,6 +601,8 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		attemptClock := clocktest.New(time.Unix(0, 0))
 		first := cfg
 		first.client, first.clock = held, attemptClock
+		owed := cfg.handoff.owedStore
+		cfg.handoff.owedStore = nil
 		passed := make(chan struct{})
 		go func() {
 			defer close(passed)
@@ -616,6 +623,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		if notStored := logs.Lines("legion wake report not published"); !strings.Contains(notStored, role) {
 			t.Fatalf("the first pass did not log its report as not published; its log:\n%s", logs.String())
 		}
+		cfg.handoff.owedStore = owed
 		withheld.Release()
 		raiseKeptRoleWake(testwait.Context(t), cfg, role, waiting)
 		requireOneWakeOnEachSubject(t, "the sweep's wake raised again", storedWakeCopies(t, client, wakeKindRole, role),

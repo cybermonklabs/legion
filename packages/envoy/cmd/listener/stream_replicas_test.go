@@ -92,7 +92,7 @@ func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStar
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	listenertest.Provision(t, uri, nil)
-	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.MergeStateBucket, "KV_" + bus.DPoPProofBucket}
+	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.MergeStateBucket, "KV_" + bus.DPoPProofBucket, "KV_envoy_owed_wakes"}
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {
 		t.Helper()

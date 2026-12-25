@@ -1,29 +1,12 @@
 kind: Added
 body: >-
-  The listener keeps a Legion wake owed until its project resolves. When no registry entry names
-  the session's project yet, its session id is none the registry can key, or the read fails, it
-  records the wake's report and key in the new `envoy_owed_wakes` bucket, which only the listener
-  family's NATS users write, and builds the wake's envelope again from them when it publishes; the
-  obligation outlives a restart. Its records live the stream's maximum age and the retry backoff's
-  cap, an hour, more. A target's wakes are split into parts of at most 32 KiB, or of one wake, so no
-  wake is refused for space, and a private project's owed wake gets no shared copy from a retry
-  whose registry read fails. Where it cannot write the bucket, it stores the wake's shared copy
-  and holds the wake in memory until it can. A report that finds all 64 reporter slots taken is
-  recorded the same way; one whose publish fails is recorded after its first failed attempt, and its
-  attempts go on. The listener stores the project copy when an entry for that session lands through
-  the registry routes, or at the wake's own next retry: 1 minute after it was owed, then each wait
-  twice the last, up to an hour; a sweep settles only the wakes due. A followed-topic wake reads a
-  missing entry again within its five-minute interval. A wake still owed past the notification
-  stream's maximum age, read from the stream, is not published and counts on
-  `envoy_listener_wakes_lost_total`, with the reason `lost_expired_unresolved`,
-  `lost_expired_no_registry_key` or `lost_expired_unstored`; `envoy_listener_owed_wakes` serves how
-  many are owed, `envoy_listener_owed_wakes_total{outcome}` counts the wakes kept and published, and
-  `envoy_listener_owed_wake_retries_total` the retries. The listener grants and Dispatch's publish
-  `private.*.notifications.legion.*.wake` and write `envoy_owed_wakes`, and the edge's and a host's
-  do neither; a host's listener refuses `ENVOY_PRIVATE_WAKE_PROJECTS` at its start.
-  `ENVOY_PRIVATE_WAKE_PROJECTS` lists Dispatch project keys, and is empty by default. Each project it
-  names has its wakes stored only on `private.<KEY>.notifications.legion.<token>.wake`, never on
-  `notifications.legion.wake` or its public project lane.
+  A project-wake publisher keeps a durable obligation in `envoy_owed_wakes` until the route is resolved and its copies are stored.
+  It refuses startup if its NATS user cannot open the bucket; host and edge listeners do not open it.
+  An unresolved wake uses the shared subject only when no project is named in `ENVOY_PRIVATE_WAKE_PROJECTS`.
+  When a project's key is named, its wake is published only to that project's private subject.
+  If a wake cannot be published or recorded, its source retries where possible; a wake that exhausts its source retries counts as `lost_unrecorded`.
+  Listeners share a retry schedule and retry promptly when a session's registry entry lands.
+  Newer wakes for the same target, kind and topic replace older ones without extending their original expiry.
   `packages/contracts/fixtures/legion-wake-envelopes.json` holds the copies the listener stores.
 time: 2026-12-24T19:04:58Z
 custom:

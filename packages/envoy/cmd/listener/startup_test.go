@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
@@ -710,7 +711,8 @@ func bucketGrant(bucket string) []string {
 
 func grantBeforeKnownSessions() []string {
 	grant := append(listenerGrantBeforeSessionConsumers(), bucketGrant(bus.LegionAgentBucket)...)
-	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
+	grant = append(grant, bucketGrant(bus.DPoPProofBucket)...)
+	return append(grant, natsgrant.KVWrite(bus.OwedWakeBucket)...)
 }
 
 const v1OpenWithoutTheBucket = 9000
@@ -756,6 +758,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
 	grant := testnats.ListenerGrant(t, machineID)
+	grant.Publish.Allow = append(grant.Publish.Allow, natsgrant.KVWrite(bus.OwedWakeBucket)...)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)

@@ -1068,60 +1068,38 @@ consumer per project for each: `legion-go-<project>-dispatch` (filtering
 the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
 subject).
-The listener reports three kinds of wake there: `role_message` for a role with no live holder,
-`agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
-topic a gone session follows, naming the session and the subject. A shared listener reports a
-followed-topic wake at most once for a session and a subject in each five minutes, and an edge
-listener or a listener of an earlier release reports none. The listener also publishes
-`listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
-controller through the listener's HTTP API, not over NATS.
+The listener reports three kinds of wake: `role_message` for a role with no live holder, `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a topic a gone session follows.
+A followed-topic wake names the session and subject, and a shared listener reports it at most once per session and subject in five minutes.
+An edge listener reports no wakes.
+The listener publishes `listener_ready` on `notifications.legion.wake` alone at startup and every five minutes.
+The daemon sends its own notices to roles and to the controller through the listener's HTTP API, not over NATS.
 
-The listener stores each wake of a known project a second time, on that project's own wake
-subject, `notifications.legion.<project>.wake`, so that a daemon can read its own project's wakes
-there. The two copies are one envelope with one event id, but for its topic, which names the
-subject that holds the copy.
-The shared copy's stream message id is the report's key, and the project copy's is that key, a
-colon and the project's subject.
-A report counts as stored only when both copies are stored.
-A role wake's project is the token in its role's name, `legion-<project>-…`.
-An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
-entry. One message to a gone session stores one `agent_message` wake on each
-subject, whichever listeners judge it. A wake of no project the listener knows, of a role that is
-not a Legion role or of a session whose entry is missing or could not be read, goes on
-`notifications.legion.wake`, and the listener counts it on
-`envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
-`no_entry`, `no_registry_key` or `unread`); the seven possible series read 0 from the listener's
-start.
-`unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
-not decode; `no_registry_key` is a session id the registry cannot key, so no entry ever names its
-project.
-Each listener counts each no-project wake it decides, whether or not the publish succeeds.
-A wake of cause `no_entry`, `no_registry_key` or `unread` stays owed in a bucket of its own,
-`envoy_owed_wakes`, which only the listener family's NATS users write, or in the listener's memory,
-with its shared copy stored, while it cannot write there: the daemon writes a session's entry after
-its claim, so a wake can come before it, and the bucket keeps the obligation across a restart. A
-listener stores the wake's project copy once an entry for its session lands through the registry's
-routes, or at the wake's own next retry: 1 minute after it was owed, then each wait twice the last,
-up to an hour. A wake still owed at a retry past the notification stream's maximum age is lost,
-unpublished, and `envoy_listener_wakes_lost_total` counts it by `reason`:
-`lost_expired_unresolved` where no entry named its project, `lost_expired_no_registry_key` where
-its session id is none the registry can key, `lost_expired_unstored` where a copy it lacked could
-not be stored. `envoy_listener_owed_wakes` serves how many are owed (every listener counts the
-same, so read the largest), `envoy_listener_owed_wakes_total` counts them by `outcome`: `kept` and
-`published`, and `envoy_listener_owed_wake_retries_total` counts each retry.
-A project named in `ENVOY_PRIVATE_WAKE_PROJECTS`, a comma-separated list of Dispatch project keys,
-has its wakes on `private.<KEY>.notifications.legion.<project>.wake` alone: never on its public
-project wake subject, and never on `notifications.legion.wake`. The list is empty by default; a
-project goes on it once its daemon reads that lane, and the listener's NATS user must publish
-`private.*.notifications.legion.*.wake`, which the listener grants and Dispatch's hold. A host's
-listener (`ENVOY_LISTENER_ROLE=host`) refuses the setting.
-`listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
-start and every five minutes.
-So a daemon that reads only
-`notifications.legion.wake`, as every daemon does today, still gets every wake but a named private
-project's, and every
-`listener_ready`. The listener's publish route refuses every wake subject, the shared one and each
-`notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
+The listener selects the wake subjects from the project it can resolve on each attempt.
+For a public project it uses `notifications.legion.wake` and `notifications.legion.<project>.wake`.
+Both copies carry the same event ID, and the topic names the subject that holds the copy.
+The shared copy's stream message ID is the report's key; the project copy's ID adds a colon and the project's subject.
+A project named in `ENVOY_PRIVATE_WAKE_PROJECTS` uses only `private.<KEY>.notifications.legion.<project>.wake`, never either public subject.
+The private project list is empty by default, and a project goes on it only once its daemon reads that private subject.
+A host listener refuses the setting, publishes shared wakes only, and does not open the owed bucket.
+
+A role wake's project is the token in the role's name, `legion-<project>-…`.
+An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents` entry.
+Confirmed non-Legion targets use only the shared subject and leave no obligation.
+If the project is unresolved, the listener uses the shared subject only while the private project list is empty.
+The listener counts decisions without a project on `envoy_listener_wakes_without_project_total` by `kind` and `cause` (`not_a_legion_role`, `no_entry`, `no_registry_key` or `unread`).
+An entry that is missing or unreadable does not prove that the session is not a Legion agent.
+
+The only store for an owed wake is `envoy_owed_wakes`, which keeps the obligation across a listener restart.
+A listener that publishes project wakes refuses startup if its NATS user cannot open that bucket.
+The listener acknowledges a source delivery only after storing every copy of a final route or writing the owed record.
+If neither succeeds, the source retries where possible, and an exhausted source counts as `lost_unrecorded`.
+
+When a registry entry lands or the shared retry time arrives, the listener resolves the project again and publishes the missing copies.
+One record per target, kind and topic keeps the newest wake and expires at the notification stream's maximum age measured from the earliest time a wake in the record was owed.
+`envoy_listener_owed_wakes_total` counts `kept`, `published` and `coalesced` outcomes, and `envoy_listener_owed_wake_retries_total` counts retries.
+Read the largest `envoy_listener_owed_wakes` across listeners as the bucket backlog, not the sum.
+`envoy_listener_wakes_lost_total` counts expiry and wakes whose source exhausted its retries without storing the wake or recording the obligation.
+The listener's publish route refuses the shared, public project, and private project wake subjects.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 

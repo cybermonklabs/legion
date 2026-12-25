@@ -691,7 +691,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
-| `wake_reported` | A message on the agent subject of a session with no record, or one the listener held for the session's consumer that the consumer did not take, once the stream stored the session's wake report, both its copies where the session's project is known ("Wake subjects" below), and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
+| `wake_reported` | A message on the agent subject that the listener acknowledged after storing every required wake copy or writing an owed-wake record. |
 | `unresponsive` | A message on a topic that an `unresponsive` session's interest row names, which `envoy_fanout_unresponsive_skipped_total` counts too: nothing is pushed to that session and nothing failed, since its own consumer holds the message and its relay delivers it when the session answers again |
 | `wake_left_to_shared` | A message an edge listener's durable delivers on the agent subject of a session with no record: the edge's grant may not publish the wake topic, so it reports no wake and acknowledges the message, and the shared listeners, which read the same message from their own durables, report the wake when no listener holds the session's interest row |
 
@@ -1710,16 +1710,11 @@ count name it stale. A copy Dispatch's outbox kept gets no dead letter at all: w
 hour when the role's live holder does not take its delivery mode, the walk tells Dispatch with an
 expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and
 that the publish route kept: at the same two ends, the walk stores the same expiry notice for
-Dispatch, naming the post. An expired one counts under `kept_by="listener"`. While a lane holds a
-copy the listener kept with at least twenty minutes of its keep window left, and no live session
-holds the role, each sweep raises the role's wake report again, on `notifications.legion.wake` and
-on the wake subject of the project the role's token names ("Wake subjects" below), at most once for
-a role in each five-minute interval on each subject across every listener. A sweep's report the bus
-refuses before it sends anything, while the deployed stream does not capture one of its wake
-subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is
-logged and not sent again by that sweep, and so is a report the stream did not store both copies
-of; the next sweep raises it again while the two conditions above hold, and meets a copy already
-stored as a duplicate (`publishSweptRoleWake`).
+Dispatch, naming the post.
+An expired one counts under `kept_by="listener"`.
+While the lane holds a kept copy with at least twenty minutes left and no live session holds the role, each sweep raises a role wake on the subjects selected under [Wake subjects](#wake-subjects).
+The report has one key per role and five-minute interval across all listeners (`publishSweptRoleWake`).
+If the sweep cannot publish or record the wake, it leaves the kept copy for the next pass.
 `GET /v1/roles/<role>`
 still answers 404 for an unheld or lapsed role: only the publish route gained the kept answer, and
 the send route's for a send Dispatch marks with its role, whose role moved before it arrived to a
@@ -2416,19 +2411,15 @@ not capture the hand-off subject, as a read of its subjects made for the hand-of
 confirms (`bus.ErrSubjectNotDeployed`). Below the stream's 20th and last delivery the
 message is sent back to be decided again; at that last delivery, after which the stream delivers
 it no more, and on a core delivery, which nothing delivers again, it ends with that ERROR line
-alone. A
-message no daemon took gets one wake report, on `notifications.legion.wake` and on the wake subject
-of the project the session's Legion agent registry entry names ("Wake subjects" below), keyed on
-the message's dedupe key (`agentWakeID`), as the send route's report of the same message is, so
-the stream keeps one agent wake of the message on each subject whichever listeners decide it. Its
-project comes from
-the offer's read of the entry, or, where the offer made none, from one read within 2 s
-(`legionRegistryReadBound`), which can add 2 s to that delivery. The listener waits up to 2 s for
-the stream to store each copy. A report whose copies are both stored, or were stored already under
-its key, logs INFO `listener agent wake reported`, counts `wake_reported`, and the message is
-acknowledged. A report the stream did not store both copies of sends the message back for the
-same wait, and at the stream's 20th and last delivery the listener logs WARN `listener agent wake
-not stored` and acknowledges the message. A read of the record that does not answer is neither a
+alone.
+A message no daemon took raises an agent wake on the subjects selected under [Wake subjects](#wake-subjects).
+The durable and the send route share the wake key for the same message (`agentWakeID`).
+The project comes from the offer's registry read, or from a read within `legionRegistryReadBound` (2 s) if the offer did not read the entry.
+The listener waits up to 2 s to store each copy.
+It logs `listener agent wake reported`, counts `wake_reported` and acknowledges the message after all required copies are stored or the owed record is written.
+If neither succeeds, the listener requests redelivery for the same delay while retries remain.
+At the delivery limit, the listener counts `lost_unrecorded`, logs `listener agent wake not stored` and acknowledges the exhausted delivery.
+A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
 `listener agent record unread` once for that message, and at the last delivery it decides the
 message as for no record, the offer to the daemon first. A message to a session with no record is
@@ -2462,18 +2453,21 @@ stream captures its lane. Exception topics do not produce further exception even
 
 ### Wake subjects
 
-The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
-It stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake` (`contracts.LegionWakeSubject`): the route's role wake (`reportRoleWake`), the sweep's role wake (`publishSweptRoleWake`), the send route's agent wake (`reportAgentWake`), the durable's agent wake (`storeAgentWake`) and the followed-topic wake (`reportFollowedWakes`).
-Every report is stored through one pair publish (`storeWakeCopies`).
-The shared copy goes first, under the report's key as its stream message id and its dedupe key.
-The project copy goes after it, with stream message id `<key>:<project subject>` (`bus.ForwardMsgID`).
+The wake publisher selects the subjects through `wakeStore.route` on the first attempt and each retry, from the project it can resolve then.
+A host listener, a confirmed non-Legion target, and `listener_ready` use only the shared subject, `notifications.legion.wake`.
+A resolved public project uses the shared subject and `notifications.legion.<project token>.wake`.
+A project named in `ENVOY_PRIVATE_WAKE_PROJECTS` uses only `private.<KEY>.notifications.legion.<project token>.wake`.
+An unresolved wake uses the shared subject while that list is empty and no subject otherwise.
+An edge listener publishes no wake reports.
+The shared copy uses the report's key as its stream message ID.
+A project copy uses `<key>:<project subject>` (`bus.ForwardMsgID`).
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
-A report counts as stored only once both its copies are stored.
-A copy the stream answers as a duplicate counts as stored, so a retry of the pair stores no second copy of either.
-The route's reports retry the pair until both copies are stored, the grant refuses one, `wakeReportBudget` (5 minutes) ends or the listener stops.
-The durable's agent wake and the followed-topic wake use redelivery of the original message to retry the pair, within that message's delivery limit.
-The sweep's role wake makes one attempt and relies on the next sweep to report again.
+A duplicate counts as stored.
+The listener acknowledges a source delivery only after storing every copy of a final route or writing the owed record.
+If neither succeeds, the durable's agent wake and the followed-topic wake request redelivery while the original message has retries left.
+Send-route reports retry within `wakeReportBudget` (5 minutes); when all reporter slots are taken, the reporter tries to write the owed record synchronously.
+If the role keep sweep cannot publish or record a wake, it tries again on its next pass.
 The line `legion wake report published`, or `legion wake report was already stored` where the stream held the last copy already, names each subject that stores the report in `subjects`.
 
 A role wake's project is the token after `legion-` in the role's name, up to its next hyphen, in either form of the name (`contracts.CanonicalRole`), as the daemon reads it (`roleWakeProject`): an issue's role token and the controller's `legion-<project token>-controller` alike.
@@ -2483,42 +2477,31 @@ Where neither read the entry, the wake makes one read within `legionRegistryRead
 The send route makes that read off its answer, so the read delays no answer.
 Each listener keeps a followed-topic wake's project for the rest of its five-minute interval once a read of the session's entry names it (`followedWakeMemo.project`); a read that names none is read again by the session's next wake, since the entry can land within the interval.
 
-A wake of no project the listener knows goes on `notifications.legion.wake`, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
+The listener counts wake decisions without a project on `envoy_listener_wakes_without_project_total{kind,cause}`.
+Confirmed non-Legion targets leave no owed record.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, `no_registry_key` for one whose session id the registry cannot key (`legionagents.ValidateSessionID`), so that no entry ever names its project, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
 The listener declares at its start, at 0, the seven series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry`, `no_registry_key` and `unread`.
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 
 No read proves that a session is no Legion agent: the daemon writes a session's entry after its claim, through its asynchronous mirror (`agenthistory.Mirror`), so a wake can come before the entry.
-So a wake of cause `no_entry`, `no_registry_key` or `unread` stays owed: once its shared copy is stored, the listener records it in a bucket of its own, `envoy_owed_wakes` (`bus.OwedWakeBucket`, `internal/owedwakes`), under the digest of its session (`legionHandoff.owe`).
-The bucket is apart from the Legion agent registry so that a listener can write it while the registry is not open, and an obligation outlives a restart; its records live the notification stream's `MaxAge`, read from the stream when the bucket opens, and the retry backoff's cap more (`owedRetryMax`), since a record is written only when it changes and a wake's last retry past that age must still find it (`owedWakeOpener`).
-The record holds each owed wake's report, key, trace id and time, and no envelope: the listener builds the wake's envelope again from its report and key (`owedWake.envelope`), and drops an owed wake whose key is not one it builds for that report's target, or whose record's key is not its target's (`owedWake.keyed`).
-A wake owed once its project was known to go on its private lane alone, its publish having failed, keeps that mark (`owedWake.Private`), so no retry stores its shared copy, though the registry read then fails.
-Only the listener family writes the bucket (`natsgrant.Listener` and `natsgrant.Dispatch`); the edge's and a host's grants hold none of it.
-Where the listener cannot write the record, the bucket not open among the causes, it holds the wake in memory (`legionHandoff.hold`, at most 4096) and records it at the first sweep that can; a held wake's shared copy is stored first, since that copy is its record if the listener stops before then, and the cut of the shared copy must keep it.
-A report the send route raises while all 64 of its reporter's slots are taken is recorded the same way, its shared copy not yet stored, in place of being dropped; one whose publish fails is recorded so after its first failed attempt, and its attempts go on in memory, so a short fault waits for no sweep.
-A target's owed wakes keep one wake for each kind and topic, the newest (`sameOwed`); a wake older than the one held has its own shared copy stored as its record, or none for a private project's, the newer standing for it.
-No wake is refused for space: a target's record is split into parts, part 0 under the digest of the target and each later part under a digest of its own (`owedWakePartKey`).
-A wake goes in the first part with room for it, and a part has room while it holds one wake or at most 32 KiB (`owedRecordBytes`); a wake no part has room for opens a part after the last, and a newer wake that would outgrow the older one's part goes where it has room while a second write takes the older one out (`placeOwed`).
-The bucket sets no max value size, so the server's max payload, 1 MiB by default, bounds a part: one of more than one wake is at most 32 KiB, and one of a single wake is that wake's size, at most about 12 KB for the longest session id and topic.
-So a record's size is bounded by the target's distinct kinds and topics woken within the stream's age and the backoff's cap, and its count of parts grows with it; writing a wake reads each part of its target.
-A part that empties while a later part of its target lives is kept, empty, until its age ends it, so that the parts read from part 0 to the first absent one reach every part (`legionHandoff.readParts`); a landing settles a session's parts from the last back, so each part that empties then finds none after it and is deleted.
-Each listener settles a session's record, every wake of every part, when an entry for that session lands through its registry routes (`legionHandoff.entriesLanded`), on a goroutine of its own, so that no sweep holds back a landing.
-It also retries each owed wake on a schedule of its own: 1 minute after it was owed, then each wait twice the last, up to an hour (`owedRetryAt`); its sweep each minute reads the records with a wake due (`legionHandoff.dueOwed`) and settles the wakes due alone, so a young wake does not hasten the retries of the old ones beside it.
-Settling reads a part and the session's registry entry once, ends each due wake past the stream's age, stores what each other due wake lacks, its shared copy and then its project copy, and deletes the wakes it settled from the part over its revision (`legionHandoff.settleOwed`).
-So each owed wake is looked up at most 17 times in 12 hours, as the plan's cost test requires (`TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours`).
-The sweep at start and every sixtieth sweep after list every record, settle those this listener has no retry time for (those a restart or another listener left), and set `envoy_listener_owed_wakes`, the owed wakes in the bucket and in memory; every listener counts the same records, so the largest value across listeners is the backlog.
-A sweep while the bucket is not open sets it to the wakes held in memory.
-Two listeners that settle one owed wake together store its project copy once, by its message id.
-No owed wake is dropped before the stream's age: a session id the registry cannot key resolves no project, but only a record could prove its session no Legion agent's, and none does.
-At its first retry past the notification stream's `MaxAge`, which the listener reads from the stream (`readOwedWakeBound`), an owed wake is lost, unpublished whatever its project now resolves to, and `envoy_listener_wakes_lost_total` counts it, by reason: `lost_expired_unresolved` where no entry named its project, `lost_expired_no_registry_key` where its session id is none the registry can key, and `lost_expired_unstored` where its project resolved but a copy it lacked could not be stored, such as a private lane its user may not publish.
-The listener whose write of the record takes counts what that write ended, lost or `published`, so two listeners settling one record count it once.
-`envoy_listener_owed_wakes_total{outcome}` counts the wakes `kept` owed and `published` once their project resolved, and `envoy_listener_owed_wake_retries_total` each wake a sweep or a landing settled.
+`envoy_owed_wakes` is the only store for owed wakes and is independent of the agent registry, so it works during registry outages and survives listener restarts.
+A listener that publishes project wakes refuses startup if its NATS user cannot open the bucket.
+Host and edge listeners do not open it.
+The bucket's retention follows the notification stream's maximum age plus the one-hour retry backoff cap.
 
-A project that `ENVOY_PRIVATE_WAKE_PROJECTS` names, by its Dispatch key, has its wakes stored on `private.<KEY>.notifications.legion.<project token>.wake` (`listenerwire.ProjectWakeSubject`) alone: never on `notifications.legion.<project token>.wake`, and never on `notifications.legion.wake` (`legionHandoff.routed`, `wakeProject.private`).
-A wake of a session whose project the listener cannot read yet is of no project it knows, so its shared copy is stored as any such wake's is; once its project resolves as a private one, its project copy goes on the private lane alone.
-The setting is empty by default, and a project goes on it only once its daemon reads its private lane; the copies of every other project, a private one included, keep the public project lane.
-The listener grants and Dispatch's (`natsgrant.Dispatch`, under which the listener beside `envoy-dispatch` publishes its wakes) hold `private.*.notifications.legion.*.wake`; a host's (`natsgrant.Host`) does not, so `config.Load` refuses the setting beside `ENVOY_LISTENER_ROLE=host`, as beside `ENVOY_EDGE_PROJECTS`.
+One compare-and-set write records the newest wake for a target, kind and topic while preserving the earliest time a wake in that record was first owed.
+Replacing an older wake counts as `coalesced`, not lost.
+The record holds the wake report, its identity, recorded subjects and the next retry time, not a ready-made envelope.
+Listeners share the recorded retry time, starting after one minute and doubling the wait up to an hour.
+Each retry rewrites the record to refresh its bucket retention without moving its deadline.
+A registry mirror write also prompts the listener to retry that session's records without waiting for the timer.
+
+The retry ends the obligation at the notification stream's maximum age, measured from the earliest time a wake in the record was owed, before publishing any missing copy.
+`envoy_listener_wakes_lost_total` counts expiry as `lost_expired_unresolved`, `lost_expired_no_registry_key` or `lost_expired_unstored`.
+It counts a wake whose source exhausts its retries without publishing or recording it as `lost_unrecorded`.
+`envoy_listener_owed_wakes_total` counts `kept`, `published` and `coalesced`, and `envoy_listener_owed_wake_retries_total` counts retries.
+Read the largest `envoy_listener_owed_wakes` across listeners as the bucket backlog, not the sum.
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).
@@ -2537,7 +2520,7 @@ The daemon records the two copies as one event and holds the same boundary acros
 
 ### Followed-topic wakes
 
-A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above).
+A listener that publishes wakes raises a `followed_topic` report for a gone session that follows the message's subject, using the routing rules above.
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
 Edge listeners raise none, and earlier listener releases do not report this wake.
@@ -2546,7 +2529,6 @@ The resumed session receives the original message through its own durable consum
 
 Each publish waits up to 2 s for JetStream to store its copy.
 JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.
-Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
-The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
-If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
-On the last delivery, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.
+Each listener remembers the keys it settled in that interval, so a burst on one subject does not repeat the wake.
+When neither all required copies nor an owed record are stored, it requests redelivery of the original message while retries remain.
+When retries are exhausted, it counts `lost_unrecorded`, logs `listener followed-topic wake not stored` and settles the exhausted delivery.

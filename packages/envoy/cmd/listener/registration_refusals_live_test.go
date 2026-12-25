@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type refusalGroup struct {
@@ -701,6 +702,7 @@ func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 	const machineID = "refusals-granted"
 	seed, public := testnats.User(t)
 	grant := testnats.ListenerGrant(t, machineID)
+	grant.Publish.Allow = append(grant.Publish.Allow, natsgrant.KVWrite(bus.OwedWakeBucket)...)
 	sessionCreates := []string{"$JS.API.CONSUMER.CREATE." + bus.Stream + ".*", "$JS.API.CONSUMER.CREATE." + bus.Stream + ".*.>"}
 	held := len(grant.Publish.Allow)
 	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool { return slices.Contains(sessionCreates, subject) })

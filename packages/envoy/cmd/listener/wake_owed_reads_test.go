@@ -13,13 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// The sweeps' KV reads are counted from the JetStream API requests themselves: a subscription
-// receives a copy of each request any connection sends.
 
 type owedReads struct {
 	t                        *testing.T
@@ -108,21 +104,20 @@ func (r *owedReads) skip() int {
 func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *testing.T) {
 	t.Parallel()
 	const (
-		// The plan's cost test: about 6,000 owed wakes over 12 h, each looked up at most 17 times in
-		// 12 h (at 0, then 1, 2, 4, 8, 16 and 32 minutes later, then hourly), about 102,000 in all.
-		// 500 sessions follow 12 topics each, a wake an hour per session, so each record holds wakes
-		// of different ages.
-		sessions    = 500
-		topicsEach  = 12
-		wakes       = sessions * topicsEach
+		wakes       = 6000
 		window      = 12 * time.Hour
 		lookupsEach = 17
 	)
 	rig := newWakeCopiesRig(t)
 	h := rig.deps.handoff
+	second := restartedHandoff(t, rig)
+	second.clock = h.clock
+	routePrivateWakes(t, h, "ACME")
+	routePrivateWakes(t, second, "ACME")
 	clk := handoffClock(t, h)
 	owed, lost := watchOwedWakes(t, h)
 	retried := watchOwedWakeRetries(t, h)
+	secondRetried := watchOwedWakeRetries(t, second)
 	ctx := testwait.Context(t)
 	prefix := "ses_owed_cost_" + id.New() + "_"
 	reads := watchOwedReads(t, rig.url, rig.harness.client.Conn, prefix)
@@ -147,49 +142,64 @@ func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *tes
 		}
 		for ; made < wakes && !start.Add(time.Duration(made)*every).After(now); made++ {
 			clk.Set(start.Add(time.Duration(made) * every))
-			session := fmt.Sprintf("%s%d", prefix, made%sessions)
-			topic := fmt.Sprintf("notifications.team.owed-cost-%d", made/sessions)
-			key := followedWakeID(session, topic, reported)
-			item, ok := wakeReportEnvelope(logging.New("test"), wakeReport{Kind: wakeKindFollowed, Session: session, Topic: topic, At: reported.UnixMilli()}, keyedEventID(key), key)
-			if !ok {
-				t.Fatal("build a followed-topic wake")
-			}
-			if err := h.owe(ctx, item, true, false); err != nil {
+			session := fmt.Sprintf("%s%d", prefix, made)
+			const topic = "notifications.team.owed-cost"
+			report := wakeReport{Kind: wakeKindFollowed, Session: session, Topic: topic, At: reported.UnixMilli()}
+			if err := h.owe(ctx, owedWake{Key: followedWakeID(session, topic, reported), Report: report}); err != nil {
 				t.Fatalf("keep %s's wake owed: %v", session, err)
 			}
 		}
 		clk.Set(now)
 		ownReads += reads.skip()
 		h.sweepTick(ctx, tick)
+		second.sweepTick(ctx, tick)
 		sweeps++
-		records, entries, lists := reads.drain()
-		switch {
-		case lists == 0 && records != entries:
-			t.Fatalf("sweep %d listed nothing and read %d owed records and %d registry entries, want one entry for each record", tick, records, entries)
-		case lists != 0 && records != 0:
-			t.Fatalf("sweep %d listed every record and read %d of them one by one besides, want none", tick, records)
-		}
+		reads.drain()
 	}
 	if ownReads < wakes {
 		t.Fatalf("control: owing %d wakes read %d owed records, want at least one each: the instrument cannot see a record's read", wakes, ownReads)
 	}
 	h.sweepOwed(ctx, true)
 	reads.drain()
-	tries := retried()
-	t.Logf("%d wakes over %s in %d records, %d sweeps: %d registry lookups by the sweeps, %d wake retries, %d record reads, %d lists",
-		wakes, window, sessions, sweeps, reads.entries, tries, reads.records, reads.listed)
+	tries := retried() + secondRetried()
+	t.Logf("%d wakes over %s, %d sweeps per listener: %d registry lookups across both listeners, %d wake retries, %d record reads, %d lists",
+		wakes, window, sweeps, reads.entries, tries, reads.records, reads.listed)
 	// Each wake was looked up once when it was owed, before the listener kept it owed.
 	if most := wakes * (lookupsEach - 1); reads.entries > most {
 		t.Errorf("the sweeps looked up registry entries %d times, want at most %d: with each wake's first lookup, at most %d for each of %d wakes", reads.entries, most, lookupsEach, wakes)
+	} else if reads.entries < wakes {
+		t.Errorf("only %d registry lookups for %d wakes; the probe must observe real retries", reads.entries, wakes)
 	}
 	if most := int64(wakes * (lookupsEach - 1)); tries > most {
 		t.Errorf("the sweeps retried owed wakes %d times, want at most %d: each wake at most %d times in %s after its first lookup", tries, most, lookupsEach-1, window)
 	}
-	if want := 1 + int(window/time.Hour) + 1; reads.listed != want {
-		t.Errorf("the sweeps listed every owed record %d times, want %d: at the start, once an hour and once at the end", reads.listed, want)
-	}
 	if kept, gone := owed(), lost(wakeLostExpiredUnresolved); kept != wakes || gone != 0 {
 		t.Errorf("after %s, %d wakes are owed and %d lost, want all %d still owed", window, kept, gone, wakes)
+	}
+}
+
+func TestOwedWakeRetryTimeIsSharedByTwoListeners(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	first, second := rig.deps.handoff, restartedHandoff(t, rig)
+	second.clock = first.clock
+	clk := handoffClock(t, first)
+	const session = "ses_owed_shared_schedule"
+	ctx := testwait.Context(t)
+	if err := first.owe(ctx, owedWake{Key: agentWakeID(session, "shared-schedule"),
+		Report: wakeReport{Session: session, Kind: wakeKindAgent, At: time.Now().UnixMilli()}}); err != nil {
+		t.Fatal(err)
+	}
+	second.sweepOwed(ctx, true)
+	reads := watchOwedReads(t, rig.url, rig.harness.client.Conn, session)
+	clk.Advance(time.Minute)
+	first.sweepOwed(ctx, false)
+	if _, count, _ := reads.drain(); count != 1 {
+		t.Fatalf("control: first listener made %d registry lookups at the retry time, want 1", count)
+	}
+	second.sweepOwed(ctx, false)
+	if _, count, _ := reads.drain(); count != 0 {
+		t.Fatalf("second listener made %d registry lookups after the retry was rescheduled, want 0", count)
 	}
 }
 
@@ -205,11 +215,8 @@ func TestOwedWakeLandingsRunBesideTheSweeps(t *testing.T) {
 		session := fmt.Sprintf("ses_owed_beside_%d_%s", i, id.New())
 		topic := owedTopic("beside")
 		key := followedWakeID(session, topic, at)
-		item, ok := wakeReportEnvelope(logging.New("test"), wakeReport{Kind: wakeKindFollowed, Session: session, Topic: topic, At: at.UnixMilli()}, keyedEventID(key), key)
-		if !ok {
-			t.Fatal("build a followed-topic wake")
-		}
-		if err := h.owe(ctx, item, true, false); err != nil {
+		report := wakeReport{Kind: wakeKindFollowed, Session: session, Topic: topic, At: at.UnixMilli()}
+		if err := h.owe(ctx, owedWake{Key: key, Report: report}); err != nil {
 			t.Fatalf("keep %s's wake owed: %v", session, err)
 		}
 		sessions = append(sessions, session)

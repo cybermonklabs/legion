@@ -111,7 +111,7 @@ func (m *followedWakeMemo) project(interval time.Time, sessionID string, read fu
 	pending.project = read()
 	close(pending.done)
 	// The session's entry can land within the interval, so the next wake reads a miss again.
-	if pending.project.pending() {
+	if pending.project.token == "" {
 		m.mu.Lock()
 		if m.projects[sessionID] == pending {
 			delete(m.projects, sessionID)
@@ -150,6 +150,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
+	wakes := cfg.handoff.wakeStore()
 	report := func(sessionID string) {
 		key := followedWakeKey{session: sessionID, subject: subject}
 		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
@@ -176,7 +177,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 				})
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
-				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+				err := wakes.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, interval), project)
 				cfg.followedWakes.finish(key, pending, err)
@@ -184,6 +185,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				<-pending.done
 			}
 			if pending.err != nil && !canRetry {
+				wakes.unrecorded()
 				cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 					slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", pending.err.Error()))
 			}

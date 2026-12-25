@@ -62,16 +62,17 @@ func TestTheWakeEnvelopesFixtureIsWhatTheListenerStores(t *testing.T) {
 			{wakeReport{Kind: wakeKindAgent, Session: agent, At: at.UnixMilli()}, agentWakeID(agent, "fixture-message"), projectWake("acme")},
 			{wakeReport{Kind: wakeKindFollowed, Session: follower, Topic: topic, At: at.UnixMilli()}, followedWakeID(follower, topic, at), projectWake("acme")},
 		} {
-			project := wake.project
+			store := wakeStore{}
 			if lane == "private" {
-				project = private.routed(project)
+				store = private.wakeStore()
 			}
 			item, ok := wakeReportEnvelope(logging.New("test"), wake.report, keyedEventID(wake.key), wake.key)
 			if !ok {
 				t.Fatalf("build the %s report", wake.report.Kind)
 			}
 			item.TraceID = "legion-wake-envelopes-fixture"
-			if _, err := storeWakeCopies(testwait.Context(t), clock.Real(), client, item, project); err != nil {
+			var subjects []string
+			if _, err := storeWakeCopies(testwait.Context(t), clock.Real(), client, &item, store.route(wake.project), &subjects); err != nil {
 				t.Fatalf("store the %s report's copies: %v", wake.report.Kind, err)
 			}
 			stored := wakeEnvelopesCase{Kind: wake.report.Kind, Lane: lane}
@@ -81,8 +82,8 @@ func TestTheWakeEnvelopesFixtureIsWhatTheListenerStores(t *testing.T) {
 				}
 			}
 			want := map[string]int{"public": 2, "private": 1}[lane]
-			if len(stored.Copies) != want || lane == "private" && stored.Copies[0].Subject != project.lane {
-				t.Fatalf("the %s report on the %s lane stored %+v, want %d copies, a private one on %s alone", wake.report.Kind, lane, stored.Copies, want, project.lane)
+			if len(stored.Copies) != want || lane == "private" && stored.Copies[0].Subject != owedPrivateLane {
+				t.Fatalf("the %s report on the %s lane stored %+v, want %d copies, a private one on %s alone", wake.report.Kind, lane, stored.Copies, want, owedPrivateLane)
 			}
 			computed.Wakes = append(computed.Wakes, stored)
 		}

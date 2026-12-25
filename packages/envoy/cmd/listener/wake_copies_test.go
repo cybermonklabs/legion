@@ -37,13 +37,18 @@ const (
 
 type wakeCopiesRig struct {
 	*senderLimitRig
-	agents *legionagents.Store
-	issues atomic.Int64
+	agents         *legionagents.Store
+	expectLostWake bool
+	issues         atomic.Int64
 }
 
 func newWakeCopiesRig(t *testing.T) *wakeCopiesRig {
 	t.Helper()
-	rig := newWakeKeyRig(t)
+	return newWakeCopiesRigOn(t, newWakeKeyRig(t))
+}
+
+func newWakeCopiesRigOn(t *testing.T, rig *senderLimitRig) *wakeCopiesRig {
+	t.Helper()
 	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1),
 		legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
@@ -241,10 +246,14 @@ func wakeProducers() []wakeProducer {
 				rig.agentOf(t, target, project)
 				item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "wake-row-"+target)
 				handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), rig.store(t, item))
-				if reports := deliveryRecords(t, rig.harness.logs.String(), "listener agent wake reported"); !slices.ContainsFunc(reports, func(r deliveryRecord) bool {
+				line := "listener agent wake reported"
+				if rig.expectLostWake {
+					line = "listener agent wake not stored"
+				}
+				if reports := deliveryRecords(t, rig.harness.logs.String(), line); !slices.ContainsFunc(reports, func(r deliveryRecord) bool {
 					return r.SessionID == target && r.EventID == item.EventID
 				}) {
-					t.Fatalf("the durable logged no wake of %s for event %s; its wake lines: %+v", target, item.EventID, reports)
+					t.Fatalf("the durable did not log %q for %s, event %s: %+v", line, target, item.EventID, reports)
 				}
 				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.DedupeKey)}
 			},
@@ -652,7 +661,7 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		client := setupPublishTestClient(t)
 		ctx, stop := context.WithCancel(t.Context())
 		logs := &lockedBuffer{}
-		startListenerReadyReports(ctx, client, logging.NewWithWriter("test", logs), time.Hour)
+		wakeStore{}.startListenerReadyReports(ctx, client, logging.NewWithWriter("test", logs), time.Hour)
 		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
 			shown := logs.String()
 			return shown, strings.Contains(shown, "legion wake report published")

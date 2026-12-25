@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
@@ -18,13 +19,99 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const owedPrivateLane = "private.ACME.notifications.legion.acme.wake"
 
+type shortWakeReportBudget struct{ clock.Clock }
+
+func (c shortWakeReportBudget) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == wakeReportBudgetBound() {
+		d = time.Second
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestWakeProducersKeepIncompleteRoutesOrCountTheLoss(t *testing.T) {
+	t.Parallel()
+	for _, private := range []bool{false, true} {
+		for _, bucketAvailable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("private=%t/bucket_available=%t", private, bucketAvailable), func(t *testing.T) {
+				t.Parallel()
+				grant := natsgrant.Listener("test")
+				grant.PublishDeny = append(grant.PublishDeny, wakeRowProjectSubject, owedPrivateLane)
+				_, admin, uri := owedGrantBus(t, grant)
+				rig := newWakeCopiesRigOn(t, holdWakeKeyRig(t, newSenderLimitRigOn(t, admin, admin.Conn.ConnectedUrl())))
+				writer, err := bus.Connect([]string{uri}, answeredRequests(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(writer.Close)
+				rig.deps.wakes.client = writer
+				rig.deps.wakes.clock = shortWakeReportBudget{clock.Real()}
+				rig.deps.delivery.client = writer
+				h := rig.deps.handoff
+				_, lost := watchOwedWakes(t, h)
+				if private {
+					routePrivateWakes(t, h, "ACME")
+				}
+				if !bucketAvailable {
+					closeOwedWakes(t, h)
+					rig.expectLostWake = true
+				}
+				for _, producer := range wakeProducers() {
+					t.Run(producer.site, func(t *testing.T) {
+						before := lost("lost_unrecorded")
+						raised := producer.raise(t, rig, wakeRowProject)
+						copies := storedWakeCopies(t, admin, raised.kind, raised.name)
+						if private {
+							if len(copies) != 0 {
+								t.Fatalf("private wake before its route can be stored: %v, want no copies", copies)
+							}
+						} else {
+							requireSharedWakeAlone(t, "public wake while its project subject is denied", copies)
+						}
+						if !bucketAvailable {
+							if got := lost("lost_unrecorded") - before; got != 1 {
+								t.Fatalf("unrecorded wake counted %d losses, want 1", got)
+							}
+							return
+						}
+						target := wakeReport{Session: raised.name}
+						if raised.kind == wakeKindRole {
+							target = wakeReport{Role: raised.name}
+						}
+						if records, losses := owedWakesOf(t, h, target), lost("lost_unrecorded")-before; records != 1 || losses != 0 {
+							t.Fatalf("incomplete route left %d records and counted %d losses, want one record and zero losses", records, losses)
+						}
+						// The sweep's connection has the project grant this producer's connection lacked.
+						retryOwedWakes(t, h)
+						resolved := storedWakeCopies(t, admin, raised.kind, raised.name)
+						if private {
+							requirePrivateWakeAlone(t, "owed wake after its project subject accepts the copy", resolved, raised, owedPrivateLane)
+						} else {
+							requireOneWakeOnEachSubject(t, "owed wake after its project subject accepts the copy", resolved, raised, wakeRowProjectSubject)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 func putStoppedFollower(t *testing.T, harness listenerDeliveryHarness, sessionID string, topics ...string) {
 	t.Helper()
-	interests, err := harness.client.JS().KeyValue(bus.InterestBucket)
+	writeStoppedWakeFollower(t, harness.client, sessionID, topics)
+	testwait.Eventually(t, "the listener to hold "+sessionID+"'s interest row", func() bool {
+		_, cached := harness.registry.Cached(sessionID)
+		return cached
+	})
+}
+
+func writeStoppedWakeFollower(t *testing.T, client *bus.Client, sessionID string, topics []string) {
+	t.Helper()
+	interests, err := client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)
 	}
@@ -36,10 +123,6 @@ func putStoppedFollower(t *testing.T, harness listenerDeliveryHarness, sessionID
 	if _, err := interests.Put(sessionID, row); err != nil {
 		t.Fatalf("store %s's interest row: %v", sessionID, err)
 	}
-	testwait.Eventually(t, "the listener to hold "+sessionID+"'s interest row", func() bool {
-		_, cached := harness.registry.Cached(sessionID)
-		return cached
-	})
 }
 
 func owedTopic(what string) string {
@@ -215,14 +298,15 @@ func TestAPrivateProjectsWakeTakesItsPrivateLaneAloneOnlyWhereItsSettingIsOn(t *
 			requirePrivateWakeAlone(t, producer.site, storedWakeCopies(t, client, raised.kind, raised.name), raised, owedPrivateLane)
 		}
 
-		// A wake of a session no entry names yet is of no project the listener knows, so its shared
-		// copy is stored; once its project resolves as private, its copy goes on the private lane.
 		follower, topic := "ses_owed_private_"+id.New(), owedTopic("private")
 		putStoppedFollower(t, rig.harness, follower, topic)
 		rig.deliverFollowed(t, rig.cfg(), topic)
+		if copies := followedCopiesOn(t, client, follower, topic); len(copies) != 0 {
+			t.Errorf("unresolved wake while ACME is private: stored %v, want no copies", copies)
+		}
 		rig.agentOf(t, follower, wakeRowProject)
 		retryOwedWakes(t, rig.deps.handoff)
-		requireOneWakeOnEachSubject(t, "a wake owed until its private project resolved", followedCopiesOn(t, client, follower, topic),
+		requirePrivateWakeAlone(t, "a wake owed until its private project resolved", followedCopiesOn(t, client, follower, topic),
 			followedRaised(follower, topic), owedPrivateLane)
 	})
 }
@@ -259,9 +343,9 @@ func TestAWakeOwedBeforeTheRegistryOpensIsPublishedOnceAfterARestart(t *testing.
 	rig.deliverFollowed(t, rig.cfg(), topic)
 	requireSharedWakeAlone(t, "the wake before the registry opened", followedCopiesOn(t, client, follower, topic))
 
-	// Two listeners start with nothing in memory and the registry open: each settles what the bucket
-	// holds, and the project copy is stored once.
 	first, second := restartedHandoff(t, rig), restartedHandoff(t, rig)
+	handoffClock(t, first).Advance(time.Minute)
+	handoffClock(t, second).Advance(time.Minute)
 	sweepOwedWakes(t, first)
 	sweepOwedWakes(t, second)
 	requireOneWakeOnEachSubject(t, "the wake after a restart once the registry opened", followedCopiesOn(t, client, follower, topic),
@@ -359,21 +443,22 @@ func TestAReportPastTheReportersSlotsIsKeptOwedAndPublished(t *testing.T) {
 		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, wakeRowProjectSubject)
 }
 
-func TestAWakeHeldWhileTheOwedBucketIsNotOpenHasItsSharedCopyStoredFirst(t *testing.T) {
+func TestAReportPastTheSlotsIsCountedWhenItsRecordCannotBeWritten(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
-	client := rig.harness.client
+	h := rig.deps.handoff
+	_, lost := watchOwedWakes(t, h)
+	routePrivateWakes(t, h, "ACME")
 	slotsTakenByNoLegionWakes(t, rig)
-	target, dedupeKey := "ses_owed_held_"+id.New(), id.New()
-	rig.agentOf(t, target, wakeRowProject)
-	closeOwedWakes(t, rig.deps.handoff)
-	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
-	raised := wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
-	requireSharedWakeAlone(t, "the report past the slots, held in memory while the owed-wake bucket is not open: its record across a restart", storedWakeCopies(t, client, wakeKindAgent, target))
-
-	openOwedWakes(t, rig.deps.handoff)
-	retryOwedWakes(t, rig.deps.handoff)
-	requireOneWakeOnEachSubject(t, "the held report once the owed-wake bucket opened", storedWakeCopies(t, client, wakeKindAgent, target), raised, wakeRowProjectSubject)
+	target := "ses_owed_record_failed_" + id.New()
+	closeOwedWakes(t, h)
+	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, id.New(), legionEntryRead{})
+	if copies := storedWakeCopies(t, h.client, wakeKindAgent, target); len(copies) != 0 {
+		t.Errorf("an unresolved wake while ACME was private published %v", copies)
+	}
+	if got := lost("lost_unrecorded"); got != 1 {
+		t.Fatalf("reports lost without a record = %d, want 1", got)
+	}
 }
 
 func TestASendRoutesWakeWhosePublishFailsIsKeptOwedAndPublished(t *testing.T) {
@@ -439,23 +524,5 @@ func TestAResolvedWakeWhoseCopyCannotBeStoredIsLostAtTheStreamsMaximumAge(t *tes
 	retryOwedWakes(t, rig.deps.handoff)
 	if owed, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}), lost("lost_expired_unstored"); owed != 0 || gone != 1 {
 		t.Fatalf("past the stream's maximum age, the registry keeps %d wakes owed for %s and %d are lost unstored; want it ended and counted", owed, target, gone)
-	}
-}
-
-func TestAWakeItsTargetsRecordAlreadyHoldsHasItsOwnSharedCopyStored(t *testing.T) {
-	t.Parallel()
-	rig := newWakeCopiesRig(t)
-	client := rig.harness.client
-	slotsTakenByNoLegionWakes(t, rig)
-	target, first, second := "ses_owed_twice_"+id.New(), id.New(), id.New()
-	logger := logging.NewWithWriter("test", &lockedBuffer{})
-	reportAgentWake(rig.deps, logger, target, first, legionEntryRead{})
-	reportAgentWake(rig.deps, logger, target, second, legionEntryRead{})
-	if owed := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}); owed != 1 {
-		t.Fatalf("the registry keeps %d wakes owed for %s, want the first alone", owed, target)
-	}
-	shared := storedWakeCopies(t, client, wakeKindAgent, target)[bus.LegionWakeTopic]
-	if len(shared) != 1 || shared[0].item.DedupeKey != agentWakeKeyOf(target, second) {
-		t.Fatalf("the stream holds %v on %s, want the second report's shared copy alone: the record keeps the first", shared, bus.LegionWakeTopic)
 	}
 }

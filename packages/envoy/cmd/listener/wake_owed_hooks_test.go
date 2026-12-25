@@ -1,9 +1,6 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
-	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,30 +8,23 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/owedwakes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The owed-wake tests reach the listener's owed wakes through these hooks alone, so a run against
-// main's code swaps this file for one with main's behaviour.
-
 func openOwedWakes(t *testing.T, h *legionHandoff) {
 	t.Helper()
-	h.openOwed = owedWakeOpener(h.client, 1, slog.Default())
-	if h.openOwedRecords(testwait.Context(t)) == nil {
-		t.Fatal("open the owed-wake bucket")
+	if err := h.openOwedRecords(testwait.Context(t), 1); err != nil {
+		t.Fatalf("open the owed-wake bucket: %v", err)
 	}
 }
 
 func closeOwedWakes(t *testing.T, h *legionHandoff) {
 	t.Helper()
-	h.owedStore.Store(nil)
-	h.openOwed = func(context.Context) (*owedwakes.Store, error) { return nil, errNoOwedWakes }
+	h.owedStore = nil
 }
 
 func restartedHandoff(t *testing.T, rig *wakeCopiesRig) *legionHandoff {
 	t.Helper()
-	// A listener with nothing in memory, on the same bus, whose registry is open.
 	h := &legionHandoff{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
 		agents: newLegionAgentRegistry(rig.agents), logger: rig.deps.delivery.logger, clock: heldToTheGiveUp(t)}
 	openOwedWakes(t, h)
@@ -48,7 +38,6 @@ func sweepOwedWakes(t *testing.T, h *legionHandoff) {
 
 func retryOwedWakes(t *testing.T, h *legionHandoff) {
 	t.Helper()
-	// Past every owed wake's next retry.
 	handoffClock(t, h).Advance(owedRetryMax)
 	h.sweepOwed(testwait.Context(t), false)
 }
@@ -79,48 +68,14 @@ func routePrivateWakes(t *testing.T, h *legionHandoff, projects ...string) {
 
 func owedWakesOf(t *testing.T, h *legionHandoff, report wakeReport) int {
 	t.Helper()
-	value, revision, err := h.owedRecords().Get(testwait.Context(t), owedWakeKey(report))
-	if err != nil {
+	var count int
+	if err := h.owedStore.Each(testwait.Context(t), owedWakeTarget(report)+".*", func(_ string, _ []byte, _ uint64) error {
+		count++
+		return nil
+	}); err != nil {
 		t.Fatalf("read the owed wakes of %+v: %v", report, err)
 	}
-	if revision == 0 {
-		return 0
-	}
-	var record owedWakes
-	if err := json.Unmarshal(value, &record); err != nil {
-		t.Fatalf("decode the owed wakes of %+v: %v", report, err)
-	}
-	return len(record.Wakes)
-}
-
-// owedPartBytes is the most bytes a part of a target's owed wakes takes while it holds more than one.
-const owedPartBytes = owedRecordBytes
-
-type owedPartRead struct {
-	wakes []owedWake
-	bytes int
-}
-
-func owedPartsOf(t *testing.T, h *legionHandoff, report wakeReport) []owedPartRead {
-	t.Helper()
-	var parts []owedPartRead
-	for part := 0; ; part++ {
-		value, revision, err := h.owedRecords().Get(testwait.Context(t), owedWakePartKey(report, part))
-		if err != nil {
-			t.Fatalf("read part %d of the owed wakes of %+v: %v", part, report, err)
-		}
-		if revision == 0 {
-			return parts
-		}
-		var record owedWakes
-		if err := json.Unmarshal(value, &record); err != nil {
-			t.Fatalf("decode part %d of the owed wakes of %+v: %v", part, report, err)
-		}
-		if record.Part != part {
-			t.Errorf("part %d of the owed wakes of %+v says it is part %d", part, report, record.Part)
-		}
-		parts = append(parts, owedPartRead{wakes: record.Wakes, bytes: len(value)})
-	}
+	return count
 }
 
 func settleLandedSession(t *testing.T, h *legionHandoff, session string) {

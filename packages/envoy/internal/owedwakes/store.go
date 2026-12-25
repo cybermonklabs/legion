@@ -1,6 +1,4 @@
-// Package owedwakes keeps the Legion wakes a listener owes, one record per target, in a bucket of
-// their own (bus.OwedWakeBucket): only the listener family writes it, and a listener writes it
-// whatever state the Legion agent registry is in, so an owed wake outlives a restart.
+// Package owedwakes persists wake obligations independently of the Legion agent registry.
 package owedwakes
 
 import (
@@ -20,14 +18,16 @@ import (
 // ReadTimeout bounds each call on the bucket.
 const ReadTimeout = 5 * time.Second
 
-// ErrInvalidKey refuses a key that is no record key: 32 lowercase hex digits.
+// ErrInvalidKey refuses a key that is not a pair of lowercase hexadecimal digests.
 var ErrInvalidKey = errors.New("owedwakes: not a record key")
 
-var recordKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var recordKey = regexp.MustCompile(`^[0-9a-f]{32}\.[0-9a-f]{32}$`)
 
 type Store struct {
-	kv  bus.KeyValue
-	log *slog.Logger
+	kv   bus.KeyValue
+	log  *slog.Logger
+	conn *nats.Conn
+	js   nats.JetStreamContext
 }
 
 // Open opens the bucket, creating it with replicas copies where the server holds none. maxAge is how
@@ -37,20 +37,27 @@ func Open(ctx context.Context, conn *nats.Conn, replicas int, maxAge time.Durati
 	if err != nil {
 		return nil, fmt.Errorf("open the owed-wake bucket's JetStream: %w", err)
 	}
-	if _, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
+	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
 		Bucket:   bus.OwedWakeBucket,
 		History:  1,
 		TTL:      maxAge,
 		Replicas: replicas,
 		Storage:  nats.FileStorage,
-	}); err != nil {
-		return nil, fmt.Errorf("open the %s bucket: %w", bus.OwedWakeBucket, err)
-	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.OwedWakeBucket)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open the %s bucket: %w", bus.OwedWakeBucket, err)
 	}
-	return &Store{kv: kv, log: log}, nil
+	store := &Store{kv: kv, log: log, conn: conn, js: js}
+	if err := store.SetMaxAge(ctx, maxAge); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+// SetMaxAge updates the bucket's retention without reopening it.
+func (s *Store) SetMaxAge(ctx context.Context, age time.Duration) error {
+	_, err := bus.SetKeyValueMaxAge(ctx, s.conn, s.js, bus.OwedWakeBucket, age)
+	return err
 }
 
 func checkKey(key string) error {
@@ -111,9 +118,9 @@ func (s *Store) Delete(ctx context.Context, key string, revision uint64) error {
 	return nil
 }
 
-// Each visits every record the bucket holds.
-func (s *Store) Each(ctx context.Context, visit func(key string, value []byte, revision uint64) error) error {
-	_, err := kvwatch.ScanExistingKeysOn(ctx, s.kv, ">", "list owed legion wakes", ReadTimeout, nil, s.log, func(found kvwatch.Entry) error {
+// Each visits the records matching a key filter, or all records for ">".
+func (s *Store) Each(ctx context.Context, filter string, visit func(key string, value []byte, revision uint64) error) error {
+	_, err := kvwatch.ScanExistingKeysOn(ctx, s.kv, filter, "list owed legion wakes", ReadTimeout, nil, s.log, func(found kvwatch.Entry) error {
 		return visit(found.Key, found.Value, found.Revision)
 	})
 	return err

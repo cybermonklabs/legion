@@ -58,18 +58,16 @@ type legionHandoff struct {
 	logger       *logging.Logger
 	clock        clock.Clock
 	privateWakes map[string]string
+	sharedOnly   bool
 	landed       chan string
-	owedStore    atomic.Pointer[owedwakes.Store]
-	openOwed     func(context.Context) (*owedwakes.Store, error)
+	owedStore    *owedwakes.Store
 	owedWakes    *metrics.Counter
 	owedRetried  *metrics.Counter
 	wakesLost    *metrics.Counter
 	owedGauge    *metrics.Gauge
 	owedBound    atomic.Int64
 	owedMu       sync.Mutex
-	heldOwed     []owedWake
 	owedRetries  map[string]time.Time
-	owedDue      map[string]map[string]time.Time
 }
 
 func (h *legionHandoff) clk() clock.Clock {

@@ -20,11 +20,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The records these tests write are raw JSON, as a writer that is no listener writes them.
-
-func owedRecordJSON(t *testing.T, wakes ...map[string]any) []byte {
+func owedRecordJSON(t *testing.T, wake map[string]any) []byte {
 	t.Helper()
-	record, err := json.Marshal(map[string]any{"wakes": wakes})
+	record, err := json.Marshal(wake)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +40,15 @@ func agentReportJSON(t *testing.T, session string) json.RawMessage {
 
 func TestARecordNoListenerBuiltStoresNoWake(t *testing.T) {
 	t.Parallel()
-	rig := newWakeCopiesRig(t)
-	client := rig.harness.client
+	_, client, uri := owedGrantBus(t, natsgrant.Listener("owed-forged"))
+	rig := newWakeCopiesRigOn(t, holdWakeKeyRig(t, newSenderLimitRigOn(t, client, client.Conn.ConnectedUrl())))
+	writer, err := bus.Connect([]string{uri}, answeredRequests(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(writer.Close)
+	rig.deps.handoff.client = writer
+	openOwedWakes(t, rig.deps.handoff)
 	victim, other := "ses_owed_victim_"+id.New(), "ses_owed_other_"+id.New()
 	rig.agentOf(t, victim, wakeRowProject)
 	rig.agentOf(t, other, wakeRowProject)
@@ -58,13 +63,13 @@ func TestARecordNoListenerBuiltStoresNoWake(t *testing.T) {
 			"payload_summary": "forged", "payload": string(agentReportJSON(t, victim)), "trace_id": "forged"},
 		"owed_at": 1,
 	})
-	if _, err := bucket.Put(owedWakeKey(wakeReport{Session: victim}), forged); err != nil {
+	if _, err := bucket.Put(owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim}), forged); err != nil {
 		t.Fatalf("write the record that names an envelope: %v", err)
 	}
 	misfiled := owedRecordJSON(t, map[string]any{
 		"key": agentWakeKeyOf(other, "misfiled"), "report": agentReportJSON(t, other), "owed_at": 1,
 	})
-	if _, err := bucket.Put(owedWakeKey(wakeReport{Session: victim + "_elsewhere"}), misfiled); err != nil {
+	if _, err := bucket.Put(owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim + "_elsewhere"}), misfiled); err != nil {
 		t.Fatalf("write the record filed under another session's key: %v", err)
 	}
 
@@ -85,11 +90,11 @@ func TestAnEdgeListenersUserCannotWriteAnOwedWakeRecord(t *testing.T) {
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
-    { user: listener, password: listener, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+    { user: listener, password: listener, permissions: %s }
     { user: edge, password: edge, permissions: %s }
   ]
 }
-`, grantPermissions(edgeGrant))
+`, grantPermissions(natsgrant.Listener("owed-listener")), grantPermissions(edgeGrant))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	ctx := testwait.Context(t)
 	listener := testnats.Connect(t, asListenerUser(t, uri))
@@ -130,7 +135,7 @@ authorization {
 	})
 
 	victim := "ses_owed_edge_victim"
-	key := owedWakeKey(wakeReport{Session: victim})
+	key := owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim})
 	forged := owedRecordJSON(t, map[string]any{"key": agentWakeKeyOf(victim, "forged-by-edge"), "report": agentReportJSON(t, victim), "owed_at": 1})
 	if err := edge.Publish("$KV."+bus.OwedWakeBucket+"."+key, forged); err != nil {
 		t.Fatalf("the edge's publish of %s: %v", key, err)

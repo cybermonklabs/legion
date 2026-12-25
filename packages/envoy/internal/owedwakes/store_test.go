@@ -40,7 +40,7 @@ func TestOwedWakeRecordsAreWrittenOverTheirRevisionInABucketThatAgesThemOut(t *t
 			t.Errorf("a write under %q answered %v, want ErrInvalidKey", key, err)
 		}
 	}
-	key := fmt.Sprintf("%032x", 0xa1)
+	key := fmt.Sprintf("%032x.%032x", 0xa1, 0xb2)
 	if value, revision, err := store.Get(ctx, key); err != nil || revision != 0 || value != nil {
 		t.Fatalf("an absent record read as %q at %d (%v), want nothing at revision 0", value, revision, err)
 	}
@@ -59,7 +59,7 @@ func TestOwedWakeRecordsAreWrittenOverTheirRevisionInABucketThatAgesThemOut(t *t
 		t.Errorf("an update over the overtaken revision answered %v, want a revision conflict", err)
 	}
 	var listed []string
-	if err := store.Each(ctx, func(key string, value []byte, revision uint64) error {
+	if err := store.Each(ctx, ">", func(key string, value []byte, revision uint64) error {
 		listed = append(listed, key+"="+string(value))
 		return nil
 	}); err != nil {
