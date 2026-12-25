@@ -95,10 +95,14 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 
 type projectSavePods struct {
 	*releasePods
-	probe func(issue, pod string) (podUID, state string, err error)
+	probe      func(issue, pod string) (podUID, state string, err error)
+	unknownPod bool
 }
 
 func (p *projectSavePods) IssuePod(issue string) (string, bool) {
+	if p.unknownPod {
+		return "", false
+	}
 	for _, pod := range p.sandboxes {
 		if pod.Issue == issue {
 			return pod.PodUID, true
@@ -118,6 +122,23 @@ func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
 	})
 	t.Run("unsupported", func(t *testing.T) {
 		testProjectReleaseFinalWorkspaceSave(t, "", errors.New("launcher cannot report final saves"), 1)
+	})
+	t.Run("no identified pod", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pods := &projectSavePods{
+				unknownPod: true,
+				probe: func(issue, pod string) (string, string, error) {
+					t.Fatalf("queried final save status for %s pod %q without a pod identity", issue, pod)
+					return "", "", nil
+				},
+			}
+			release := &projectReleaser{reread: time.Second}
+			start := time.Now()
+			reason := release.waitForWorkspaceSave(t.Context(), pods, "LEGION-208", "", start.Add(time.Second))
+			if elapsed := time.Since(start); elapsed != 0 || reason != "" {
+				t.Fatalf("release without an identified pod waited %s for a final save: %q", elapsed, reason)
+			}
+		})
 	})
 	t.Run("stored at the stop deadline", testProjectReleaseSaveStopDeadline)
 }

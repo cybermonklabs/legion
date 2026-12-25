@@ -625,8 +625,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			then '' else claims.activity_kinds end,
 		activity_next_reminder_at = case when claims.generation <> excluded.generation
 			then null else claims.activity_next_reminder_at end,
-		final_workspace_save = case when claims.generation <> excluded.generation
-			then null else claims.final_workspace_save end,
 		updated_at = now()`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),
 		c.Session, c.SessionFile, locator, string(c.State), c.Failure,

@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -74,4 +76,74 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 	if got := rowsAsText(t, st, `select verdict from task_attestations where task_block_id = '' and attester_block_id = '' and step_id = ''`); len(got) != 1 || got[0] != "fail" {
 		t.Fatalf("roll-forward read %v, want the preserved verdict with no invented identity", got)
 	}
+}
+
+func TestFinalWorkspaceSaveMigrationRollsBackAndReapplies(t *testing.T) {
+	t.Parallel()
+	const version = 20261225163831
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	c := tmuxClaim("legion-LEGION-209-tester")
+	putClaim := func() {
+		t.Helper()
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("write the claim at generation %d: %v", c.Generation, err)
+		}
+	}
+	assertReceipt := func(want bool) {
+		t.Helper()
+		var present bool
+		err := st.Pool().QueryRow(ctx, `select final_workspace_save is not null from claims where token = $1`,
+			string(c.Token)).Scan(&present)
+		if err != nil || present != want {
+			t.Fatalf("receipt present = %t at generation %d, want %t: %v", present, c.Generation, want, err)
+		}
+	}
+	writeReceipt := func() {
+		t.Helper()
+		at := time.Now().UTC()
+		known, err := st.PutClaimActivityWithFinalSave(ctx, c.Token, claim.SessionActivity{At: at}, claim.FinalSaveReceipt{
+			FinalSave:  claim.FinalSave{State: "local", Detail: "save remains on the pod"},
+			Generation: c.Generation,
+			PodUID:     "pod-209",
+			ReceivedAt: at,
+		})
+		if err != nil || !known {
+			t.Fatalf("store the final-save receipt: known=%t, %v", known, err)
+		}
+	}
+	checkReceiptLifecycle := func() {
+		t.Helper()
+		assertReceipt(false)
+		writeReceipt()
+		assertReceipt(true)
+		putClaim()
+		assertReceipt(true)
+		c.Generation++
+		putClaim()
+		assertReceipt(false)
+	}
+
+	putClaim()
+	applyVersion(t, st, version)
+	checkReceiptLifecycle()
+	writeReceipt()
+	assertReceipt(true)
+
+	conn := openWayBackConn(t, st)
+	if _, err := conn.run(t, wayBackOf(t, version, "final workspace save receipt"), ""); err != nil {
+		t.Fatalf("run the final workspace save's way back: %v", err)
+	}
+	var present bool
+	if err := st.Pool().QueryRow(ctx, `select exists(
+		select 1 from information_schema.columns where table_schema = current_schema()
+		and table_name = 'claims' and column_name = 'final_workspace_save')`).Scan(&present); err != nil || present {
+		t.Fatalf("after rollback the receipt column exists = %t: %v", present, err)
+	}
+	c.Generation++
+	putClaim()
+
+	applyVersion(t, st, version)
+	checkReceiptLifecycle()
 }
