@@ -30,6 +30,7 @@ type IssueResults struct {
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
+	NoCIRecord         []string
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
@@ -111,7 +112,10 @@ func readyWithIssue(claimed bool, results IssueResults) Readiness {
 	if claimed && (!results.AcceptanceRequired || !results.AcceptancePassed) {
 		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
 	}
-	if slices.ContainsFunc(results.Failing, func(check string) bool { return !slices.Contains(results.NoBranchNoResult, check) }) {
+	if failing := slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool { return slices.Contains(results.NoBranchNoResult, check) }); len(failing) > 0 {
+		if !slices.ContainsFunc(failing, func(check string) bool { return !slices.Contains(results.NoCIRecord, check) }) {
+			return notRead(LeftOutFactChecks)
+		}
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}
@@ -126,4 +130,11 @@ func notPassed(name string) Readiness {
 
 func notRead(fact string) Readiness {
 	return Readiness{Reason: LeftOutFactNotRead, Fact: fact}
+}
+
+func refusedOnMissingCIRecord(r Readiness) Readiness {
+	if r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactChecks {
+		return Readiness{Reason: LeftOutIssueResultsNotPassed}
+	}
+	return r
 }

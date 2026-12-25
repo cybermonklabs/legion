@@ -142,7 +142,7 @@ func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated
 	if err != nil {
 		return Readiness{}, err
 	}
-	r := readyWithIssue(pr.Rank.HasIssue, results)
+	r := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results))
 	if r.Ready && peerPending {
 		return Readiness{}, errPeerReadPending
 	}

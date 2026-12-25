@@ -399,3 +399,28 @@ func TestMergeBotReadyRequiresAcceptanceForEveryClaimedPullRequest(t *testing.T)
 		})
 	}
 }
+
+// A check that fails only because Dispatch's CI record holds no row of the head is a fact the bot
+// could not read; a check whose record holds a failure is not passed, also beside a missing one.
+func TestMergeBotReadyReadsAMissingCIRecordAsNotRead(t *testing.T) {
+	t.Parallel()
+	accepted := func(failing, noRecord []string) mergebot.IssueResults {
+		return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: failing, NoCIRecord: noRecord}
+	}
+	for _, tc := range []struct {
+		name    string
+		results mergebot.IssueResults
+		want    mergebot.Readiness
+	}{
+		{"no_record", accepted([]string{"c1"}, []string{"c1"}), mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}},
+		{"failing_record", accepted([]string{"c1"}, nil), mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}},
+		{"failing_record_beside_no_record", accepted([]string{"c1", "c2"}, []string{"c1"}), mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pull := readyPull(7, 1)
+			if got := mergebot.Ready(pull, freeAdmission(pull), tc.results, botBranch, botBaseSHA); got != tc.want {
+				t.Fatalf("gate=%+v: readiness=%+v, want %+v", tc.results, got, tc.want)
+			}
+		})
+	}
+}

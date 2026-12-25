@@ -184,7 +184,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
 	}
-	take, unread := takeOf(readyWithIssue(pr.Rank.HasIssue, results), pr)
+	take, unread := takeOf(refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results)), pr)
 	if cached && unread == "" {
 		v.Takes.keep(key, digest, take)
 	}
