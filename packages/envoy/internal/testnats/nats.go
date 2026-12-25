@@ -336,15 +336,16 @@ func (s *Server) stop(t testing.TB) {
 
 func (s *Server) cleanup(t testing.TB) {
 	t.Helper()
-	if _, shared := t.(*sharedTB); shared {
-		s.stop(t)
-		return
-	}
 	stopInCleanup(t, []*Server{s})
 }
 
 func stopInCleanup(t testing.TB, servers []*Server) {
 	t.Helper()
+	if _, shared := t.(*sharedTB); shared {
+		end, bounded := testwait.GiveUpAt(t)
+		stopTogether(t, servers, end, bounded, "when every wait for a fact gives up")
+		return
+	}
 	end, description, bounded := testwait.BeforeDeadline(t)
 	stopTogether(t, servers, end, bounded, "at "+description)
 }
@@ -372,6 +373,9 @@ func stopTogether(t testing.TB, servers []*Server, end time.Time, bounded bool, 
 			stop.took = time.Since(began)
 			close(stop.down)
 		}()
+	}
+	if len(stops) == 0 {
+		return
 	}
 	var expired <-chan time.Time
 	if bounded {
@@ -402,7 +406,7 @@ wait:
 		if len(stops) > 1 {
 			others = "; no other server of its stop had shut down"
 			if len(stopped) > 0 {
-				others = "; the others of its stop shut down: " + strings.Join(stopped, ", ")
+				others = "; of the others of its stop, these shut down: " + strings.Join(stopped, ", ")
 			}
 		}
 		t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s%s",
