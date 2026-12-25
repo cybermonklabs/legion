@@ -1,5 +1,5 @@
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { keepPreviousData, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -408,7 +408,9 @@ export function useMarginItems(
   const conversationComments = useInfiniteQuery({
     ...conversationCommentsQuery(issueKey ?? ""),
     enabled: readsConversationComments,
-    placeholderData: keepPreviousData,
+    // As the margin's asks: the last answer stays while the next arrives, and only for this issue.
+    placeholderData: (previous, previousQuery) =>
+      issueKey !== undefined && previousQuery?.queryKey[1] === issueKey ? previous : undefined,
   });
   const conversationRows = useCommentRows(conversationComments.data);
   const comments = readsConversationComments

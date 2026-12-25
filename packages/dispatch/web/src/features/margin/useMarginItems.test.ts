@@ -1562,3 +1562,63 @@ test("the margin beside the conversation reads no asks or threads of its own", a
     for (const spy of [threadList, scopedAsks, pages, myState]) spy.mockRestore();
   }
 });
+
+function ConversationMarginOf({ owner }: { owner: MarginOwner }): ReactNode {
+  const { needsYou } = useMarginItems(owner, "comments", artifact, new Map(), new Map(), undefined, {
+    fromConversation: true,
+  });
+  return createElement(
+    "output",
+    { "aria-label": "Conversation margin" },
+    needsYou.map((ask) => `${ask.issue_key ?? ""}:${ask.id}`).join(" ")
+  );
+}
+
+// What the margin draws in the gap after a move: the kept answer belongs to the issue on screen, and
+// a move to another issue draws none of the one the reader left.
+test("the margin beside the conversation keeps no asks of the issue the reader left", async () => {
+  const anchored = (key: string, id: string) => ({
+    ...issueAskRow(id, { anchor: anchorOn(artifact.id), issue_key: key }),
+    thread: { answers: [], edits: [], followers: [], replies: [] },
+  });
+  const threadList = spyOn(api, "listIssueAskThreads").mockImplementation(async (key: string) => {
+    if (key === "CORE-2") return new Promise(() => []) as never;
+    return [anchored(key, `ask-${key}`)] as never;
+  });
+  const pages = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
+  const myState = spyOn(api, "getMyState").mockResolvedValue({});
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(ConversationMarginOf, { owner: ISSUE_OWNER })
+      )
+    )
+  );
+  const drawn = () => screen.getByLabelText("Conversation margin").textContent ?? "";
+  try {
+    await waitFor(() => expect(drawn()).toBe("CORE-1:ask-CORE-1"));
+    view.rerender(
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ConversationMarginOf, { owner: { key: "CORE-2", kind: "issue" } })
+        )
+      )
+    );
+    await act(async () => {});
+    expect(drawn(), "the margin drew the issue the reader left").toBe("");
+  } finally {
+    view.unmount();
+    for (const spy of [threadList, pages, myState]) spy.mockRestore();
+  }
+});

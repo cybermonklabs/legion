@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -68,8 +68,10 @@ export function useAnsweredAsks(
   const query = useQuery<AskWithTrees[]>({
     enabled: scoped !== undefined && (owner?.kind === "document" || read.issueRead),
     // A move between an issue's tabs changes which read answers the margin; its cards stay drawn
-    // while the next answer arrives.
-    placeholderData: keepPreviousData,
+    // while the next answer arrives. A move to another issue draws none of them: a kept answer of
+    // the issue the reader left would read as this issue's.
+    placeholderData: (previous: AskWithTrees[] | undefined, previousQuery) =>
+      issueKey !== undefined && previousQuery?.queryKey[1] === issueKey ? previous : undefined,
     queryFn: scoped?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
     queryKey: scoped?.queryKey ?? ["asks", undefined],
     ...freshness,
