@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -3653,7 +3654,15 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	const tagC, tagD = "resume-c", "resume-d"
 	const sendsLog = "dispatch: resume side questions a process left owed"
 	const interval = quickMaintenanceSweep
-	const sendWorkers, owedQuestions, attempts, backlog = 4, 9, 300, 1500
+	const sendWorkers, owedQuestions, attempts = 4, 9, 300
+	// A runner's load changes the settle rate several times over, so no fixed backlog both outlasts
+	// three intervals on an idle runner and settles within the 60 s case cap on a loaded one: the case
+	// keeps backlogFloor attempts unsettled until three intervals into the first pass, which leaves a
+	// tail of at most backlogFloor+backlogWave.
+	const backlogFloor, backlogWave = 150, 150
+	const settledBacklogQuery = `
+		select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
+		where c.issue_key = $1 and d.state = 'failed'`
 	const passBound = interval + dispatchenvoy.CallWindow + 2*time.Second
 	ctx := testwait.Context(t)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
@@ -3678,24 +3687,28 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	a.createProject(t, "RESUME", "Delivery resume")
 	issue, spec := a.createIssueIn(t, "RESUME", "The owed deliveries", "An issue for the stalled sends.")
 
+	plantMentions := func(tx pgx.Tx, from, n int) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			with made as (
+				insert into comments (issue_key, author, body)
+				select $1, `+workerAloneActor+`, 'A mention no longer held ' || n from generate_series($3 + 1, $3 + $4) as n
+				returning id
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+			select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
+			from made
+		`, issue, resumeSession.SessionID, from, n)
+		return err
+	}
 	plant, err := pair.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = plant.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := plant.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := plant.Exec(ctx, `
-		with made as (
-			insert into comments (issue_key, author, body)
-			select $1, `+workerAloneActor+`, 'A mention no longer held ' || n from generate_series(1, $3) as n
-			returning id
-		)
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-		select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
-		from made
-	`, issue, resumeSession.SessionID, backlog); err != nil {
+	if err := plantMentions(plant, 0, backlogFloor+backlogWave); err != nil {
 		t.Fatalf("plant the backlog: %v", err)
 	}
 	if _, err := plant.Exec(ctx, `set local session_replication_role = origin`); err != nil {
@@ -3748,13 +3761,62 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if err := plant.Commit(ctx); err != nil {
 		t.Fatalf("commit the owed work: %v", err)
 	}
+	var backlogPlanted, refillUntil atomic.Int64
+	backlogPlanted.Store(backlogFloor + backlogWave)
+	refilled := make(chan struct{})
+	go func() {
+		defer close(refilled)
+		tick := time.NewTicker(25 * time.Millisecond)
+		defer tick.Stop()
+		for waves := 0; ; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if until := refillUntil.Load(); until != 0 && time.Now().UnixNano() > until {
+				t.Logf("the refilled backlog: no wave after %s; %d waves, %d attempts planted",
+					time.Unix(0, until).Format("15:04:05.000"), waves, backlogPlanted.Load())
+				return
+			}
+			var settled int64
+			if err := pair.database.Pool.QueryRow(ctx, settledBacklogQuery, issue).Scan(&settled); err != nil {
+				if ctx.Err() == nil {
+					t.Errorf("read the settled backlog before a wave: %v", err)
+				}
+				return
+			}
+			planted := backlogPlanted.Load()
+			if planted-settled >= backlogFloor {
+				continue
+			}
+			wave, err := pair.database.Pool.Begin(ctx)
+			if err == nil {
+				if err = plantMentions(wave, int(planted), backlogWave); err == nil {
+					err = wave.Commit(ctx)
+				}
+				_ = wave.Rollback(context.WithoutCancel(ctx))
+			}
+			if err != nil {
+				if ctx.Err() == nil {
+					t.Errorf("plant a wave of the backlog: %v", err)
+				}
+				return
+			}
+			waves++
+			backlogPlanted.Store(planted + backlogWave)
+			t.Logf("the refilled backlog: a wave of %d at %s, %d unsettled before it, %d planted",
+				backlogWave, time.Now().Format("15:04:05.000"), planted-settled, planted+backlogWave)
+		}
+	}()
+	t.Cleanup(func() {
+		refillUntil.CompareAndSwap(0, 1)
+		<-refilled
+	})
 	settledBacklog := func() int {
 		t.Helper()
 		var settled int
-		if err := pair.database.Pool.QueryRow(ctx, `
-			select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
-			where c.issue_key = $1 and d.state = 'failed'
-		`, issue).Scan(&settled); err != nil {
+		if err := pair.database.Pool.QueryRow(ctx, settledBacklogQuery, issue).Scan(&settled); err != nil {
 			t.Fatalf("read the settled backlog: %v", err)
 		}
 		return settled
@@ -3805,6 +3867,9 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatal("the first pass started its side-question sends before it cleared the side question whose wait had ended")
 	}
 	tag, periodRead := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+	refillUntil.Store(periodRead.Add(3 * interval).UnixNano())
+	t.Logf("the first delivery-resume pass began at %s; the backlog is refilled until %s",
+		periodRead.Format("15:04:05.000"), periodRead.Add(3*interval).Format("15:04:05.000"))
 	holder, other, otherTag := c, d, tagD
 	switch tag {
 	case tagC + "/dispatch-leases":
@@ -3829,8 +3894,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Errorf("%s: first pass ended at %v, want by %v", tag, ended, periodRead.Add(passBound))
 	}
 	firstPassSettled := settledBacklog()
-	if firstPassSettled == 0 || firstPassSettled >= backlog {
-		t.Errorf("%s's first pass settled %d of the %d attempts of the backlog, want part of it", tag, firstPassSettled, backlog)
+	if planted := int(backlogPlanted.Load()); firstPassSettled == 0 || firstPassSettled >= planted {
+		t.Errorf("%s's first pass settled %d of the %d attempts planted, want part of them", tag, firstPassSettled, planted)
 	}
 	arrivalsMu.Lock()
 	for key, at := range firstArrival {
@@ -3866,8 +3931,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return false
 	})
-	if settled := settledBacklog(); settled >= backlog {
-		t.Fatalf("the backlog was settled before a later pass could hold delivery-resume (%d of %d)", settled, backlog)
+	if settled, planted := settledBacklog(), int(backlogPlanted.Load()); settled >= planted {
+		t.Fatalf("the backlog was settled before a later pass could hold delivery-resume (%d of %d)", settled, planted)
 	}
 	defer func() { _ = frozen.Cmd.Process.Signal(syscall.SIGCONT) }()
 	planted := time.Now()
@@ -3924,9 +3989,13 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 	}
 	t.Logf("the listener answered %d repeats among the sends of the %d owed attempts", repeats, attempts)
+	<-refilled
+	backlog := int(backlogPlanted.Load())
 	waitUntil(t, time.Minute, "C and D to settle the whole backlog", func() bool { return settledBacklog() == backlog })
-	t.Logf("the backlog of %d attempts: the first pass settled %d in its %v, %d were settled when the listener was let go, and the rest settled in %v after that",
-		backlog, firstPassSettled, ended.Sub(periodRead).Round(time.Millisecond), settledAtRelease, time.Since(releasedAt).Round(time.Millisecond))
+	lastSettled := time.Now()
+	t.Logf("the refilled backlog of %d attempts: the first pass settled %d in its %v, %d were settled when the listener was let go, and the last settled at %s, %v after the refill ended and %v after the release",
+		backlog, firstPassSettled, ended.Sub(periodRead).Round(time.Millisecond), settledAtRelease, lastSettled.Format("15:04:05.000"),
+		lastSettled.Sub(time.Unix(0, refillUntil.Load())).Round(time.Millisecond), lastSettled.Sub(releasedAt).Round(time.Millisecond))
 	var doubled int
 	if err := pair.database.Pool.QueryRow(ctx, `
 		select count(*) from comments c
