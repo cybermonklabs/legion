@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// movedTo enrols the session name again as the box it moved to does: a runtime id of its own, a
-// key of its own, and the same session name under the same principal, which is the whole of what
-// the carry follows. A session's credential is a second one of the same person, because a new box
-// is a new key and so a credential of its own; a pod's is its daemon's login (daemonLogin), which
-// answers the same credential at every call, since the broker keeps one live login per account.
 func movedTo(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *oidctest.Key, kind, session, runtime string) (Credential, Enrollment) {
 	t.Helper()
 	in := Enrollment{Kind: kind, RuntimeID: runtime, Thumbprint: "tp-" + runtime, SessionID: str(session)}
@@ -33,9 +28,6 @@ func movedTo(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *oidctest.
 	return cred, enr
 }
 
-// endOfTheBox is one of the two ends a move makes, each of which leaves a named session's grants
-// and pending requests standing (endMayCarry): the lease lapsing when the box stops renewing,
-// and the launcher's own revoke when it lets the session's process go.
 type endOfTheBox struct {
 	name string
 	end  func(t *testing.T, svc *Service, cred Credential, enr Enrollment)
@@ -59,7 +51,6 @@ func endsOfTheBox() []endOfTheBox {
 	}
 }
 
-// grantHolder is the enrollment a grant hangs off now.
 func grantHolder(t *testing.T, svc *Service, grant uuid.UUID) uuid.UUID {
 	t.Helper()
 	var holder uuid.UUID
@@ -69,8 +60,6 @@ func grantHolder(t *testing.T, svc *Service, grant uuid.UUID) uuid.UUID {
 	return holder
 }
 
-// heldBySession is how many request and grant rows hang off every enrollment carrying the session
-// name, the count that says whether the session asked again or took what it had.
 func heldBySession(t *testing.T, svc *Service, session string) (requests, grants int) {
 	t.Helper()
 	if err := svc.Store.Pool.QueryRow(context.Background(), `select
@@ -82,7 +71,6 @@ func heldBySession(t *testing.T, svc *Service, session string) (requests, grants
 	return requests, grants
 }
 
-// carryPrincipalOf is the principal an enrollment records, "" for none.
 func carryPrincipalOf(t *testing.T, svc *Service, id uuid.UUID) string {
 	t.Helper()
 	var principal *string
@@ -95,8 +83,6 @@ func carryPrincipalOf(t *testing.T, svc *Service, id uuid.UUID) string {
 	return *principal
 }
 
-// withholdSecret records that the session of enrollment id asked for name and its operator took
-// it back, the row requests.Machine evaluates a later request with.
 func withholdSecret(t *testing.T, svc *Service, id uuid.UUID, name string) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `insert into withheld_secrets (enrollment_id, name) values ($1,$2)`, id, name); err != nil {
@@ -104,8 +90,6 @@ func withholdSecret(t *testing.T, svc *Service, id uuid.UUID, name string) {
 	}
 }
 
-// withheldNames are the names withheld from the session of enrollment id, in name order and one
-// row each, so a name the move kept twice would show as a repeat.
 func withheldNames(t *testing.T, svc *Service, id uuid.UUID) []string {
 	t.Helper()
 	rows, err := svc.Store.Pool.Query(context.Background(), `select name from withheld_secrets where enrollment_id=$1 order by name`, id)
@@ -127,13 +111,6 @@ func withheldNames(t *testing.T, svc *Service, id uuid.UUID) []string {
 	return names
 }
 
-// TestAnEnrollmentRecordsThePrincipalItsCallerProved is the other half of the pair a grant
-// follows. The principal is read from what the caller has already proved and from nothing it
-// states: a pod's own projected token paired with the account its daemon's token login proved,
-// the operator its credential carries, or the Google account its credential's subject names. A
-// pod enrolled under a login that proved no account records none, because nothing says which
-// launcher enrolled it, and so does an enrollment that states no session, because a principal
-// with no name beside it is no pair.
 func TestAnEnrollmentRecordsThePrincipalItsCallerProved(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -192,13 +169,6 @@ func TestAnEnrollmentRecordsThePrincipalItsCallerProved(t *testing.T) {
 	}
 }
 
-// TestTheNextEnrollmentOfASessionHoldsTheGrantTheEndedBoxHeld is the carry whole, for each kind
-// of enrollment and each end a move makes: the session comes up on another box, enrols the same
-// name, and the grant it was approved for hangs off the enrollment it proves now, with no second
-// request row — nobody was asked again. A pod is measured only after its predecessor has ended,
-// never beside a live one, because that is the only shape a pod's move takes: the daemon revokes
-// the role's enrollment before the replacement pod enrols, or the lease lapses one lease after
-// the pod stopped renewing.
 func TestTheNextEnrollmentOfASessionHoldsTheGrantTheEndedBoxHeld(t *testing.T) {
 	for _, kind := range carryKinds {
 		for _, end := range endsOfTheBox() {
@@ -232,10 +202,6 @@ func TestTheNextEnrollmentOfASessionHoldsTheGrantTheEndedBoxHeld(t *testing.T) {
 	}
 }
 
-// TestAPendingRequestFiledBeforeTheMoveIsStillPendingUnderTheNewEnrollment: what a person has not
-// answered yet moves with the grants. The request is still pending, now under the enrollment the
-// session proves, so the answer lands on the session as it stands when it comes rather than on
-// the box that asked, and no approver's pending list lost it.
 func TestAPendingRequestFiledBeforeTheMoveIsStillPendingUnderTheNewEnrollment(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -262,10 +228,6 @@ func TestAPendingRequestFiledBeforeTheMoveIsStillPendingUnderTheNewEnrollment(t 
 	}
 }
 
-// TestTheWithheldNamesMoveAndANameBothRowsHoldIsKeptOnce: a withhold is the one way a person
-// takes a secret back from a session that got it without asking, so a move must not undo it. Two
-// boxes of one session name can each hold one, and the successor keeps each name once, which is
-// all its primary key (enrollment_id, name) can hold.
 func TestTheWithheldNamesMoveAndANameBothRowsHoldIsKeptOnce(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
@@ -289,13 +251,6 @@ func TestTheWithheldNamesMoveAndANameBothRowsHoldIsKeptOnce(t *testing.T) {
 	}
 }
 
-// TestAWithholdMadeBeforeTheMoveSurvivesABoxThatEndedHoldingNothingElse is the usual order an
-// operator's revoke leaves behind: the revoke of an automatic grant writes the withheld_secrets
-// row and takes the grant, so the box ends holding no live grant and no pending request, its end
-// is terminal and its row never goes dormant. The withhold follows the session anyway — it is a
-// predecessor for its withheld names whatever state its row is in — so the next enrolment of the
-// name holds the name back as the operator said, rather than handing it over automatically
-// again.
 func TestAWithholdMadeBeforeTheMoveSurvivesABoxThatEndedHoldingNothingElse(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
@@ -326,10 +281,6 @@ func TestAWithholdMadeBeforeTheMoveSurvivesABoxThatEndedHoldingNothingElse(t *te
 	}
 }
 
-// TestTheAdoptionTrailNamesBothEnrollments: an operator asking why a session reads a secret it
-// never asked this box for has to land on the box that did. One enrollment.adopted row on the
-// successor names the predecessor it took from, and one grant.moved row per grant names that
-// grant, the enrollment it hangs off now and the one it came from.
 func TestTheAdoptionTrailNamesBothEnrollments(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -370,9 +321,6 @@ func TestTheAdoptionTrailNamesBothEnrollments(t *testing.T) {
 	}
 }
 
-// TestNothingIsAdoptedForAnEmptySessionID: the pair is a name and a principal, so a launcher that
-// states no name has nothing for a later enrollment to follow, however much its enrollment holds
-// and whatever its credential proved.
 func TestNothingIsAdoptedForAnEmptySessionID(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -409,10 +357,6 @@ func TestNothingIsAdoptedForAnEmptySessionID(t *testing.T) {
 	}
 }
 
-// TestAnAdoptedPredecessorIsNoLongerDormantSoTheCarrySweepTakesNothing: dormancy is "this ended
-// row still holds something a session may take", and after the move it holds nothing. So the
-// sweep that revokes what a dormant enrollment held finds nothing of it, even with the carry
-// window turned off, which is the setting that ends every dormant enrollment at once.
 func TestAnAdoptedPredecessorIsNoLongerDormantSoTheCarrySweepTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -443,8 +387,6 @@ func TestAnAdoptedPredecessorIsNoLongerDormantSoTheCarrySweepTakesNothing(t *tes
 	}
 }
 
-// sessionIDName names a session id for a subtest's name: "none" for a launcher that stated no field at all
-// and "empty" for one that stated "".
 func sessionIDName(name *string) string {
 	if name == nil {
 		return "none"

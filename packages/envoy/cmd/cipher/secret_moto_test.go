@@ -27,11 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// motoKeys is an access key pair moto issued.
 type motoKeys struct{ id, secret string }
 
-// motoIAM makes one IAM Query API call against moto at endpoint, signed with keys, and answers
-// its body. A call moto refuses fails t.
 func motoIAM(t *testing.T, endpoint string, keys motoKeys, params url.Values) []byte {
 	t.Helper()
 	params.Set("Version", "2010-05-08")
@@ -58,8 +55,6 @@ func motoIAM(t *testing.T, endpoint string, keys motoKeys, params url.Values) []
 	return answer
 }
 
-// motoUser creates the IAM user name in moto, with policy as its one inline policy when it is not
-// empty, and an access key, which it answers.
 func motoUser(t *testing.T, endpoint string, root motoKeys, name, policy string) motoKeys {
 	t.Helper()
 	motoIAM(t, endpoint, root, url.Values{"Action": {"CreateUser"}, "UserName": {name}})

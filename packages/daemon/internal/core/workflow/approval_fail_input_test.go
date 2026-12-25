@@ -6,10 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// approvedReviewState is an attesting plan where task "a" passed at h1 and task "d" reviews it, its
-// reviewer's row approved at h2. doc.go rule 14c: FAILED_TASKS_NEED_REJECTION refuses an approval
-// whose report fails an input, where failed holds whether r.FailedTasks named it or a fail verdict
-// implied it.
 func approvedReviewState() workflow.State {
 	return workflow.State{
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
@@ -31,7 +27,6 @@ func approvedReviewState() workflow.State {
 	}
 }
 
-// reviewerReportAt is the reviewer's report of its own run, at the head given.
 func reviewerReportAt(head string) workflow.Report {
 	return workflow.Report{
 		Key: workflow.Reviewer + "-1", Claim: "v", Role: workflow.Reviewer, Task: "d",
@@ -50,8 +45,6 @@ func refusalCodes(effects []workflow.Effect) []string {
 	return codes
 }
 
-// An approved review whose report carries a fail verdict fails its one input, although it names no
-// failed task, so the approval is refused.
 func TestApprovedReviewFailingItsInputIsRefused(t *testing.T) {
 	report := reviewerReportAt("h1")
 	report.Verdict = workflow.VerdictFail
@@ -66,8 +59,6 @@ func TestApprovedReviewFailingItsInputIsRefused(t *testing.T) {
 	}
 }
 
-// The control: the same report without the fail verdict fails no input, so it is not refused for
-// that reason, and the check above can fail for the reason it names.
 func TestApprovedReviewWithoutAFailVerdictIsNotRefusedForIt(t *testing.T) {
 	_, effects := workflow.Step(approvedReviewState(), workflow.NewReport(200, reviewerReportAt("h1")))
 	for _, code := range refusalCodes(effects) {

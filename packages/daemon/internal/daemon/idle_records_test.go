@@ -24,8 +24,6 @@ func (r *idleRig) records(t *testing.T) store.PodReleaseRecords {
 	return records
 }
 
-// A completed release is recorded with the run it released and the roles whose claims it
-// suspended, so a deployment can count what release did without reading the daemon's log.
 func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -59,10 +57,6 @@ func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	}
 }
 
-// A release records the roles its own stops suspended and no others. A pod can hold a claim an
-// earlier release left `released` and no wake has brought back, and counting that claim here
-// would charge this release with a role it never touched — and charge a reader of the records
-// for the hours that role's pod was gone twice over.
 func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -81,10 +75,6 @@ func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
 	}
 }
 
-// A pod the rule read as idle and still did not release is a hold, recorded with the rule's own
-// name for the reason and the detail that word leaves out. A pod that is simply not idle yet is
-// not: the idle rule reports a hold for every working pod on every tick, and recording those
-// would drown the ones that mean something.
 func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -141,8 +131,6 @@ func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 	})
 }
 
-// A release the check could not finish keeps the pod, and the reason it read is recorded as a hold
-// in the same vocabulary the tick uses.
 func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -161,8 +149,6 @@ func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 	}
 }
 
-// An idle release publishes the worker lane's release event of the session it suspended, with the
-// pod it took, and the drain leaves no release event queued.
 func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

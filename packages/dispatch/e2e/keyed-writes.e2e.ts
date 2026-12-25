@@ -35,6 +35,7 @@ import {
   replayed,
   runClockUntil,
   watchAnswers,
+  watchRoutedAnswers,
   watchWrites,
 } from "./keyed-writes";
 import { refuseIssuePatches, stopTrying } from "./pick-writes";
@@ -43,6 +44,43 @@ import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, type Locator, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
+
+test("a routed answer whose fetch fails reaches the server once and is listed as failed", async ({
+  browser,
+}) => {
+  let posts = 0;
+  const server = createServer((socket: Socket) => {
+    socket.once("data", (chunk) => {
+      if (chunk.toString("latin1").startsWith("POST /write ")) {
+        posts += 1;
+        socket.destroy();
+        return;
+      }
+      socket.end(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: 13\r\n\r\n<p>a page</p>"
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    const answers = await watchRoutedAnswers(page, "POST", "/write");
+    const sent = await page.evaluate(() =>
+      fetch("/write", { body: "x", method: "POST" }).then(
+        () => "answered",
+        () => "failed"
+      )
+    );
+    expect(posts, "the server met the request once").toBe(1);
+    expect(sent, "the page is told its request failed").toBe("failed");
+    expect(answers).toEqual([expect.objectContaining({ code: "FETCH_FAILED", status: 0 })]);
+  } finally {
+    await context.close();
+    server.close();
+  }
+});
 
 const agent = {
   actor: { kind: "session" as const, id: "e2e-keyed-writes" },
@@ -436,7 +474,7 @@ test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, a
   try {
     const page = await alice.newPage();
     const posts = watchWrites(page, "POST", path);
-    const answers = watchAnswers(page, "POST", path);
+    const answers = await watchRoutedAnswers(page, "POST", path);
     await page.goto(`/issues/${issue.key}/conversation`);
 
     const composer = page.getByRole("form", { name: "Comment composer" }).last();
@@ -1055,7 +1093,7 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, "PATCH", path);
+    const answers = await watchRoutedAnswers(page, "PATCH", path);
     const logins: (string | undefined)[] = [];
     page.on("request", (request) => {
       if (request.method() === "PATCH" && new URL(request.url()).pathname === path) {

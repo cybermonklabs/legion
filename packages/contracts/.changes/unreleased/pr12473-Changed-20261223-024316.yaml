@@ -1,0 +1,5 @@
+kind: Changed
+body: LegionClaimRequest, the request sent by the controller tool for an agent action, contains the controller grant and claim token alone.
+time: 2026-12-23T02:43:16.019135184Z
+custom:
+    Issue: pr12473

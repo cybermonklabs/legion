@@ -1,13 +1,3 @@
-// An issue that the release before this one left mid-walk goes on under this release, and the
-// helpers the whole-daemon walks of a plan's roles share (plan_roles_test.go): the plan.md an owner
-// gives, the step records a walk waits for, and the store of an earlier release.
-//
-// Each test boots the whole daemon (startDaemonWithin) over the package's broker, the real store,
-// the real outbox and the real Dispatch of this package's tests (startScratchDispatchOn), and walks
-// each issue through the transports production has, as the step records' walks do (stepRecordsRig,
-// step_records_test.go). What is stood in for lies outside the walk: GitHub's REST API
-// (stepRecordsGitHub), and the panes, which the fake runtime launches and the test plays, each
-// answering with the model its launch's spec named (stepClaimant.answer).
 package daemon
 
 import (
@@ -46,28 +36,6 @@ const (
 	deploymentReason   = "The plan fit the work."
 )
 
-// An issue that the release before a deployment could define a role left at testing goes on under
-// this release. The store holds every migration below this release's deployment_roles, applied by
-// hand (storeBelow), and the record of one issue at testing, written with plain SQL in that
-// release's columns: its task a at step 2 of the owner's plan `implementer tester reviewer`, the
-// implementer's step done and the tester's claim a launch the earlier daemon began
-// (seedEarlierReleaseIssue). This release's migrations then run on it, as a deploy runs them, and the
-// whole daemon boots on it. The earlier release's launch ran the legacy roles, so the tester's
-// relaunch under this release's catalog ends the earlier run stopped and opens a second attempt of
-// the same step (the engine's splitAtProfile). The tester's pass in that attempt moves the task to
-// step 3 at reviewing, the issue goes on to its merge, its retro rates the plan 4 with its reason,
-// and the read of its steps names the retro with that rating and that reason. The merge moves the
-// issue to verifying, and the read of its checks the merge queues closes it, since its close waits
-// for nothing; the test waits for done there, since the way back of the deployment's roles, the
-// transaction in the header of the deployment_roles migration as an operator copies it out, writes
-// the phase check of the release before, which holds no verifying. The way back then succeeds on
-// that store with the daemon stopped.
-//
-// The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace against
-// Walk.placeIn), so an issue whose stored step position is lost stops at its next report. The
-// control drops plan_tasks.position in readWalk (Place: record.TaskPlace{Kind: task.Place.Kind}),
-// leaving placeIn unable to match the task's place; the tester's pass then moves nothing and the
-// walk fails waiting for reviewing.
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t, deploymentRolesMigration)

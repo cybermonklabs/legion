@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
 type bootNameRow struct {
@@ -145,13 +147,13 @@ func bootNameRows() []bootNameRow {
 const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n"
 
 func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState, and each
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState, and each
+	legiontest.LegionState(t)
 	for _, tc := range bootNameRows() {
 		t.Run(tc.name, func(t *testing.T) {
 			var config string
 			if tc.kubernetes {
-				config = kubernetesCheckConfig(t, tc.extra)
+				config = legiontest.KubernetesCheckConfig(t, tc.extra)
 			} else {
 				config, _ = workflowConfig(t, 13370, tc.extra)
 			}
@@ -168,7 +170,7 @@ func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if strings.Contains(errb.String(), plantedUserinfo) {
 				t.Fatalf("stderr %q holds the value's password", errb.String())

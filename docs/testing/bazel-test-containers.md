@@ -1,7 +1,8 @@
 # Tests that start containers
 
-A test that starts containers is tagged `requires-docker` and names each image it starts in `images`: an `oci_load` target of `//bazel/images`. `bazel/images/images.MODULE.bazel` pulls each image by the digest recorded in `.github/ci-images.yaml`; `bazel/images/tags.bzl` sets its tag.
-A loader and its pull are added with the first test that starts the image; `.github/scripts/check-ci-images.sh` holds each pull's digest and each loader's tag to their row.
+A test that starts containers is tagged `requires-docker` and names each image in `images`: an `oci_load` target of `//bazel/images`.
+`bazel/images/images.MODULE.bazel` pins each pulled image by digest; `bazel/images/tags.bzl` sets its local tag.
+When an image changes, update the pull and its loader together.
 `go_test`, `go_test_part`, `go_tagged_test`, `bun_test`, `with_tools_test` and `tool_harness_test` take `images`; a part starts its base's images unless it names its own, and `images = []` starts none.
 A `go_test_part` with `deadline = 0` loads none, so it is refused images, its base's included; one with `shared = True` loads them under its own wrapper.
 The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker load`) before the test, so the image's bytes are inputs of the test's key: the test runs in the sandbox with `requires-network` and no `external`, and Bazel reuses its result until a digest or another input changes.
@@ -11,14 +12,14 @@ A file the test gives a container goes in by `docker cp` (Testcontainers' copy t
 `requires-docker` takes none of `block-network`, `local` and `no-sandbox`; a Go service owner (`services`) may take images, and then runs in the runner's network namespace rather than under `block-network`, while a `harness_test` or `bun_test` owner takes none, since its runner loads none; each of `images` is a loader of `bazel/images/tags.bzl`; and no `env` value may be the tag of a loader the test's `images` do not name, since the requires-docker tests of a job share one image store, where another target's image may already be.
 `docker_refusal` in `bazel/sh/defs.bzl` gives each refusal, and `bazel/go/testdata/wrapped/contract.bzl` holds the macros to them.
 
-In CI, `setup-bazel` starts a Docker for these tests in each test leg whose selection holds a requires-docker test (`.github/actions/setup-bazel/test-docker.sh`, `.github/ci-notes/ci-caches.md#the-sandbox`).
+`bazel/tools/test-docker.sh` describes the isolated Docker daemon these targets expect on a test runner.
 That Docker cannot pull; its containers reach no address outside its own networks, the runner included, also when one runs on the runner's own network (`NetworkMode: host`), since every container is in a cgroup the rules close as they close the test's; and the test, which joins a cgroup of that script's, reaches that Docker's networks, where every container of the job's requires-docker tests is, and, on loopback, TCP ports of the local port range alone: the range Docker publishes from, and also where any other loopback listener of that range answers (another requires-docker test's containers, a container the job's own Docker published on a port it picked, the Bazel server's command port, the rules_itest services of tests running at the same time).
 A container may bind-mount a path of the runner, but to the test Docker the job Docker's socket is `/dev/null` and `/run/containerd` an empty directory, so such a mount gives no socket of the job's Docker or containerd; any other mounted file is in no key.
-The job's servers on fixed loopback ports (its Postgres on 5432, NATS on 4222, the remote cache on 9092 and 9093) and the resolver are closed to it: a requires-docker test that runs a server of its own on loopback binds port 0.
-A requires-docker test in a CI job without that Docker fails.
+The resolver and loopback ports outside the local port range are closed to the test.
+A test that starts a loopback server binds port 0.
+In CI, `bazel/tools/with-tools.sh` refuses to run a container test unless the runner supplies the isolated daemon.
 On a developer machine the test reaches the machine's own Docker (`DOCKER_HOST` where set), which nothing closes, so a pass there proves less than CI's.
-A test that starts NATS through `packages/envoy-client/test/nats-server.ts` (`//packages/envoy-client:bun_test`, and the reply-grant rows of `claude-envoy` and `pi-envoy`) runs the server on the Docker daemon's network (`--network host`), so it needs a Docker that shares the test's network namespace: CI's test Docker, the job's own Docker, or a rootful Docker on the same Linux machine, as the dev boxes have.
+A test that starts NATS through `packages/envoy-client/test/nats-server.ts` (`//packages/envoy-client:bun_test`, and the reply-grant rows of `claude-envoy` and `pi-envoy`) runs the server on the Docker daemon's network (`--network host`), so it needs a Docker that shares the test's network namespace.
+Centrally that is the isolated test daemon; on a developer machine it can be a rootful Docker on the same Linux host.
 With a rootless Docker, Docker Desktop, or a developer container on the host's Docker socket, the start fails and its error names that namespace.
 rules_oci fetches the images with the credentials in `~/.docker/config.json`: a stale ghcr.io credential there fails the fetch with HTTP 403, and `DOCKER_CONFIG=$(mktemp -d) bazel test ...` fetches them anonymously, as the copies are public.
-`//packages/envoy/internal/dockercanary:dockercanary_test` is the canary of the contract: the declared image starts, an undeclared one cannot, neither the test nor a container of it, bridged or on the runner's network, reaches the internet, a resolver, the job's loopback servers or the runner, and a container that mounts the job Docker's socket finds none; each refused reach stands beside one by the same means that must succeed.
-Its subject is the runner, not the tree, so CI runs it as the step right after the test Docker starts, in each leg whose selection holds a requires-docker test (`.github/workflows/ci.yaml`, "Check the test Docker's contract"): it is tagged `external`, so no cache serves it, `ci-step`, so no leg's selection holds it, and `manual`, so no wildcard runs it on a machine without CI's test Docker.

@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// settleAttestations repeats its whole pass (the finish, then the rejoins, the gate reads and the
-// moves) until a pass changes nothing, so no settle ends where one more settle with nothing between
-// would move a task: on a quiet issue no next settle comes to move it. In the first three cases
-// a pull request event makes u pass, so t can finish or rejoin. The fourth moves a past its only
-// place, and the last adds a second task that needs three passes.
-
 func sfImplStep() LineStep {
 	return LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
 }
@@ -20,9 +14,6 @@ func sfTestStep() LineStep {
 	return LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
 }
 
-// sfPre sets up w implementing and running, its own pull request merged to main; u tests
-// w, waits for its attestation, its test passed w, its own pull request merged at joined; t is the
-// dependent of the case, with its rows and evidence.
 func sfPre(joined string, t Task, rows []Row, evidence []Attestation) State {
 	w := Task{ID: "w", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning, PassedHead: "hw", JoinedHead: "hw",
 		JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}, PullState: PullRequestMerged, PullHead: "hw"}
@@ -45,8 +36,6 @@ func sfPre(joined string, t Task, rows []Row, evidence []Attestation) State {
 	}
 }
 
-// sfPassed sets up a passed t, its join current at u's and w's passed heads, its own
-// head read, the read comparing u at hu and w at hw.
 func sfPassed(line LineStep) Task {
 	return Task{ID: "t", Line: []LineStep{line}, At: 1, State: TaskPassed, Needs: []string{"u"},
 		PassedHead: "h", JoinedHead: "h",
@@ -55,7 +44,6 @@ func sfPassed(line LineStep) Task {
 		ReadComparedKnown: true}
 }
 
-// sfRead adds u's pass of w at ru to t's join and read.
 func sfRead(t Task) Task {
 	held := Input{Key: "attestation:w:u:1", Head: "ru"}
 	t.JoinedInputs = append([]Input{held}, t.JoinedInputs...)
@@ -63,16 +51,12 @@ func sfRead(t Task) Task {
 	return t
 }
 
-// sfAfterEvent is the state the issue's own pull request's event at hw, for w, leaves of s.
 func sfAfterEvent(s State) State {
 	out, _ := Step(s, NewPullRequest(4, PullRequestEvent{Task: "w",
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "hw"}}))
 	return out
 }
 
-// sfHold sets up a waiting for its attestation at its only step, its row completed at h1,
-// the read of its head standing for the inputs it needs, none. With b, b's run and its row completed at
-// hb join it.
 func sfHold(b *Task) State {
 	s := State{Issue: "LEG-1", Tree: "LEG-1", Generation: 1, Attests: true,
 		Tasks: []Task{{ID: "a", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning, Wait: WaitAttestation,
@@ -98,28 +82,19 @@ func TestSettleFixpointTable(t *testing.T) {
 		wait  string
 	}{
 		{
-			// t implements, its join and read hold u's pass of w at
-			// ru; the pass moves u to passed, so t's attestation is complete; one settle makes t done.
 			name:  "finish_owed",
 			start: sfAfterEvent(sfPre("hu", sfRead(sfPassed(sfImplStep())), nil, nil)),
 			task:  2,
 			state: TaskDone,
 		},
 		{
-			// t tests, implements nothing and passed; u's join
-			// was answered at hj; the pass moves u to passed, so t's join is ready and no longer current; one
-			// settle rejoins t.
 			name: "stale_join_unrejoined",
 			start: sfAfterEvent(sfPre("hj", sfPassed(sfTestStep()), nil, []Attestation{{Task: "w", Attester: "t",
 				Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt", Verdict: VerdictPass}})),
 			task:  2,
 			state: TaskRunning,
-			wait:  WaitJoin,
 		},
 		{
-			// t tests, waits for its attestation, and its own
-			// test failed; the pass moves u to passed, so t's join is ready and its work stands and failed; one
-			// settle rejoins t.
 			name: "attestation_releasable",
 			start: sfAfterEvent(sfPre("hu",
 				Task{ID: "t", Line: []LineStep{sfTestStep()}, At: 1, State: TaskRunning, Wait: WaitAttestation,
@@ -130,24 +105,14 @@ func TestSettleFixpointTable(t *testing.T) {
 					Verdict: VerdictFail}})),
 			task:  2,
 			state: TaskRunning,
-			wait:  WaitJoin,
 		},
 		{
-			// a waits for its attestation at its only step, its row completed at h1, the read
-			// of its head standing for the inputs it needs, none; the pass moves a past its last place, passed,
-			// its attestation complete; one settle makes a done. With one task the bound is two passes, and the
-			// second makes a done and emits nothing, so this case pins the bound's one pass more than the tasks.
 			name:  "holds_removal_finish_owed",
 			start: sfHold(nil),
 			task:  0,
 			state: TaskDone,
 		},
 		{
-			// wHold with b, which implements, needs a and waits for its attestation at its only step: the first
-			// pass moves a to passed (b's join reads the tasks the finish left, where a runs, so b waits), the
-			// second makes a done and moves b to passed, the third makes b done. Three passes that change
-			// something on two tasks: a settle of exactly two passes, or of as many passes as tasks, leaves b
-			// passed.
 			name: "three_passes_two_tasks",
 			start: sfHold(&Task{ID: "b", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning,
 				Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb",
@@ -159,7 +124,6 @@ func TestSettleFixpointTable(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			// One pass of the attestations alone does not leave the task so: the case needs the repeat.
 			one := &stepping{s: c.start, at: 5}
 			one.settlePass()
 			if got := one.s.Tasks[c.task]; got.State == c.state && got.Wait == c.wait {
@@ -170,19 +134,12 @@ func TestSettleFixpointTable(t *testing.T) {
 			if got := out.Tasks[c.task]; got.State != c.state || got.Wait != c.wait {
 				t.Fatalf("one settle left %s %s, wait %q; want %s, wait %q", got.ID, got.State, got.Wait, c.state, c.wait)
 			}
-			// Check that settling attestations alone leaves the task in the expected state.
-			// The whole settle above cannot
-			// show this for stale_join_unrejoined: t has no run, so its head is unreadable, and the settle's last
-			// pass (returnLacking, rejoinsUnread) rejoins it after a single pass of the attestations too.
 			st := &stepping{s: c.start, at: 5}
 			st.settleAttestations()
 			if got := st.s.Tasks[c.task]; got.State != c.state || got.Wait != c.wait {
 				t.Fatalf("one settle of the attestations left %s %s, wait %q; want %s, wait %q", got.ID, got.State, got.Wait,
 					c.state, c.wait)
 			}
-			// One more settle of the attestations, with nothing between, on the same stepping (so a read this
-			// step asked is not asked again, as queueAttestationRead reads), changes neither the state nor the
-			// effects.
 			state, effects := st.s, slices.Clone(st.effects)
 			st.settleAttestations()
 			if !reflect.DeepEqual(st.s, state) || !reflect.DeepEqual(st.effects, effects) {

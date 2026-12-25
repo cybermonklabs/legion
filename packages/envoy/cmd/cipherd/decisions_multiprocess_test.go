@@ -42,28 +42,16 @@ import (
 )
 
 const (
-	// fleetPublicHost and fleetPublicURL are the one BROKER_PUBLIC_URL every process of a fleet
-	// carries: loopback, so the sign-in provider returns a person to its callback, on the discard
-	// port, where nothing answers, so a client that ever dialled it rather than its own process
-	// would fail at once.
 	fleetPublicHost = "127.0.0.1:9"
 	fleetPublicURL  = "http://" + fleetPublicHost
-	// nineHours is the lifetime, in seconds, a long grant's request signs.
-	nineHours = 9 * 60 * 60
+	nineHours       = 9 * 60 * 60
 )
 
-// fleetSecret is one secret of a fleet's memory store: the name a session asks for, its owner and
-// tier tags, any other tags, and its value. Its store name is the name's slug under the prefix
-// productionEnv starts every broker with.
 type fleetSecret struct {
 	name, owner, tier, value string
 	tags                     map[string]string
 }
 
-// fleet is the broker processes of one test: their database, their memory secrets file, the
-// listed caller and the sign-in provider every one of them trusts, and the settings every one of
-// them starts with. It holds no list of its processes: a row keeps the ones it started, and stops
-// the ones it stops, by name.
 type fleet struct {
 	binary      string
 	databaseURL string
@@ -75,15 +63,11 @@ type fleet struct {
 	logins      atomic.Int64
 }
 
-// fleetProcess is one process of a fleet and a client pinned to its address.
 type fleetProcess struct {
 	*brokerProcess
 	client *ciphertest.Client
 }
 
-// newFleet makes a fleet's database, writes secrets to its memory store and arms its sign-in
-// provider for the broker's own client; env is what every process of it starts with beside the
-// fleet's own settings. It starts no process.
 func newFleet(t *testing.T, binary string, secrets []fleetSecret, env ...string) *fleet {
 	t.Helper()
 	f := &fleet{
@@ -111,8 +95,6 @@ func newFleet(t *testing.T, binary string, secrets []fleetSecret, env ...string)
 	return f
 }
 
-// write writes the fleet's memory store whole, as one write to the real store lands: every
-// process reads the file again at each list, describe and read it makes.
 func (f *fleet) write(t *testing.T, secrets ...fleetSecret) {
 	t.Helper()
 	type entry struct {
@@ -133,23 +115,16 @@ func (f *fleet) write(t *testing.T, secrets ...fleetSecret) {
 	writeWhole(t, f.secretsFile, string(data))
 }
 
-// launch starts one process of the fleet with env beside the fleet's settings and answers before
-// it has bound.
 func (f *fleet) launch(t *testing.T, env []string) *brokerProcess {
 	t.Helper()
 	return startBroker(t, brokerOptions{Binary: f.binary, NoWaitForListening: true, Env: append(slices.Clone(f.env), env...)})
 }
 
-// start starts one more process of the fleet and answers it once it has bound and published a
-// policy head (brokerProcess.AwaitListening).
 func (f *fleet) start(t *testing.T, env ...string) *fleetProcess {
 	t.Helper()
 	return f.startN(t, 1, env...)[0]
 }
 
-// startN starts n processes of the fleet at once, each with env, and answers them once every one
-// has bound and published a policy head: their first loads race on the one head, as a
-// Deployment's replicas do.
 func (f *fleet) startN(t *testing.T, n int, env ...string) []*fleetProcess {
 	t.Helper()
 	processes := make([]*fleetProcess, n)
@@ -163,7 +138,6 @@ func (f *fleet) startN(t *testing.T, n int, env ...string) []*fleetProcess {
 	return processes
 }
 
-// stop stops p as a deploy stops a pod, SIGTERM and then its exit, failing t unless it exits 0.
 func (p *fleetProcess) stop(t *testing.T) {
 	t.Helper()
 	p.Terminate(t)
@@ -172,23 +146,17 @@ func (p *fleetProcess) stop(t *testing.T) {
 	}
 }
 
-// fleetLogin is a person's machine login: the machine's key and the launcher credential its
-// approval minted, under which any number of sessions enrol. A row makes one per person: the
-// device authorization takes five a minute per login (api.DefaultLauncherLimits).
 type fleetLogin struct {
 	person       string
 	key          *ecdsa.PrivateKey
 	credentialID string
 }
 
-// fleetSession is one enrolled session: its enrollment and the key its proofs are signed with.
 type fleetSession struct {
 	id  string
 	key *ecdsa.PrivateKey
 }
 
-// login logs a machine of person in through p, approved as Dispatch relays a person's approval,
-// and exchanges its device code.
 func (f *fleet) login(t *testing.T, p *fleetProcess, person string) fleetLogin {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
@@ -201,15 +169,12 @@ func (f *fleet) login(t *testing.T, p *fleetProcess, person string) fleetLogin {
 	return fleetLogin{person: person, key: key, credentialID: credentialID}
 }
 
-// session enrols a session of l through p.
 func (l fleetLogin) session(t *testing.T, p *fleetProcess, runtimeID string) fleetSession {
 	t.Helper()
 	id, key := p.client.EnrollSession(t, l.key, l.credentialID, runtimeID)
 	return fleetSession{id: id, key: key}
 }
 
-// fleetAsk is what POST /v1/requests answered one ask: the status and the body as they came back,
-// and the members a row reads, or the refusal's code.
 type fleetAsk struct {
 	Status          int
 	Body            string
@@ -221,7 +186,6 @@ type fleetAsk struct {
 	LifetimeSeconds *int    `json:"lifetime_seconds"`
 }
 
-// ask is s asking p for name, its signed request naming lifetime seconds, or no lifetime for nil.
 func (p *fleetProcess) ask(t *testing.T, s fleetSession, name string, lifetime *int) fleetAsk {
 	t.Helper()
 	signed, err := record.Sign(s.key, p.client.PublicURL, []record.AuthorizationDetail{
@@ -239,7 +203,6 @@ func (p *fleetProcess) ask(t *testing.T, s fleetSession, name string, lifetime *
 	return answer
 }
 
-// granted fails t unless a answered a grant, and answers it.
 func (a fleetAsk) granted(t *testing.T, what string) string {
 	t.Helper()
 	if a.Status != http.StatusOK || a.State != "granted" || a.GrantID == nil {
@@ -248,7 +211,6 @@ func (a fleetAsk) granted(t *testing.T, what string) string {
 	return *a.GrantID
 }
 
-// pending fails t unless a answered a pending request with a record, and answers the record.
 func (a fleetAsk) pending(t *testing.T, what string) string {
 	t.Helper()
 	if a.Status != http.StatusOK || a.State != "pending" || a.RecordID == nil || a.GrantID != nil {
@@ -257,13 +219,10 @@ func (a fleetAsk) pending(t *testing.T, what string) string {
 	return *a.RecordID
 }
 
-// policyStale reports whether an answer of the API port is 503 POLICY_STALE.
 func policyStale(status int, code string) bool {
 	return status == http.StatusServiceUnavailable && code == "POLICY_STALE"
 }
 
-// fleetRelease is what POST /v1/grants/{id}/values answered: the status and the body, and the
-// values, the airlock half or the refusal's code.
 type fleetRelease struct {
 	Status  int
 	Body    string
@@ -277,7 +236,6 @@ type fleetRelease struct {
 	} `json:"airlock"`
 }
 
-// release is s releasing grantID's values at p.
 func (p *fleetProcess) release(t *testing.T, s fleetSession, grantID string) fleetRelease {
 	t.Helper()
 	status, body := p.client.Session(t, s.key, s.id, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
@@ -289,9 +247,6 @@ func (p *fleetProcess) release(t *testing.T, s fleetSession, grantID string) fle
 	return answer
 }
 
-// pinned is a transport whose every connection to fleetPublicHost goes to the address to answers
-// at the dial, and every other one where it names: the sign-in provider's. It keeps no connection
-// alive, so a browser moved to another process reaches that process at its next request.
 func pinned(to func() string) *http.Transport {
 	return &http.Transport{
 		DisableKeepAlives: true,
@@ -304,15 +259,11 @@ func pinned(to func() string) *http.Transport {
 	}
 }
 
-// fleetBrowser is a person's browser on the fleet's approval page, behind the one public URL and
-// routed to one process at a time (to): what one person's session signs in to on one process,
-// every process reads from the database they share.
 type fleetBrowser struct {
 	*ciphertest.Browser
 	at atomic.Pointer[string]
 }
 
-// browser is a browser with no cookies, routed to p.
 func (f *fleet) browser(t *testing.T, p *fleetProcess) *fleetBrowser {
 	t.Helper()
 	b := &fleetBrowser{}
@@ -321,21 +272,17 @@ func (f *fleet) browser(t *testing.T, p *fleetProcess) *fleetBrowser {
 	return b
 }
 
-// to routes every later request of b to p.
 func (b *fleetBrowser) to(p *fleetProcess) {
 	addr := p.Addr
 	b.at.Store(&addr)
 }
 
-// pageAnswer is what the page answered one decision: its status, where it sent the browser, and
-// the text of its body.
 type pageAnswer struct {
 	status   int
 	location string
 	text     string
 }
 
-// decide opens recordID's page and posts its Approve, or its Deny, for the record.
 func (b *fleetBrowser) decide(t *testing.T, recordID string, approve bool) pageAnswer {
 	t.Helper()
 	form := ciphertest.DecisionForm(t, b.Page(t, recordID).Body, recordID)
@@ -350,16 +297,12 @@ func (b *fleetBrowser) decide(t *testing.T, recordID string, approve bool) pageA
 	return pageAnswer{status: res.Status, location: res.Header.Get("Location"), text: ciphertest.PageText(t, res.Body)}
 }
 
-// decided is the page's 303 for a decision of recordID that the broker applied.
 func decided(recordID string) string { return "/approve/" + recordID + "?decided=" + recordID }
 
-// stale reports whether the page answered 503 POLICY_STALE (approval's writePolicyStale).
 func (a pageAnswer) stale() bool {
 	return a.status == http.StatusServiceUnavailable && strings.Contains(a.text, "behind the committed policy revision")
 }
 
-// adoptions is every policy.PolicyRevisionMessage line p has logged, in order, each the identity
-// it names.
 func adoptions(t *testing.T, p *fleetProcess) []policy.HeadIdentity {
 	t.Helper()
 	var identities []policy.HeadIdentity
@@ -374,7 +317,6 @@ func adoptions(t *testing.T, p *fleetProcess) []policy.HeadIdentity {
 	return identities
 }
 
-// adopted waits for p to log its adoption of revision and answers that line's identity.
 func adopted(t *testing.T, p *fleetProcess, revision int64) policy.HeadIdentity {
 	t.Helper()
 	want := strconv.FormatInt(revision, 10)
@@ -388,7 +330,6 @@ func adopted(t *testing.T, p *fleetProcess, revision int64) policy.HeadIdentity 
 	})
 }
 
-// observedAfter reports whether later names an observation, and one taken after earlier's.
 func observedAfter(t *testing.T, later, earlier policy.HeadIdentity) bool {
 	t.Helper()
 	if later.ValidatedAt == nil || earlier.ValidatedAt == nil {
@@ -404,7 +345,6 @@ func observedAfter(t *testing.T, later, earlier policy.HeadIdentity) bool {
 	return at(*later.ValidatedAt).After(at(*earlier.ValidatedAt))
 }
 
-// gauge is the one sample of metric at p's metrics port.
 func gauge(t *testing.T, p *fleetProcess, metric string) float64 {
 	t.Helper()
 	samples := scrapeMetric(t, p.MetricsAddr(t), metric)
@@ -415,21 +355,17 @@ func gauge(t *testing.T, p *fleetProcess, metric string) float64 {
 	return value
 }
 
-// listings is how many whole-namespace loads p has made: its read="list" store reads
-// (backstopReloads).
 func listings(t *testing.T, p *fleetProcess) int {
 	t.Helper()
 	return backstopReloads(t, p.brokerProcess)
 }
 
-// fleetHead is the committed policy head as the database holds it.
 type fleetHead struct {
 	revision          int64
 	validatedRevision *int64
 	validatedAt       *time.Time
 }
 
-// head reads the committed head.
 func (f *fleet) head(t *testing.T) fleetHead {
 	t.Helper()
 	var h fleetHead
@@ -440,16 +376,13 @@ func (f *fleet) head(t *testing.T) fleetHead {
 	return h
 }
 
-// count runs a counting query on the fleet's database.
 func (f *fleet) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	return countRows(t, f.conn, query, args...)
 }
 
-// fleetRows is how many of each record a decision or a release writes the database holds.
 type fleetRows struct{ requests, records, events, grants, used, revoked int }
 
-// rows counts them.
 func (f *fleet) rows(t *testing.T) fleetRows {
 	t.Helper()
 	var r fleetRows
@@ -462,7 +395,6 @@ func (f *fleet) rows(t *testing.T) fleetRows {
 	return r
 }
 
-// request is a request's state and the policy revision it was decided under, nil for none.
 func (f *fleet) request(t *testing.T, requestID string) (string, *int64) {
 	t.Helper()
 	var state string
@@ -473,7 +405,6 @@ func (f *fleet) request(t *testing.T, requestID string) (string, *int64) {
 	return state, revision
 }
 
-// grantOf is the grant request requestID holds, "" for none.
 func (f *fleet) grantOf(t *testing.T, requestID string) string {
 	t.Helper()
 	var grantID string
@@ -484,7 +415,6 @@ func (f *fleet) grantOf(t *testing.T, requestID string) string {
 	return grantID
 }
 
-// revocation is whether grantID is revoked, by whom, and how many grant.revoked rows it has.
 func (f *fleet) revocation(t *testing.T, grantID string) (revoked bool, by string, rows int) {
 	t.Helper()
 	if err := f.conn.QueryRow(context.Background(), `select revoked_at is not null, coalesce(revoked_by, ''),
@@ -494,7 +424,6 @@ func (f *fleet) revocation(t *testing.T, grantID string) (revoked bool, by strin
 	return revoked, by, rows
 }
 
-// requireUnrevoked fails t unless grantID is live, with no grant.revoked row.
 func (f *fleet) requireUnrevoked(t *testing.T, grantID, when string) {
 	t.Helper()
 	if revoked, by, rows := f.revocation(t, grantID); revoked || rows != 0 {
@@ -502,14 +431,6 @@ func (f *fleet) requireUnrevoked(t *testing.T, grantID, when string) {
 	}
 }
 
-// The profiles files of TestTheBrokerFleetFencesStaleProfiles. The wide one is the old
-// process's, generation zero: FENCE_AUTO an agent-tier secret its owner's sessions are granted
-// at once, FENCE_PAGE a human-tier one its owner approves, and FENCE_LONG one whose grants last
-// an hour at most. The narrow one activates generation one: FENCE_AUTO needs a person's approval,
-// FENCE_PAGE lists only bob as a requester, and FENCE_LONG sets no max-grant, so a grant of nine
-// hours the new generation approves is one the old generation's release and reuse would end.
-// Every profile of a stored value is served behind a kind of the file (a profile of a source
-// the proxy does not scope is refused profile-source-not-proxied), so both declare fenceKind.
 const (
 	fenceKind         = `[{"name": "fence", "hosts": ["fence.fleet.test"], "headers": ["authorization"], "ways": ["swap"]}]`
 	fenceProfilesWide = `{"kinds": ` + fenceKind + `, "profiles": [
@@ -524,21 +445,6 @@ const (
 	]}`
 )
 
-// TestTheBrokerFleetFencesStaleProfiles: an old process serves profile generation zero, the wide
-// file, and a new process activates generation one, the narrow file, which commits the head at
-// that generation. No load of the old process's immutable profile file reaches that head, so each
-// of its policy-sensitive operations refuses 503 POLICY_STALE, writing nothing: a person's
-// approval and denial on its approval page of requests made before the activation, an automatic
-// grant to a fresh session, the reuse of a grant it made before, and that grant's release. Then a
-// grant the new generation approves, nine hours of FENCE_LONG, whose release and reuse the old
-// generation's one-hour max-grant would end, is released and asked for again at the old process:
-// both refuse POLICY_STALE, the grant has no grant.revoked row and is live, and the current
-// process releases it.
-//
-// Controls: let the fence pass a head of a higher generation (no profile-generation fence), and
-// the old process approves under the wide profile; take the release preflight's transaction out
-// of the fence, so checkRelease's policy checks run before the first fence, and the old process
-// revokes the nine-hour grant.
 func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t, buildBroker(t), []fleetSecret{
@@ -618,7 +524,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	f.requireUnrevoked(t, grant, "after its release at the current process,")
 }
 
-// mustRevision is identity's revision as a number.
 func mustRevision(t *testing.T, identity policy.HeadIdentity) int64 {
 	t.Helper()
 	revision, err := strconv.ParseInt(identity.Revision, 10, 64)
@@ -628,17 +533,6 @@ func mustRevision(t *testing.T, identity policy.HeadIdentity) int64 {
 	return revision
 }
 
-// TestTheBrokerFleetFencesStaleStorePolicy: five replicas start at one revision, each of which is
-// to drive one policy-sensitive operation, and each of those operations is set up while the store
-// still lists ada as a requester of STORE_AUTO, an agent-tier secret, and of STORE_PAGE, a
-// human-tier one: two requests of STORE_PAGE pending on ada's approval, and two grants of
-// STORE_AUTO. Then the store narrows both secrets to bob alone, and a sixth process starts, whose
-// first load commits that narrower store as the next revision and tells nobody. Each of the five
-// replicas is now behind the head, and its one operation either reloads once and answers the
-// narrower policy's own way, or refuses POLICY_STALE; none approves, denies, grants, reuses or
-// releases under the store it booted on. Each replica logs its adoption of the narrower revision
-// (`broker: policy revision`), naming the revision and content the committing process's line
-// names, after exactly one whole-namespace load of its own.
 func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{
@@ -745,16 +639,6 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 	}
 }
 
-// TestTheBrokerFleetRecordsEachPolicyChangeOnce: two replicas serve one revision. The store
-// changes STORE_AUTO's owner and max-grant, and a session asks one replica to reread the name
-// (POST /v1/secrets/{name}/reread), with the reread listener of both on as the broker boots it.
-// That replica commits one revision holding the reread, with one policy.changed row for the name
-// that holds both changed fields, old and new; the other learns of it over the listener and
-// adopts that revision, with no whole-namespace load and no row of its own. The database then
-// holds one revision more and exactly one change row.
-//
-// Control: write policy changes per process, the notified peer recording the transition it
-// observed as the replica that reread did, and the name gets two rows.
 func TestTheBrokerFleetRecordsEachPolicyChangeOnce(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}}
@@ -834,14 +718,6 @@ func TestTheBrokerFleetRecordsEachPolicyChangeOnce(t *testing.T) {
 	}
 }
 
-// TestTheBrokerFleetExportsPolicyGauges: each process exports the revision it has adopted
-// (broker_policy_revision) and the age of the head's shared full-validation observation of that
-// revision (broker_policy_age_seconds), read from the head at the scrape. Two processes at one
-// revision report it, and both report the age the head's validated_at gives at the scrape; an
-// observation moved five minutes back in the database moves both by five minutes. Once a third
-// process commits a newer store, the two still report the revision they adopted, and NaN for its
-// age, since no observation of that revision exists any more, while the third reports its own
-// revision and the fresh observation its load made.
 // If this test fails because it is brittle, delete it.
 func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	t.Parallel()
@@ -901,17 +777,6 @@ func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	requireAge(committer, 0, "after its own load,")
 }
 
-// TestTheBrokerFleetUsesSharedFullValidation: a full reader and a follower serve one revision,
-// whose shared observation the reader's load made. The follower releases a grant. The observation
-// is then aged eleven minutes in the fleet's own database: the follower's next release refuses
-// POLICY_STALE without a load of its own, while a Create, which the age bound leaves out, is still
-// answered. Only the full reader is restarted, and its first load, which finds the head unchanged,
-// moves the observation to its own start without a new revision; the follower then releases the
-// grant again, having made no whole-namespace load since before the observation aged, and with no
-// adoption line of its own.
-//
-// Control: let a follower adopt the time of its own head read as the observation, and the aged
-// observation no longer refuses the release.
 func TestTheBrokerFleetUsesSharedFullValidation(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}})
@@ -968,16 +833,6 @@ func TestTheBrokerFleetUsesSharedFullValidation(t *testing.T) {
 	}
 }
 
-// TestTheBrokerFleetDecidesARequestOnce: a session asks for STORE_SHARED, a shared human-tier
-// secret that anyone signed in may decide, and ada and bob each sign in to its page. Fifty
-// decisions of the one record are posted at once, by both persons through both replicas, each
-// person approving and denying on each: exactly one is applied, its 303 naming the record decided,
-// and each of the other forty-nine is answered that the record is already decided. The request
-// ends in the applied decision's state, with one record event, the one grant an approval writes or
-// none, and one request.granted or request.denied audit row.
-//
-// Control: take away both the request's row lock and the guarded update's row count, and the
-// concurrent decisions break the one terminal answer.
 func TestTheBrokerFleetDecidesARequestOnce(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "STORE_SHARED", owner: policy.OwnerShared, tier: policy.TierHuman, value: "store-shared-value"}})
@@ -1087,15 +942,6 @@ func TestTheBrokerFleetDecidesARequestOnce(t *testing.T) {
 	}
 }
 
-// TestTheBrokerFleetTreatsARetryAsANewRelease: a session's grant of RETRY_TOKEN is released over
-// HTTP, the store then holds a new value of the secret, and the session releases the grant again
-// at the same process, as it does after an answer it lost, and once more at the other replica.
-// Each release answers the value the store holds at that release, which only a read of its own
-// gives, and writes its own grant.used row and its own `broker: released a grant` line, each
-// naming the policy revision it released under.
-//
-// Control: replay a process's first release of a stored value instead of reading it again, and
-// the retry answers the first value.
 func TestTheBrokerFleetTreatsARetryAsANewRelease(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{{name: "RETRY_TOKEN", owner: ada, tier: policy.TierAgent, value: "retry-value-1"}}
@@ -1144,14 +990,6 @@ func TestTheBrokerFleetTreatsARetryAsANewRelease(t *testing.T) {
 	}
 }
 
-// TestTheBrokerFleetReusesACoveringGrant: ada approves nine hours of COVER_TOKEN, a human-tier
-// secret she owns, for her session. The session then asks again, at the other replica, with a
-// signed request that names no lifetime: the human tier's fifteen-minute default, which the
-// nine-hour grant covers. The answer is the first request, granted, with its grant and its own
-// nine-hour lifetime; no request or record is written for the ask, and the grant keeps its expiry.
-//
-// Control: keep only the equal-lifetime rule in the reuse, and the covered ask writes a new
-// request waiting on ada.
 func TestTheBrokerFleetReusesACoveringGrant(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "COVER_TOKEN", owner: ada, tier: policy.TierHuman, value: "cover-value"}})
@@ -1192,40 +1030,27 @@ func TestTheBrokerFleetReusesACoveringGrant(t *testing.T) {
 	}
 }
 
-// The airlock of TestTheBrokerFleetRetainsTheHeldValueBoundary: heldKind binds heldHost, where the
-// stand-in service answers, its value carried in Authorization.
 const (
 	heldHost = "held.fleet.test"
 	heldKind = "held"
 )
 
-// heldProfiles is the profiles file at generation, declaring heldKind alone.
 func heldProfiles(generation int) string {
 	return fmt.Sprintf(`{"generation": %d, "kinds": [{"name": %q, "hosts": [%q], "headers": ["authorization"], "ways": ["swap"]}], "profiles": []}`, generation, heldKind, heldHost)
 }
 
-// airlockCaller is a command's client of one grant through one process's airlock proxy: the proxy
-// as its HTTPS proxy with the grant's password, the airlock's authority as the one root it trusts,
-// and the placeholder it puts where the value would be. It keeps its connection, as a command's
-// client does, so a call after the first goes on the tunnel the first opened.
 type airlockCaller struct {
 	client      *http.Client
 	placeholder string
-	// connected is the proxy's answer to the CONNECT the call's dial made, its status and the
-	// proxy's code, zero for a call that went on a connection already open.
-	mu        sync.Mutex
-	connected airlockConnect
+	mu          sync.Mutex
+	connected   airlockConnect
 }
 
-// airlockConnect is the proxy's answer to one CONNECT: its status and the proxy's code.
 type airlockConnect struct {
 	status int
 	code   string
 }
 
-// airlockAnswer is what one call came back with: the proxy's CONNECT answer, the call's status,
-// the proxy's code where the proxy answered it, whether it went on a connection already open, and
-// the error that kept any answer from it.
 type airlockAnswer struct {
 	connect airlockConnect
 	status  int
@@ -1234,7 +1059,6 @@ type airlockAnswer struct {
 	err     error
 }
 
-// newAirlockCaller is a client of release's airlock through the proxy at proxyAddr.
 func newAirlockCaller(t *testing.T, proxyAddr, caFile string, release fleetRelease, name string) *airlockCaller {
 	t.Helper()
 	if release.Airlock == nil || release.Airlock.ProxyPassword == "" || release.Airlock.Names[name].Slots[requests.SlotValue] == "" {
@@ -1264,7 +1088,6 @@ func newAirlockCaller(t *testing.T, proxyAddr, caFile string, release fleetRelea
 	return c
 }
 
-// call is one GET of heldHost through the proxy carrying the placeholder in Authorization.
 func (c *airlockCaller) call(t *testing.T) airlockAnswer {
 	t.Helper()
 	var answer airlockAnswer
@@ -1291,20 +1114,6 @@ func (c *airlockCaller) call(t *testing.T) airlockAnswer {
 	return answer
 }
 
-// TestTheBrokerFleetRetainsTheHeldValueBoundary: a process at profile generation zero proxies ada's
-// grant of HELD_ADA, behind heldKind. Its proxy's first call reads the grant's values through the
-// broker's release, one grant.used row marked airlock, and reaches the stand-in service with the
-// real value. With the policy head then held for update, as a revision's commit holds it, a second
-// call on the same connection is answered from the values the proxy holds: it completes, reading
-// no head, and writes no grant.used row. The session then revokes the grant, and the next call on
-// that connection is refused 407 GRANT_NOT_LIVE by the connection check and never reaches the
-// service. A second process then activates generation one, and approves bob's grant of HELD_BOB,
-// for which the first process's Dispatch calls bob a restricted member: the first process's
-// connection check would end the grant, and its fence refuses the end, 503 POLICY_STALE, so the
-// grant has no grant.revoked row and is live, and the second process's proxy carries it.
-//
-// Control: bypass the connection check for a cache hit, and the service receives the call made
-// after the revoke.
 func TestTheBrokerFleetRetainsTheHeldValueBoundary(t *testing.T) {
 	t.Parallel()
 	stand, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{heldHost}})
@@ -1476,19 +1285,13 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 	}
 }
 
-// otherPublicURL is the second serving address of TestTheBrokerFleetActivatesAGenerationAtEveryAddress:
-// another loopback address on the discard port, as cipherd's address is not envoy-broker's while
-// both serve from one database. Nothing listens there either.
 const otherPublicURL = "http://127.0.0.2:9"
 
-// launchAt starts one process of the fleet serving publicURL, with env, and answers before it has
-// bound.
 func (f *fleet) launchAt(t *testing.T, publicURL string, env ...string) *fleetProcess {
 	t.Helper()
 	return &fleetProcess{brokerProcess: f.launch(t, append([]string{"BROKER_PUBLIC_URL=" + publicURL}, env...))}
 }
 
-// serving waits for p to bind and publish a policy head, and pins a client of publicURL to it.
 func (f *fleet) serving(t *testing.T, p *fleetProcess, publicURL string) *fleetProcess {
 	t.Helper()
 	p.AwaitListening(t)
@@ -1496,18 +1299,6 @@ func (f *fleet) serving(t *testing.T, p *fleetProcess, publicURL string) *fleetP
 	return p
 }
 
-// TestTheBrokerFleetActivatesAGenerationAtEveryAddress: two Deployments serve one database at two
-// addresses, A at the fleet's public URL and B at otherPublicURL, each with one process at profile
-// generation 1, as envoy-broker and cipherd do. A's replacement, at generation 2, starts first, as
-// in a roll whose pod in one cluster is scheduled minutes before its pod in the other: it waits to
-// activate its generation, naming B alone, serves nobody and commits nothing while B runs
-// generation 1 alone, so both generation-1 processes go on granting and stay ready. Once B's
-// replacement starts too, every address has a process of generation 2: the head moves to it, and
-// both replacements serve, grant and are ready.
-//
-// Control: the fence still holds each generation-1 process to the head it cannot reach, so once
-// the head is at generation 2 an ask at either of them refuses 503 POLICY_STALE, and within a beat
-// each one's GET /healthz answers 503 POLICY_STALE, which takes it out of its Services.
 func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "ROLL_AUTO", owner: ada, tier: policy.TierAgent, value: "roll-auto-value"}})
@@ -1586,12 +1377,6 @@ func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
 	}
 }
 
-// TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe: A and B each run one process
-// at profile generation 1, and A's replacement at generation 2 waits for B, as in
-// TestTheBrokerFleetActivatesAGenerationAtEveryAddress. B's replacement then starts at generation 2
-// but cannot bind its API address, which B's old process holds, and exits. A process that never
-// served counts at no address, so the head stays at generation 1, B's old process goes on granting,
-// and A's replacement goes on waiting.
 func TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "ROLL_AUTO", owner: ada, tier: policy.TierAgent, value: "roll-auto-value"}})

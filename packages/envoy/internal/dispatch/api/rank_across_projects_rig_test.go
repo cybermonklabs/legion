@@ -65,21 +65,37 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	return ctx
 }
 
-func (r *crossRankTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (r *crossRankTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+func (r *crossRankTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	name, _ := ctx.Value(crossRankRequest{}).(string)
-	if name == "" {
-		return
+	if name == "" || data.Batch == nil {
+		return ctx
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.statements = append(r.statements, crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: data.SQL, Args: slices.Clone(data.Args)})
+	for _, queued := range data.Batch.QueuedQueries {
+		s := crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: queued.SQL, Args: slices.Clone(queued.Arguments)}
+		r.statements = append(r.statements, s)
+		if r.pause != nil && !r.paused && r.pause(s) {
+			r.paused = true
+			ctx = context.WithValue(ctx, crossRankPaused{}, s)
+		}
+	}
+	return ctx
 }
 
-func (r *crossRankTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (r *crossRankTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *crossRankTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)
+	if !ok || data.Err != nil {
+		return
+	}
+	r.arrived <- s
+	select {
+	case <-r.released:
+	case <-ctx.Done():
+	}
+}
 
 func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)

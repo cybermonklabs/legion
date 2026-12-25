@@ -1,11 +1,5 @@
 package supervise
 
-// The ends of a claim that records a session and no file that are charged nothing, and the log
-// lines the production check of dispatch://INFRA-4108 reads (the plan's "Log lines the production
-// check reads"). At the deploy, a claim caught in the loop runs a fresh agent an earlier release
-// spawned, which registers as another session on that release's plugin contract: the refusal
-// stands, and its end is charged nothing (the roll edge, spec R1 and the architect's answer D2).
-
 import (
 	"errors"
 	"fmt"
@@ -18,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The lines a production check reads, each by the words it is matched on: the launched line
-// whole, and each other line by its prefix, the words a check's query names.
 const (
 	launchedLine         = "supervise: launched"
 	goneForgetLine       = "supervise: the recorded session is found nowhere"
@@ -28,9 +20,6 @@ const (
 	rollEdgeLine         = "supervise: refused the registration of a process an earlier release started"
 )
 
-// prefixed is every record whose message begins with prefix, in the order they were written: a
-// line a check reads by its first words, which name it, where the words after them may still be
-// settled.
 func (l *logRecords) prefixed(prefix string) []loggedRecord {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -43,8 +32,6 @@ func (l *logRecords) prefixed(prefix string) []loggedRecord {
 	return matched
 }
 
-// carries is whether one of rec's attributes, the logger's own included, has the value value,
-// whatever its key.
 func (rec loggedRecord) carries(value string) bool {
 	for _, a := range rec.attrs {
 		if a.Value.String() == value {
@@ -54,7 +41,6 @@ func (rec loggedRecord) carries(value string) bool {
 	return false
 }
 
-// wantNamesTheLaunch is that rec names session and the launch's generation.
 func wantNamesTheLaunch(t *testing.T, rec loggedRecord, session string, generation uint64) {
 	t.Helper()
 	if !rec.carries(session) {
@@ -65,17 +51,6 @@ func wantNamesTheLaunch(t *testing.T, rec loggedRecord, session string, generati
 	}
 }
 
-// The roll edge: a claim that records a session and no file carries two of its three launch
-// failures, and its running process, which this daemon adopted at its boot, was spawned by an
-// earlier release. That process registers as another session on the earlier release's older plugin
-// contract. The fence still refuses it with the same-agent refusal (409), and writes the one
-// roll-edge line, which a production check reads because no launched line of this daemon run comes
-// before the refusal. The process's end — its death, or its registration deadline — is charged
-// nothing, so the claim does not fail, and the next launch takes one of R1's two ways: it resumes
-// the session by its id where the runtime finds it, or forgets it once where it does not. Every
-// other refused registration keeps its charge: a process of this release adopted at a restart,
-// which registers at the daemon's contract, and this daemon run's own resume by id that comes back
-// as another session. The row of this release's adopted process is today's behaviour whole.
 func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 	t.Parallel()
 	const failures = 2
@@ -85,7 +60,6 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 		c.Budgets.LaunchFailures = failures
 		return c
 	}
-	// refuse is the registration of otherSession on contract, which the fence refuses.
 	refuse := func(r *byIDRig, contract int) {
 		r.t.Helper()
 		r.connect()
@@ -102,14 +76,11 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 			r.t.Errorf("the refusal wrote %d lines starting %q; want %d", len(lines), rollEdgeLine, want)
 		}
 	}
-	// wantUncharged is the end of the refused process charged nothing: the claim keeps its two
-	// launch failures and has not failed.
 	wantUncharged := func(r *byIDRig) {
 		r.t.Helper()
 		r.wantBudgets(Budgets{LaunchFailures: failures})
 		r.wantNoFailure()
 	}
-	// wantCharged is the end charged as today: the third launch failure, which fails the claim.
 	wantCharged := func(r *byIDRig) {
 		r.t.Helper()
 		r.wantState(StateFailed)
@@ -197,15 +168,6 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 	})
 }
 
-// The supervise: launched line keeps `resumed`, true for every resume, and says in `resumedBy` how
-// the launch resumed: `file`, the file the claim records; `id`, the session the launcher or the
-// tmux runtime found by its id; `agent-lookup`, Oh My Pi's own lookup through a launcher without
-// one; or `none`, a fresh spawn. The forget line keeps the prefix a production check reads for a
-// session no store holds, and has one of its own for a forget through a launcher without the
-// lookup. The end of a start by Oh My Pi's own lookup that did not register writes a line naming the
-// session and the generation, and the roll edge's refusal writes a line of its own, naming the
-// recorded session, the registering one and the generation. The forget line of a claim that
-// records its file is today's.
 func TestTheLaunchedLineNamesTheWayTheLaunchResumed(t *testing.T) {
 	t.Parallel()
 	withFile := byIDClaim(StateQueued, 2)

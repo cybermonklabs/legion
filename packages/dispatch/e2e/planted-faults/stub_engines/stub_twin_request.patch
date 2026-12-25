@@ -1,0 +1,9 @@
+diff --git a/packages/dispatch/e2e/stub-engines.stub.e2e.ts b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
+--- a/packages/dispatch/e2e/stub-engines.stub.e2e.ts
++++ b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
+@@ -39,4 +39,5 @@
+ }, testInfo) => {
+   await readIssuePage(page, scene.issue, testInfo);
++  await page.evaluate(() => fetch("/api/v1/e2e-unrecorded").catch(() => undefined));
+   await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+ });

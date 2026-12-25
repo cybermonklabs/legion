@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// The period the seeded rows below fall in, and the two moments outside it: an access review
-// reads a closed period, so a row a second before it and a row an hour after it are both out.
 var (
 	grantLogSince  = time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 	grantLogUntil  = grantLogSince.Add(time.Hour)
@@ -24,16 +22,11 @@ var (
 	grantLogAfter  = grantLogUntil.Add(time.Hour)
 )
 
-// grantLogSeed is what seedGrantLog wrote, so each assertion names the row it is about.
 type grantLogSeed struct {
 	enrollment, otherEnrollment string
 	request, grant, credential  string
 }
 
-// seedGrantLog writes the rows a quarterly access review reads, directly rather than through the
-// request machine: the point of these tests is what ReadGrantLog joins, so the fixture spells out
-// every column it reads. The audit rows are written oldest first, which is also id order, and two
-// of them fall outside the period.
 func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -84,14 +77,8 @@ func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
 	return seed
 }
 
-// grantLogPage is the limit the reads below pass when they are not pinning paging itself: a page
-// far larger than the handful of rows seedGrantLog writes, so one read answers the whole seeded
-// period. ReadGrantLog requires a positive limit (store.ErrGrantLogLimit), so no read here can
-// leave it out.
 const grantLogPage = 100
 
-// readGrantLog is ReadGrantLog over the seeded period under grantLogPage, failing t on an error.
-// A query of its own period or its own limit keeps them.
 func readGrantLog(t *testing.T, st *store.Store, q store.GrantLogQuery) []store.GrantLogEvent {
 	t.Helper()
 	if q.Since.IsZero() {
@@ -107,8 +94,6 @@ func readGrantLog(t *testing.T, st *store.Store, q store.GrantLogQuery) []store.
 	return events
 }
 
-// sameJSON reports whether two JSON documents say the same thing, whatever order Postgres's jsonb
-// holds their keys in.
 func sameJSON(t *testing.T, got json.RawMessage, want string) bool {
 	t.Helper()
 	var a, b any
@@ -121,11 +106,6 @@ func sameJSON(t *testing.T, got json.RawMessage, want string) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// TestGrantLogReadsEveryRowOfThePeriodWithItsOwnIdentity pins what the access review reads: every
-// audit row of the period in id order, each naming the session it was written under, that
-// session's person, the service the broker verified for the request, the secrets and their
-// decisions, and the decision itself. A row that names no enrollment leaves the identity fields
-// empty and still carries its own detail, and a grant.moved row names a grant and no request.
 func TestGrantLogReadsEveryRowOfThePeriodWithItsOwnIdentity(t *testing.T) {
 	st := storetest.Open(t)
 	seed := seedGrantLog(t, st)
@@ -206,9 +186,6 @@ func TestGrantLogReadsEveryRowOfThePeriodWithItsOwnIdentity(t *testing.T) {
 	}
 }
 
-// TestGrantLogPagingAnswersEveryRowOnceAndNoneTwice pins the cursor the route pages a closed
-// period with: each page resumes after the last row's id, every row of the period comes back
-// exactly once, and a short page is the end.
 func TestGrantLogPagingAnswersEveryRowOnceAndNoneTwice(t *testing.T) {
 	st := storetest.Open(t)
 	seedGrantLog(t, st)
@@ -244,8 +221,6 @@ func TestGrantLogPagingAnswersEveryRowOnceAndNoneTwice(t *testing.T) {
 	}
 }
 
-// TestGrantLogReadsNothingOutsideItsPeriod pins the half-open period itself: a row written at
-// Until belongs to the next period, and one written before Since to the last.
 func TestGrantLogReadsNothingOutsideItsPeriod(t *testing.T) {
 	st := storetest.Open(t)
 	seedGrantLog(t, st)
@@ -273,8 +248,6 @@ func TestGrantLogReadsNothingOutsideItsPeriod(t *testing.T) {
 	}
 }
 
-// TestGrantLogRefusesAPageOfNoSize pins that the page's size is the caller's to state: a limit of
-// zero or less is refused, and the read answers no rows at all rather than a whole period's.
 func TestGrantLogRefusesAPageOfNoSize(t *testing.T) {
 	st := storetest.Open(t)
 	seedGrantLog(t, st)
@@ -289,10 +262,6 @@ func TestGrantLogRefusesAPageOfNoSize(t *testing.T) {
 	}
 }
 
-// TestGrantLogAnswersThePeriodWhateverPageTheCallerNames pins that the page's size bounds the
-// answer and nothing else: a limit far past anything the route sends — and far past the page
-// the store allocates for — still reads the period's rows, all of them and in the same order as
-// the ordinary page above. The store sizes its own allocation; the limit stays the SQL's.
 func TestGrantLogAnswersThePeriodWhateverPageTheCallerNames(t *testing.T) {
 	st := storetest.Open(t)
 	seedGrantLog(t, st)

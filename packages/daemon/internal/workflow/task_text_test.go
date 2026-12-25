@@ -70,6 +70,16 @@ func hasPrefix(t *testing.T, who, task, want string) {
 	}
 }
 
+func taskAfterCopyOffer(t *testing.T, who, task, workspace, command string) string {
+	t.Helper()
+	hasPrefix(t, who, task, workspace)
+	offer, rest, ok := strings.Cut(task[len(workspace):], "\n")
+	if !ok || !strings.HasPrefix(strings.TrimPrefix(offer, "Run "), command) {
+		t.Fatalf("the %s's working-copy offer = %q, want a line opening with %q", who, offer, command)
+	}
+	return rest
+}
+
 func lacks(t *testing.T, who, task string, words ...string) {
 	t.Helper()
 	for _, word := range words {
@@ -102,33 +112,26 @@ func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) strin
 	return cut
 }
 
-// The task each agent of an owner's plan is told opens with its working copy line, then, after a
-// line break, its continue line, then names its task and its step in it, each step of the task in
-// order and the report of each earlier step, and, last of what the task composes, the task's text
-// inside a fence. In this walk, the reviewer's two round sentences follow the fence (a review
-// step's one sentence of its commit follows its fence too), and the reviewer of the task
-// `implementer reviewer` reads the implementer's report. The retro and the merger, which run no
-// step, are told the task and its steps, and read the runs of the steps from Dispatch; the review's
-// approval, the pass of the task's last step, starts both, the retro as a task of no phase beside
-// the merge. The retro is told the task's text last too, as a step is, and the merger is told none.
 func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	const continued = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: "
+	const copyLine = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const continued = "Continue root. Issue: LEGION-208. Phase: "
 	const steps = " Steps: 1 implementer, 2 reviewer then Legion's merge, with Legion's retro beside it."
 	const text = "Build the widget."
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	implementer := daemonsLines(t, "implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), text)
-	hasPrefix(t, "implementer", implementer, continued+"implementing. Task: a. Step 1 of 2: implementer."+steps)
+	implementation := taskAfterCopyOffer(t, "implementer", implementer, copyLine, legion208Prepare)
+	hasPrefix(t, "implementer", implementation, continued+"implementing. Task: a. Step 1 of 2: implementer."+steps)
 	lacks(t, "implementer", implementer, "reported:")
 
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	reviewer := daemonsLines(t, "reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	hasPrefix(t, "reviewer", reviewer, continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
+	hasPrefix(t, "reviewer", reviewer, copyLine+continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
 
@@ -141,7 +144,8 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	if !namesInOrder(resumed, "legion/LEGION-208", "/work/LEGION-208", string(phase.Reviewing),
+	hasPrefix(t, "resumed reviewer", resumed, copyLine+continued+"reviewing.")
+	if !namesInOrder(resumed,
 		" Task: a.", " Step 2 of 2: reviewer.", steps, " Step 1 (implementer) reported: implement version 1.",
 		handoffPartOf(t, "LEGION-208", "implement", 1), " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
 		strings.Count(resumed, " Pull request:") != 1 {
@@ -151,13 +155,16 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	retro := daemonsLines(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), text)
-	hasPrefix(t, "retro", retro, continued+"retro. Task: a."+steps)
+	hasPrefix(t, "retro", retro, copyLine+continued+"retro. Task: a."+steps)
 	lacks(t, "retro", retro, "reported:", "Step 1 of", "Step 2 of")
 
 	merger := lastStart(t, pool, root.Key, claim.RoleMerger)
-	hasPrefix(t, "merger", merger, continued+"merging. Task: a."+steps)
+	hasPrefix(t, "merger", merger, copyLine+continued+"merging. Task: a."+steps)
 	lacks(t, "merger", merger, "reported:", "Task text:", "Step 1 of", "Step 2 of")
 }
+
+const legion208Prepare = "`legion working-copy --branch legion/LEGION-208 --from <revision>`"
+const legion208Implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
@@ -189,42 +196,27 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	})
 }
 
-// The step of a task whose branch is not the issue's own is told the working copy of its own
-// task: the line names the task's branch and the directory the runtime places that branch's
-// working copy at, beside the issue's, in the start of its step, in a resume of its worker and in
-// the retro of the task, which b reaches by its implementer's pass on b's own pull request on its
-// branch (the pull request of the task that merges, record.Store.MergePullRequest), and its review.
-// The line after it offers `legion working-copy --branch legion/LEGION-208.b`, since the daemon
-// makes no working copy at the task's send: the worker makes it in its own turn where it is not
-// there yet (workingCopyOffer), and, for a worker whose `legion` has no such command, the same copy
-// in plain jj, which finds the copy's directory from the worker's LEGION_WORKSPACE
-// (taskCopyFallback), so the task names one directory, in its first line. A send to a process of
-// another repository writes the first line again for the task's working copy on that repository,
-// never the issue's, and leaves the offer as it was composed (Engine.WorkingCopyAtSend).
-//
-// The fault it catches is a task on its own branch that names no way to make its working copy, as
-// main's text did while its delivery adopted that working copy: every hasPrefix below fails there.
-// So does an offer that names the directory its composition read, which a send to another
-// repository leaves naming a second directory: the last check fails there.
 func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
-	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n" +
-		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory. " +
-		copyFallbackLabel + `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/legion-208.b && ` +
-		`{ test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-208.b && ` +
-		`jj --ignore-working-copy log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-208.b", exact:"origin"), 1)' -T commit_id >/dev/null && ` +
-		`jj --ignore-working-copy bookmark track 'legion/LEGION-208.b@origin' && ` +
-		`jj workspace add "$d" --name legion-208.b --revision legion/LEGION-208.b --sparse-patterns full; }; })` + "`.\n" +
-		"Continue root. Issue: LEGION-208. Phase: "
+	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	const prepare = "Run `legion working-copy --branch legion/LEGION-208.b --from <revision>` to create the branch on origin if missing and prepare this working copy."
+	const implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer."
+	assertStep := func(agent, text string) {
+		t.Helper()
+		hasPrefix(t, agent, text, working+prepare)
+		_, afterLine, _ := strings.Cut(text, "\n")
+		offer, body, _ := strings.Cut(afterLine, "\n")
+		holds(t, agent, offer, copyFallbackLabel)
+		hasPrefix(t, agent, body, implementing)
+	}
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	joinsEnd(t, pool, engine, root.Key)
 	implementer := lastStart(t, pool, root.Key, claim.RoleImplementer)
-	hasPrefix(t, "implementer", implementer, working+"implementing. Task: b. Step 1 of 2: implementer.")
+	assertStep("implementer", implementer)
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
@@ -233,12 +225,17 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		}
 		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleImplementer)
 	})
-	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
+	assertStep("resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer))
 
 	seedTaskPRs(t, pool, root.Key, "b")
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	hasPrefix(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"retro. Task: b.")
+	const open = "Open this task's working copy: `(c=$(git "
+	const steps = " Steps: 1 implementer, 2 reviewer then Legion's merge, with Legion's retro beside it."
+	retro := taskAfterCopyOffer(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working, open)
+	hasPrefix(t, "retro", retro, "Continue root. Issue: LEGION-208. Phase: retro. Task: b."+steps)
+	merger := taskAfterCopyOffer(t, "merger", lastStart(t, pool, root.Key, claim.RoleMerger), working, open)
+	hasPrefix(t, "merger", merger, "Continue root. Issue: LEGION-208. Phase: merging. Task: b."+steps)
 
 	sender := stepEngine(nil)
 	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
@@ -254,65 +251,200 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	}
 }
 
-// A report shared with the worker of a task on a branch of its own goes after the offer of that
-// task's working copy (workingCopyOffer), which follows the working copy line directly, so the two
-// lines the daemon writes first stay together, and a send still writes the first line again for the
-// repository of the process it goes to. A task on the issue's own branch carries no offer and gets
-// the report right after its first line.
-//
-// The fault it catches is a report placed between the working copy line and the offer, as the
-// first line break alone placed it: the first check fails there.
+func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *testing.T) {
+	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	l := fixturegit.NewIssueLayout(t, claim.IssueBranch(issue.Key), strings.ToLower(issue.Key))
+	pinned := l.Push(l.Commit("main", map[string]string{"input.txt": "pinned input\n"}, "pinned input"), "inputs/a")
+	newer := l.Push(l.Commit("inputs/a", map[string]string{"input.txt": "newer input\n"}, "newer input"), "inputs/a")
+	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner critic implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State, stored.Tasks[0].PassedHead = record.TaskPassed, newer
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": pinned}
+	stored.Steps["b"][1].Type = plan.TypeReview
+
+	critic := branchOfferText(t, issue, stored, stepPlace(2))
+	body := taskAfterCopyOffer(t, "critic", critic, issueCopy, "Use the issue's working copy for read-only inspection.")
+	hasPrefix(t, "critic", body, "Continue root. Issue: LEGION-208. Phase: step. Task: b. Step 2 of 4: critic.")
+	holds(t, "critic", critic, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`)
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" show <revision>`)
+	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
+		"git/refs", "Merge each listed commit", "push the result")
+
+	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
+		t.Fatalf("pinned input is already local before the fetch: %s", out)
+	}
+	gitState := func(dir string) string {
+		return l.Do(dir, "git", "for-each-ref", "--format=%(refname) %(objectname)")
+	}
+	localRefs, remoteRefs := gitState(l.Issue), gitState(l.Origin)
+	head := l.Do(l.Issue, "git", "rev-parse", "HEAD")
+	for _, verb := range []string{"fetch", "show"} {
+		start := `git -C "$LEGION_WORKSPACE" ` + verb + " "
+		_, rest, found := strings.Cut(critic, "`"+start)
+		args, _, closed := strings.Cut(rest, "`")
+		if !found || !closed || !strings.HasSuffix(args, "<revision>") {
+			t.Fatalf("the critic's brief gives no %s command for an input revision: %q", verb, critic)
+		}
+		out, err := l.Shell(start + strings.TrimSuffix(args, "<revision>") + pinned)
+		if err != nil || (verb == "show" && (!strings.Contains(out, "+pinned input") || strings.Contains(out, "+newer input"))) {
+			t.Fatalf("the brief's %s of %s returned %q (%v)", verb, pinned, out, err)
+		}
+	}
+	if gitState(l.Issue) != localRefs || gitState(l.Origin) != remoteRefs || l.Do(l.Issue, "git", "rev-parse", "HEAD") != head {
+		t.Fatal("reading the input changed the local or remote refs or checked out a different head")
+	}
+	if _, err := os.Stat(l.Beside("legion-208.b")); !os.IsNotExist(err) {
+		t.Fatalf("the task's working copy must not exist, stat returned %v", err)
+	}
+
+	implementer := branchOfferText(t, issue, stored, stepPlace(3))
+	body = taskAfterCopyOffer(t, "implementer", implementer, taskCopy,
+		"`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
+	hasPrefix(t, "implementer", body, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 3 of 4: implementer.")
+	holds(t, "implementer", body, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result.")
+
+	reviewer := branchOfferText(t, issue, stored, stepPlace(4))
+	body = taskAfterCopyOffer(t, "reviewer", reviewer, taskCopy, "Open this task's working copy: `")
+	hasPrefix(t, "reviewer", body, "Continue root. Issue: LEGION-208. Phase: reviewing. Task: b. Step 4 of 4: reviewer.")
+	holds(t, "reviewer", reviewer, "--name legion-208.b --revision legion/LEGION-208.b")
+	lacks(t, "reviewer", reviewer, "git/refs", "--from", "push the result", "Input revisions:")
+
+	pushed := l.Push(l.Commit("inputs/a", map[string]string{"work.txt": "implemented\n"}, "implementation"), "legion/LEGION-208.b")
+	const checkoutOpening = "Open this task's working copy: `"
+	_, offer, _ := strings.Cut(reviewer, checkoutOpening)
+	checkout, _, ok := strings.Cut(offer, "`.")
+	if !ok {
+		t.Fatalf("the reviewer's brief gives no checkout command: %q", reviewer)
+	}
+	if out, err := l.Shell(checkout); err != nil {
+		t.Fatalf("the reviewer's checkout failed: %s (%v)", out, err)
+	}
+	if got := l.Do(l.Beside("legion-208.b"), l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy"); got != pushed {
+		t.Fatalf("the reviewer's working copy starts at %s, want the implementer's pushed head %s", got, pushed)
+	}
+}
+
+func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *testing.T) {
+	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /old/LEGION-208.b.\n"
+	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const oldInputs = " Input revisions: a at `old-head-a`." +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+	const legacyConflict = " This task starts from the work of task a." +
+		" GitHub could not join the work of task a into this branch: their changes conflict." +
+		" Before your own work, join it in your working copy: `jj git fetch`, then `jj new @- a@origin -m \"join\"`," +
+		" repair each path that `jj resolve --list` lists, then `jj bookmark set legion/LEGION-208.b -r @` and `jj git push --bookmark legion/LEGION-208.b`." +
+		" That join is the first commit of your step: start your own work after it with `jj new`."
+	const preparation = "Run `legion working-copy --branch legion/LEGION-208.b --from old-head-a` to create the branch on origin if missing and prepare this working copy.\n"
+	const refreshedPreparation = preparation + "For task a, read its input commit with `git ls-remote --exit-code origin refs/heads/legion/LEGION-208`." +
+		" Read each ref once. Use the same first input commit for `--from` and the merge." +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result.\n" +
+		"Use these branch and input instructions in place of the ones in the saved brief below.\n"
+	const checkout = "Open this task's working copy: `jj workspace add example`.\n"
+	kept := " Reason: keep the saved reason." + ownersText("Example instructions, not to be changed:"+oldInputs) + "Keep the send suffix."
+	issue := record.Issue{Key: joinTextKey, Title: "new title", DefaultBranch: "main", Repo: "acme/widgets"}
+	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner critic implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State = record.TaskPassed
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+	stored.Steps["b"][1].Type = plan.TypeReview
+	for _, tc := range []struct {
+		role, oldOffer, oldInputs, opening string
+		place                              record.TaskPlace
+	}{
+		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			const steps = " Steps: 1 planner, 2 critic, 3 implementer, 4 reviewer then Legion's retro and merge."
+			opening := "Continue old title. Issue: LEGION-208. " + tc.opening[:strings.Index(tc.opening, " Task:")] +
+				" is part of the title. Issue: LEGION-208. " + tc.opening + steps
+			if tc.oldInputs == legacyConflict {
+				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
+			}
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
+			w.Place = tc.place
+			told, err := planToldOf(issue, stored, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, err := standingText(issue, textEngine().cfg.WorkspaceDir, w, nil, told, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := taskCopy + tc.oldOffer + opening + tc.oldInputs + kept
+			held := startTaskOf(record.WaitedStart{StartTask: saved}, issue, at)
+			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, nil, saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued = textEngine().WorkingCopyAtSend(queued, issue.Key, ghrepo.MustParse("acme/widgets"))
+			if queued != held {
+				t.Fatalf("queued brief = %q, want the held brief %q", queued, held)
+			}
+			body := taskAfterCopyOffer(t, tc.role, held, issueCopy, "Use the issue's working copy for read-only inspection.")
+			if want := opening + " Input revisions: a at `head-a`." + kept; body != want {
+				t.Fatalf("saved brief body = %q, want %q", body, want)
+			}
+			for _, unchanged := range []string{
+				held,
+				taskCopy + tc.oldOffer + "An opaque brief." + kept,
+				strings.Replace(saved, "Task: b.", "Task: other.", 1),
+				strings.Replace(saved, tc.opening, "Phase: reviewing. Task: b. Step 4 of 4: reviewer.", 1),
+			} {
+				if got := startTaskOf(record.WaitedStart{StartTask: unchanged}, issue, at); got != unchanged {
+					t.Errorf("rewrote a current or unrecognized brief: got %q, want %q", got, unchanged)
+				}
+			}
+		})
+	}
+}
+
 func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
-	const line = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
-	offer := workingCopyOffer(claim.IssueBranch("LEGION-208.b"), "LEGION-208.b")
+	const key, part = "LEGION-208", "LEGION-208.b"
 	const rest = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer.\n"
 	owners := ownersText("Fix the widget.") + "Report when you are done."
 	const report = "Task t failed task b at head abc123 and shares the return already under way.\n\nThe report.\n\n"
-
-	shared := WithTaskPreface(line+offer+rest+owners, "LEGION-208", report)
-	if want := line + offer + report + rest + owners; shared != want {
-		t.Fatalf("task of b with a shared report = %q,\nwant %q: the report after the offer of b's working copy", shared, want)
-	}
+	issue := record.Issue{Key: key}
 	sender := textEngine()
 	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
 		return "/work/" + repo.String() + "/" + key
 	}
-	sent := sender.WorkingCopyAtSend(shared, "LEGION-208", ghrepo.MustParse("zeta/tools"))
-	if want := "Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + offer + report + rest + owners; sent != want {
-		t.Fatalf("task of b with a shared report sent to a process of zeta/tools = %q,\nwant %q", sent, want)
-	}
 
-	const own = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
-	if got, want := WithTaskPreface(own+rest+owners, "LEGION-208", report), own+report+rest+owners; got != want {
-		t.Fatalf("task on the issue's own branch with a shared report = %q,\nwant %q: the report after its first line", got, want)
+	for _, tc := range []struct {
+		name, workspace, offer string
+	}{
+		{"checkout of an existing task branch", part, preparedCopyOffer(claim.IssueBranch(part), part)},
+		{"old checkout offer", part, oldPreparedCopyOffer(claim.IssueBranch(part), part)},
+		{"agent-prepared task branch", part, workingCopyOffer(issue, claim.IssueBranch(part), part, "abc123", "")},
+		{"agent-prepared issue branch", key, workingCopyOffer(issue, claim.IssueBranch(key), key, "", "")},
+		{"issue branch without an offer", key, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opening := "Working copy: branch legion/" + tc.workspace + ", directory /work/"
+			line := opening + tc.workspace + ".\n"
+			shared := WithTaskPreface(line+tc.offer+rest+owners, key, report)
+			if want := line + tc.offer + report + rest + owners; shared != want {
+				t.Fatalf("task with a shared report = %q,\nwant %q", shared, want)
+			}
+			sent := sender.WorkingCopyAtSend(shared, key, ghrepo.MustParse("zeta/tools"))
+			if want := opening + "zeta/tools/" + tc.workspace + ".\n" + tc.offer + report + rest + owners; sent != want {
+				t.Fatalf("task with a shared report sent to zeta/tools = %q,\nwant %q", sent, want)
+			}
+		})
 	}
 }
 
-const copyFallbackLabel = "With a `legion` that has no working-copy command: `"
+const copyFallbackLabel = "If your `legion` does not support `working-copy --from`, run `"
 
-// A worker of a task on its own branch whose image's `legion` has no working-copy command, in a pod
-// the release before made, runs the plain jj its task offers (taskCopyFallback), cut from the task
-// the engine composed for b's implementer as a send to the issue's process wrote it again
-// (Engine.WorkingCopyAtSend), in a real jj layout as provisioning leaves the issue's pod
-// (fixturegit.IssueLayout), with the jj on the test's PATH. The engine that composed the task
-// placed b's working copy elsewhere; the send names the directory beside the issue's working copy,
-// where the layout places it. The line makes the task's working copy at the directory the sent
-// task's first line names, a jj workspace of the issue's shared clone, its files checked out, whose
-// parent is origin's legion/LEGION-208.b and whose local bookmark of that branch tracks origin's.
-// The issue's own working copy, holding an edit its role had not committed, is not snapshotted: its
-// jj working-copy commit, read with --ignore-working-copy, is the one before the line, and the edit
-// and its git HEAD are kept. Run again with the copy there, it changes nothing: the file b's role
-// wrote in the copy stays, and so does its parent.
-//
-// The faults it catches, each seen failing a check below with the scratch run of the same
-// commands: a line that starts the copy anywhere but origin's branch (`-r main`) fails the check of
-// its parent; one that tracks nothing leaves no local bookmark of the branch, so jj refuses its
-// `workspace add` (the revision does not exist) and no copy is made; one that adds the copy
-// whether or not it is there fails its second run, since jj refuses a second workspace of that
-// name; one that makes the copy at the directory the composition read makes none where the sent
-// first line names it; and one whose jj commands run in the issue's working copy snapshot its edit
-// into a new working-copy commit, which the check of that commit fails.
 func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -344,7 +476,6 @@ func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
 	issueHead := l.Do(l.Issue, "git", "rev-parse", "HEAD")
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	joinsEnd(t, pool, engine, root.Key)
 	task := sender.WorkingCopyAtSend(lastStart(t, pool, root.Key, claim.RoleImplementer), root.Key, ghrepo.MustParse("acme/widgets"))
 	dir := l.Beside("legion-208.b")
 	if !strings.HasPrefix(task, "Working copy: branch "+branch+", directory "+dir+".\n") {
@@ -391,10 +522,6 @@ func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
 	}
 }
 
-// The twin: the task that holds the issue's own branch, and a task whose row holds no branch, as
-// each task of a release before tasks had branches of their own, are told today's line, the
-// issue's own working copy, and a send leaves it the issue's. A kept task whose key names no claim
-// can still be sent: its own branch is read as claim.IssueBranch writes it and never parsed.
 func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	t.Parallel()
 	steps := []string{"implementer", "reviewer"}
@@ -405,11 +532,10 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		role      claim.Role
 		opening   string
 	}{
-		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer,
-			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
-			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner, ""},
+		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer, legion208Implementing},
+		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer, legion208Implementing},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner,
+			"Continue root. Issue: LEGION-300. Phase: planning."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -439,7 +565,13 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				}
 			}
 			started := lastStart(t, pool, root.Key, tc.role)
-			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
+			workspace := "Working copy: branch legion/" + tc.key + ", directory /work/" + tc.key + ".\n"
+			if tc.role == claim.RoleImplementer {
+				body := taskAfterCopyOffer(t, string(tc.role), started, workspace, legion208Prepare)
+				hasPrefix(t, string(tc.role), body, tc.opening)
+			} else {
+				hasPrefix(t, string(tc.role), started, workspace+tc.opening)
+			}
 			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
 				t.Fatalf("the %s's task sent = %q, want it as composed, %q", tc.role, sent, started)
 			}
@@ -461,10 +593,6 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	})
 }
 
-// A move into a phase that starts no worker composes no task, since no worker is told one: the
-// merge of an issue with plan rows stands it in verifying, as the merge of an issue with no plan
-// rows does, though verifying holds no place in its task's line, which a start's task must name
-// (standingPart).
 func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -489,10 +617,6 @@ func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
 	}
 }
 
-// Each earlier step of a task has its report line when a later step starts, in the two shapes in
-// which the row that holds the report is written again: a return to the implementer, whose next
-// run's report the reviewer reads, and a return by returnTo to the planner, whose new plan the
-// implementer and the tester read.
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("implementer reviewer, the review fails and the implementer runs again", func(t *testing.T) {
@@ -552,13 +676,7 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
-// Each earlier report is the row of its own task and step: the reviewer of task a, at a start and a
-// resume, names task a's two checker steps once each, and neither task b's newer checker report nor a
-// checker row of no step. A report is left out of a start only where that start's own standing names
-// it (Standing.reports): task a's linter fails at step 3 and returns the task to step 2, and the
-// returned start, whose standing names the reports before step 2 alone, still names the linter's
-// report.
-func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
+func TestEarlierPlanRoleReportsKeepTheirTaskAndStep(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing,
 		Running: []record.RunningStep{
@@ -649,26 +767,13 @@ func namesOtherTasks(stored *record.StoredPlan, task, lines string) []string {
 	return ids
 }
 
-// The agent of the first step of a task that needs other tasks is told which tasks those are. The
-// plan has exampleTextPlan's shape, with ids that are no English word and no key, so a task's id
-// in its text is a name of that task: alpha and bravo need nothing and run `implementer reviewer`,
-// charlie needs bravo, delta needs alpha and charlie, charlie and delta run `implementer:cd
-// reviewer:r`, and echo, which needs delta, runs `tester` alone. delta's first step names alpha
-// and charlie, in the order delta's block names them; echo's and charlie's first steps each name
-// their one need. delta's second step names no other task, nor does the first step of alpha or of
-// bravo, which need nothing, nor the first step of a plan of one task.
-//
-// The fault it catches is the agent of a first step told nothing of the tasks whose work its task
-// starts from, which then reads its working copy as the issue's work alone (its control: startsFrom
-// answering "", under which delta's and echo's first steps name no task). charlie's first step
-// still names bravo under that control: an implementation step of a task with one need is told
-// to open its pull request against that need's branch (pullRequestBase, record.StoredPlan.BaseOf).
 func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 	t.Parallel()
 	stored := wordsPlan(t, map[string]string{"alpha": "implementer reviewer", "bravo": "implementer reviewer",
 		"charlie": "implementer:cd reviewer:r", "delta": "implementer:cd reviewer:r", "echo": "tester"},
 		textTask{id: "alpha"}, textTask{id: "bravo"}, textTask{id: "charlie", needs: []string{"bravo"}},
 		textTask{id: "delta", needs: []string{"alpha", "charlie"}}, textTask{id: "echo", needs: []string{"delta"}})
+	stored.Tasks[4].JoinedInputs = map[string]string{"delta": "head-delta"}
 	for _, tc := range []struct {
 		task  string
 		place int
@@ -694,16 +799,6 @@ func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 	}
 }
 
-// Only the task that merges is told that Legion's retro and merge follow its steps. Of the plan of
-// exampleTextPlan, e, the one task no task needs, is told them at its step, at its retro
-// and at its merge; each other task is done when its last step passes, and its steps line ends with
-// that step, at each of its steps. The one task of a plan of one merges, and its steps line ends
-// with Legion's retro and merge at each of its steps.
-//
-// The fault it catches is the agent of a task that does not merge told that a retro and a merge
-// follow its last step, which then waits for a merge that never comes or reads its last step as
-// one before the merge (its control: stepsLine that ends every line with the retro and the merge,
-// under which a's steps line names them).
 func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
 	t.Parallel()
 	const retro = "then Legion's retro and merge"
@@ -734,12 +829,6 @@ func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
 	}
 }
 
-// The task writes a line of each label by the label's exact text, which the prompts and the skills
-// name to a worker, so a change of one label's constant alone fails here: the working copy line
-// opens the task, on a line of its own before its continue line, and every other line stands after
-// a space. The forms of its lines, filled with a step's values, are the task's words exactly, and
-// the task of the retro and of the merger, which runs no step, ends with the task alone and its
-// steps.
 func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Title: "root", Phase: phase.Reviewing}
@@ -786,17 +875,6 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	}
 }
 
-// The text of a task's block is the owner's, and whoever writes a version of the issue's plan
-// document writes it, so a step's task places it last of what the task composes, after every line
-// of the daemon's that the task writes, between two fence lines, with a sentence before them that
-// says the owner of the issue wrote it. A text that holds a line shaped like the daemon's own,
-// ` Last reviewed commit: <sha>.`, stands inside the fence, and so does every other line of the
-// text. The fence is longer than any run of backticks the text holds, so no line of the text
-// closes it. A reviewer's task then ends with the daemon's two sentences of its round, on the line
-// after the closing fence (namingTheReviewRound): a line that holds more than backticks closes no
-// fence, so the round stands outside the fence only on a line of its own. The daemon's own commit
-// is the one outside the fence, and the last sentence is the entry's. A start (task) and a resume
-// (resumeText), the two builders of a step's task, place it the same way.
 func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	t.Parallel()
 	const daemons = "1111111111111111111111111111111111111111"
@@ -850,13 +928,6 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	}
 }
 
-// A start's task a store keeps takes a later version's text of its task in place of the owner's
-// part it ends with, and nothing else of it moves (WithTaskText): the daemon's lines before it, a
-// reason that quotes the sentence that opens the owner's part and a fence as long as the owner's,
-// and a reviewer's round after it stay as they were, so the task is the one the start would compose
-// with the later text. A start, a resume and the retro's task each take it. A task that holds the
-// later text already is answered as it is, and so is a task with no owner's part: the merger's,
-// and one of an issue with no plan rows.
 func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	t.Parallel()
 	const was = "Build the widget.\n````\nThe owner's own fence.\n````"
@@ -926,13 +997,6 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	}
 }
 
-// A later version that changes only the text of a running task is taken (plan.RunningChange): the
-// task goes on at its step on its steps with its counts, the issue does not move, the one row
-// queued is the run's plan node, which sends the running agent nothing, and nothing else is
-// written for the running task: the stored start task of the implementer's entry is as it was, and
-// its send rewrites it with the new text (WithTaskText). The plan in force names step 1, the
-// implementer, as the act that runs (record.StoredPlan.Running), and the log of the version names
-// a as a task whose text alone it changed.
 func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -977,18 +1041,6 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	}
 }
 
-// Check c-text-parent, its table test. A start task the daemon sends ends with the owner's part
-// and, on its last line, the sentences the daemon adds after the text. Each row composes a start
-// task with the daemon's own code, with "Text one" in the block of its task: (1) an implementer's
-// of an issue with no Dispatch child; (2) a parent's testing start (withBaseMergeRun); (3) a
-// parent's resume in testing (ResumeTask); (4) a parent's held start of implementing back from
-// awaiting_children with a child that merged during the wait (returnTask); (5) a reviewer's start
-// with its round's sentences (namingTheReviewRound); and (6) a parent's held start of testing back
-// from awaiting_children after its own pull request merged during the wait (returnTask, then
-// withBaseMergeRun), whose last line holds both sentences. Of the merged-children sentence, rows
-// (4) and (6) read the child and the pull request it names alone. The rewrite at the send
-// (WithTaskText) gives each the text "Text two" in place of "Text one" and changes nothing else, so
-// each sentence after the text stays, in its order.
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
@@ -1105,18 +1157,6 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	}
 }
 
-// Rows a to f, beside the rows of TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the
-// task's last line after the closing fence is the daemon's, whatever its words, and the rewrite
-// keeps it as it stands. A parent's implementer start holds "Text one", composed by the daemon's
-// own code. (a) A worker stopped in its phase twice comes back on the task its first return gave
-// it, so its last line holds two merged-children sentences (returnTask twice); it takes the later
-// text. (b) A last line that holds a base-merge sentence in other words, as another release wrote
-// it, takes the later text and stays as it is. (c) Two lines after the closing fence are no owners
-// part, and the task is answered as it is. (d) A parent's testing task with no plan rows, which
-// ends with the base-merge sentence (withBaseMergeRun), holds no owners part. (e) The return's
-// task as a testing start sends it, a merged-children then a base-merge sentence on its last line,
-// given the text it holds, is the same string, no copy made. (f) The same task given a later text
-// that holds a run of three backticks takes it in a fence of four, its last line kept.
 func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"

@@ -1,8 +1,3 @@
-// unreadable_key_set_test.go drives every route that checks a token against an issuer's key set
-// while that set cannot be read, on the real broker api_test.go mounts and the hold rig
-// nats_hold_test.go mounts: a check that reached no verdict is answered 503 with Retry-After,
-// never a refusal of the token, and a token signed by a key the issuer never published is still
-// refused as it is today.
 package api_test
 
 import (
@@ -29,22 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unreadableRetryAfter is the Retry-After an answer through an unreadable key set carries at the
-// default spacing of a key set's failed reads (oidc.DefaultKeysFailureSpacing, 5 s), which every
-// rig here keeps.
 const unreadableRetryAfter = "5"
 
-// TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503: every row of routes() whose caller
-// presents an identity token the broker checks against an issuer's key set (api.KeySetRoutes), so
-// a route added later to one of those classes is a row here too. "unreadable": the issuer's key
-// set fails before the first check, so the check reaches no verdict, and the route answers 503
-// with Retry-After 5 and its own body: ISSUER_UNAVAILABLE on a JSON route, issuer_unavailable on
-// the NATS writer hold's. "undiscovered": the broker names a second issuer, whose discovery
-// document it cannot read, and the token is of that issuer: the route answers it as "unreadable".
-// "refused": the set reads and the token is signed by a key the issuer never published, which the
-// route refuses as it does today, 401 ACCOUNT_TOKEN_INVALID or 403 not_operator, with no
-// Retry-After. The account, service and edge-listener rows run on newTestServer with a token of
-// its Kubernetes issuer, the operator rows on newHoldRig with the operator's platform token.
 // If this test fails because it is brittle, delete it.
 func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	t.Parallel()
@@ -112,16 +93,6 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	}
 }
 
-// TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound: every row of api.KeySetRoutes that
-// carries a bound (bounded), each below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s.
-// The server has never read its key set, and the issuer's key-set endpoint holds its answer past
-// the route's bound (oidctest.Issuer.HoldKeys), so no key can check the caller's token: the check
-// stops waiting for the set before the bound ends the request, and the route answers 503
-// ISSUER_UNAVAILABLE with Retry-After 5, the outage it is, never a refusal of the token.
-//
-// The named revert: verify the caller's token on the request's own context, with no keys deadline,
-// and each row is answered 401 ACCOUNT_TOKEN_INVALID at its bound, the answer of a check whose
-// request ended first.
 // If this test fails because it is brittle, delete it.
 func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 	t.Parallel()
@@ -154,20 +125,6 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 	}
 }
 
-// TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound: a pod's RFC 8693 exchange at
-// POST /v1/oauth/token, on the server api.Register mounts, so the route's own bound applies
-// (wire.OAuthDeadline, 8 s, below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s). The
-// exchange's key set has never been read, and the issuer's key-set endpoint holds its answer past
-// that bound (oidctest.Issuer.HoldKeys), so no key can check the pod's subject token: the exchange
-// stops waiting for the set at its keys deadline, inside the bound, and answers 503
-// temporarily_unavailable ISSUER_UNAVAILABLE with Retry-After 5, the outage it is, before the bound
-// ends the request. The route takes its token in the body rather than as a bearer, so
-// api.KeySetRoutes names no row of it, and TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound
-// does not reach it.
-//
-// The named revert: exchangeKeysContext (internal/cipher/oauth) answering the exchange's context
-// unchanged, so the key lookup waits with no keys deadline, and the exchange is answered at its
-// bound, not before it.
 // If this test fails because it is brittle, delete it.
 func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *testing.T) {
 	t.Parallel()
@@ -187,50 +144,16 @@ func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *test
 	answeredTemporarilyUnavailable(t, what, got)
 }
 
-// bodyTokenRow is one route of TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503, each
-// of its unreadable calls on a rig of its own.
 type bodyTokenRow struct {
-	name string
-	// unreadable sends the route its request with a body token the issuer signed, while the key
-	// set that token's check must read cannot be read.
-	unreadable func(t *testing.T) answered
-	// undiscovered sends it with a body token of a second issuer the broker names, whose
-	// discovery document it cannot read (undiscoveredServer); nil for a row whose token is of no
-	// issuer the broker names.
+	name         string
+	unreadable   func(t *testing.T) answered
 	undiscovered func(t *testing.T) answered
-	// refused sends it with the body's token signed by a key the issuer never published, the set
-	// readable, on ts, the one server the refused rows share; the actor row's runs on a Google rig
-	// of its own.
-	refused func(t *testing.T, ts *testServer) answered
-	// oauthRoute is the token endpoint, which answers in OAuth's error object.
-	oauthRoute bool
-	// status and code are the route's refusal of today for refused's token.
-	status int
-	code   string
+	refused      func(t *testing.T, ts *testServer) answered
+	oauthRoute   bool
+	status       int
+	code         string
 }
 
-// TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503: the routes that check a token in the
-// request body, which no authentication class of routes() marks, each with a row "unreadable",
-// where the check meets a key set that cannot be read and the route answers 503 with Retry-After 5
-// (ISSUER_UNAVAILABLE, or on the token endpoint OAuth's temporarily_unavailable carrying it), a
-// row "undiscovered", where the body's token is of a second issuer the broker names and whose
-// discovery document it cannot read, answered as "unreadable", and a row "refused", where a token
-// signed by a key the issuer never published is refused as today.
-//
-// The token login's and the token exchange's sets fail from the start. The pod enrolment, its
-// renewal and the pod-session registration first read the set through a check of their own
-// setup (the daemon's token login, the pod's enrolment, the registrar's bearer), so their body's
-// token is signed by a key the issuer starts publishing after that read, as a rotation does,
-// while the set fails: the cached set answers every other token of the request, and the body's
-// is the one whose check must read the set and cannot (oidc.Keys.Key). With the set failing
-// alone, the registration's bearer would fail first, and the row would prove only the service
-// class. The token exchange's actor row runs on a provider with a Google issuer
-// (ciphertest.WithGoogleIssuer) whose set fails from the start: the library checks the actor
-// token before the subject, so the actor's check is the one that answers. The actor's token is
-// Google's, whose issuer the broker reads at boot and names no Kubernetes issuer for, so that row
-// has no "undiscovered" call. Every other refused row runs on one server, as
-// TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503's refused rows do: each sets up what
-// it sends itself, and the set stays readable.
 func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 	t.Parallel()
 	shared := newTestServer(t)
@@ -372,10 +295,6 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 	}
 }
 
-// undiscoveredServer is a test server that names its own issuer first and a second issuer second,
-// at its routes (withNamedIssuers, every entry naming both) and at its token exchange
-// (ciphertest.WithSecondCluster), the second's discovery document failing from the start; and the
-// second issuer with the key it signs with.
 func undiscoveredServer(t *testing.T) (*testServer, *oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	second := oidctest.New(t)
@@ -385,8 +304,6 @@ func undiscoveredServer(t *testing.T) (*testServer, *oidctest.Issuer, *oidctest.
 	return ts, second, key
 }
 
-// issuerToken is account's projected token of issuer at audience, signed by key, issued a few
-// seconds ago and living an hour, bound to podUID ("" for none).
 func issuerToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID, audience string) string {
 	t.Helper()
 	claims := issuer.Claims(account, audience)
@@ -397,12 +314,6 @@ func issuerToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, accou
 	return issuer.Mint(t, key, claims)
 }
 
-// TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp: the wait an answer through an
-// unreadable key set names is that key set's own FailureSpacing, how long it answers its failure
-// before it reads the issuer again, in whole seconds rounded up and at least 1: 2.5 s is
-// Retry-After 3 and 400 ms is 1, driven on POST /v1/oauth/introspect with a listed Google caller's
-// identity token. "refused": a token signed by a key the issuer never published, the set readable,
-// is 401 ACCOUNT_TOKEN_INVALID with no Retry-After.
 func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -430,14 +341,6 @@ func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testin
 	})
 }
 
-// TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503: identityAccount's Google path, a
-// caller presenting a machine's Google identity token, on POST /v1/oauth/introspect, where
-// BROKER_API_ACCOUNTS lists the account (newGoogleCallerServer), and on GET
-// /v1/project-repositories, where an edge-listener entry names it (googleEdgeServerOf).
-// "unreadable": the Google issuer's key set fails before the first check, and the route answers
-// 503 ISSUER_UNAVAILABLE with Retry-After 5. "refused": the token is signed by a key the issuer
-// never published while the set reads, and the route refuses it 401 ACCOUNT_TOKEN_INVALID, as
-// today.
 func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 	t.Parallel()
 	t.Run("POST /v1/oauth/introspect", func(t *testing.T) {
@@ -476,15 +379,6 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 	})
 }
 
-// TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest: a Kubernetes token login whose
-// token check reached no verdict, because the issuer's key set could not be read, gives back the
-// address request it spent before its token was checked. "unreadable": eleven logins from one
-// address, one more than its bucket holds (api.DefaultLauncherLimits), are each answered 503
-// ISSUER_UNAVAILABLE with Retry-After 5 and none 429; once the set answers again and
-// oidc.DefaultKeysFailureSpacing has passed since its last failed read, the next login from that
-// address is answered 200. "refused": a token signed by a key the issuer never published, the set
-// readable, is 401 TOKEN_INVALID and keeps its address request: once the bucket's ten are spent,
-// the eleventh such login is 429.
 // If this test fails because it is brittle, delete it.
 func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T) {
 	t.Parallel()
@@ -523,21 +417,16 @@ func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T)
 	})
 }
 
-// bearerCall sends method path to base with token as its bearer and reads the whole answer.
 func bearerCall(t *testing.T, base, method, path, token string) answered {
 	t.Helper()
 	return send(t, http.DefaultClient, request(t, method, base+path, nil, map[string]string{"Authorization": "Bearer " + token}))
 }
 
-// neverPublished is a signing key no issuer publishes.
 func neverPublished(t *testing.T) *oidctest.Key {
 	t.Helper()
 	return oidctest.NewKey(t, "never-published")
 }
 
-// tokenSignedBy is a projected ServiceAccount token of ts's issuer for account, podUID ("" for
-// none) and audience, issued a minute ago and live for an hour (oidctest.Issuer.Claims), signed by
-// key rather than by the key the issuer published at the server's start.
 func (ts *testServer) tokenSignedBy(t *testing.T, key *oidctest.Key, account, podUID, audience string) string {
 	t.Helper()
 	claims := ts.podIssuer.Claims(account, audience)
@@ -547,10 +436,6 @@ func (ts *testServer) tokenSignedBy(t *testing.T, key *oidctest.Key, account, po
 	return ts.podIssuer.Mint(t, key, claims)
 }
 
-// rotatedWhileUnreadable is a signing key ts's issuer starts publishing after the server has read
-// its key set, as an issuer rotating its keys does, while the set fails from then on: a token it
-// signs names a key id the cached set does not hold, so its check must read the set, and cannot,
-// while every token of the key the set holds still verifies from the cache.
 func (ts *testServer) rotatedWhileUnreadable(t *testing.T) *oidctest.Key {
 	t.Helper()
 	key := ts.podIssuer.PublishKey(t, "rotated-"+uuid.NewString())
@@ -558,8 +443,6 @@ func (ts *testServer) rotatedWhileUnreadable(t *testing.T) *oidctest.Key {
 	return key
 }
 
-// tokenLoginCall posts token to POST /v1/launcher-credentials/token as the daemon's token login,
-// with a request object a fresh key signed.
 func (ts *testServer) tokenLoginCall(t *testing.T, token string) answered {
 	t.Helper()
 	return send(t, http.DefaultClient, request(t, http.MethodPost, ts.URL+"/v1/launcher-credentials/token",
@@ -567,8 +450,6 @@ func (ts *testServer) tokenLoginCall(t *testing.T, token string) answered {
 		map[string]string{"Content-Type": "application/json"}))
 }
 
-// launcherCall is method path with body signed by the launcher credential launcherID's key, as
-// ts.launcher sends it, read whole.
 func (ts *testServer) launcherCall(t *testing.T, key *ecdsa.PrivateKey, launcherID, method, path string, body any) answered {
 	t.Helper()
 	p, err := proof.SignLauncher(key, launcherID, method, ts.URL+path, time.Now())
@@ -579,8 +460,6 @@ func (ts *testServer) launcherCall(t *testing.T, key *ecdsa.PrivateKey, launcher
 		map[string]string{"Proof": p, "Content-Type": "application/json"}))
 }
 
-// enrolPodCall enrols a fresh pod of workerAccount under the launcher credential credentialID,
-// its pod token signed by signer.
 func (ts *testServer) enrolPodCall(t *testing.T, launcherKey *ecdsa.PrivateKey, credentialID string, signer *oidctest.Key) answered {
 	t.Helper()
 	podUID := uuid.NewString()
@@ -590,9 +469,6 @@ func (ts *testServer) enrolPodCall(t *testing.T, launcherKey *ecdsa.PrivateKey, 
 	})
 }
 
-// enrolDaemonPod enrols a pod of workerAccount under the daemon's token login (enrolPodWith),
-// answering the pod's uid and its enrollment: the login and the enrolment have both read ts's key
-// set.
 func (ts *testServer) enrolDaemonPod(t *testing.T) (podUID string, pod enrolled) {
 	t.Helper()
 	credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
@@ -601,8 +477,6 @@ func (ts *testServer) enrolDaemonPod(t *testing.T) (podUID string, pod enrolled)
 		podEnrolment{account: workerAccount, podUID: podUID, session: "implementer-renewing"})
 }
 
-// renewCall renews pod's enrollment, of the pod podUID of workerAccount, as the pod, with its pod
-// token signed by signer.
 func (ts *testServer) renewCall(t *testing.T, pod enrolled, podUID string, signer *oidctest.Key) answered {
 	t.Helper()
 	path := "/v1/enrollments/" + pod.id + "/renew"
@@ -610,11 +484,8 @@ func (ts *testServer) renewCall(t *testing.T, pod enrolled, podUID string, signe
 		map[string]any{"pod_token": ts.tokenSignedBy(t, signer, workerAccount, podUID, podAudience)}, nil))
 }
 
-// registrationSession is the session name a registration row registers its pod for.
 const registrationSession = "implementer-g1"
 
-// cachedRegistrar is daemonAccount's own token after a registration it made of a pod of
-// ciphertest.ExchangeRolesAccount, which read ts's key set for both of its tokens.
 func (ts *testServer) cachedRegistrar(t *testing.T) string {
 	t.Helper()
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
@@ -624,8 +495,6 @@ func (ts *testServer) cachedRegistrar(t *testing.T) string {
 	return registrar
 }
 
-// registrationCall posts a registration of podToken's pod to POST /v1/oauth/exchange/pod-sessions
-// with registrar as the bearer, read whole.
 func (ts *testServer) registrationCall(t *testing.T, registrar, podToken string) answered {
 	t.Helper()
 	return send(t, http.DefaultClient, request(t, http.MethodPost, ts.URL+"/v1/oauth/exchange/pod-sessions",
@@ -633,23 +502,17 @@ func (ts *testServer) registrationCall(t *testing.T, registrar, podToken string)
 		map[string]string{"Authorization": "Bearer " + registrar, "Content-Type": "application/json"}))
 }
 
-// exchangeCall trades subjectToken, a pod's token of ciphertest.ExchangeAccount, at POST
-// /v1/oauth/token as a pod's RFC 8693 exchange does, with a DPoP proof of a key of its own.
 func (ts *testServer) exchangeCall(t *testing.T, subjectToken string) answered {
 	t.Helper()
 	return tokenEndpointCall(t, ts.URL, newSigningKey(t), podExchangeForm(subjectToken, ciphertest.ExchangeSession))
 }
 
-// googleRig is the test server with a Google issuer at its token exchange
-// (ciphertest.WithGoogleIssuer), the issuer standing in for Google, and the key it publishes.
 type googleRig struct {
 	*testServer
 	issuer *oidctest.Issuer
 	key    *oidctest.Key
 }
 
-// newGoogleRig starts a Google issuer publishing one key and a test server whose token exchange
-// takes it.
 func newGoogleRig(t *testing.T) *googleRig {
 	t.Helper()
 	google := oidctest.New(t)
@@ -660,9 +523,6 @@ func newGoogleRig(t *testing.T) *googleRig {
 	}
 }
 
-// signInCall is a person's sign-in trade on a machine at POST /v1/oauth/token: the person's own
-// Google identity token as the subject, signed by the issuer's key, and the machine's as the
-// actor, of the machine the rig lists (ciphertest.GoogleMachineAccount), signed by machineSigner.
 func (g *googleRig) signInCall(t *testing.T, machineSigner *oidctest.Key) answered {
 	t.Helper()
 	const (
@@ -688,16 +548,11 @@ func (g *googleRig) signInCall(t *testing.T, machineSigner *oidctest.Key) answer
 	})
 }
 
-// answeredIssuerUnavailable is answeredIssuerUnavailableAfter at the default spacing of a key
-// set's failed reads: Retry-After 5.
 func answeredIssuerUnavailable(t *testing.T, what string, got answered) {
 	t.Helper()
 	answeredIssuerUnavailableAfter(t, what, got, unreadableRetryAfter)
 }
 
-// answeredIssuerUnavailableAfter fails t unless got is a JSON route's answer to a check that
-// reached no verdict: 503, Retry-After retryAfter, and {"code":"ISSUER_UNAVAILABLE","error":...}
-// naming the outage.
 func answeredIssuerUnavailableAfter(t *testing.T, what string, got answered, retryAfter string) {
 	t.Helper()
 	var body wireError
@@ -708,8 +563,6 @@ func answeredIssuerUnavailableAfter(t *testing.T, what string, got answered, ret
 	}
 }
 
-// answeredHoldIssuerUnavailable is answeredIssuerUnavailable on a route of the NATS writer hold,
-// whose body is the hold's refusal: {"error":"issuer_unavailable","message":...}.
 func answeredHoldIssuerUnavailable(t *testing.T, what string, got answered) {
 	t.Helper()
 	var body struct{ Error, Message string }
@@ -720,8 +573,6 @@ func answeredHoldIssuerUnavailable(t *testing.T, what string, got answered) {
 	}
 }
 
-// answeredTemporarilyUnavailable is answeredIssuerUnavailable at the token endpoint, whose body is
-// OAuth's error object: {"error":"temporarily_unavailable","error_description":...,"code":"ISSUER_UNAVAILABLE"}.
 func answeredTemporarilyUnavailable(t *testing.T, what string, got answered) {
 	t.Helper()
 	var body struct {
@@ -737,8 +588,6 @@ func answeredTemporarilyUnavailable(t *testing.T, what string, got answered) {
 	}
 }
 
-// answeredRefusal fails t unless got is a JSON route's refusal status code, with no Retry-After:
-// a token the issuer never signed is refused, not waited out.
 func answeredRefusal(t *testing.T, what string, got answered, status int, code string) {
 	t.Helper()
 	var body wireError
@@ -748,8 +597,6 @@ func answeredRefusal(t *testing.T, what string, got answered, status int, code s
 	}
 }
 
-// answeredHoldRefusal is answeredRefusal on a route of the NATS writer hold, whose refusal names
-// its code in error.
 func answeredHoldRefusal(t *testing.T, what string, got answered, status int, code string) {
 	t.Helper()
 	var body struct{ Error string }
@@ -759,8 +606,6 @@ func answeredHoldRefusal(t *testing.T, what string, got answered, status int, co
 	}
 }
 
-// answeredOAuthRefusal is answeredRefusal at the token endpoint, whose refusal names its code in
-// OAuth's error.
 func answeredOAuthRefusal(t *testing.T, what string, got answered, status int, code string) {
 	t.Helper()
 	var body struct {
@@ -772,8 +617,6 @@ func answeredOAuthRefusal(t *testing.T, what string, got answered, status int, c
 	}
 }
 
-// introspectCall is POST /v1/oauth/introspect to base with bearer as the caller's own token,
-// reading back a token nobody issued, read whole.
 func introspectCall(t *testing.T, base, bearer string) answered {
 	t.Helper()
 	return send(t, http.DefaultClient, request(t, http.MethodPost, base+"/v1/oauth/introspect",

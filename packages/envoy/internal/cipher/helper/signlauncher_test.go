@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// TestSignLauncherRefusedInsideASessionAndSignsOutside: sign-launcher answers a process inside a
-// registered session IN_SESSION, since a session acts on itself alone, and the operator's own shell
-// NO_CREDENTIAL until a login: the refusal order proves the session gate ran first.
 func TestSignLauncherRefusedInsideASessionAndSignsOutside(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -37,13 +34,6 @@ func TestSignLauncherRefusedInsideASessionAndSignsOutside(t *testing.T) {
 	}
 }
 
-// TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker: once logged in, sign-launcher
-// answers the operator's shell a launcher proof for the held machine credential, which verifies
-// with that credential's key for exactly the method and URL asked, for each of the broker's four
-// operator routes. Every other call gets no proof: another broker, a host that only begins like
-// this broker's, another route of this broker (an enrollment, which a launcher proof also
-// authenticates), an operator route under the other method or with its id missing, split or a
-// dot segment, and a request missing its method or URL.
 func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -103,11 +93,6 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 	}
 }
 
-// TestSignLauncherRefusalPrintsNothingTheCallerSent: a sign-launcher call that is none of the
-// helper's operator routes is refused BAD_REQUEST naming the check it failed, and the CLI prints
-// the refusal as it is, so it holds nothing the caller sent: a caller's AGENT_SECRETS_URL with a
-// user, a password or a query, the id a person typed to `machine revoke` or `grant revoke`, or
-// the method itself. Control: the refusal names this helper's broker, so the check sees a URL.
 func TestSignLauncherRefusalPrintsNothingTheCallerSent(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -146,10 +131,6 @@ func TestSignLauncherRefusalPrintsNothingTheCallerSent(t *testing.T) {
 	}
 }
 
-// TestSignLauncherRefusesACallerItCannotTraceOutOfEverySession: sign-launcher signs only for a
-// process it has shown to be outside every registered session, so a walk from the caller that
-// ends short of init, at a parent it cannot read, at the hop limit or in a loop, is answered
-// IN_SESSION naming why. A walk that does reach init signs, so the refusals are the walk's.
 func TestSignLauncherRefusesACallerItCannotTraceOutOfEverySession(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -165,7 +146,7 @@ func TestSignLauncherRefusesACallerItCannotTraceOutOfEverySession(t *testing.T) 
 	for _, tc := range []struct {
 		name   string
 		parent func(int) (int, error)
-		want   string // "" signs; otherwise the reason IN_SESSION must name
+		want   string
 	}{
 		{"a walk that reaches init", func(pid int) (int, error) {
 			if pid == self {
@@ -205,10 +186,6 @@ func TestSignLauncherRefusesACallerItCannotTraceOutOfEverySession(t *testing.T) 
 	}
 }
 
-// TestSignLauncherRejectsAPeerWhosePIDChangedDuringTheAncestryWalk: sign-launcher trusts the
-// ancestry walk's "not in a session" only while the peer still names the pid it walked from, as
-// sign does; otherwise a session process the kernel replaced mid-walk could be handed a launcher
-// proof.
 func TestSignLauncherRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")

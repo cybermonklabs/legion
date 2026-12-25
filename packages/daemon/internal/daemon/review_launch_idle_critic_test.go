@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An idle review role that the issue's plan defines can be relaunched before there is a pull
-// request. The built-in reviewer still requires one, and neither rule depends on whether the issue
-// has plan rows.
 func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"

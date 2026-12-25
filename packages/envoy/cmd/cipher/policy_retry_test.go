@@ -28,8 +28,6 @@ func (b policyRetryBroker) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 // If this test fails because it is brittle, delete it.
-// The production client must keep trying past its per-attempt timeout. The fake broker verifies
-// the signed request object's minute of freshness before answering, as the API does.
 func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 	for _, tc := range []struct{ name, stalePath, replaces string }{
 		{"/v1/requests", "/v1/requests", ""},

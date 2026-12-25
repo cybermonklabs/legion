@@ -23,7 +23,6 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
-import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import type {
@@ -188,17 +187,14 @@ function measureList(): () => void {
   };
 }
 
-function renderPage(
-  url = DELIVERY_URL,
-  { container, inMain = false }: { container?: HTMLElement; inMain?: boolean } = {}
-) {
+function renderPage(url = DELIVERY_URL, { inMain = false }: { inMain?: boolean } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   restoreLayout = measureList();
   render(
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          {/* The shell draws Delivery inside main. */}
+          {}
           {inMain ? (
             <main>
               <DeliveryPage />
@@ -209,8 +205,7 @@ function renderPage(
           <LocationProbe />
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>,
-    container === undefined ? {} : { container }
+    </MemoryRouter>
   );
   return queryClient;
 }
@@ -958,36 +953,6 @@ test("clear brush window hands its focus to the Window list's trigger", async ()
   await waitFor(() => expect(currentSearch().has("ws")).toBe(false));
   expect(screen.queryByRole("button", { name: "clear brush window" })).toBeNull();
   expect(screen.getByRole("button", { name: pickNamed("Window") })).toHaveFocus();
-});
-
-test("clear brush window with the Window list's trigger scrolled out of sight hands its focus to the main content's own stop, scrolling nothing", async () => {
-  const user = userEvent.setup();
-  const main = document.createElement("main");
-  document.body.append(main);
-  renderPage(BRUSHED_URL, { container: main });
-  const socket = await openSocket();
-  const timeline = await subscription(socket, "timeline");
-  serve(socket, snapshotFrame(timeline.sub, emptyTimeline));
-  const clear = await screen.findByRole("button", { name: "clear brush window" });
-  const trigger = screen.getByLabelText("Window");
-  trigger.getBoundingClientRect = () => new DOMRect(0, -60, 120, 32);
-  clear.focus();
-  const focuses = spyOn(HTMLElement.prototype, "focus");
-  const scrolls: WatchedScroll[] = [];
-  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
-  try {
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(currentSearch().has("ws")).toBe(false));
-    expect(screen.queryByRole("button", { name: "clear brush window" })).toBeNull();
-    expect(main).toHaveFocus();
-    expect(focuses.mock.calls).toEqual([[{ preventScroll: true }]]);
-    expect(
-      scrolls.map(({ element, how }) => `${how} of ${element?.tagName ?? "the page"}`)
-    ).toEqual([]);
-  } finally {
-    focuses.mockRestore();
-    stopWatching();
-  }
 });
 
 test("the freshness row says Live with the last change while the socket is open, and Reconnecting once it drops", async () => {

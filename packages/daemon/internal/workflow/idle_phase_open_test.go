@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
+func TestAPhaseReminderIsArmedForThePlanRoleThatRuns(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
 	atStep := pods.IdleView{Issue: "LEGION-208", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Step, Planned: true,

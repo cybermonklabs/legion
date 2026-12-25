@@ -1,6 +1,3 @@
-// A staged release keeps both the serial steps written by the release before and the serial
-// default of an issue admitted after its boot. The fixture leaves the join migrations pending:
-// the whole daemon applies them at boot over the real scratch services.
 package daemon
 
 import (
@@ -23,15 +20,13 @@ import (
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
 	"_attestation_block_identity.up.sql", "_tree_fence.up.sql", "_shared_return_reports_fence.up.sql",
-	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql"}
+	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql", "_flow_runs.up.sql"}
 
 type oldDefaultStepsRig struct {
 	*inFlightRig
 	later walkIssue
 }
 
-// The two old-store runs and the post-boot admission all keep the reviewer behind the tester.
-// Reading the old reviewer rows as joined must fail at testerBeforeReviewer, not during setup.
 func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
@@ -115,7 +110,7 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, joinMigrations...)
+	st, dsn := storeBefore(t, slices.Concat(joinMigrations, migrationsFrom(t, "_daemon_task_writes_removed.up.sql"))...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

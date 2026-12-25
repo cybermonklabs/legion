@@ -7,8 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestEveryExistingEnrollmentPathBehavesAsBefore drives a daemon's token login through pod
-// enrollment and the pod's release of a shared secret.
 func TestEveryExistingEnrollmentPathBehavesAsBefore(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

@@ -66,10 +66,6 @@ func movedFacetTaken(r *podUpdateRig, operation string, work runtime.WorkspaceWo
 		Act: runtime.PodAct(podUpdatePod), Work: work, Err: err}
 }
 
-// The Legion reviewer's Minor on #5285 at 7da847c0 (podkeep.go:409): the notice of a launch's own
-// replacement opens on what its act took, and says the loss once. An act that deletes the issue's
-// Sandbox and the kept volume it owns opens on that Sandbox and its volume, also where the Sandbox
-// ran no pod of its own; an act that takes the pod opens on the pod.
 func TestALaunchsNoticeOpensOnWhatItsActTookAndSaysTheLossOnce(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)

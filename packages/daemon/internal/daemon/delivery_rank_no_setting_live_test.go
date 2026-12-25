@@ -397,7 +397,7 @@ func (p *deliveryRankProof) noSettingCommitRead() {
 	roots := a.newRoots()
 	a.priorityLine(roots.n1, roots.n2)
 	hold := p.t.TempDir()
-	branch := board.beside(p.branchHooked(), "DELIVERY_RANK_CUTOVER_HOLD="+hold)
+	branch := board.beside(p.branchStamped(), "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CUTOVER_HOLD_DIR="+hold)
 	a.baseURL = branch.base
 	board.lapse(p.builds.earlierCommit(p.t))
 	testwait.WithinPolling(p.t, 60*time.Second, 20*time.Millisecond, "the branch's cutover to reach the proof's hold", func() bool {

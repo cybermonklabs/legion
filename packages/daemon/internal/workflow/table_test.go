@@ -49,10 +49,6 @@ func todaysTable() []Row {
 	return rows
 }
 
-// An issue with no plan rows moves by the table its walk reads (todaysWalk, Walk.table), and that
-// table is today's, row for row and in today's order: the same phases, trigger, target and
-// effects, and a guard that answers every snapshot as today's does (the one guard that reads
-// anything reads the pull request).
 func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	t.Parallel()
 	want, got := todaysTable(), todaysWalk().table()
@@ -76,11 +72,6 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	}
 }
 
-// The merge has one row on every line that merges, into verifying, whatever the close waits for:
-// the merge closes nothing itself (guarantee 7b). Verifying's own row closes the issue once the
-// checks of its goal pass, and nothing else moves an issue out of verifying. A line with no merge
-// holds neither row (TableOf), so of it the test holds only the last rule: no other row moves an
-// issue out of verifying.
 func TestTheTableHasOneRowOfTheMergeIntoVerifying(t *testing.T) {
 	t.Parallel()
 	for _, line := range testLines {
@@ -115,14 +106,6 @@ func TestTheTableHasOneRowOfTheMergeIntoVerifying(t *testing.T) {
 	}
 }
 
-// The table of a line that ends at its last step, the line of a task another task needs
-// (plan.Line of a task that does not merge), moves that step's pass to done and holds no row out
-// of a retro, a merging or a verifying it does not walk. A line that merges keeps its retro's move
-// into merging and its merge's move into verifying.
-//
-// The fault it catches is a task that does not merge and stands at its last step for ever, or a
-// table built past the end of its line (its control: TableOf moving the last step on to the next
-// phase of the line, which there is none of).
 func TestTheLastStepOfALineThatDoesNotMergeMovesToDone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -167,14 +150,6 @@ func TestEveryLineHasARowForEachPhaseAndTrigger(t *testing.T) {
 	}
 }
 
-// A line moves back by its own order: a backward row goes from each phase of the line to each
-// phase before it in that line, each phase paired with every phase before it, in the line's order.
-// For a line that keeps today's order (a subsequence of phase.Order) those are the pairs of
-// phase.BackwardPairs whose two phases it holds, in that list's order, so today's line holds them
-// all; for a line in another order they are its own pairs, later to earlier, whatever
-// phase.Order says of the two phases. Every row that moves an issue back by the line (a tester's
-// fail, a review's request for changes) is one of those pairs, and the backward trigger carries
-// them all: a worker may ask for any move back the line allows.
 func TestBackwardRowsOfEachLineAreItsOwnPairs(t *testing.T) {
 	t.Parallel()
 	for _, line := range testLines {
@@ -226,12 +201,6 @@ func keepsTodaysOrder(line []phase.Phase) bool {
 	return true
 }
 
-// A line in another order than today's goes back by the line, not by phase.Order: the table of
-// `implementer reviewer tester` moves back from testing to reviewing, the review before it, and
-// holds no move back from reviewing to testing, which is its move on (review_approved). A planner
-// after the implementer moves on into retro, and goes back to implementing on a backward move.
-// The control is the table of today's line, phase.Order, whose backward rows hold
-// reviewing-testing and lack testing-reviewing.
 func TestTheTableOfALineInAnyOrderGoesBackByTheLine(t *testing.T) {
 	t.Parallel()
 	rowsOf := func(line []phase.Phase, trigger TriggerKind) []string {
@@ -265,12 +234,6 @@ func TestTheTableOfALineInAnyOrderGoesBackByTheLine(t *testing.T) {
 	}
 }
 
-// Two steps of roles of the issue's plan both run as step, so the rows of a stored walk are keyed by
-// the place: the line of `implementer checker linter` moves on from step 2 to step 3 and from
-// step 3 to its retro, a failed step goes back to each step before it (step 3 to step 2 and to
-// step 1, step 2 to step 1 alone), and a move back goes from step 3 to step 2. TableOf builds its
-// rows by the positions of the line, not by the first place of each phase, and StoredTableOf adds
-// the fail rows to each earlier step that the fail row to the implementer does not reach.
 func TestTwoPlacesThatRunAsStepAreTwoRows(t *testing.T) {
 	t.Parallel()
 	line := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
@@ -454,10 +417,6 @@ var awaitingChildrenIgnores = map[TriggerKind]string{
 	TriggerBackward:            "request_backward_move on a parent in awaiting_children is refused, WAITING_ON_CHILDREN",
 }
 
-// Every trigger reaching a parent in awaiting_children is a named ignore: no row of the table
-// leaves the phase, and validateTable (TestEveryLineHasARowForEachPhaseAndTrigger) holds each
-// trigger there to its reason in awaitingChildrenIgnores. The two triggers of one act, a tester's
-// pass and failure or a review's approval and rejection, share one reason.
 func TestEveryTriggerInAwaitingChildrenIsANamedIgnore(t *testing.T) {
 	t.Parallel()
 	for _, row := range Table {

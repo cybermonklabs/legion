@@ -58,13 +58,6 @@ func openBackstops(t *testing.T, pool *store.Pool, key string) []string {
 	return armed
 }
 
-// The release of an issue's pod arms the backstop of each open step's worker. At step, getsBackstop
-// reads the role from the claim's stored run (record.Run.Role), not the issue's phase alone:
-// the released checker of an issue at step 2 of `implementer checker` gets the backstop, and the
-// released implementer of the step before it gets none. The checker's claim must serve the
-// issue's current run, as a phase worker's must: one serving an earlier run gets none. The issue
-// is read as the release's teardown reads it before it arms (outbox.issue), so its running role
-// comes from its plan rows.
 func TestTheReleaseOfAPodAtStepArmsTheBackstopOfARoleOfThePlan(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -113,8 +106,6 @@ func TestTheReleaseOfAPodAtStepArmsTheBackstopOfARoleOfThePlan(t *testing.T) {
 	}
 }
 
-// A pause stops every claim, but only the claim of the running custom step gets a backstop.
-// The stored run distinguishes the checker at step 2 from the linter at step 3.
 func TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

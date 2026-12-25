@@ -17,6 +17,7 @@
     "notifications.envoy.kept.>",
     "notifications.envoy.resume.>",
     "notifications.envoy.github_rate.>",
+    "envoy.private.direct_send.>",
     "notifications.envoy.takeover.>",
     "notifications.envoy.mailbox.session.>",
     "notifications.envoy.mailbox.role.>",
@@ -292,6 +293,12 @@
       "ok": true
     },
     { "subject": "notifications.envoy.resume.ses_a", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "envoy.private.direct_send.origin.ses_a.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     {
       "subject": "notifications.envoy.takeover.legion-priv-priv-1-architect.ses_a.0123",
       "project": "PRIV",

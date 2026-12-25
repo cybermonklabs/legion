@@ -1,13 +1,10 @@
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/go:vet.bzl", "go_vet")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load("//bazel/sh:defs.bzl", "step_test")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 all_files()
@@ -15,13 +12,13 @@ all_files()
 workspace_sources(name = "tree")
 
 workspace_sources(
-    name = "context_tree",
-    kind = "context",
+    name = "go_tree",
+    kind = "go",
 )
 
 workspace_sources(
-    name = "go_tree",
-    kind = "go",
+    name = "go_validations",
+    kind = "go_validation",
 )
 
 workspace_sources(
@@ -40,93 +37,6 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# keep
-step_test(
-    name = "worker_image",
-    timeout = "eternal",
-    command = [
-        "bash",
-        "packages/daemon/worker-image.sh",
-        "docker",
-        "buildx",
-        "build",
-        "--file",
-        "packages/daemon/docker/worker.Dockerfile",
-        "--platform",
-        "linux/amd64",
-        "--provenance=false",
-        "--build-arg",
-        "LEGION_REVISION",
-        "--build-arg",
-        "LEGION_CONTRACT_ORDER",
-        "--build-arg",
-        "PI_LEGION_VERSION",
-        "--build-arg",
-        "PI_ENVOY_VERSION",
-        ".",
-    ],
-    data = [
-        "docker/worker.Dockerfile",
-        ":context_tree",
-        "//:.dockerignore",
-        "//:.omp-pin",
-        "//:bun_install_inputs",
-        "//:go.work",
-        "//:go.work.sum",
-        "//packages/cipher-client:tree",
-        "//packages/claude-envoy:tree",
-        "//packages/contracts:context_files",
-        "//packages/envoy:context_tree",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:context_tree",
-        "//packages/pi-shared:tree",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:bundled-dependencies.ts",
-        "//scripts:daemon-contract.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:pi-plugin-prepack.sh",
-        "//scripts:third-party-notices.ts",
-        "//skills:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
-        "//tools:pinned_go_licenses",
-        "//tools:pinned_gopls",
-        "//tools/moves/cmd/legion-carry:context_files",
-        "//tools/moves/internal/carry:context_files",
-        "//tools/moves/internal/check:context_files",
-        "//tools/moves/internal/gitx:context_files",
-        "//tools/moves/internal/manifest:context_files",
-        "//tools/moves/internal/refuse:context_files",
-        "//tools/moves/internal/registryinputs:context_files",
-        "//tools/moves/internal/transform:context_files",
-        "//tools/moves/internal/tsbridge:context_files",
-        "//tools/moves/internal/vcs:context_files",
-    ],
-    deadline = 3600,
-    env_inherit = [
-        "HOME",
-        "LEGION_WORKER_TAR_CACHE",
-        "PI_ENVOY_VERSION",
-        "PI_LEGION_VERSION",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:1200",
-        "x86_64",
-    ],
-    deps = [":worker_image_build"],
-)
-
-# keep
-sh_library(
-    name = "worker_image_build",
-    srcs = ["worker-image.sh"],
-    data = ["//scripts:daemon-contract-order.sh"],
-)
-
-# keep
 bun_script_test(
     name = "codegraph_text_test",
     size = "medium",
@@ -142,14 +52,16 @@ bun_script_test(
         "docker/omp-plugins/codegraph-text-forbidden.ts",
         "docker/omp-plugins/codegraph-text-test.sh",
         "docker/omp-plugins/package.json",
-        "@codegraph_cli_deps//:package.json",
-        "@codegraph_plugin_deps//:package.json",
+        "@codegraph_cli_checkout//:members.txt",
+        "@codegraph_cli_checkout//:store",
+        "@codegraph_plugin_checkout//:members.txt",
+        "@codegraph_plugin_checkout//:store",
     ] + glob(["docker/omp-plugins/patches/**"]),
     deadline = 120,
     env = {
         "BUN": "$(rlocationpath @bun//:bun)",
-        "CODEGRAPH_CLI_MANIFEST": "$(rlocationpath @codegraph_cli_deps//:package.json)",
-        "CODEGRAPH_PLUGIN_MANIFEST": "$(rlocationpath @codegraph_plugin_deps//:package.json)",
+        "CODEGRAPH_CLI_MEMBERS": "$(rlocationpath @codegraph_cli_checkout//:members.txt)",
+        "CODEGRAPH_PLUGIN_MEMBERS": "$(rlocationpath @codegraph_plugin_checkout//:members.txt)",
     },
     install = False,
     tags = ["x86_64"],
@@ -164,40 +76,24 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_darwin",
+    tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "e2e,legion_prepush_fixture",
+        "e2e,legion_move_fixture,legion_prepush_fixture,legion_stagefault",
+        "e2e,legion_move_fixture,legion_prepush_fixture",
     ]},
-)
-
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":tree"],
-    name_suffixes = [".go"],
-    visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
 # keep
 sh_binary(
     name = "gofmt_command",
     srcs = ["//bazel/go:gofmt-check.sh"],
-    data = [
-        ":gofmt_files",
-        "//:bazel_pins",
-        "//:go_work",
-    ],
+    visibility = ["//packages/daemon:__subpackages__"],
 )
 
 # keep
-with_tools_test(
+test_suite(
     name = "gofmt",
-    size = "small",
-    args = ["packages/daemon"],
-    test = ":gofmt_command",
-    tools = [
-        "gofmt",
-        "source_tree",
-    ],
+    tests = [":daemon_gofmt_subtree"],
 )
 
 # keep
@@ -206,7 +102,7 @@ exports_files(
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
@@ -226,7 +122,6 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
@@ -311,7 +206,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -328,9 +222,13 @@ exports_files(
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
-        "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/cmd/legiond:__pkg__",
     ],
-    deps = ["//packages/daemon/cmd/legion"],
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+    ],
 )
 
 # keep
@@ -340,7 +238,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

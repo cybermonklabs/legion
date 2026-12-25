@@ -17,14 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// printedRenewCommand is the command the enrolment named, taken out of its stderr line.
 var printedRenewCommand = regexp.MustCompile(`keep this lease alive with: (.*)`)
 
 // If this test fails because it is brittle, delete it.
-// TestThePrintedRenewalCommandRunsFromAnOutDirectory enrols a pod with --out and no
-// AGENT_SECRETS_KEY_DIR in the environment, then runs the printed command through /bin/sh with
-// the variable still empty. The renewal must reach the broker, which it can only do by finding
-// key.pem and enrollment in the directory the printed command names.
 func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -82,7 +77,7 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	bare.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	output, err := bare.CombinedOutput()
 	if bareCtx.Err() != nil {
-		t.Fatalf("the command without the key directory had not exited %s before the test binary's deadline; it found an identity it should not have. Output %q", waitMargin, output)
+		t.Fatalf("the command without the key directory had not exited %s before the test binary's deadline; it found an identity it should not have. Output %q", waitMargin(), output)
 	}
 	if err == nil {
 		t.Fatalf("the command without the key directory succeeded, output %q; want it refused", output)
@@ -114,7 +109,7 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	}
 	for !renewed() {
 		if waitsGaveUp(t) {
-			t.Fatalf("the printed command sent no renewal, %s before the test binary's deadline; stderr %q", waitMargin, renewErr.String())
+			t.Fatalf("the printed command sent no renewal, %s before the test binary's deadline; stderr %q", waitMargin(), renewErr.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

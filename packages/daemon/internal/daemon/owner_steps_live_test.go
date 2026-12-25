@@ -1,26 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of an owner's plan: the owner of an issue writes its plan.md through the
-// real `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the steps
-// that plan names, in the order it names them and no other, then the merge with the retro beside
-// it, while an issue whose owner gives no plan runs the project's default steps.
-// scripts/e2e/owner-steps.sh builds this driver with `-tags e2e` and owns the nats-server and the
-// PostgreSQL it runs against.
-//
-// Nothing of the plan's path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server. The daemon is the
-// whole daemon (run, through startDaemonLogging) with dispatch_url at that server, so register_plan
-// reads the plan's version from Dispatch with the daemon's own client, and each step record goes
-// through the daemon's outbox to the real route. The issues walk as the package's whole-daemon tests
-// of an owner's plan walk them (ownerStepsRig, owner_steps_rig_test.go): each fact of GitHub reaches
-// the daemon through its own reads of a fake GitHub API and its own intake, never through a write to
-// its store. The owner writes with the real CLI under bun in its own session, and the reader of the
-// steps is the same CLI as a person of the project, with the personal token Dispatch minted for that
-// person (stepRecordsLive).
-//
-// What is stood in for lies outside the plan: GitHub's REST API (stepRecordsGitHub), the Apps'
-// tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the driver
-// plays.
 package daemon
 
 import (

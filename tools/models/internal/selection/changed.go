@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	"go.work", "go.work.sum", ".github/workflows/ci.yaml"}
+var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum",
+	"MODULE.bazel", "bazel/tools", "bazel/ci_tools.bzl", ".github/ci-tools.yaml", "go.work", "go.work.sum"}
 
 func Git(ctx context.Context, root string, args ...string) (string, error) {
 	out := checker.Capture(ctx, checker.Command{Args: append([]string{"git"}, args...), Dir: root, Timeout: 30 * time.Second, SplitStderr: true})
@@ -78,19 +78,16 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				}
 			}
 		}
-		switch model.Kind {
-		case "lean":
-			keys = append(keys, model.Lean.AxiomsScript, ".github/actions/install-elan")
-		case "quint":
-			keys = append(keys, ".github/actions/install-model-tools")
+		if model.Kind == "lean" {
+			keys = append(keys, model.Lean.AxiomsScript)
 		}
 		if model.usesPinnedBun {
-			keys = append(keys, ".bun-version", ".github/actions/setup-bun")
+			keys = append(keys, ".bun-version")
 		}
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
 			if test.Postgres {
-				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
+				keys = append(keys, "bazel/postgres/extensions.bzl")
 			}
 		}
 		keys = append(keys, model.LinkTargets(keys)...)

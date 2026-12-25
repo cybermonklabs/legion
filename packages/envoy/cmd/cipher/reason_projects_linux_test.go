@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI: on a broker that holds a
-// project-access client, `agent-secrets request` with a reason naming the issue keys of 17
-// projects exits 1 with the broker's refusal, which names the bound, and writes nothing; the same
-// request naming 16 is granted at once. A broker with no such client takes either
-// (requests.TestABrokerWithNoProjectAccessTakesAReasonNamingAnyNumberOfProjects).
 func TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t, nil, nil)

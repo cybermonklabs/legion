@@ -578,12 +578,12 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_reregister")
 		ctx := testwait.Context(t)
-		var floor uint64
+		var deleted SessionConsumerDelete
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			floor, err = r.consumers.Delete(ctx, s.id, nil)
+			deleted, err = r.consumers.Delete(ctx, s.id, nil)
 			return err
-		}); err != nil || floor != s.seqs[forcedAcked] {
-			t.Fatalf("Delete = %d, %v; want the floor %d", floor, err, s.seqs[forcedAcked])
+		}); err != nil || deleted.Floor != s.seqs[forcedAcked] {
+			t.Fatalf("Delete = %+v, %v; want the floor %d", deleted, err, s.seqs[forcedAcked])
 		}
 		mark := r.Hooks.Mark()
 		var again SessionConsumerStart
@@ -611,7 +611,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_removed")
-		r.RemoveFromOutside(t, r.conn, Stream, s.name)
+		r.RemoveFromOutside(t, r.conn, Stream, s.name, testnats.MaxWait(t))
 		mark := r.Hooks.Mark()
 		ctx := testwait.Context(t)
 		var again SessionConsumerStart
@@ -651,7 +651,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMet
 		t.Fatalf("register %s: %v", id, err)
 	}
 	meta, reads := r.HoldTheMetaLeaderBeforeTheRemoval(t, r.conn, Stream, start.Name)
-	r.RemoveFromOutside(t, r.conn, Stream, start.Name)
+	r.RemoveFromOutside(t, r.conn, Stream, start.Name, testnats.MaxWait(t))
 	var again SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		again, err = r.consumers.Ensure(ctx, id, []string{agent}, 0)

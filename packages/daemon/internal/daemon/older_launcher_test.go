@@ -665,12 +665,6 @@ func (r *olderLauncherRig) spawnAfterBoot() error {
 	return r.handle(supervise.RequestSpawn{Claim: r.token})
 }
 
-// Through a launcher that has not said it can look a session up by its id, the claim's launch has
-// Oh My Pi resume the session by its id itself, and the agent registers as that session: the claim
-// records the session's file again, nothing is charged, nothing is forgotten and nobody is told of
-// a lost session. The daemon's prompt for that launch says the workspace may have been recreated,
-// since that launcher read no row to say it was not; the claim's next launch, a resume of the
-// recorded file, says nothing of it (state-table rows 1 and 2).
 func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)
@@ -712,13 +706,6 @@ func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *test
 	}
 }
 
-// Through a launcher that has not said it can look a session up by its id, the start that has Oh
-// My Pi resume the session by its id does not register as the session: its process ends first,
-// its registration deadline passes, or its agent comes back as another session, which is refused,
-// and its process then ends. The machines may be built again from the store between the start and
-// its end, which they read the start's mark back from. That end is charged nothing and the claim's
-// next try forgets the session, charged nothing either, so a claim one launch failure below its
-// limit does not fail (state-table rows 3 to 7).
 func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t *testing.T) {
 	t.Parallel()
 	const seeded = 1
@@ -754,14 +741,6 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 	}
 }
 
-// A forget through a launcher that has not said it can look a session up by its id says why in
-// every text a reader meets it in: the message on the issue, the notice its architect is
-// published, with the one-line message it is published with, the fresh agent's own prompt (its
-// addressing, which the daemon builds; the role's prompt files use the word "lost" in other
-// senses), and the reason the claim keeps with the session it abandoned. Each names the session,
-// the pod's launcher and Oh My Pi's resume of the session by its id, and none says the session
-// was lost or that no store holds it: the session was not looked up, and a store may hold it
-// still (state-table row 7). The controller is published nothing of it (#4065).
 // If this test fails because it is brittle, delete it.
 func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) {
 	t.Parallel()
@@ -828,16 +807,6 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 	}
 }
 
-// A forget of a session is told once, however many launches forget it. The machine tells the
-// workflow with the launch's next claim write, the one that records the forget (supervise's
-// afterRecord): a daemon stop while the fresh agent's Spawn waits on its pod cuts the launch short
-// before any such write, so the store still holds the claim recording the session, as the write the
-// launch made before its start left it, and nothing is told of a forget the store never held. The
-// next daemon builds its machines from the store, its launch forgets the session again, at a
-// generation of its own, and its fresh agent's Spawn succeeds and is written. The issue is told in
-// one message, and the architect in one session-forgotten notice, by that daemon: the fact's event
-// id names the session forgotten, so a forget told twice would be one fact (workflowRuntime's
-// sessionLost).
 func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)

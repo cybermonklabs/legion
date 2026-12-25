@@ -19,21 +19,13 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// opVault is the vault id the op client's tests name, as testdata/op's outputs do: no real
-// vault's.
 const opVault = "vault0000000000000000000aa"
 
-// withoutBase is item with no client record, so two Items compare by what they say.
 func withoutBase(item Item) Item {
 	item.base = nil
 	return item
 }
 
-// fakeOp is the op the process tests put first on PATH: it writes its arguments, one a line, and
-// its standard input under OP_FAKE_RECORD, then fails as op 2.41.1 failed on the test vault for an
-// id the vault does not hold when OP_FAKE_MISSING names one (opMissingItem), fails writing
-// OP_FAKE_STDERR on its standard error when that is set, and otherwise prints the file
-// OP_FAKE_ANSWER names.
 const fakeOp = `#!/bin/sh
 printf '%s\n' "$@" > "$OP_FAKE_RECORD/args"
 cat > "$OP_FAKE_RECORD/stdin"
@@ -48,11 +40,6 @@ fi
 cat "$OP_FAKE_ANSWER"
 `
 
-// putFakeOpOnPath writes fakeOp as op into a directory of the test's own, under the fork lock
-// (testexec.WriteFile), puts that directory first on PATH, and answers the directory its records
-// are written to. The fake prints the answers one after the other: op prints several items as one
-// JSON object after another, not as one JSON document, so a recorded output of two items is two
-// files under testdata/op, each a valid JSON object.
 func putFakeOpOnPath(t *testing.T, answers ...string) string {
 	t.Helper()
 	bin, record, answered := t.TempDir(), t.TempDir(), t.TempDir()
@@ -79,7 +66,6 @@ func putFakeOpOnPath(t *testing.T, answers ...string) string {
 	return record
 }
 
-// recorded reads the arguments and standard input the fake op wrote under record.
 func recorded(t *testing.T, record string) (args []string, stdin string) {
 	t.Helper()
 	a, err := os.ReadFile(filepath.Join(record, "args"))
@@ -93,14 +79,8 @@ func recorded(t *testing.T, record string) (args []string, stdin string) {
 	return strings.Split(strings.TrimSuffix(string(a), "\n"), "\n"), string(s)
 }
 
-// runProcess is a RunChild that runs the command, as the CLI's tracker does less its process
-// group.
 func runProcess(cmd *exec.Cmd) error { return cmd.Run() }
 
-// TestOpParsesItsJSON: the outputs of op 2.41.1 under testdata/op - `op item list` and `op item
-// get` of two items, one archived and one whose cipher section the 1Password app made with an id
-// of its own - parse to the Overviews and Items they hold, through op run as a process with the
-// commands and standard input the client gives it.
 func TestOpParsesItsJSON(t *testing.T) {
 	client := NewOpClient(opVault, runProcess)
 	ctx := context.Background()
@@ -154,8 +134,6 @@ func TestOpParsesItsJSON(t *testing.T) {
 	}
 }
 
-// TestOpGetOfAMissingItemIsNotFound: op's refusal of an id the vault does not hold is
-// secretstore.ErrNotFound.
 func TestOpGetOfAMissingItemIsNotFound(t *testing.T) {
 	putFakeOpOnPath(t, filepath.Join("testdata", "op", "item-get-a.json"))
 	missing := "item000000000000000000000z"
@@ -166,11 +144,6 @@ func TestOpGetOfAMissingItemIsNotFound(t *testing.T) {
 	}
 }
 
-// TestOpReadsItsRefusalsByWhatOpWrites: op's standard error is the only place its refusals say
-// which they are, so the client is held to op's own words. The denial is what op 2.41.1 wrote
-// on the test vault for the read-only token's create; the two at the request limit are 1Password's
-// documented texts for the hourly and the daily limit (https://www.1password.dev/service-accounts/
-// rate-limits), which no run spends the account's shared requests to provoke.
 func TestOpReadsItsRefusalsByWhatOpWrites(t *testing.T) {
 	for _, row := range []struct {
 		name, stderr string
@@ -194,17 +167,10 @@ func TestOpReadsItsRefusalsByWhatOpWrites(t *testing.T) {
 	}
 }
 
-// slowOp is an op that never answers within a test's deadline. It execs sleep, so the one process
-// holding the pipes is the one the context kills: a sh that left a child behind would hold the
-// call until that child ended.
 const slowOp = `#!/bin/sh
 exec sleep 5
 `
 
-// TestAnOpThatOutlivesItsDeadlineTellsThePersonTheTimeItHad: a call whose context ran out is told
-// to the person as the time it had, not as the signal that killed op. exec.Cmd.Wait answers the
-// kill as an *exec.ExitError ("signal: killed"), with no context error of its own, so a client
-// that answered Wait's error alone would leave failureWords with no deadline to name.
 // If this test fails because it is brittle, delete it.
 func TestAnOpThatOutlivesItsDeadlineTellsThePersonTheTimeItHad(t *testing.T) {
 	bin := t.TempDir()
@@ -231,15 +197,11 @@ func TestAnOpThatOutlivesItsDeadlineTellsThePersonTheTimeItHad(t *testing.T) {
 	}
 }
 
-// opCall is one command a recording RunChild was handed: its arguments after op's path, and what
-// it read on its standard input.
 type opCall struct {
 	args  []string
 	stdin string
 }
 
-// recordingRun is a RunChild that runs nothing: it records each command and prints answer on its
-// standard output.
 func recordingRun(calls *[]opCall, answer []byte) func(*exec.Cmd) error {
 	return func(cmd *exec.Cmd) error {
 		var stdin []byte
@@ -255,7 +217,6 @@ func recordingRun(calls *[]opCall, answer []byte) func(*exec.Cmd) error {
 	}
 }
 
-// firstOpItem is testdata/op/item-get-a.json, the first item of op's output, as op prints it.
 func firstOpItem(t *testing.T) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "op", "item-get-a.json"))
@@ -265,10 +226,6 @@ func firstOpItem(t *testing.T) []byte {
 	return bytes.TrimSpace(raw)
 }
 
-// TestOpCommandsCarryNoValue: the op client's create and put give op the credential and every
-// cipher field on its standard input, as an item template, and none of them among its
-// arguments, which other processes of the machine can read; and each command is the one the
-// client documents.
 // If this test fails because it is brittle, delete it.
 func TestOpCommandsCarryNoValue(t *testing.T) {
 	putFakeOpOnPath(t, os.DevNull)
@@ -324,11 +281,6 @@ func TestOpCommandsCarryNoValue(t *testing.T) {
 	}
 }
 
-// TestOpPutTagsWritesTheTagsAloneAsFieldAssignments: the op client's tag write is one op item
-// edit with a field assignment for each tag it sets or removes, in the cipher section, and no
-// template on op's standard input, so it sends no credential and no tag it does not change; a
-// period, an equal sign and a backslash in a tag's name are escaped, as op's help says, and a
-// write with nothing to change runs no op.
 func TestOpPutTagsWritesTheTagsAloneAsFieldAssignments(t *testing.T) {
 	putFakeOpOnPath(t, os.DevNull)
 	var calls []opCall
@@ -353,10 +305,6 @@ func TestOpPutTagsWritesTheTagsAloneAsFieldAssignments(t *testing.T) {
 	}
 }
 
-// TestOpPutKeepsTheFieldsCipherDoesNotOwn: a Put of an item op read writes op's own JSON of it
-// back with the credential and the cipher fields changed - a tag's field set, a removed tag's
-// field dropped, a new tag's field added in the cipher section - and every other key and field as
-// op answered it.
 // If this test fails because it is brittle, delete it.
 func TestOpPutKeepsTheFieldsCipherDoesNotOwn(t *testing.T) {
 	putFakeOpOnPath(t, os.DevNull)
@@ -422,7 +370,6 @@ func TestOpPutKeepsTheFieldsCipherDoesNotOwn(t *testing.T) {
 	}
 }
 
-// compact is raw with no insignificant space, so two encodings of one value compare equal.
 func compact(t *testing.T, raw json.RawMessage) []byte {
 	t.Helper()
 	var out bytes.Buffer

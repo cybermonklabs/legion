@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// TestAMachineWithNowhereToKeepItsSessionTradesNothing: with neither XDG_STATE_HOME nor HOME, and
-// no home in the password database, the machine's session could be kept nowhere, so every command
-// would trade and enroll again. The machine source refuses that before any trade, naming the
-// identity it found.
 func TestAMachineWithNowhereToKeepItsSessionTradesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at machinecache_test.go:30); it sets a package variable the package's other tests read (passwdHome set at machinecache_test.go:28).
 	isolateChain(t)
@@ -40,10 +36,6 @@ func TestAMachineWithNowhereToKeepItsSessionTradesNothing(t *testing.T) {
 	}
 }
 
-// TestKeepFirstKeepsTheFirstOfManyWriters: writers that keep an audience at once each answer the
-// one that was kept first, the file holds it alone in mode 0600, and nothing else is left in the
-// directory but the lock that orders them. keepFirst takes no hard link, so a home on a file system
-// without them keeps an audience too.
 func TestKeepFirstKeepsTheFirstOfManyWriters(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

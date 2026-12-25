@@ -14,33 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// Kind is this provider's kind.
 const Kind identity.Kind = "google"
 
-// The token types this provider registers: a machine's own identity token as a subject, a
-// person's own identity token as a subject, and the machine's token as the actor of a person's
-// trade.
 const (
 	SubjectTokenType      = oauthwire.SubjectTokenTypeGoogle
 	PersonTokenType       = oauthwire.SubjectTokenTypePerson
 	ActorTokenTypeMachine = oauthwire.ActorTokenTypeMachine
 )
 
-// tolerance admits a machine's Google identity token, which Google mints for an hour and which its
-// metadata server hands out again until it is nearly spent, so the window has to cover a whole
-// lifetime rather than a fresh token alone.
 const tolerance = time.Hour
 
-// googleAccountPattern is a Google service account's email address as a Google identity token
-// carries it in its `email` claim: lowercase, since that is the one spelling a token holds. It is
-// the grammar the broker's configuration states for the same accounts.
 var googleAccountPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._%+-]*@[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$`)
 
-// Config is the issuer this provider trusts, the audiences it holds tokens to, the Workspace a
-// signing-in person belongs to, and the fleets the exchange lists, as LoadConfig reads them from
-// the broker's environment. Three fields hold no variable of this provider's: SignInDomain and
-// NamedAsCaller, which the broker's own settings hand over (WithShared), and Keys, which Open
-// reads from the issuer.
 type Config struct {
 	// BROKER_GOOGLE_OIDC_ISSUER: the issuer of the Google identity tokens machines present,
 	// https://accounts.google.com when unset, which is where every real one comes from. It is a
@@ -49,9 +34,7 @@ type Config struct {
 	// machine with no cloud. Read only where BROKER_GOOGLE_OIDC_AUDIENCE is set, which is what
 	// turns Google identity tokens on at all.
 	Issuer string
-	// Keys is the issuer's one key set, shared with every verifier of this issuer; the identity
-	// registry reads it at boot (identity/boot's Open).
-	Keys *oidc.Keys
+	Keys   *oidc.Keys
 	// BROKER_GOOGLE_OIDC_AUDIENCE: the audience a machine's Google identity token must carry,
 	// for a caller listed in BROKER_API_ACCOUNTS, for an edge listener a google: entry of
 	// BROKER_NATS_SERVICES names, and at the RFC 8693 token exchange, where it is a subject token
@@ -84,14 +67,8 @@ type Config struct {
 	// exchange is. Beside BROKER_SIGNIN=off it is refused with them, since that broker holds no
 	// BROKER_SIGNIN_DOMAIN to hold a person to.
 	PersonAudience string
-	// SignInDomain is BROKER_SIGNIN_DOMAIN, the Workspace a signing-in person must belong to,
-	// which config hands this provider with its own settings. An empty one admits nobody
-	// (oidc.WorkspaceLogin).
-	SignInDomain string
-	// NamedAsCaller is whether an API account (BROKER_API_ACCOUNTS) or an edge-listener entry
-	// (BROKER_NATS_SERVICES) names a Google account, which the broker's own settings know and
-	// this provider's do not (WithShared).
-	NamedAsCaller bool
+	SignInDomain   string
+	NamedAsCaller  bool
 	// BROKER_VM_EXCHANGE_ACCOUNTS, BROKER_VM_EXCHANGE_JOB_ACCOUNTS: what the token a machine of each
 	// fleet is minted writes for. BROKER_VM_EXCHANGE_ACCOUNTS names the person and the Dispatch
 	// project each fleet writes for, whitespace-separated
@@ -146,13 +123,9 @@ type Config struct {
 	// by account, each answering its service. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, no VM service
 	// is listed.
 	ServicesByAccount map[string]string
-	// NATSAudience is BROKER_NATS_GOOGLE_AUDIENCE, the audience a service's Google identity
-	// token must carry at the NATS auth service (the NATS settings' own comment in config.Config
-	// documents it with the rest of them); "" verifies no Google token there.
-	NATSAudience string
+	NATSAudience      string
 }
 
-// Provider is the Google identity provider of one configuration.
 type Provider struct {
 	config   Config
 	machines map[string]GoogleEntry
@@ -161,17 +134,8 @@ type Provider struct {
 
 var _ identity.Provider = (*Provider)(nil)
 
-// errPersonWithoutMachines refuses a person's audience without the machine's: the machine the
-// person signs in on presents its own identity token as the actor.
 var errPersonWithoutMachines = errors.New("oauth: a broker that accepts a person's Google identity token needs the Google issuer too: the machine the person signs in on presents its own identity token as the actor, and the entries that list that machine are the Google ones")
 
-// New validates every entry and builds the provider. It refuses a person's audience with no
-// machine audience, and, naming the entry, an account that is not a lowercase email address, an
-// entry with no service, half a pin (a Compute Engine project and no instance pattern, or the
-// other way round), an instance pattern that is not a pattern, half a grant (a person and no
-// project, or the other way round), a job list beside a person or a project, and an account
-// listed twice. A session name two entries fix is refused where the registry composes every
-// provider's listings (exchange.NewSet), with the same words.
 func New(c Config) (*Provider, error) {
 	if c.PersonAudience != "" && c.Audience == "" {
 		return nil, errPersonWithoutMachines
@@ -213,16 +177,8 @@ func New(c Config) (*Provider, error) {
 	return p, nil
 }
 
-// Kind is Kind.
 func (p *Provider) Kind() identity.Kind { return Kind }
 
-// TokenTypes are the machine's subject type, configured with Audience, and the person's subject
-// type and the machine's actor type, configured together with PersonAudience: a person's trade
-// carries both, and neither is presentable alone. None is single use. A machine reads one identity
-// token from its metadata server and is handed the same token until it is nearly spent, and a
-// person's sign-in mints one from Google's refresh token whenever one is wanted, so single use
-// would refuse every renewal; what keeps a copied token from being spendable is the DPoP key the
-// minted token is bound to, and for a sign-in the box key the sign-in is recorded against.
 func (p *Provider) TokenTypes() []identity.TokenType {
 	machine := identity.TokenType{Name: SubjectTokenType, Tolerance: tolerance, Launcher: identity.LauncherMachine}
 	person := identity.TokenType{Name: PersonTokenType, Tolerance: tolerance, Actor: ActorTokenTypeMachine, Launcher: identity.LauncherSignIn}
@@ -237,7 +193,6 @@ func (p *Provider) TokenTypes() []identity.TokenType {
 	return []identity.TokenType{machine, person, actor}
 }
 
-// configure points tt at the provider's issuer and keys, for audience.
 func (p *Provider) configure(tt *identity.TokenType, audience string) {
 	tt.Issuer, tt.Audience = p.config.Issuer, audience
 	if p.config.Keys != nil {
@@ -245,13 +200,10 @@ func (p *Provider) configure(tt *identity.TokenType, audience string) {
 	}
 }
 
-// Listings are the Google entries, each under its account's principal and carrying the service
-// BROKER_VM_SERVICES lists the account for.
 func (p *Provider) Listings() []exchange.Listing {
 	return append([]exchange.Listing(nil), p.listings...)
 }
 
-// Decide answers a machine's trade (machine) and a person's sign-in (person).
 func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	switch trade.TokenType {
 	case SubjectTokenType:
@@ -262,11 +214,6 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	return exchange.Claims{}, fmt.Errorf("google: the %s token type is not one this provider decides", trade.TokenType)
 }
 
-// Principal is the principal of a Google account.
 func (p *Provider) Principal(address string) string { return Principal(address) }
 
-// Principal is a Google account's spelling of a principal: the fleet a machine's own identity
-// belongs to, led by its kind so it never spells another kind's principal. Every machine of one
-// account is one holder of a session name. Postgres holds this spelling in
-// oauth_session_bindings.principal and enrollments.carry_principal, so it never changes.
 func Principal(account string) string { return "google:" + account }

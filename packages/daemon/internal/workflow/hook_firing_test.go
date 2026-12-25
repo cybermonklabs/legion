@@ -66,14 +66,6 @@ const (
 	saySoFar       = "Say what you have done so far and what is in your way."
 )
 
-// A firing reaches each role the hook names.
-//
-// The cases hold what a firing writes: one role message for each role the hook names,
-// addressed to that role, naming the hook, the move and the count, and carrying the hook's own
-// words; the pull request named where the issue has one and left out where it has none; and one
-// message from each hook that fired, with its own words and not another hook's, never Legion's
-// shipped default. A message is read for the hook's words alone, not for the label before them
-// that names the task (taskLabel).
 func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Parallel()
 	oneFiring := Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
@@ -162,16 +154,6 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	})
 }
 
-// A work-back hook prompts the roles of the line of the task whose return fired it, and no other:
-// task a of a plan of one, `implementer reviewer`, has no tester's step, so a hook that names the
-// implementer, the tester and the reviewer, fired by the review's request for changes, prompts the
-// implementer and the reviewer and not the tester, and its message on the issue names the two it
-// reached. It is the one change of behavior the step-run row makes: before it, a plan of one task
-// prompted every role the hook names.
-//
-// The fault it catches is a hook that prompts a role with no step on its task's line (its control:
-// fireHook's `if !taskWorks(s.walk, role)` read as `if false && !taskWorks(s.walk, role)`, under
-// which the tester is prompted too).
 func TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -198,10 +180,6 @@ func TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine(t *testing.T) {
 	}
 }
 
-// The return fires its hook before the new implementation run starts. The prior numbered
-// implementer's ended run, not the role's own token, owns that task/place's work.
-// Negative control: restore fireHook's OpenRuns read and taskWorkerNamedIn selection; the claim
-// assertion below receives "" (the role's own token) instead of the completed numbered claim.
 func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -225,8 +203,6 @@ func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *tes
 	}
 }
 
-// Only Legion's roles receive configured hooks. A hook naming just a plan-defined role
-// must neither start that worker nor post a message.
 func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

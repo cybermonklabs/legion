@@ -12,12 +12,14 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
+  createNamedVersion,
   createProject,
   dashboardOrigin,
   documentBase,
   editArtifact,
   getArtifactText,
   requestApproval,
+  reviewArtifact,
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
@@ -41,6 +43,7 @@ import {
   type TestInfo,
   test,
 } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 async function diagramFile(testInfo: TestInfo): Promise<string> {
@@ -853,6 +856,195 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
       true
     );
   }
+});
+
+test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
+  page,
+}) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({
+    project: "OPS",
+    spec: "# Spec\n\nThe visible issue body.\n",
+    title: "Small first issue read",
+  });
+  for (let version = 1; version <= 4; version++) {
+    await createIssueArtifact(issue.key, {
+      content: `# Audit\n\nRevision ${version}.\n`,
+      name: "audit.md",
+    });
+  }
+  const image = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const detail = `/api/v1/issues/${issue.key}`;
+  const traffic = watchApiRequests(page);
+  const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
+  page.on("response", (response) => {
+    const { pathname, search } = new URL(response.url());
+    if (response.request().method() === "GET" && /^\/(api|auth)\//u.test(pathname)) {
+      reads.push(
+        response.body().then((body) => ({
+          path: pathname + search,
+          bytes: body.length,
+          status: response.status(),
+        }))
+      );
+    }
+  });
+  const issueResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === detail
+  );
+  await page.goto(`/issues/${issue.key}/spec`);
+  await expectQueriesSettled(page, traffic, async () => {
+    await expect(documentEditor(page)).toContainText("The visible issue body.");
+    await expect(page.getByRole("tab", { exact: true, name: "Artifacts 3" })).toBeVisible();
+  });
+  const answer = await issueResponse;
+  const payload = await answer.json();
+  const answers = await Promise.all(reads);
+  console.log(
+    JSON.stringify({
+      issue_read: (await answer.body()).length,
+      bytes: answers.reduce((sum, read) => sum + read.bytes, 0),
+      requests: answers.length,
+      reads: answers,
+    })
+  );
+  await page.goto(`/issues/${issue.key}/artifacts/${image.artifact.slug}`);
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+  expect(payload.artifacts.map((artifact: { name: string }) => artifact.name)).toEqual([
+    "spec.md",
+    "audit.md",
+  ]);
+  expect(
+    payload.artifacts[1].versions.map((version: { number: number }) => version.number)
+  ).toEqual([4]);
+});
+
+test("an image read leaves a mounted Conversation draft intact", async ({ page }) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", spec: "# Spec\n", title: "Draft survives" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
+  const release = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  await page.route(`**/api/v1${path}`, async (route) => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await page.goto(`/issues/${issue.key}/conversation`);
+  await page.getByLabel("Comment", { exact: true }).fill("Draft still here");
+  await page.getByRole("tab", { name: "Artifacts 2" }).click();
+  await page.getByRole("link", { name: "diagram.png" }).click();
+  try {
+    await requested.promise;
+    await expect(page.getByTestId("issue-header")).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+  await page.getByRole("tab", { name: "Conversation" }).click();
+  await expect(page.getByLabel("Comment", { exact: true })).toHaveValue("Draft still here");
+});
+
+test("an existing image whose artifact read fails can be retried", async ({ page }) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", spec: "# Spec\n", title: "Retry image" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
+  await page.route(`**/api/v1${path}`, (route) =>
+    route.fulfill({ json: { error: "Could not read artifact" }, status: 500 })
+  );
+  await page.goto(path);
+  await expect(page.getByText("Could not load this artifact.")).toBeVisible();
+  await expect(page.getByText(/^No artifact /u)).toHaveCount(0);
+  await page.unroute(`**/api/v1${path}`);
+  await page
+    .getByRole("tabpanel", { name: "Artifacts 2" })
+    .getByRole("button", { name: "Retry" })
+    .click();
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+});
+
+test("the Spec version picker fetches its history only on open and as it scrolls", async ({
+  page,
+}) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({
+    project: "OPS",
+    spec: "# Spec\n\nInitial approved text.\n",
+    title: "A long document history",
+  });
+  const id = issue.primary_artifact_id;
+  expect((await reviewArtifact(id, { state: "approved" })).version).toBe(1);
+  // Naming the same text carries the approval forward. Change the text first
+  // so version 1 remains the approved version beyond the first page.
+  await editArtifact(
+    id,
+    { ops: [{ op: "replace", find: "Initial approved text.", with: "Revised draft text." }] },
+    { as: "agent" }
+  );
+  for (let number = 3; number <= 53; number++) {
+    const saved = await createNamedVersion(id, `Draft ${number}`);
+    expect(saved.number).toBe(number);
+  }
+
+  const pages: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === `/api/v2/artifacts/${id}/versions`) {
+      pages.push(url.searchParams.get("offset") ?? "0");
+    }
+  });
+  const traffic = watchApiRequests(page);
+  await page.goto(`/issues/${issue.key}/spec`);
+  const picker = page.getByTestId("issue-tabs").getByLabel("Version", { exact: true });
+  await expectQueriesSettled(page, traffic, () => expect(picker).toBeVisible());
+  expect(pages).toEqual([]);
+  const firstRead = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/v2/artifacts/${id}/versions`
+  );
+  await picker.click();
+  const firstResponse = await firstRead;
+  const first = await firstResponse.json();
+  expect(firstResponse.ok()).toBe(true);
+  expect(first).toMatchObject({ limit: 50, offset: 0, total: 53 });
+  expect(first.items.map((item: { number: number }) => item.number)).toEqual(
+    Array.from({ length: 50 }, (_, index) => 53 - index)
+  );
+
+  const options = page.getByRole("listbox", { name: "Version options" });
+  await expect(options.getByRole("option", { name: "Version 4 — Draft 4" })).toBeVisible();
+  await expect(options.getByRole("option", { name: "Version 1, Approved" })).toBeVisible();
+  await expect(options.getByRole("option", { name: "Version 3 — Draft 3" })).toHaveCount(0);
+  expect(pages).toEqual(["0"]);
+  await options.evaluate((list) => {
+    const panel = list.parentElement;
+    if (panel === null) throw new Error("The option list has no scrolling panel.");
+    panel.scrollTop = panel.scrollHeight;
+  });
+  const older = options.getByRole("option", { name: "Version 3 — Draft 3" });
+  await expect(older).toBeVisible();
+  expect(pages).toEqual(["0", "50"]);
+  await older.click();
+  await expect(page).toHaveURL(/\?v=3$/u);
+  await expect(page.getByRole("tabpanel")).toContainText("Revised draft text.");
+  await expect(
+    page.getByTestId("issue-tabs").getByRole("button", {
+      name: "Version Version 3 — Draft 3",
+    })
+  ).toBeVisible();
 });
 
 test("an out-of-schema document names its repair and uploads replacement markdown", async ({

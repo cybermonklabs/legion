@@ -71,8 +71,6 @@ func TestSpecExtractTakesTheSummaryAndTheRequirements(t *testing.T) {
 	}
 }
 
-// TestSpecExtractIsCutToItsBound: a spec larger than the bound is cut to it, whichever path it
-// came down, so what reaches the model is bounded whatever an agent wrote into the document.
 func TestSpecExtractIsCutToItsBound(t *testing.T) {
 	long := strings.Repeat("é ", specRunes)
 	for _, c := range []struct{ name, markdown string }{

@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheSettingsNameEachDeclaredKind: GET /v1/settings lists the kinds the profiles file
-// declares, in the file's order, each with the variables it declares and [] for a kind of none,
-// which is where a client finds a dotted name's kind before it asks for it. A file that declares
-// kinds and holds no profile, whose secret its own proxy tag puts behind one of them, lists them
-// too: the policy applies no profile to such a set and serves it as the load read it. It lists no
-// other kind the broker's rules hold, since no dotted name may start with one: not the inline rule
-// of a dpop block, nor the kind each proxy block of a file of no kinds is served behind. So a file
-// of proxy blocks alone answers [], as a broker with no profiles file does and one with no policy
-// at all; the member is always written, since a broker from before it writes none. Each row reads
-// the raw body, because a decode reads a missing member, a null and [] alike.
 // If this test fails because it is brittle, delete it.
 func TestTheSettingsNameEachDeclaredKind(t *testing.T) {
 	t.Parallel()
@@ -34,9 +24,7 @@ func TestTheSettingsNameEachDeclaredKind(t *testing.T) {
 		proxyBlock = `{"name": "PROXIED_TOKEN", "proxy": {"hosts": ["api.example.com", "uploads.example.com"], "headers": ["Authorization"]}}`
 	)
 	for _, row := range []struct {
-		name string
-		// file is the broker's profiles file, "" for none; noPolicy is a broker that holds no
-		// policy at all; proxied is the kind PROXIED_TOKEN's proxy tag puts it behind, "" for none.
+		name     string
 		file     string
 		noPolicy bool
 		proxied  string

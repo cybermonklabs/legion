@@ -1,7 +1,3 @@
-// A merger's move back during the implementer's retro turn leaves the retro open. The daemon
-// accepts the implementer's report, records the retro as passed with its rating, and keeps the
-// posts the retro made. The implementation task is delivered only after the retro turn ends.
-// The claim stops serving the retro, and the next sign-off starts the merger without a second retro.
 package daemon
 
 import (
@@ -22,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport exercises the merger's return while the
-// implementer is mid-turn in the retro beside the merge, through the whole daemon over the real
-// Dispatch and fake runtime.
 func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})

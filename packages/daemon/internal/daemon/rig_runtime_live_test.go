@@ -1,36 +1,5 @@
 //go:build e2e
 
-// The rig's two options of localRuntime's launch, the end of what a generation left under its
-// state home (endRoleProcesses), the rig's worker-stream relay and its front to the listener
-// (RIG.md).
-//
-// The rig launches every process it runs for the daemon through localruntime_live_test.go's
-// runtime, localRuntime itself, with no wrapper: each worker the real `legion worker-shim` around
-// a real Oh My Pi, as a child process group of the test process. startRig sets the two options
-// of localRuntime's launch that every check on the rig needs:
-//
-//   - every secret of the spec written as a launch file beside its boot token's and named to the
-//     pane, as the tmux runtime writes them (its secretFiles), so a pane presents the daemon's
-//     Envoy token to the real listener, which the stand-in listener of the other proofs never
-//     asked for (rigSecretFiles);
-//   - a state home of each claim's own, as the sandbox runtime gives each role one, and the end of
-//     what a generation left running under it once its process group has ended (rigRoleStateHome,
-//     endRoleProcesses).
-//
-// That launch runs the project's own controller (`controller: daemon`) in the window and the
-// working directory the tmux runtime gives it (its controllerWindow), since it works on no issue.
-// A check reads a claim's process from localRuntime's own record of every launch (current), and
-// the relay names a connection by that record (bootTokenOf).
-//
-// The shim dials the relay rather than the daemon's own socket: the rig's runtime factory sets
-// localRuntime.stream, which agentCommand reads, to the relay's address, and hands the daemon's
-// own address to the relay (rigRelay.setUpstream). Everything else is localRuntime's: its stop,
-// its probe, its observation sweep, its orphan reconciliation.
-//
-// rigRelay carries every shim's connection to the daemon's worker stream and records the frames
-// each side sends; rigFront is the address every pane and the daemon reach the listener at, which
-// carries each request to it and refuses a blocked session's registrations. Both carry what they
-// are given unchanged otherwise. The seams one check alone uses are added by that check's piece.
 package daemon
 
 import (
@@ -624,10 +593,6 @@ func (f *rigFront) refusals(session string) []rigFrontRefusal {
 	return out
 }
 
-// TestRoleClaimSurvivesLostAnswers runs the real daemon, listener, worker shim and Oh My Pi.
-// The front resets both transport attempts of the first role-set call: main retries once inside
-// that call, so resetting only one connection would not exercise the failure.
-//
 //nolint:paralleltest // startRig restores the process environment for the live proof.
 func TestRoleClaimSurvivesLostAnswers(t *testing.T) {
 	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", model: rigModelStandin, headListener: true})

@@ -2,30 +2,10 @@ package netaddr
 
 import "net/netip"
 
-// clusterRange is 100.64.0.0/10, the shared address space of RFC 6598. Kubernetes clusters and
-// cloud networks hand node and pod addresses out of it, and netip's own predicates do not name
-// it, so it is spelled out here.
 var clusterRange = netip.MustParsePrefix("100.64.0.0/10")
 
-// thisNetworkRange is 0.0.0.0/8, which RFC 1122 reserves for "this network". netip's
-// IsGlobalUnicast refuses only 0.0.0.0 of it, and Linux routes the rest as unicast since 5.3, so
-// it is spelled out here.
 var thisNetworkRange = netip.MustParsePrefix("0.0.0.0/8")
 
-// DialRefusal names the rule that refuses a dial of addr by the airlock proxy for a command - a
-// tunnel's, a bound host's request's and a plain-HTTP request's alike - and "" for an address the
-// proxy may dial. Each answer names the rule and the address family, because an operator reading
-// a refusal has to know which of a name's addresses it was about: a name with one public IPv4
-// address and one link-local IPv6 address is refused, and the line says which half did it.
-//
-// clusterRanges are the broker cluster's own ranges (BROKER_AIRLOCK_CLUSTER_RANGES), read after
-// the fixed rules: a Service range such as 34.118.224.0/20 is global unicast, so it is the one
-// rule that stands between a tunnel and a ClusterIP of the cluster the broker runs in, and an
-// address a fixed rule already refuses keeps that rule's more particular name.
-//
-// An IPv6 address that carries an IPv4 address (CarriedIPv4) is refused by every rule that
-// refuses the address it carries, and the answer names that address and its rule, unless a rule
-// above already refuses the IPv6 address itself, whose name the answer then keeps.
 func DialRefusal(addr netip.Addr, clusterRanges []netip.Prefix) string {
 	addr = Canonical(addr)
 	family := "IPv6"

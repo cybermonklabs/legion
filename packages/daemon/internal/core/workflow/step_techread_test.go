@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -18,32 +17,16 @@ const (
 	trHeadTwo = "2222222222222222222222222222222222222222"
 )
 
-func TestStepTechread(t *testing.T) {
+func TestStepReviewReports(t *testing.T) {
 	t.Parallel()
-	for _, c := range techreadSequences() {
+	for _, c := range reviewReportSequences() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s := c.start
-			for i, st := range c.steps {
-				given := clone(s)
-				got, effects := Step(s, st.event)
-				if !reflect.DeepEqual(s, given) {
-					t.Fatalf("event %d (%s) changed the state Step was given; this case catches: %s", i+1, st.event.Kind, c.control)
-				}
-				if !reflect.DeepEqual(got, st.state) {
-					t.Errorf("after event %d (%s) the state is\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(got), encoded(st.state), c.control)
-				}
-				if !reflect.DeepEqual(effects, st.effects) {
-					t.Errorf("event %d (%s) emitted\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(effects), encoded(st.effects), c.control)
-				}
-				s = st.state
-			}
+			runSequence(t, c)
 		})
 	}
 }
 
-// The commit a plan review step's task names is read back through reviewround.Split, which takes only
-// what reviewround.IsHead takes, so the core keeps a commit by that one spelling.
 func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
 	t.Parallel()
 	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
@@ -54,13 +37,10 @@ func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
 	}
 }
 
-// trPullRequest is task a's open pull request, whose head h2 the record holds as a confirmed conflict.
 func trPullRequest() PullRequest {
-	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, ConflictingHead: "h2"}
+	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, MergeState: "dirty", ConflictRead: "h2", ConflictingHead: "h2"}
 }
 
-// trConflicting is task a at reviewing with no decision on the reviewer's row, at a confirmed
-// conflict, the reviewer's task of its first entry still owed.
 func trConflicting() State {
 	return with(atReviewing("", ""), func(s *State) {
 		s.PullRequest = trPullRequest()
@@ -69,7 +49,6 @@ func trConflicting() State {
 	})
 }
 
-// trReviewed is trConflicting once the reviewer's completion at 200 is taken and its wait closed.
 func trReviewed(start State, last core.EffectID) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
@@ -80,16 +59,6 @@ func trReviewed(start State, last core.EffectID) State {
 	})
 }
 
-func trDeferred() DeferredStuck {
-	return DeferredStuck{Repo: trRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-}
-
-func trRead(id core.EffectID) Effect {
-	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
-}
-
-// trReviewStep is task r of LEG-7 at its second place, a step of role critic whose run kept the type
-// review, the critic's first entry given there.
 func trReviewStep() State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks = []Task{{ID: "r", At: 2, State: TaskRunning, Line: []LineStep{
@@ -112,8 +81,6 @@ func trCriticRow(commit string) Row {
 	return Row{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Commit: commit, Verdict: VerdictPass, Summary: "reviewed", Completed: 200}
 }
 
-// trMovedOn is start once the critic's pass at 200 is taken with row as the critic's row: task r
-// moved on to its testing step, the tester's first entry owed, the critic's step ended.
 func trMovedOn(start State, r Report, row Row) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: r.Key}}
@@ -126,8 +93,6 @@ func trMovedOn(start State, r Report, row Row) State {
 	})
 }
 
-// trTesterOwed is the tester's task of task r owed after the critic's pass at commit, carrying its
-// report, then the owner told the critic's step finished and the critic's run of entry ended.
 func trTesterOwed(commit string, entry int64) []Effect {
 	return []Effect{
 		{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "r", Place: 3, Phase: Testing, Entry: 1,
@@ -138,19 +103,14 @@ func trTesterOwed(commit string, entry int64) []Effect {
 	}
 }
 
-func techreadSequences() []sequence {
-	mergeOwed := with(trConflicting(), func(s *State) {
-		s.PullRequest.MergeForward = MergeForward{Head: "h2", Role: Implementer, Phase: Reviewing}
-	})
-	outside := with(trConflicting(), func(s *State) { s.OutOfWorkflow = true })
+func reviewReportSequences() []sequence {
 	implementerLeft := with(trConflicting(), func(s *State) {
 		s.Rows[1] = Row{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}
 		s.Owed = nil
 		s.LastEffect = 0
 	})
 	reviewerBefore := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h1", Record: "rec-review", Version: 1,
-		Report: reviewBody, Session: "s-reviewer", Completed: 90, Decision: ReviewDecision{Deferred: DeferredStuck{Repo: trRepo,
-			Number: 42, Head: "h1", Record: "rec-review", Version: 1}}, ReviewedHead: "h1",
+		Report: reviewBody, Session: "s-reviewer", Completed: 90, Decision: approved("h1"), ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
 	reviewerKept := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
@@ -162,8 +122,6 @@ func techreadSequences() []sequence {
 	unserved.Entry = 0
 	emptied := with(trReviewStep(), func(s *State) { s.Runs[1].Given = false })
 	untyped := with(trReviewStep(), func(s *State) { s.Runs[1].ReviewType = false })
-	// secondAgent is task r at the critic's second entry, on another agent's claim than the first's: the
-	// entry gave the row the entering agent's own newest review for its commit, and it has none.
 	secondAgent := with(trReviewStep(), func(s *State) {
 		s.Runs = []Run{s.Runs[0], {Task: "r", Place: 2, Role: trCritic, Claim: trClaim2, Entry: 1, Given: true, ReviewType: true},
 			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 2, Given: true, ReviewType: true}}
@@ -178,30 +136,11 @@ func techreadSequences() []sequence {
 
 	return []sequence{
 		{
-			name: "a reviewer's completion at the confirmed conflicting head with no decision defers the stuck notice to a merge-state read",
-			control: "the deferred read is never owed (technicalReadOwed answers false); and the read effect is not emitted; " +
-				"and the deferral names no handoff version",
-			start: trConflicting(),
+			name:    "a report at a confirmed conflict without a review decision records the report and tells the owner",
+			control: "a confirmed conflict suppresses the notice for an undecided round",
+			start:   trConflicting(),
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 4), func(s *State) {
-					s.Rows[3].Decision.Deferred = trDeferred()
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4), trRead(4)}},
-			},
-		},
-		{
-			name:    "a merge forward owed for the conflicting head owes no read",
-			control: "technicalReadOwed reads no merge forward",
-			start:   mergeOwed,
-			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(mergeOwed, 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4)}},
-			},
-		},
-		{
-			name:    "an issue out of the workflow owes no read and its round is told stuck",
-			control: "technicalReadOwed reads no OutOfWorkflow",
-			start:   outside,
-			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(outside, 4), []Effect{
+				{NewReport(200, reviewerReport()), trReviewed(trConflicting(), 4), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
 					roundAsked(4, "a", 4),
@@ -209,8 +148,8 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name:    "a report of a phase the task left, at the conflicting head, defers nothing on its row",
-			control: "the deferral is judged on a completion that is not current",
+			name:    "a report at the conflicting head from a phase the task left is recorded without moving the task",
+			control: "a report from a previous phase is refused or moves the task",
 			start:   implementerLeft,
 			steps: []step{
 				{NewReport(200, implementerReport()), with(implementerLeft, func(s *State) {
@@ -223,10 +162,9 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name: "entering the reviewer's place again clears its deferred read with its decision and keeps its reviewed commits",
-			control: "enter keeps the row's decision, and with it the deferred read; and enter clears the row's reviewed " +
-				"commit and review history",
-			start: reentering,
+			name:    "reentering the reviewer's place clears the previous decision but keeps its review history",
+			control: "enter keeps the row's decision or discards the row's reviewed head and review history",
+			start:   reentering,
 			steps: []step{
 				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
 					s.PullRequest = trPullRequest()

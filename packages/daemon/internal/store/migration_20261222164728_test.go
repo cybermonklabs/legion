@@ -7,16 +7,8 @@ import (
 	"testing"
 )
 
-// workerSendBacksVersion is the version of the migration this file tests.
 const workerSendBacksVersion = 20261222164728
 
-// 20261222164728 adds worker_send_backs. Its way back, the last paragraph of the migration's header
-// (migrations.WayBack), is one transaction that deletes each queued worker_event row carrying a
-// notice or a send_back, which the release before cannot decode, drops the table and deletes the
-// migration's version row, and runs again with no error. Every other queued row comes through it
-// whole: a worker_event row of a kind the release before knows (a launch), and rows of other kinds
-// (a role message, an architect's notice whose own kind is "notice"). The roll forward makes the
-// table again, empty.
 func TestTheWorkerSendBacksMigrationsWayBackKeepsEveryRowTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

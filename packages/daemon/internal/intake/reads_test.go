@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// probeHandler is a handler that runs probe in its ReadFact, and in its Apply too where inApply is
-// set. It keeps what each run got. ApplyFact runs both on one goroutine, so it needs no lock.
 type probeHandler struct {
 	probe   func(ctx context.Context) (bool, error)
 	inApply bool
@@ -23,7 +21,6 @@ type probeHandler struct {
 	applied []probed
 }
 
-// probed is what one run of a probe got, and its error.
 type probed struct {
 	got bool
 	err error
@@ -43,8 +40,6 @@ func (h *probeHandler) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, err
 	return Result{}, nil
 }
 
-// tryFactLock tries, on a connection of raw of its own, the lock every exclusive holder of the
-// project barrier takes (legion_take_exclusive). It lets the lock go again where it got it.
 func tryFactLock(ctx context.Context, raw *pgxpool.Pool) (bool, error) {
 	conn, err := raw.Acquire(ctx)
 	if err != nil {
@@ -63,11 +58,8 @@ func tryFactLock(ctx context.Context, raw *pgxpool.Pool) (bool, error) {
 	return got, nil
 }
 
-// turnGuard is how long a probe waits for the pool's turn before it gives up.
 const turnGuard = 500 * time.Millisecond
 
-// applyProbing applies one fact on pool with a handler that runs probe, in its Apply too where
-// inApply is set, and answers the handler.
 func applyProbing(t *testing.T, pool store.TxPool, eventID string, probe func(ctx context.Context) (bool, error), inApply bool) *probeHandler {
 	t.Helper()
 	handler := &probeHandler{probe: probe, inApply: inApply}
@@ -77,17 +69,6 @@ func applyProbing(t *testing.T, pool store.TxPool, eventID string, probe func(ct
 	return handler
 }
 
-// A handler that reads before a fact's transaction (Reader) reads outside it. Its read holds no
-// fact lock, and no pool's turn, so a read that waits holds up no other fact.
-//   - The fact lock: inside ReadFact, another connection takes the fact lock and gets it. The
-//     control runs the same probe inside the transaction, where the fact holds the lock.
-//   - The pool's turn: inside ReadFact, the handler asks the pool for its turn and gets it. The
-//     control asks inside the transaction, where the fact holds the turn, and waits out its guard.
-//   - A fact applied inside a transaction already open reads nothing, since its read would run
-//     inside that transaction.
-//   - Two applies of one fact on the context ReadFirst answered read once, in ReadFirst, and each
-//     apply's handler sees what that read carried. The control applies the same fact twice on a
-//     plain context, which reads twice.
 func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -141,7 +122,6 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 		t.Parallel()
 		pool := testpg.ForProject(migratedPool(t))
 		handler := &probeHandler{probe: func(context.Context) (bool, error) { return true, nil }}
-		// A fact joins only a transaction the runner opened, as every production join does.
 		if err := store.TransactScoped(ctx, pool, "the open transaction", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
 			_, err := ApplyFact(ctx, pool, "test", "joined", DispatchConsumerPosition{AckFloorStream: 1}, handler)
 			return err
@@ -180,13 +160,10 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	})
 }
 
-// carryingReader counts its reads, carries a mark of each in the context its read answers, and
-// counts the applies that see that mark.
 type carryingReader struct {
 	reads, sawRead int
 }
 
-// readMark is the context key of carryingReader's mark.
 type readMark struct{}
 
 func (h *carryingReader) ReadFact(ctx context.Context, _ store.TxPool, _ Fact) context.Context {

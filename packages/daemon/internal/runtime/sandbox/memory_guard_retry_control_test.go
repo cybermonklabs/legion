@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// This regression uses only the launcher's existing constructor and frame-loop test helpers, so
-// the same file can run against the baseline sandbox package as a behavioral negative control.
 func TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -40,7 +38,6 @@ func TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt(t *test
 			controllerReceive := func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {
 				return receive(ctx, "", token, podUID, report)
 			}
-			// Only the appropriate receiver exists: routing to the other pod kind cannot pass.
 			launchers := newLaunchers(testLeakCheck, nil, nil, receive, nil, nil, slogTo(&logs))
 			if tc.issue == "" {
 				launchers = newLaunchers(testLeakCheck, nil, nil, nil, controllerReceive, nil, slogTo(&logs))

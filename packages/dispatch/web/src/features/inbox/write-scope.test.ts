@@ -21,30 +21,25 @@ type Narrowing = readonly [
 
 const narrowings: readonly Narrowing[] = [
   ["/", true, {}],
-  ["/?type=comment", true, { type: ["comment"] }],
-  ["/?type=agent", true, { type: ["agent"] }],
+  ["/?type=reply", true, { type: ["reply"] }],
   ["/?type=question", true, { type: ["question"] }],
-  ["/?type=comment&priority=P0", true, { priority: ["P0"], type: ["comment"] }],
+  ["/?type=reply&priority=P0", true, { priority: ["P0"], type: ["reply"] }],
   ["/?type=approval&priority=none", true, { priority: ["none"], type: ["approval"] }],
-  ["/?type=agent&priority=P0", false, { priority: ["P0"], type: ["agent"] }],
-  ["/?type=agent&priority=none", true, { priority: ["none"], type: ["agent"] }],
-  ["/?type=agent&priority=P0,none", true, { priority: ["P0", "none"], type: ["agent"] }],
+  ["/?type=reply&priority=none", true, { priority: ["none"], type: ["reply"] }],
   ["/?priority=P0", true, { priority: ["P0"] }],
-  ["/?type=message&project=CORE", true, { project: ["CORE"], type: ["message"] }],
-  ["/?type=agent&project=CORE", false, { project: ["CORE"], type: ["agent"] }],
-  ["/?type=agent&project=none", true, { project: ["none"], type: ["agent"] }],
+  ["/?type=reply&project=CORE", true, { project: ["CORE"], type: ["reply"] }],
+  ["/?type=reply&project=none", true, { project: ["none"], type: ["reply"] }],
   ["/?project=CORE", true, { project: ["CORE"] }],
   ["/?urgency=high", false, { urgency: ["high"] }],
   ["/?urgency=none", true, { urgency: ["none"] }],
   ["/?urgency=high,none", true, { urgency: ["high", "none"] }],
   ["/?type=decision&urgency=high", false, { type: ["decision"], urgency: ["high"] }],
-  ["/?type=comment&urgency=none", true, { type: ["comment"], urgency: ["none"] }],
-  ["/?type=agent&urgency=none", true, { type: ["agent"], urgency: ["none"] }],
-  ["/?type=agent,question&priority=P0", true, { priority: ["P0"], type: ["agent", "question"] }],
+  ["/?type=reply&urgency=none", true, { type: ["reply"], urgency: ["none"] }],
+  ["/?type=reply,question&priority=P0", true, { priority: ["P0"], type: ["reply", "question"] }],
   [
-    "/?type=agent,comment&priority=P0&urgency=high",
+    "/?type=reply&priority=P0&urgency=high",
     false,
-    { priority: ["P0"], type: ["agent", "comment"], urgency: ["high"] },
+    { priority: ["P0"], type: ["reply"], urgency: ["high"] },
   ],
   ["/?assignee=bob", false, {}, ["bob"]],
   ["/?assignee=alice", true, {}, ["alice"]],
@@ -65,12 +60,11 @@ const writes: readonly (readonly [name: string, filters: InboxFilters, scope: In
     ["no Type filter", {}, { kind: ["reply", "agent"] }],
     [
       "every type",
-      { type: ["agent", "message", "comment", "approval", "decision", "question"] },
+      { type: ["reply", "approval", "decision", "question"] },
       { kind: ["reply", "agent"] },
     ],
     ["Question", { type: ["question"] }, { type: ["question"] }],
-    ["Comment and Message", { type: ["comment", "message"] }, { type: ["comment", "message"] }],
-    ["Agent message", { type: ["agent"] }, { type: ["agent"] }],
+    ["Threads", { type: ["reply"] }, { type: ["comment", "message", "agent"] }],
     [
       "Approval at P1",
       { priority: ["P1"], type: ["approval"] },
@@ -98,12 +92,19 @@ function written(filters: InboxFilters): string[] {
 
 test("a write narrowed by type takes the threads of those types and no other, as the server does", () => {
   expect(written({})).toEqual(["agent", "approval", "comment", "decision", "message", "question"]);
-  expect(written({ type: ["comment", "message"] })).toEqual(["comment", "message"]);
+  expect(written({ type: ["reply"] })).toEqual(["agent", "comment", "message"]);
   expect(written({ type: ["question"] })).toEqual(["question"]);
-  expect(written({ type: ["approval", "agent"] })).toEqual(["agent", "approval"]);
-  expect(written({ priority: ["none"], type: ["agent", "decision"] })).toEqual([
+  expect(written({ type: ["approval", "reply"] })).toEqual([
     "agent",
-    "decision",
+    "approval",
+    "comment",
+    "message",
   ]);
-  expect(written({ priority: ["P0"], type: ["agent", "decision"] })).toEqual([]);
+  expect(written({ priority: ["none"], type: ["reply", "decision"] })).toEqual([
+    "agent",
+    "comment",
+    "decision",
+    "message",
+  ]);
+  expect(written({ priority: ["P0"], type: ["reply", "decision"] })).toEqual([]);
 });

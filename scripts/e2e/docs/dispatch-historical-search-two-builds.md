@@ -44,7 +44,7 @@ It clears inherited Dispatch, Envoy, NATS and libpq routing overrides before sta
 
 Run this proof through the approved external shell-test route, not in a shared issue pod.
 The caller supplies the disposable loopback database inside that run.
-For an integration using `legion/remote-test/legion-remote-test.sh`, pass the invocation above as its `--sh` command at the pushed head and retain the external run's output.
+Pass the invocation above to `"$LEGION_REMOTE_TEST"` as its `--sh` command at the pushed head and retain the external run's output.
 
 ## Builds and corpus
 

@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A tester's turn outlives its phase: the daemon ends no turn when a phase ends, so when the
-// tester sends the work back with its own backward move the implementer starts at once and the
-// tester's turn goes on. Its issue comes back to
-// testing on the implementer's pass, where a second testing entry hands the tester a second
-// task — and the completion the first task's turn reports is of work the issue has moved past. The
-// run cannot tell the two apart, since the issue never left run 1, and neither can the phase, which
-// is testing both times. The entry can: the tester's claim still serves the first task's, because
-// the machine refuses a second delivery while one is pending, while the phases row is already on
-// the second, raised in the transition's own transaction. The workflow core refuses the completion
-// HANDOFF_STALE_ENTRY with its key unspent, and the refusal sends the tester to the new task's own
-// work: that task's turn reports a handoff of its own, which is taken.
 func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
@@ -126,10 +115,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	}
 }
 
-// The second entry's task is delivered to the claim and the worker has not acknowledged it: it
-// still serves the entry its last confirmed task carried, and reports that entry's completion in
-// a turn of its own. The workflow core refuses it as of the entry behind, and records nothing
-// under its key.
 func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -171,10 +156,6 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	}
 }
 
-// A stale-entry refusal queues the task of the entry the phase is on to the claim in the same
-// request, so the worker it tells to end its turn waits on no sweep: here the tester's row was
-// raised to entry 2 and nothing queued that entry's task, and the refusal of the completion of
-// entry 1 leaves a start of entry 2 queued for the tester.
 func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -201,13 +182,6 @@ func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The comparison is made only when both sides name an entry, which is what carries a daemon
-// upgraded in place: every worker live at the release has a zero on both sides, and the first
-// start each role is given stamps both at once. A row no start has stamped and a claim that has
-// taken no task carrying an entry are the one-sided cases, and each is accepted — the fence is
-// the pair, never one half of it. An entry above the row's is refused with one below it, naming
-// both numbers: the transition raises the row in the transaction that composes the entry's task,
-// so the record never produces it.
 func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -262,15 +236,6 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 	}
 }
 
-// A failed worker's restart is the phase entry the worker is already on, resumed: the issue never
-// left it, and the work is the work it had. The tester's claim fails, and the workflow core takes
-// the failure (worker_lost) without holding the issue. The issue stays in testing and the
-// core owes the tester the same entry again. The outbox hands a relaunched claim no second copy
-// of the task it still works (daemon's outbox, "not delivered again"), so the worker goes on
-// serving the entry its phase gave it: the restart's start is of that same entry, the row keeps
-// it, and the completion the worker reports is applied. A restart that raised the entry would name
-// one no start ever delivers, and every completion of that phase would be refused
-// HANDOFF_STALE_ENTRY until something outside the workflow moved the issue.
 func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
 	t.Parallel()
 	h, engine, facts := newEntryHarness(t)
@@ -317,13 +282,6 @@ func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
 	}
 }
 
-// The entry says a completion is behind; what the worker reported says whether that matters. A
-// verdict is a fact about a head, and a phase can be handed to its role again at the head the
-// role is already reporting on — the issue left the phase and came back with nothing pushed in
-// between — where the second entry's task asks for the very work this turn did. The phase ends
-// with a handoff record, which names the phase it is of, so the completion is readable as this
-// phase's answer; the commit it names is the head the record holds. It is taken, and the fact it
-// reports moves the issue on to reviewing.
 func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 	t.Parallel()
 	h, _, facts := newEntryHarness(t)
@@ -363,16 +321,6 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 	}
 }
 
-// The head takes a behind completion only where the phase was handed out again for the same
-// work, and a move back is the case where it was not: the architect's move back and the
-// reviewer's request for changes ask for this phase's work to be done again, at the head that is
-// already there, so the commit the turn reports and the head the record holds read alike and the
-// heads alone would take a verdict the new entry exists to replace. What tells the two cases
-// apart is the move the transition wrote onto the entry it raised, on the run it started
-// (record.RunEntry.MovedBack), which the fence reads: this completion is refused at the
-// very head that takes the one above, the refusal says the move is what refused it, and nothing
-// is recorded. Its control is TestABehindCompletionAtTheRecordedHeadIsTaken, the same completion
-// at the same head whose current entry a forward move raised.
 func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -400,11 +348,6 @@ func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
 	}
 }
 
-// Only the head the record holds takes a behind completion, because that head is what the daemon
-// knows the phase's work is of. A completion at the commit before it is a verdict on a head the
-// issue has left, and one naming no commit says nothing about a head at all: each is refused as
-// before, nothing is recorded, and the refusal names what the completion gave against what the
-// record holds.
 func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 	t.Parallel()
 	const earlierSHA = "a99e0000000000000000000000000000000000ff"
@@ -448,12 +391,6 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 	}
 }
 
-// Retro and merging end with no handoff record, so a completion of theirs reports a commit and
-// nothing that says which entry's work it is: no report of the phase was written as a record that
-// would have named it. Each is refused behind its entry however its commit reads — here at the
-// very head the record holds, which is what takes a tester's — and the refusal says that missing
-// record is what decided it and names no head: at this head, naming the two would answer the
-// worker with the one reading under which a behind completion is taken.
 func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -490,12 +427,6 @@ func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 	}
 }
 
-// What keeps an accepted behind completion from having the worker do the entry again is the rule
-// every task is sent under: a task carries the phase and the run it was queued for, and once the
-// step of that phase no longer stands — the completion ended its run — the delivery is dropped
-// rather than sent (supervise's stepStands). Without that the worker would be given the second
-// entry's task after its own answer had moved the issue on, and would do the same work again at
-// the same head for the same answer.
 func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -526,17 +457,6 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 	}
 }
 
-// A completion the route has taken is sometimes sent again: pi-shared's
-// retryWhileDaemonRestarts sends handoff_complete once more when a connection dropped before the
-// daemon answered, on the contract that a repeat is answered HANDOFF_ALREADY_RECORDED or, once the
-// completion moved the issue, refused as no longer the role's phase. A level completion's repeat
-// is answered that way (HANDOFF_NOT_CURRENT_PHASE). A behind completion taken at the recorded head
-// leaves the claim serving the entry it was behind on, so its repeat meets the entry fence again,
-// in a phase the role does not work. It must still be answered as a repeat, and never with
-// HANDOFF_STALE_ENTRY, whose words tell the worker the current entry's task is owed to it and the
-// daemon sends it: that task was dropped when the issue left testing, so a worker that obeys
-// waits for a task that never comes, and tells its architect that a completion the daemon took
-// was refused.
 func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -565,12 +485,6 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// A further completion from that claim, the same completion with another report, is answered as
-// the contract answers any completion sent again changed: HANDOFF_RETRY_CHANGED, since its key
-// names the phase it is of and the entry its claim serves, which the taken one named. It must not
-// be answered HANDOFF_STALE_ENTRY, which tells the worker the current entry's task is owed to it
-// and the daemon sends it: that task was dropped when the issue left testing, and the role's own
-// answer to the phase already stands.
 func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsChanged(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -591,10 +505,6 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsChanged(t *tes
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// A root architect's completion is refused ACCEPTANCE_IS_SIGN_OFF, whatever entry its claim
-// serves: the workflow core refuses the architect's completion before it reads an entry
-// (its rule 4), so no completion of the architect owes it an entry's task. Each leaves the issue
-// where it stood and the row on its entry.
 func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -764,7 +674,7 @@ func wireStepStands(h *harness) {
 				stands = false
 				return nil
 			}
-			stands, err = records.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase)
+			stands, err = records.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase, "")
 			return err
 		})
 		return stands, err
@@ -789,10 +699,6 @@ func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task stri
 	}
 }
 
-// A completion carries the entry its claim serves, the one value the entry fence reads, so the
-// workflow can judge it again under the fact's lock: a tester serving entry 1
-// reports entry 1, whether its row stands on 2 (a behind completion at the recorded head, which
-// the fence takes) or on 1.
 func TestACompletionCarriesTheEntryItsClaimServes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []int64{2, 1} {

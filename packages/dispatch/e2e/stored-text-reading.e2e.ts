@@ -1,18 +1,4 @@
-/**
- * A stored text the browser's own parser reads differently from Go shows as Go reads it.
- *
- * The text is `pmdoc`'s `html-block` corpus document, read from the corpus itself so this spec
- * and Go's fixture hold one text. An HTML block is the shape the browser's own markdown parser
- * refuses: the Proof schema carries markup inline only, so that parser cannot hold the whole
- * document ("Cannot create node for doc", its content being
- * `["paragraph", "html", "paragraph"]`). Go's display read answers the block as a paragraph
- * holding one inline `html` node, which is what the browser's read-only engine draws for a block
- * of HTML (`proof-editor/src/html-blocks.ts`) and what `pmdoc/testdata/display.json` holds for
- * `html-block`. A parse the engine refuses leaves the body as its own literal text under
- * `data-markdown-fallback` (`useRenderedMarkdown.tsx`), which is what this comment showed before
- * the server sent its reading with the text.
- *
- * @stack real each row reads a body the live server stored and drew as its own tree, and the
+/** @stack real each row reads a body the live server stored and drew as its own tree, and the
  * server's reading is what the row compares against the browser's: a recording would answer a tree
  * recorded elsewhere rather than the one this server sends for those bytes
  */

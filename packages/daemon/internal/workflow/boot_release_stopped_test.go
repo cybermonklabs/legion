@@ -49,26 +49,6 @@ func seedReleaseStoppedToken(t *testing.T, pool *pgxpool.Pool, issue, tree strin
 	}
 }
 
-// The daemon's next boot starts again each claim the project release stopped, whatever its role,
-// one start each, at its wake pace, on the session the claim kept; a claim one of the boot's
-// other steps already started gets none, and the controller's
-// claim is left to its keeper. Each case is one role kind of the tree, read off one boot:
-//
-//   - the tree's architect, which the resume by rule never starts: a start with no task and no
-//     phase, so no phase fence ends it while it waits its turn;
-//   - a phase owner level with the entry its run names, and one whose turn the release
-//     cut, holding that turn's task: a start of its phase carrying the phase's resume task, so its
-//     ready writes no second start (readyWorkerTask); the outbox sends a claim that still holds
-//     its cut turn's task that task and not this one, and the release's ask is no task;
-//   - a phase owner behind its entry: that entry's work at that entry, as admission's pass sends
-//     it;
-//   - a role of an earlier phase: a start with no task and no phase;
-//   - the role of an open look of a closed issue's production check: that look's start again,
-//     with the look's own id, no task and no second look opened;
-//   - a claim admission's first pass already started, behind its entry: that start and no other;
-//   - the controller: nothing.
-//
-// Every start this step writes carries the ruleResume mark and waits for no slot.
 func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -211,13 +191,6 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	}
 }
 
-// A root's architect the project release stopped at admitted comes back as it does in every other
-// phase: one start with no task, no entry and no phase, marked ruleResume, though phase.RoleFor
-// answers the architect for admitted and its phases row names an entry
-// above the one its claim was given. startStoppedClaim reads no architect as a phase owner, so the
-// boot sends it no entry's work and names no phase the outbox's phase fence could end the start
-// on; the work of its entry is admission's sweep's to send, as for an architect the resume by rule
-// leaves alone (TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting).
 func TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -244,12 +217,6 @@ func TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask(t 
 	}
 }
 
-// A root's architect the project release stopped after the root's next change is started at the
-// tree's run, the generation a start of the tree's architect serves (record.Issue.GenerationOf),
-// and not at the root's own generation, which the next change raised: the outbox's generation
-// fence holds the architect's start to the tree's run, and the claim's run (record.RunKey), which
-// reads whether a queued start already covers the claim (StartFor), reads its starts there. The
-// root here stands at generation 2 on its tree's run 1.
 func TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -288,15 +255,6 @@ func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// The project release stops the agent of a retro after a close as it stops every live claim,
-// though the issue that retro serves has left the workflow. The next boot
-// starts that agent again all the same, since the retro is what the closed issue still runs
-// (OutOfWorkflowStartOf): one start naming the retro's run and no phase, with no task, no entry
-// and no look, marked ruleResume, so the outbox resumes the claim and its resume sends the
-// retro's task the claim kept. A start of that retro the release held in the outbox is the claim's
-// one start. The boot starts no other claim of the closed issue: not the agent once the retro has
-// ended, not a claim of another role, and not the implementer of an issue whose close owed no
-// retro.
 func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -358,16 +316,6 @@ func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *tes
 	}
 }
 
-// One claim can be both the role of the open look of a closed issue's production check and the
-// agent of the issue's open retro after its close (a check whose role is the implementer, which
-// only a check opened before its role was recorded holds, since `production_check` takes only
-// `off` or `tester`), and the project release stops it once. The next boot gives it both starts
-// (OutOfWorkflowStartOf): the look's start the release held in the outbox, whose look id the look
-// holds (record.LookHolds), stays the look's one start, and the boot writes the retro's start
-// beside it, naming the retro's run and no phase, with no task, marked ruleResume. With the look's
-// start alone the claim would stay stopped where the look ends before that start runs, since the
-// outbox then finishes it unrun (its checkLookHolds) and nothing else starts the retro's agent. A
-// second boot writes no further start.
 func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedThatServesBoth(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -422,12 +370,6 @@ func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedT
 	}
 }
 
-// The project release stops the architect of a closed tree's root while a retro after a close in
-// that tree is open, a finding of which woke it (retroWake). The next boot starts it again while
-// its tree still takes a retro's wake (OutOfWorkflowStartOf, RetroWakeOf): one start of the
-// architect of the wake's kind, marked RetroWake and ruleResume, with no task, since the
-// architect kept the task of the wake it was serving. It starts none once the tree's last retro
-// ended over an hour ago, nor in a tree that ran no retro after a close.
 func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhileItTakesARetrosWake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -487,22 +429,6 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 	}
 }
 
-// A message to the role topic of a root architect the project release stopped, while a retro after
-// a close is open in its tree, and the boot after it give that architect one start in all, which
-// resumes it:
-//
-//   - in a tree that still runs, a retro after the close of a child open in it: the message wakes
-//     nothing, since the root stands in the workflow and its architect is the boot's to start
-//     (retroWake, startStoppedClaim), and the boot writes the start it gives every architect of a
-//     running tree, with no task, entry, phase, run or wake, marked ruleResume. A retro's wake
-//     queued at the message would be the start the boot counts as covering the claim (StartFor),
-//     and the outbox would finish it without acting, since the tree runs (RetroWakeStands), so
-//     the architect would stay stopped. Negative control: retroWake taking a claim the release
-//     stopped without asking whether its root is out of the workflow queues that wake.
-//   - in a closed tree: the message queues the retro's wake of the architect, carrying its task,
-//     which the release holds until the boot, and the boot finds it queued and writes no start of
-//     its own (startStoppedRetroWake). Negative control: that start written without the read of a
-//     queued wake (retroWakeQueued) is a second start.
 func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -561,18 +487,6 @@ func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t
 	}
 }
 
-// A phase owner the project release stopped is started by the next boot from the run of its entry
-// where its task stands (entryRunOn, record.EntryRunAt), the run the resume by rule reads, and not
-// from its entry now (record.RoleEntryRun), the run of the highest entry that a reader with no walk
-// reads. The implementer keeps two runs, its step's and its retro's, and the two rules give one run
-// only while the role works where the task stands and its runs stand on two entries. Here the
-// issue stands in its retro and the implementer's two runs stand level on one entry, which the
-// entry now tells apart by their place, the step's run first. The claim was given the entry before,
-// so the boot sends it the retro run's work at that run's entry, where the step's run would hand it
-// the implementation again. The run walks the line whose retro comes before the merge (its row of
-// run_retros holds retro_beside_merge false, as migration 20261201090000 left every run it found),
-// the one line on which the implementer owns a phase after its step: on the line a run of this
-// release walks, the retro runs beside the merge and the merger owns the phase.
 func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -618,12 +532,6 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	}
 }
 
-// A claim of a role the issue's plan defines, which the project release stopped while its step
-// ran, is started by the next boot as the owner of its issue's phase. Every such role runs as the
-// phase step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner
-// from suspendedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry
-// its step's run names starts with the phase's resume task, and the claim behind that entry is
-// sent the entry's work, as a phase owner of Legion's own role is.
 func TestTheBootStartsAPlanRolesClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	const work = "Check the widget against its spec."
@@ -672,11 +580,6 @@ func TestTheBootStartsAPlanRolesClaimTheProjectReleaseStopped(t *testing.T) {
 	}
 }
 
-// A keyed agent the project release stopped is decided by whether its claim token works an open
-// step of its issue (OpenStepsOf, StepWorker: the claim of the step's open run), as the boot's
-// resume by rule decides it: a keyed agent working a step of another role starts behind that
-// step's entry with that step's work, and a claim that works no open step — even one whose stored
-// role matches the open step's role — starts as a member with no phase and no task.
 func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t *testing.T) {
 	t.Parallel()
 	const (
@@ -837,14 +740,6 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 	})
 }
 
-// A start queued for a role's own token covers that claim alone, not a keyed agent the project
-// release stopped on the same role (`…-tester-2`), since the outbox acts on the claim a row stands
-// for (record.SuperviseRequest.ClaimOf) and a row that names no claim stands for the role's own
-// token. Here both claims of the tester stand stopped beside one queued member start of the
-// tester's own token: the boot writes the keyed agent its member start, naming it, and the
-// tester's own claim, which that queued start covers, none. Negative controls: the boot's cover
-// checks read without ofClaim leave the keyed agent no start, and RoleRuns giving one identity's
-// rows to its last key alone leaves the tester's own claim none of them, so it gets a second start.
 func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfItsRolesOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -893,14 +788,6 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfIts
 	}
 }
 
-// A claim the project release stopped on the step of a task the task's stop holds is left to the
-// task's restart (LeftToTaskRestart): that step's role starts again only when its task does, so
-// the boot writes no start of it, whatever stopped the task: its architect's stop_task, before the
-// boot or while the release ran, or the boot itself, whose deployment no longer lists the model of
-// the step's role (stopLostRoles). LEGION-208 stands at step 2 of `implementer checker`, and the
-// release stopped its checker and its implementer. After the boot the issue is held from step for
-// the stopped task, whose stop stopped the checker (step_stop); the checker has no start, and the
-// implementer, the role of no stopped step, gets the member start every other claim gets.
 func TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

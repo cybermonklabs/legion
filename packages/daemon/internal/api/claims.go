@@ -27,9 +27,6 @@ import (
 
 const maxRequestBytes = 1 << 20
 
-// Supervisor is the claims the daemon supervises, as the routes reach them. Every change to a
-// claim is a request posted to its machine, which decides it; the routes decide nothing about a
-// claim themselves.
 type Supervisor interface {
 	Machine(token claim.Token) (*supervise.Machine, bool)
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
@@ -352,7 +349,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	answer, err := m.HandleTurnOutcome(ctx, supervise.RequestTurnOutcome{
 		Claim: token, Generation: req.Generation, Sequence: req.Sequence,
 		Refused: req.Outcome == claim.TurnRefused, Message: req.Message,
-		HTTPStatus: status, Unprompted: req.Unprompted, Code: code,
+		HTTPStatus: status, Unprompted: req.Unprompted, Code: code, Carried: req.Carried,
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
@@ -493,9 +490,6 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
-// released, the roles whose claims it suspended, when it completed, and how many bytes of
-// unpushed work it saved as a bundle (zero when the workspace held none).
 type ReleaseRecord struct {
 	ID          int64    `json:"id"`
 	Issue       string   `json:"issue"`
@@ -505,14 +499,6 @@ type ReleaseRecord struct {
 	BundleBytes int      `json:"bundleBytes"`
 }
 
-// ResumeRecord is one wake of a released pod and what it cost: the release it ended (0 when no
-// release row is recorded for it), the role the wake was for and what woke it, when the daemon
-// took the wake, when the replacement pod was Ready and when the woken role took its first
-// turn — each absent until it is observed — and whether the wake went ten minutes with no turn.
-// Pause is the project pause that held the wake (store.PodResume.Pause), absent for a wake no
-// pause held: a held wake pairs with no release, and its wait to the first turn measures the
-// pause, so a reader of the release measurements counts it apart (decision 15 of
-// dispatch://INFRA-3759).
 type ResumeRecord struct {
 	ID          int64  `json:"id"`
 	Release     int64  `json:"release"`
@@ -526,11 +512,6 @@ type ResumeRecord struct {
 	Pause       int64  `json:"pause,omitempty"`
 }
 
-// HoldRecord is one streak of the idle rule keeping a pod past the idle period, with the rule's
-// own name for what held it (workflow.IdleHold's String) and the detail that word leaves out
-// (the kinds a background-work hold's session reported), absent where there is none. A streak
-// that the rule read again is one record, not one per pass: `firstAt` is its first pass, `at`
-// its newest, and `passes` how many it has made.
 type HoldRecord struct {
 	ID      int64  `json:"id"`
 	Issue   string `json:"issue"`
@@ -541,19 +522,12 @@ type HoldRecord struct {
 	Passes  int64  `json:"passes"`
 }
 
-// ReleaseRecordsRequest is the body of POST /legion/v1/claims/release-records: the claim the
-// reading pod holds, that claim's secret, and the start of the window it reads as an RFC 3339
-// instant.
 type ReleaseRecordsRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	Secret     string      `json:"secret"`
 	Since      string      `json:"since"`
 }
 
-// ReleaseRecordsResponse is the body POST /legion/v1/claims/release-records answers: every
-// release, resume and hold of the project recorded at or after the `since` the caller named,
-// oldest first. Each list is never null, so a window with nothing in it reads as three empty
-// lists rather than three absent ones.
 type ReleaseRecordsResponse struct {
 	Releases []ReleaseRecord `json:"releases"`
 	Resumes  []ResumeRecord  `json:"resumes"`

@@ -11,31 +11,17 @@ import (
 	"testing"
 )
 
-// uuidV4 is the form of a session id the shim chooses: a random (version 4) UUID, which Oh My Pi's
-// --session-id takes.
 var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// virtualWorkspace is a role's LEGION_WORKSPACE in a virtual-mode pod, under workspace.VirtualRoot.
 const virtualWorkspace = "/vws/workspaces/acme/widgets/legion-208"
 
-// The agent is told the session id the shim starts Oh My Pi with, as LEGION_SESSION_ID, which jj's
-// vws working copy and pi-legion's hook send on each call to the pod's vwsd: the id of
-// `--session-id <id>`, of `--resume <id>` and of `--resume=<id>`, and the id a session file's name
-// holds, Oh My Pi's `<timestamp>_<id>.jsonl` or Claude Code's `<id>.jsonl`, where the launcher put
-// the file in place of the id (internal/runtime/sandbox's agentArgv, internal/launcher's
-// resumeArgv). A fresh launch in a virtual-mode pod, whose argv names no session, gets one the
-// shim chooses: Oh My Pi is started with `--session-id <id>` and the agent is told that id. The
-// controls are the same fresh launch outside a virtual-mode pod, whose argv the shim leaves as it
-// is and whose agent is told no id, even where the shim's own environment carries a value, which
-// names no session of this agent's.
 func TestShimSetsSessionID(t *testing.T) {
+	t.Parallel()
 	const id = "0193f2a4-5b6c-7d8e-9fa0-b1c2d3e4f5a6"
 	for _, tc := range []struct {
 		name      string
 		args, env []string
-		// want is the id the agent is told: chosen, a UUID the shim chose and passed with
-		// --session-id; "" none.
-		want string
+		want      string
 	}{
 		{"a fresh session under an id the launch chose", []string{"--session-id", id}, nil, id},
 		{"a resume by the id the launch chose", []string{"--resume", id}, nil, id},
@@ -51,6 +37,7 @@ func TestShimSetsSessionID(t *testing.T) {
 			nil, []string{"LEGION_WORKSPACE=/legion/workspaces/acme/widgets/legion-208", "LEGION_SESSION_ID=stale"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, tc.env...)
@@ -80,7 +67,6 @@ func TestShimSetsSessionID(t *testing.T) {
 	}
 }
 
-// commandLine is the command line of the running process pid, read from its /proc entry.
 func commandLine(t *testing.T, pid int) []string {
 	t.Helper()
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))

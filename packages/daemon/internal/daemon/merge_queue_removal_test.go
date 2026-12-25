@@ -52,137 +52,6 @@ const (
 
 const dequeueRetry = 20 * time.Millisecond
 
-// TestADequeuedPullRequestReachesItsMerger holds that a pull request GitHub takes out of the merge
-// queue reaches the issue's merger: the daemon reads the pull request once, applies the merge when
-// GitHub reports one, and otherwise tells the merger on its
-// own role topic, waking its pod when the idle release took it and holding the message until the
-// woken session holds the merger's role. Nothing else tells a merger of the removal: its pull
-// request would wait out of the queue with nobody to enqueue it again or send the issue back. A
-// removal GitHub gives the reason `MERGE` for is the merge itself, so the daemon reads nothing for
-// it and tells nobody: the merge the removal reports is applied from the event, and the pull
-// request's closed applies it where the removal reports none.
-//
-// The daemon is the whole daemon (run, through startDaemonLogging) on a database of its own and on
-// the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
-// with no Docker). The event enters as an Envoy envelope of GitHub's pull_request action
-// `dequeued` on notifications.github.acme.widgets.pr.<number>. Its payload differs from the one
-// the listener writes (packages/envoy/internal/contracts/normalize.go) in three ways: it has no
-// `state`, `draft` or `stack_read`, none of which the daemon's decode of a removal reads (intake's
-// pullRequestFact); it has a `reason` only in the cases that give one, as a listener that relays
-// none sends it; and it holds `before` as an empty string, and `merge_commit_sha` and `merged_by`
-// too but in the removals that report the merge: empty strings, which the listener drops. GitHub
-// is dequeueGitHub, which answers GET /pulls/<number> as each case sets it and counts every read.
-// Envoy's listener is dequeueListener, which answers that no live session holds a merger's topic
-// (the 404 notify reads as ErrNoHolder), and counts each such refusal, until the test says the
-// woken session holds it. The project sets `production_check: off` (workflowConfig's project names
-// no check), so the close of cases 2, 18, 19 and 20 opens no check and wakes no role.
-//
-// A released merger is a claim stored suspended by `released` before the boot, as the idle
-// release leaves one: its session kept, and nothing but a wake to bring its pod back. The boot's
-// resume by rule starts no released claim (workflow's booted). Admission's slot repair and the
-// entry sweep start a claim only when it stands behind the entry its phases row names (admit's
-// owedEntryRoles, workflow.OwedEntry), and no case of this test writes a phase row, so every role
-// here stands at entry 0 and was given nothing, which is owed nothing. The boot's cutover repair
-// does start a released merger in merging once, but only one whose phase row holds a READY head
-// (workflow's cutoverMergerRepair), so the repair passes over every merger here too. The entry
-// sweep's tick also queues the reconcile of each tree's news of its approved design
-// (queueOwedDesignNews), whose news-only start resumes a released merger owed news; the rig sets
-// that tick to an hour, so it never runs here, and a case that needs what changed recorded
-// records it itself, as the reconcile would. The only resume of a released merger is therefore the
-// delivery's own (wakeForDelivery), which the record keeps as one pods.WakeDelivery row of
-// pod_resumes. The idle release of idle_rig_test.go's rig is not used: it needs the Agent Sandbox
-// runtime over a Kubernetes stand-in and a real listener, and the rows under test read only the
-// claim's state.
-//
-// The reads of GitHub are counted from the moment the event is published. The daemon's per-issue
-// read asks the same path once for every issue with an open pull request as the runtime starts
-// (readIssuesAtStart), and logs no line when it ends, so the boot waits until GitHub has counted
-// that read, its one call, for every issue before any case publishes. The
-// per-issue read asks again only after a recorded handoff, and the merge-state ladder only after
-// an opened, synchronize, push, check, review or base-push fact, a start read GitHub answered
-// `unknown`, or a second read of a conflicting head that read no answer, and no case records or
-// applies any of them: GitHub answers no read `unknown` and no head conflicting. Each case then
-// holds the count to the read executor's own lines (one per read), so a read anything else made
-// would fail it.
-//
-// Each case has an issue of its own, and each issue but the tenth's and the twelfth's is its own
-// tree root, so the twenty share one daemon:
-//
-//  1. The removal R1 is about: the issue in merging, the event at the head the record holds, with
-//     GitHub's reason for a removal that is no merge (`CI_FAILURE`), GitHub answering open, the
-//     merger's pod released. GitHub is read once; the merger's claim is
-//     resumed once; the listener refuses the woken merger's topic at the row's second try, and
-//     the session takes the topic only after it; and the session is then told once, with the
-//     message record.MergeQueueRemoval builds for that removal. A row that ended on that refusal, as
-//     a hook prompt's does, would leave the merger it woke untold. The removal moves no
-//     phase and writes no slot.
-//  2. A removal with no reason, from a listener that relays none, is read, and GitHub's merge
-//     queue reports a removal in the same second as the merge it makes, so the read
-//     decides: GitHub answers merged, and the issue closes as the webhook's merge would close it,
-//     with no message written, nothing published and no pod woken.
-//  3. An issue in implementing has no merge to watch, and 4, a removal at a head the record has
-//     moved past, is of a head the merger no longer holds: neither reads GitHub, writes a
-//     message, publishes or wakes anyone.
-//  5. GitHub fails every read: the daemon reads five times, the wait between reads cut through
-//     overrides.mergeStateRetry, and then tells the merger once, with the message built for a read
-//     that never succeeded, rather than saying nothing or reading on.
-//  6. The issue leaves merging while the message waits for the woken session, by the merger's own
-//     backward move as the API applies it, which records no handoff and applies no push: the row
-//     ends with nothing delivered, and its line names why, since the merger would read of a phase
-//     it no longer works.
-//  7. A retired merger will not hold its role again, so a row that waited for it would wait for
-//     ever: the row ends undelivered, with nothing published.
-//  8. So will a failed merger not, and the row ends the same way. The failure holds the issue's
-//     phase (workflow's claimFailed, which the boot replays for the claim stored failed), so a
-//     failed merger stands with its issue in merging only once the architect's retry of that
-//     phase has put the issue back, and only while the start the retry writes, which relaunches
-//     the claim, waits. The test applies that retry as the API applies it, and the issue's closed
-//     design gate holds the start (the outbox's mergerWaitsForTheDesignGate), so the claim is
-//     still failed when the row reads it.
-//  9. The design gate closed and the merger's pod released: a merger the gate holds may not know
-//     the gate closed, and woken by the message it could enqueue the pull request again against
-//     the gate. The row neither wakes it nor publishes while the gate is closed, and once the test
-//     opens the gate, with what changed in the version it approves recorded, the merger is woken
-//     and told once.
-//  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
-//     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
-//     the workflow no longer works the phase. An issue that is its own root leaves merging when that
-//     root closes, so this case's issue is a member of a second root that is done and lingers. The
-//     removal reads nothing, owes nothing, publishes nothing and wakes nobody.
-//  11. The record does not show the pull request open: the same holds. The record shows it closed
-//     only after the boot, since the boot's start read reads every issue whose pull request the
-//     record shows open, and the boot waits for that read.
-//  12. The read row judges the issue again just before it reads GitHub, so a read the workflow
-//     queued while the issue merged reads nothing, owes nothing and publishes nothing once the
-//     issue's tree starts to linger before the read runs. The issue is a member of a second root,
-//     as in case 10, and that root closes and lingers after the read is queued. A role-message
-//     lane runs one row at a time, so GitHub holds the read of an earlier removal of the same pull
-//     request unanswered while the second removal queues its read and the root closes; that
-//     earlier read is the one GitHub counts, and the fact it applies finds the issue gone from
-//     merging too.
-//  13. The same holds when the record shows the pull request closed after the read is queued.
-//  14. An issue out of the workflow, at a Dispatch status that takes it out (record.OutOfWorkflow),
-//     reads nothing, owes nothing, publishes nothing and wakes nobody, its phase still merging.
-//  15. So does an issue whose pull request the record holds merged.
-//  16. A read queued before the record holds another pull request for the issue, at the same head,
-//     reads nothing, as case 12 holds it. No event reaches this rule: the record holds one pull
-//     request for each issue, and the event finds the issue by the number that pull request has.
-//  17. The gate open at a version the merger's phase has not taken, and the merger's pod released:
-//     a merger woken before what changed is recorded could enqueue the pull request again before
-//     it reads that change, so the row waits as the merger's start waits
-//     (mergerWaitsForTheDesignGate): it neither wakes the merger nor publishes while the change set
-//     is not recorded, and once the test records it, the merger is woken and told once.
-//  18. A removal with GitHub's reason `MERGE` that does not report the merge (`merged` false) is
-//     the merge all the same: the workflow queues no read, GitHub is not read, nothing is owed,
-//     published or woken, and the issue stays in merging until the pull request's closed, merged,
-//     closes it as case 2's read does, still with no read of GitHub.
-//  19. A removal with GitHub's reason `MERGE` that reports the merge, as GitHub sends one after it
-//     records the merge, takes that merge with no closed: the issue leaves merging, and the pull
-//     request is recorded merged at the merge commit the removal names, with GitHub not read and
-//     nothing owed, published or woken. The closed that follows changes nothing: it names another
-//     merge commit, which the record does not take.
-//  20. The same two events in the other order: the closed takes the merge, and the removal that
-//     follows finds the issue out of merging, so it reads nothing and changes nothing.
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
@@ -783,13 +652,8 @@ func (r *dequeueRig) boot(t *testing.T) {
 			t.Logf("the end of the daemon's log:\n%s", log[max(0, len(log)-idleRigLogTailBytes):])
 		}
 	})
-	r.await(t, "the start read of every issue's pull request (readIssuesAtStart)", func() bool {
-		for _, issue := range r.issues {
-			if !r.github.startRead(issue.number) {
-				return false
-			}
-		}
-		return true
+	r.await(t, "the start read's boot_read_summary line (readIssuesAtStart)", func() bool {
+		return len(loggedMessages(t, r.logs.String(), "boot_read_summary")) == 1
 	})
 }
 

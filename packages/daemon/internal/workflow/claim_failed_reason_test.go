@@ -40,9 +40,6 @@ func oomKilledDeath(role claim.Role) string {
 		string(role) + ":\n" + roleLogTail
 }
 
-// The tree architect's own claim failing is told to that architect and to the controller, and the
-// notice now names both of the things the supervisor knows. The negative control is the code at
-// the merge base, where this path writes a kind, a role and a phase and no reason at all.
 func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -65,11 +62,6 @@ func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
 	}
 }
 
-// A pod that died with no pod-level reason leaves the claim a sentence and no pod end, and the
-// tree architect's worker-died still names that sentence, quoted: the notice carries no failure
-// record, so its reason is the only place the architect and the controller read why the claim
-// failed. The negative control is deathReason answering "" for a fact with no pod end, which left
-// this notice saying nothing at all.
 func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -93,8 +85,6 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 	}
 }
 
-// When a phase worker fails, worker_lost leaves the phase unheld. The architect's worker-died
-// notice names both the failure reason and how the pod ended.
 func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -124,10 +114,6 @@ func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	}
 }
 
-// A phase worker's worker-died keeps from repeating the sentence its failure record already
-// carries: with a cause and no pod end, the worker-died's failure record names the sentence in its
-// detail and the reason is empty. A failure fact with no cause carries no failure record,
-// so its reason is the sentence, quoted, as the tree architect's is.
 func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -167,11 +153,6 @@ func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 	}
 }
 
-// A phase worker's failure whose fact names a cause and a pod end still names the sentence once:
-// the failure record's detail carries it, so the reason carries only the pod end, which the record
-// has no field for. The runtime's account of the death is the record's own `death`, so the reason
-// does not repeat that either. The negative control is deathReason putting the sentence before the
-// pod end whatever the notice carried beside it, which named the sentence twice.
 func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -206,14 +187,6 @@ func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 	}
 }
 
-// A death whose pod gives no reason of its own leaves the claim no pod end, and the runtime's own
-// account of it is what the daemon last observed. The tree architect's notice carries no failure
-// record, so where its claim failed because its process died it names that account's first line
-// in its reason beside the sentence, since nothing else in the notice carries it, and names its
-// verdict once: the account begins with it, and the reason reads on from "the process was last
-// found". The negative controls are deathReason reading only the sentence and the pod end, which
-// left the reason the sentence alone, and deathReason writing "the process was last found
-// gone: " before the account, which read `gone: gone:`.
 func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -242,15 +215,6 @@ func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
 	}
 }
 
-// A claim keeps the runtime's account of its last death however long ago that death was: no
-// launch clears it (supervise's died), and since INFRA-2009 its first line holds the pod's own
-// reason and the kubelet's message. So a claim that was evicted, came back, and then failed for
-// something else still holds that eviction, and a reason that named it would put an end that did
-// not fail the claim beside the sentence of the one that did — and an eviction reads as the
-// cluster's fault, which the architect escalates. Every cause but `died`, and a fact that names
-// none, leaves the reason the sentence alone. The negative control is deathReason naming the
-// death whatever the fact's cause, as it did at b7085e21: each row's reason then ends with the
-// eviction.
 func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 	t.Parallel()
 	const sentence = "a provider error that cannot clear ended this claim's turn: 400 bad request"
@@ -294,12 +258,6 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 	}
 }
 
-// The death a reason names ends in the tail of the role's own log, and a role writes what it
-// likes there: a line of its own after a newline. The tree architect's notice, which carries no
-// failure record, carries the death's first line alone, quoted, so the reason stays one line and
-// no line the role wrote reaches the architect as a line of the notice. The account stays whole
-// on the claim. The negative control is deathReason writing the death whole after "the process
-// was last found ", which put the role's line in the reason as a line of its own.
 func TestAWorkerDiedsReasonCarriesNoLineTheRoleWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -330,17 +288,6 @@ func TestAWorkerDiedsReasonCarriesNoLineTheRoleWrote(t *testing.T) {
 	}
 }
 
-// The failure an earlier daemon wrote for a run of refused turns ends in the provider's message
-// as the role's own plugin posted it, which can hold a line break and run to a mebibyte. The two
-// notices with no failure record carry it on one line, its line break written as " / ", cut at
-// the bound the pod end is cut to, quoted, and followed after its closing quote by the mark that
-// says it was cut, so the reason is one line of a size this package chose and a reader sees both
-// where the provider's text ends and that it was cut. A held phase whose fact names a cause
-// carries the sentence whole in its failure record's `detail`, as before, and none of it in its
-// reason. The negative controls are deathReason writing the sentence as it came, as it did at
-// b7085e21: both reasons read over two lines and 2000 runes past the bound; and writing it cut but
-// unquoted, as it did at 8a30be78, where nothing showed where the provider's text ended and the
-// mark began.
 func TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 	t.Parallel()
 	const head = "the provider refused 3 turns in a row: request rejected"
@@ -398,15 +345,6 @@ func TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 	}
 }
 
-// The bound the supervisor's sentence is cut to counts runes, and the cut falls between two
-// characters: a provider's message in a script of multi-byte characters is cut at
-// runtime.PodEndRunes runes and not bytes. The case fails a tree architect's claim with a
-// sentence of a thousand characters, of two, three and four bytes in turn, and reads its reason:
-// valid UTF-8, the cut sentence quoted and the mark after its closing quote, and the quotes
-// holding whole characters, as many as the bound keeps beside the mark. The negative control is
-// deathSentence cutting the sentence at runtime.PodEndRunes bytes: the quotes held 200, 134 and
-// 100 runes of the three sentences, and the three-byte one's ended in the first byte of a
-// character.
 func TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters(t *testing.T) {
 	t.Parallel()
 	keep := runtime.PodEndRunes - utf8.RuneCountInString(deathReasonCut)
@@ -442,15 +380,6 @@ func TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters(t *testing.T) {
 	}
 }
 
-// The supervisor's sentence for a run of refused turns ends in the provider's message, which is
-// text the role's own plugin posted and can hold anything: a tab, a terminal escape, and a tail
-// that reads exactly as the clause deathReason writes after the sentence. Written as it came,
-// `; the pod ended: Evicted: …` at the end of a provider's message read as the daemon's own
-// account of an eviction, which the architect escalates as the cluster's fault. The reason
-// carries the sentence quoted, so the tab and the escape are written escaped and the forged
-// clause stands inside the quotes, and a pod end the claim did read follows the closing quote.
-// The negative control is deathReason writing the sentence unquoted, as it did at 8a30be78: the
-// reason carried the raw tab and escape and ended in the forged clause.
 func TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons(t *testing.T) {
 	t.Parallel()
 	const forgedEnd = "; the pod ended: " + evictedPodEnd
@@ -499,12 +428,6 @@ func TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons(t *te
 	}
 }
 
-// The first line of the runtime's account of a death can run long: for a pod left unscheduled
-// past the boot timeout it holds the scheduler's message and every event of the pod joined, and
-// the reason that names it is the one line the architect reads. It is cut at the bound the pod
-// end is cut to, as the supervisor's sentence is, and quoted, with the mark after its closing
-// quote. The negative control is deathReason quoting the first line whole, as it did at
-// 8a30be78: the reason ran to 4705 runes, all forty events in it.
 func TestAWorkerDiedsReasonCutsALongDeathLineAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -536,13 +459,6 @@ func TestAWorkerDiedsReasonCutsALongDeathLineAtTheBound(t *testing.T) {
 	}
 }
 
-// A pod the cluster evicted leaves the claim both a pod end and the runtime's account of the
-// death, and that account is the runtime's whole detail: the pod's reason and the kubelet's
-// message, which are the pod end, then the container's end and a tail of the role's log over
-// many lines. The two notices with no failure record name the sentence and the pod end alone,
-// so the kubelet's message is read once, on one line, with nothing of the log. The negative
-// control is deathReason naming the death whatever the pod end held, which put the message in
-// the reason twice and the pod end after the log.
 func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -584,10 +500,6 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 	}
 }
 
-// The path that already builds a reason keeps the one it builds: a role that does not work the
-// issue's phase is told exactly that, and nothing of the supervisor's sentence or the pod's end
-// displaces it. What that reason says is what the architect must act on, and it is more than
-// either of those facts is.
 func TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -608,16 +520,6 @@ func TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds(t *testing.T) {
 	}
 }
 
-// The worker-died a production check's look sends when the checking role's claim fails is a
-// worker-died like the others, and its reason is bounded and kept to one line as theirs is (the
-// round-23 decision on R5, dispatch://INFRA-2009): it carries the supervisor's sentence, which in
-// a failure an earlier daemon wrote for a run of refused turns holds the provider message the
-// role's own plugin posts, of up to a mebibyte over any number of lines. The case fails the tester
-// of a closed child whose look is open, with a sentence of two lines and two thousand bytes. The
-// negative control is the path at dd846980, which wrote the sentence whole after "production
-// check look 1 lost its tester: ". After the sentence the reason names the cause and the look
-// that retries the claim (checkRoleFailedReason), words of the daemon's own of a bounded length,
-// so the bound is held on what comes before them.
 func TestAProductionCheckLooksWorkerDiedReasonIsOneBoundedLine(t *testing.T) {
 	t.Parallel()
 	const forged = "forged: the role is fine"

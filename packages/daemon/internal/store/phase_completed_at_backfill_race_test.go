@@ -14,35 +14,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// 20261221145941 sets completed_at on the rows that hold a commit or a record at the zero time. Its
-// update re-checks both on the row it writes, so under READ COMMITTED a row another transaction
-// changed and committed while the update waited on its lock keeps what that transaction wrote
-// (PostgreSQL re-evaluates the update's own WHERE on the newest row version), and the backfill
-// records it as no row it set. The writer stands for a daemon of another project on the same
-// database, which runs while one daemon boots and migrates: it takes the implementer's completion
-// again (a real time), or clears the row as a start's clearHandoff does, while the update waits.
 func TestTheBackfillLeavesARowACompletionTakenMeanwhileWrote(t *testing.T) {
 	t.Parallel()
 	backfillBeside(t, "completion", true)
 }
 
-// The clear of a handoff committed while the backfill waits on the row leaves it with no
-// completion, and the backfill sets none on it.
 func TestTheBackfillLeavesARowAClearMeanwhileEmptied(t *testing.T) {
 	t.Parallel()
 	backfillBeside(t, "clear", true)
 }
 
-// The control: the same completion committed before the backfill runs, which the backfill's first
-// read already sees.
 func TestTheBackfillLeavesARowACompletionTakenBeforeWrote(t *testing.T) {
 	t.Parallel()
 	backfillBeside(t, "completion", false)
 }
 
-// backfillBeside runs the backfill on a store of the release before whose implementer's row holds a
-// commit at the zero time, while a writer on another connection takes that row's completion again
-// or clears it: committed while the backfill waits on the row where during is true, else before it.
 func backfillBeside(t *testing.T, write string, during bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -104,8 +90,6 @@ func backfillBeside(t *testing.T, write string, during bool) {
 		done <- err
 	}()
 	if during {
-		// Wait, at testwait's pace, until the migration's backend waits on the writer's row lock. An
-		// apply that ends first stops the wait with no backend read as waiting.
 		waiting := testwait.Until(t, "the migration to wait on the writer's row", func() (int, bool) {
 			if len(done) > 0 {
 				return 0, true

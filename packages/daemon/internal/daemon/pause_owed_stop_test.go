@@ -183,16 +183,6 @@ func (r *podUpdateRig) wantOwedStopLogged(role claim.Role, pause int64) {
 	}
 }
 
-// (a) The implementer is the round's one member, asked, in the pod. A pause stops it and its stop
-// is owed, so no role process remains in the pod and the store holds no hold of it. The store's
-// row of the claim still records the process, since the stop's write did not land, so each sweep
-// reads the pod's drift through it and then finds no process in the pod through the claim's
-// machine (roundWithNoProcessInItsPod), where the owed stop holds the pod: no read of the
-// workspace by issue and no replacement by issue. The daemon says once why the round waits, naming
-// the issue, the claim, the pause and the pod (owedStopHoldsLine).
-//
-// Where the holds count no owed stop, the first sweep reads the workspace through the pod's
-// launcher and replaces the pod by issue while the project is paused, as the reproduction did.
 func TestAnOwedPauseStopHoldsAPodNoRoleProcessIsLeftIn(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
@@ -212,14 +202,6 @@ func TestAnOwedPauseStopHoldsAPodNoRoleProcessIsLeftIn(t *testing.T) {
 	}
 }
 
-// (b) The implementer and the tester are the round's members in the pod, both asked, and the
-// tester has answered. A pause stops the implementer and its stop is owed, while the tester's
-// process is still live in the pod. The round would be replaced through the tester's process, and
-// the owed stop holds it (readReplacement's waitsForPause): no read through that process and no
-// replacement.
-//
-// Where the holds count no owed stop, the sweep reads the workspace through the tester's process,
-// passes over the implementer the pause stopped, and replaces the pod while the project is paused.
 func TestAnOwedPauseStopHoldsAPodAnotherRoleStillRunsIn(t *testing.T) {
 	t.Parallel()
 	const stopped, running = claim.RoleImplementer, claim.RoleTester
@@ -244,10 +226,6 @@ func TestAnOwedPauseStopHoldsAPodAnotherRoleStillRunsIn(t *testing.T) {
 	}
 }
 
-// Retirement does not settle a pause stop whose transaction still fails. The same stop holds
-// the pod during the pause and covers it after the resume, whether the remaining round member
-// runs in the pod or has already been suspended. A landed stop has the same protection through
-// the store; retiring without a pause stop leaves the ordinary replacement unchanged.
 func TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod(t *testing.T) {
 	t.Parallel()
 	const stopped, member = claim.RoleReviewer, claim.RoleTester
@@ -326,14 +304,6 @@ func TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod(t *testing.T) {
 	}
 }
 
-// (c) The stop becomes owed after a replacement read the holds, the walk's and its own after its
-// read of the claims, and before its last word: while the runtime waits for the pod's launch turn,
-// a pause opens and stops a role, and its stop is owed. The last word reads the holds again under
-// the turn (clockWithHoldsNow), counts the owed stop, and refuses the replacement, and the pod
-// stays. The read of the workspace the replacement made before its call was made before the stop,
-// and the next sweeps read the pod no more.
-//
-// Where the last words count no owed stop, each replacement deletes the pod the owed stop holds.
 func TestTheLastWordRefusesAReplacementOverAPauseStopOwedUnderTheLaunchTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("by issue", func(t *testing.T) {
@@ -383,16 +353,6 @@ func TestTheLastWordRefusesAReplacementOverAPauseStopOwedUnderTheLaunchTurn(t *t
 	})
 }
 
-// (d) A launch into the round's pod with no process in it reads the round over (roundPodEnds) and
-// has the pod's launcher read the workspace. While that read runs, a pause opens and stops another
-// claim of the issue, the reviewer, whose launch the wake pacing parked with no process
-// (parkLaunch). The launch reads the claims and the holds again after its read and before it
-// records the replacement (launchReadAgain): the stop holds the pod, so the launch keeps it, says
-// why, and records no replacement, and the next sweeps read and delete nothing. That holds with the
-// stop owed, and with its record landed, which opens the store's own hold of the pod.
-//
-// Where the launch reads the holds only before its read, it records the replacement and has the
-// runtime replace the pod the pause holds.
 func TestALaunchUnderARoundReadsThePauseHoldsAgainAfterItsWorkspaceRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -458,15 +418,6 @@ func TestALaunchUnderARoundReadsThePauseHoldsAgainAfterItsWorkspaceRead(t *testi
 	}
 }
 
-// (e) A pause stops the implementer, the round's one member, and its stop is owed. The pause ends,
-// the claim's next decision makes the owed write again and the store fails it again, and a second
-// pause opens. The second pause stops nothing of the implementer, which is suspended already, so
-// the one stop the machine owes is the first pause's. While the second pause is in force, that stop
-// holds the pod: no read of the workspace and no replacement. The line of why the round waits is
-// written once, under the first pause.
-//
-// Where the holds count only the stops of the pause in force, the first sweep under the second
-// pause reads the workspace and replaces the pod by issue.
 func TestAPauseStopOwedThroughItsResumeHoldsThePodUnderTheNextPause(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
@@ -492,13 +443,6 @@ func TestAPauseStopOwedThroughItsResumeHoldsThePodUnderTheNextPause(t *testing.T
 	rig.wantOwedStopLogged(stopped, first)
 }
 
-// (f) A pause stops the implementer, the round's one member, and its stop is owed, which holds the
-// pod. The store then takes writes again, and the claim's next decision makes the owed write: the
-// stop's record lands and opens the store's hold of the pod, and the machine owes nothing. That
-// hold keeps the round waiting while the pause is in force, and the line of the owed stop
-// (owedStopHoldsLine), written at the first read that counted the stop, is not written again.
-// After the resume no claim of the pod is live, and the round goes on: the pod's launcher reads
-// every head of the disk, finds nothing that origin lacks, and the pod is replaced by issue.
 func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
@@ -534,16 +478,6 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	}
 }
 
-// (g) Two reads of the pause's holds overlap, as the sweep, the controller's request and the
-// launches' hook can on goroutines of their own. The first reads the claims' machines while a
-// pause is in force and before the pause's stop of the implementer is owed. Before it counts the
-// stops it read (supervision.afterMachinesRead), the stop becomes owed, and a second read counts
-// the stop and logs it (owedStopHoldsLine). The first read then forgets no stop that the
-// implementer's machine, as it publishes now, still owes, although its own reading of the machines
-// found none, so a third read finds the stop logged, and the line is written once across the three.
-//
-// Where a read forgets each logged stop its own reading of the machines did not find, the first
-// read forgets the stop the second logged, and the third logs it again.
 func TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
@@ -579,13 +513,6 @@ func TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged(t
 	rig.wantOwedStopLogged(stopped, pause)
 }
 
-// A read of the pause's holds snapshots an owed stop and waits at afterMachinesRead. Another read
-// logs the stop once, its repair lands, and a further read forgets it because the live machine
-// owes nothing. When the stale read continues, its snapshot still protects the pod, but must not
-// log the repaired stop again (owedStopHoldsLine).
-//
-// Where noteOwedStops records from the snapshot alone, the stale read restores the forgotten stop
-// and writes its line a second time.
 func TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
@@ -630,8 +557,6 @@ func TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain(t *testi
 	rig.wantOwedStopLogged(stopped, pause)
 }
 
-// A stop still in its transaction is neither owed nor recorded. The process replacement's last
-// word must keep the pod for that decision while paused, even after the ordinary round bound.
 func TestAProcessReplacementsLastWordKeepsThePodForAPauseStopStillInADecision(t *testing.T) {
 	t.Parallel()
 	const stopped, running = claim.RoleReviewer, claim.RoleTester
@@ -689,21 +614,6 @@ func TestAProcessReplacementsLastWordKeepsThePodForAPauseStopStillInADecision(t 
 	release()
 }
 
-// A read of the pause's holds over one issue's claims, as a replacement's last word and the
-// controller's request make it (clockWithHoldsNow, requestPodUpdate), answers the stops of that
-// issue alone. A pause of LEGION stops the rig's implementer, in P, and the implementer of a second
-// issue, in that issue's pod Q, and each stop's transaction fails, so each machine owes its stop.
-// An earlier pause's row of the rig's issue names no pod, and the issue's Sandbox holds R when the
-// holds are read. The read over the rig's issue's claims answers P, from the owed stop, and R, the
-// row bound to the issue's live pod, which it logs once (pauseStopsBoundLine); it answers no stop
-// of the second issue, and Q in no stop of the rig's issue. A read over every issue's claims
-// answers the second issue's owed stop of Q too, and binds nothing again. A read for the second
-// issue over none of its claims, as a last word reads it once every claim of the issue has retired
-// (roundGroup leaves retired claims out), answers Q all the same.
-//
-// Where every owed stop is merged into the answer whichever issues the read is over, the read over
-// the rig's issue's claims answers the second issue's stop of Q. Where the read leaves out the
-// issue it is for when its claims name none of it, the read for the second issue answers no stop.
 func TestAReadOfOneIssuesPauseStopsAnswersNoStopAnotherIssuesMachineOwes(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer

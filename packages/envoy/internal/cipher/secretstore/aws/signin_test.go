@@ -12,11 +12,6 @@ import (
 	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 )
 
-// TestTheWebIdentityTokenFileIsNamedByItsVariable: the web identity token file holds a token, so
-// the using line and a store's refusal name it by AWS_WEB_IDENTITY_TOKEN_FILE, never by its path,
-// which here carries a made-up credential, and so does a later failed read of it (FileName),
-// in a store call whose credential refresh reads it again as well as in the sign-in. Control: the
-// command a person pastes to run again still names the file, which signed in.
 // If this test fails because it is brittle, delete it.
 func TestTheWebIdentityTokenFileIsNamedByItsVariable(t *testing.T) {
 	planted := "hunter2pw-" + "webidpath-" + "31d0"

@@ -1,11 +1,3 @@
-// The rig of the whole-daemon walks of step_records_test.go and plan_ratings_test.go
-// (stepRecordsRig): the booted daemon over the real Dispatch, the issues of the run and their pull
-// requests, each role's agent over the worker stream and the daemon's HTTP routes (stepClaimant),
-// the read of an issue's steps and what a read must hold (stepsHold), and GitHub's REST API as the
-// walk's daemon reads it (stepRecordsGitHub).
-//
-// Each claimant counts its agent's calls as the shim does, and the rig reads the daemon's log of
-// its reads of them (usedReads, emptyReads).
 package daemon
 
 import (
@@ -413,18 +405,14 @@ func (c *switchClock) use(clock supervise.Clock) { c.held.Store(&clock) }
 
 func (c *switchClock) now() supervise.Clock { return *c.held.Load() }
 
-// Now is the time of the clock held now.
 func (c *switchClock) Now() time.Time { return c.now().Now() }
 
-// AfterFunc arms f on the clock held now.
 func (c *switchClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
 	return c.now().AfterFunc(d, f)
 }
 
-// At arms f for at on the clock held now.
 func (c *switchClock) At(at time.Time, f func()) supervise.Cancel { return c.now().At(at, f) }
 
-// Sleep sleeps on the clock held now.
 func (c *switchClock) Sleep(ctx context.Context, d time.Duration) error { return c.now().Sleep(ctx, d) }
 
 func (r *stepRecordsRig) restart() {

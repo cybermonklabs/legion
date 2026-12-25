@@ -56,11 +56,6 @@ func assertTrailersAdded(t *testing.T, alone, wrapped string, lines []string) {
 	}
 }
 
-// Commit messages, once with git alone and once through `legion git --real <git>`, each in a new
-// repository with GIT_EDITOR=true: both refuse or both commit, and a commit through the wrapper
-// holds git alone's message with the expected lines added, none where the wrapper adds none. The
-// cases include git's empty-message refusals, sources of a message, option spellings, trailer
-// configuration, and cases where the wrapper adds nothing although git commits.
 func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -249,17 +244,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 	}
 }
 
-// On macOS, git's open of /dev/fd/<n> or /dev/stdin is fcntl(n, F_DUPFD, 0), which shares the
-// descriptor's offset (fd(4)), where Linux opens the file again at offset 0. So on macOS git reads
-// a message or template the wrapper hands it through a descriptor from wherever that descriptor's
-// offset is. A stand-in for the real git that reads the descriptor it is given from its current
-// offset, as macOS does, gets the caller's whole text through
-// `legion git --real`, with both lines added: a -F process substitution and a -t one beside
-// --amend, each of which the wrapper keeps in a file of its own, and -F /dev/stdin from a regular
-// file. On macOS the wrapper's own read of /dev/stdin moves standard input to its end, and a Linux
-// run cannot show that, since Linux opens the file again for that read. So for -F /dev/stdin the
-// stand-in must read the file the wrapper kept, not the caller's: git gets /dev/stdin as written,
-// and descriptor 0 holds the kept file at offset 0, which is another file than the caller's.
 func TestGitWrapperTrailerHandsGitTheMessageFromItsStart(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -334,11 +318,6 @@ func TestGitWrapperTrailerHandsGitTheMessageFromItsStart(t *testing.T) {
 	})
 }
 
-// A -F or -t path names a descriptor when it is /dev/stdin, /dev/stdout, /dev/stderr, or a path
-// under /dev/fd/ or /proc/self/fd/: as written, once cleaned, or through symbolic links, of the
-// path itself or of a directory on it. It names descriptor 0 when that path is /dev/stdin,
-// /dev/fd/0 or /proc/self/fd/0. No other path names one, a link loop and a path that is not there
-// included.
 func TestGitWrapperTrailerKnowsAPathThatNamesADescriptor(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -395,10 +374,6 @@ func TestGitWrapperTrailerKnowsAPathThatNamesADescriptor(t *testing.T) {
 	}
 }
 
-// Each environment of c-git-trailers step 6 gives the lines the session that the dispatch command
-// acts as and the role decide: the role line only for a claim role (claim.IsRole, which refuses
-// sub-owner) or the controller, and the session line only for the id of the host's variable, and
-// only where it is a valid id.
 func TestGitWrapperTrailerTakesTheSessionDispatchActsAs(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -438,10 +413,6 @@ func TestGitWrapperTrailerTakesTheSessionDispatchActsAs(t *testing.T) {
 	}
 }
 
-// c-git-trailers steps 1, 2, 3 and 7: the caller's trailers stay, and the wrapper's lines go after
-// them. An amend adds each of the two lines the message lacks and nothing else. The same session
-// and role add nothing, another role's pair goes after every line of the message, and a message
-// with other sessions' lines keeps them all.
 func TestGitWrapperTrailerAmendAddsOnlyTheLinesTheMessageLacks(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -479,8 +450,6 @@ func TestGitWrapperTrailerAmendAddsOnlyTheLinesTheMessageLacks(t *testing.T) {
 	}
 }
 
-// A helper git that answers `git version 2.31.0`, below the first git with `commit --trailer`,
-// gets no read but its version, and the commit's arguments as they were written.
 func TestGitWrapperTrailerNeedsGit232(t *testing.T) {
 	t.Parallel()
 	legion := trailerLegion(t)
@@ -498,10 +467,6 @@ func TestGitWrapperTrailerNeedsGit232(t *testing.T) {
 	}
 }
 
-// The wrapper reads a commit's options as git 2.47.3's parse_options reads them: bundled short
-// options, attached values, unique prefixes of long names, --no- forms, paths before options,
-// and `--`. It refuses what git refuses: an unknown or ambiguous option, a missing value, a value
-// a switch does not take, and a long name written with one dash.
 func TestGitWrapperTrailerReadsCommitOptionsAsGitDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -30,11 +30,6 @@ import (
 	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
 )
 
-// TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe: as a session's forms print it, a
-// source names the broker AGENT_SECRETS_URL names and the kind of store its settings describe,
-// and no host, account, region or project; the secret forms' store name carries the account or
-// project, which tells the person which one they write to. A broker from before the `store`
-// field holds them in AWS Secrets Manager.
 func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -72,10 +67,6 @@ func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 	}
 }
 
-// TestASourceWithNoSettingsNamesTheBrokerItself: a broker that cannot be asked for its store
-// (an older one, or one that did not answer) still leaves a source naming the broker, which is
-// what tells this CLI's answer from another secrets CLI's for the same name; the secret forms say
-// which broker by host in place of a store rather than guessing one.
 func TestASourceWithNoSettingsNamesTheBrokerItself(t *testing.T) {
 	t.Parallel()
 	src := brokerSource(cipheraddr.New("https://secrets.internal.example"))
@@ -90,12 +81,6 @@ func TestASourceWithNoSettingsNamesTheBrokerItself(t *testing.T) {
 	}
 }
 
-// TestExecFormNamesItsSourceBeforeItExecs: the one line the injection form writes before it execs
-// names every secret it puts in the command's environment, the broker AGENT_SECRETS_URL names and
-// the kind of its store, never a value, and it is written before the command runs - a reader of
-// the command's own log sees the source above its first line. The line is quoted wherever that
-// output is, so for every store kind it names no host, account, region or project. A broker of
-// this release lists its declared kinds beside its store, and the line names the store alone.
 func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -107,7 +92,7 @@ func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name     string
-		settings *Settings // nil: a broker too old to serve GET /v1/settings
+		settings *Settings
 		line     string
 	}{
 		{"gcp", withKinds(fakeSettings), prefix + " (GCP Secret Manager)\n"},
@@ -159,15 +144,6 @@ func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 	}
 }
 
-// TestNoFormPrintsACredentialTheBrokerURLCarries: AGENT_SECRETS_URL prints only when redact.URL
-// proves it a plain http(s) URL, and as redact.NotPrinted otherwise - in a refusal from a broker
-// that answered, a broker that was never reached, a URL no parser reads, a scheme-less URL, the
-// secret forms' own refusals, and a line naming a source - and for such a URL the transport's
-// cause prints as its class alone. A clean URL's messages read as before. No value forges a line
-// with a control byte, raw or escaped. Four addresses end their host before the '@', so their
-// calls go to AbCtok9f3, ab, tokuser9f3 or Ab. The test's resolver holds no address for these
-// names, and it refuses each dial to 127.0.0.1:1 (runResolved), so neither the machine's resolver
-// nor whatever listens at that port decides how those calls fail.
 func TestNoFormPrintsACredentialTheBrokerURLCarries(t *testing.T) {
 	t.Parallel()
 	hosts := map[string]string{"AbCtok9f3": noSuchHost, "ab": noSuchHost, "tokuser9f3": noSuchHost, "Ab": noSuchHost, "127.0.0.1:1": connectionRefused}
@@ -183,7 +159,7 @@ func TestNoFormPrintsACredentialTheBrokerURLCarries(t *testing.T) {
 	for _, row := range []struct {
 		name, base string
 		args       []string
-		want       string // what the output must still name
+		want       string
 	}{
 		{"self, a clean URL unreached", "http://127.0.0.1:1", []string{"self"},
 			"nothing answered at 127.0.0.1:1: the connection was refused: GET http://127.0.0.1:1/v1/enrollments/self (AGENT_SECRETS_URL names http://127.0.0.1:1): dial tcp 127.0.0.1:1: connect: connection refused"},
@@ -234,10 +210,6 @@ func TestNoFormPrintsACredentialTheBrokerURLCarries(t *testing.T) {
 	}
 }
 
-// TestAnIDThatWouldNotNameOnePathSegmentIsRefusedByName: against a broker that verifies the
-// proof as the real one does (proof.Verifier, with the htu rebuilt from the decoded path), a
-// request id url.PathEscape would change is refused before any call, naming the id and not the
-// broker's address, while an ordinary id still verifies and is answered.
 func TestAnIDThatWouldNotNameOnePathSegmentIsRefusedByName(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -283,9 +255,6 @@ func TestAnIDThatWouldNotNameOnePathSegmentIsRefusedByName(t *testing.T) {
 	}
 }
 
-// TestAPeerThatBrokeTheExchangeIsNamed: with a clean AGENT_SECRETS_URL, a real http server asked
-// over https and a real server that closes the connection each read as a peer that answered and
-// broke the exchange, with net/http's own cause.
 func TestAPeerThatBrokeTheExchangeIsNamed(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -310,16 +279,6 @@ func TestAPeerThatBrokeTheExchangeIsNamed(t *testing.T) {
 	}
 }
 
-// TestARedirectsTargetIsNotPrinted: a broker URL that answers a redirect (a proxy's sign-in,
-// say) to a URL with a query, to another path, or through a malformed Location. Every call this
-// command makes carries a Proof header of this session's own, so the client refuses the
-// redirect (redirects.Refused): the target is sent nothing at all, and no part of it is
-// printed, whichever of the two ways the refusal reads.
-//
-// A Location net/url parses is handed back as the 3xx answer it is, which the command reads as
-// the non-2xx it is and prints as HTTP 302. A Location it cannot parse never reaches that
-// point - net/http reads the header before it asks CheckRedirect - so the call fails as a
-// request, and its class alone prints.
 func TestARedirectsTargetIsNotPrinted(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -330,11 +289,8 @@ func TestARedirectsTargetIsNotPrinted(t *testing.T) {
 	}))
 	defer target.Close()
 	for _, row := range []struct {
-		location string
-		wants    []string
-		// namesBase is whether the line carries the redacted base, which the request
-		// failure does and the handed-back 3xx does not: that one ends with the source
-		// sentence, which names the variable and never its value.
+		location  string
+		wants     []string
 		namesBase bool
 	}{
 		{target.URL + "/signin?state=qtok77SECRET", []string{"HTTP " + strconv.Itoa(http.StatusFound), "asked the broker " + brokerURLVar + " names"}, false},
@@ -363,18 +319,6 @@ func TestARedirectsTargetIsNotPrinted(t *testing.T) {
 	}
 }
 
-// TestNoSessionLineNamesAHostOrAStoreID: every line a session's forms print about where an
-// answer came from - the injection line, a denial, a refusal, a pending request, a grant that
-// released no value, and the source: line of request, status and self - names the broker
-// AGENT_SECRETS_URL names and the store's kind, and no host, account, region or project, for
-// each store kind the broker's settings can describe; each outcome keeps its exit code.
-//
-// One line is excepted, and only for the exact string the fake broker answered with: a pending
-// request's waiting line names approve_url, the record's page on the broker, because a person
-// must open that page to decide the request (A12). Its host is the broker's, which
-// AGENT_SECRETS_URL already names, so the page tells a reader nothing the command's own
-// configuration does not. Everything the invariant forbids is still forbidden, the host anywhere
-// else in the output included: the exception removes that one URL and then checks the list.
 func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -401,7 +345,7 @@ func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 	}
 	for _, kind := range []struct {
 		name     string
-		settings *Settings // nil: a broker too old to serve GET /v1/settings
+		settings *Settings
 		source   string
 	}{
 		{"gcp", &fakeSettings, "the broker AGENT_SECRETS_URL names (GCP Secret Manager)"},
@@ -441,10 +385,6 @@ func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 	}
 }
 
-// approveURLOf is the approve_url fakeBroker answers a form with, and "" for a form that reaches
-// no pending request or one whose answer carries none. It reads the fixtures rather than matching
-// on text, so the exception covers the exact string the broker returned and nothing that merely
-// looks like it.
 func approveURLOf(args []string, brokerURL string) string {
 	for _, arg := range args {
 		p, ok := fakePending[arg]
@@ -455,8 +395,6 @@ func approveURLOf(args []string, brokerURL string) string {
 	return ""
 }
 
-// TestWhatAScriptReadsIsUnchanged pins the bytes a script parses: --json stdout is the broker's
-// body verbatim, and each outcome keeps its exit code, whatever the human-read lines say.
 func TestWhatAScriptReadsIsUnchanged(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -498,9 +436,6 @@ func TestWhatAScriptReadsIsUnchanged(t *testing.T) {
 	}
 }
 
-// TestExecFormRefusalsNameWhereItLooked: a request the broker decides against, and a grant that
-// releases no value, each say which broker and store answered, so a refusal is never read as
-// another secrets CLI's answer for the same name.
 func TestExecFormRefusalsNameWhereItLooked(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -529,8 +464,6 @@ func TestExecFormRefusalsNameWhereItLooked(t *testing.T) {
 	}
 }
 
-// TestStatusFormsNameTheirSource: self and status report the broker and store this session's
-// secrets come from, beside what they already report.
 func TestStatusFormsNameTheirSource(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -549,9 +482,6 @@ func TestStatusFormsNameTheirSource(t *testing.T) {
 	}
 }
 
-// TestAnAnswerFromABrokerWithNoSettingsRouteStillNamesTheBroker: a broker too old to serve
-// GET /v1/settings leaves every line naming the broker alone - the command still runs, and
-// nothing guesses a store.
 func TestAnAnswerFromABrokerWithNoSettingsRouteStillNamesTheBroker(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -581,10 +511,6 @@ func TestAnAnswerFromABrokerWithNoSettingsRouteStillNamesTheBroker(t *testing.T)
 	}
 }
 
-// TestABrokerThatCannotBeReachedSaysSo: a call that never reached the broker is not a refusal the
-// broker gave. Its message classifies the failure (a host that does not resolve, a refused
-// connection), names the address it tried and the variable that named it, so a session that
-// inherited a stale AGENT_SECRETS_URL reads a stale address rather than a broker that is down.
 func TestABrokerThatCannotBeReachedSaysSo(t *testing.T) {
 	t.Parallel()
 	keyDir := newKeyDir(t)
@@ -615,10 +541,6 @@ func TestABrokerThatCannotBeReachedSaysSo(t *testing.T) {
 	}
 }
 
-// TestEveryUnreachableFailureIsClassified keeps a failed name lookup distinct from a broker that
-// timed out, a dial that made no connection distinct from a peer that answered and then failed the
-// exchange, and an error none of those covers worded as no more than a failed request. Each class
-// sends a reader to a different layer: DNS, routing or a listener, TLS or a proxy.
 func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 	t.Parallel()
 	const base = "https://secrets.internal.example"
@@ -672,11 +594,6 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 	}
 }
 
-// TestAHelperFailureNamesTheHelperNotTheBroker: requesting a secret first asks the local helper
-// whether this process is in a session it registered, so a helper that refuses the probe or a
-// socket that does not answer must name its socket. A broker was never asked, and adding its
-// source trailer lies about the request path. (A helper answering NOT_A_SESSION, and a socket file
-// that is not there, are no failure: the chain skips the helper for them, chain_test.go.)
 func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -719,8 +636,6 @@ func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
 	}
 }
 
-// userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that
-// carries a credential in the form a secret scanner reads as one.
 func userinfoURL(scheme, user, password, rest string) string {
 	return scheme + "://" + user + ":" + password + "@" + rest
 }

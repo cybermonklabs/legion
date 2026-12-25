@@ -28,10 +28,6 @@ type launchWant struct {
 	refused, head, commits bool
 }
 
-// Before the implementer opens a pull request there is no recorded head to give a review role the
-// issue's plan defines. After that step, a missing pull request is an error rather than a headless
-// review. The built-in reviewer is refused a launch with no pull request in every state, and a role
-// of any other type launches told no head and commits in its phase.
 func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"

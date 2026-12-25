@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// refusingWith is the address of an STS that refuses every call with code and message, both of
-// which whoever answers there chooses.
 func refusingWith(t *testing.T, code, message string) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/xml")
@@ -38,11 +36,6 @@ func refusingWith(t *testing.T, code, message string) string {
 	return srv.URL
 }
 
-// useAWSWebIdentity leaves the rest of t signing in with a web identity, for the SDK's own loading:
-// AWS_ROLE_ARN set and AWS_WEB_IDENTITY_TOKEN_FILE naming tokenFile, with no other source the SDK
-// could take (no keys, no profile, empty shared config and credentials files, no instance
-// metadata), and every STS call sent to a local stand-in that refuses AssumeRoleWithWebIdentity,
-// so nothing reaches AWS. It answers the tokens the stand-in was sent.
 func useAWSWebIdentity(t *testing.T, tokenFile string) func() []string {
 	t.Helper()
 	for _, name := range []string{
@@ -82,11 +75,6 @@ func useAWSWebIdentity(t *testing.T, tokenFile string) func() []string {
 	}
 }
 
-// runOnTheSDKsSignIn runs `agent-secrets secret <args>` with the AWS SDK's own loading, the
-// production default with only the pause of its container-credentials endpoint client taken away,
-// armed on purpose (awstest.UseSDKLoading): these tests are of that loading, and each points every
-// service it reaches at a stand-in or an address that does not answer through its environment
-// (SignInOnly and the variables each sets), as before.
 func runOnTheSDKsSignIn(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	stores := newTestStores(t)
@@ -178,11 +166,6 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted: AWS_PROFILE or AWS_DEFAULT_PROFILE naming a
-// profile the shared config and credentials files do not hold is refused naming the variable,
-// never the profile, which the AWS SDK's own error quotes: the variable is where a person who
-// pasted a credential in the wrong place puts it. A profile the files hold still loads (the
-// control).
 func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (useProfiles, its t.Setenv of HOME and the AWS_ variables; t.Setenv of AWS_PROFILE and AWS_DEFAULT_PROFILE); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	const secret = "hunter2pw-awsprofile-3d90c4"
@@ -414,7 +397,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 	}
 }
 
-// failingList is a Secrets Manager whose ListSecrets fails with err, as the SDK's call returns it.
 type failingList struct {
 	*awstest.Local
 	err error
@@ -424,9 +406,6 @@ func (f failingList) ListSecrets(context.Context, *secretsmanager.ListSecretsInp
 	return nil, f.err
 }
 
-// useSSOProfile signs in with the IAM Identity Center profile AWS_PROFILE=sso: a legacy one
-// (sso_start_url in the profile) with no cached token, or an sso_session one whose cached token
-// has the fields token gives, its SSO calls sent to ssoURL where it is set.
 func useSSOProfile(t *testing.T, legacy bool, token map[string]string, ssoURL string) {
 	t.Helper()
 	profile := "[profile sso]\nsso_session = corp\nsso_account_id = 111122223333\nsso_role_name = Agent\nregion = us-east-1\n" +

@@ -56,12 +56,6 @@ func TestTheMemoryFileIsReadOnlyAsARegularFileOfBoundedSize(t *testing.T) {
 	}
 }
 
-// TestASymlinkedMemoryFileIsReadButNotWritten: a memory secrets file the broker's settings name
-// through a symbolic link is read through it: the broker's store (Open) and a writer's list and
-// show (List, Describe) see the linked file's secrets. A write (Set) refuses it, naming the link,
-// because its rename would replace the link with a file of its own, and touches nothing: the
-// linked file and the link are as they were, and no lock file is made beside the link. Control: the same write over the linked
-// file's own path is written.
 func TestASymlinkedMemoryFileIsReadButNotWritten(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -115,10 +109,6 @@ func TestASymlinkedMemoryFileIsReadButNotWritten(t *testing.T) {
 	}
 }
 
-// TestAWriteRemovesTheCopiesAKilledWriteLeft: a temporary copy of the file that a write killed
-// before its rename left (".<name>.agent-secrets-tmp-<random>") is a whole plaintext copy, and the
-// next write removes it under the lock. Controls: the files a person or an editor keeps beside it,
-// vim's swap file ".<name>.swp", a hand backup ".<name>.bak" and a file of another name, stay.
 func TestAWriteRemovesTheCopiesAKilledWriteLeft(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "secrets.json")

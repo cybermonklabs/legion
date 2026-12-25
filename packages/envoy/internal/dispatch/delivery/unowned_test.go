@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func seedUnownedIssueProject(t *testing.T, ctx context.Context, pool *store.Pool, key string, issues []unownedSeed) {
@@ -211,7 +212,7 @@ func seedP0PlanProject(t *testing.T, ctx context.Context, pool *store.Pool, proj
 		seeds = append(seeds, unownedSeed{key: project + "-" + strconv.Itoa(number), number: number, title: "not a P0", status: "todo", priority: &p2})
 	}
 	seedUnownedIssueProject(t, ctx, pool, project, seeds)
-	if _, err := pool.Exec(ctx, `analyze issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issues`); err != nil {
 		t.Fatalf("analyze issues: %v", err)
 	}
 }

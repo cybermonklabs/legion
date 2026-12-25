@@ -18,31 +18,18 @@ import (
 )
 
 const (
-	// podPersonCluster is the name of the cluster person pods run on, and podPersonElsewhere a
-	// cluster the broker trusts whose namespaces of the same names are other namespaces.
-	podPersonCluster   = "central"
-	podPersonElsewhere = "elsewhere"
-	// podPersonAccount is the one account every person's pod of engineering runs as.
-	podPersonAccount = "system:serviceaccount:engineering:agent-session"
-	// podPersonHumanSecret is ada's own secret at the human tier.
-	podPersonHumanSecret = "ADA_HUMAN_TOKEN"
-	// The roster groups of engineering and research, the group engineering's holds, of which ada
-	// is a member, so the Directory lists her in engineering's roster only among its derived
-	// members, and the two accounts the broker reads the Directory and the cluster as.
+	podPersonCluster       = "central"
+	podPersonElsewhere     = "elsewhere"
+	podPersonAccount       = "system:serviceaccount:engineering:agent-session"
+	podPersonHumanSecret   = "ADA_HUMAN_TOKEN"
 	podPersonEngineering   = "engineering@example.com"
 	podPersonResearch      = "research@example.com"
 	podPersonTeam          = "team@example.com"
 	podPersonGroupReader   = "group-reader@example-project.iam.gserviceaccount.com"
 	podPersonClusterReader = "pod-reader@example-project.iam.gserviceaccount.com"
-	// podPersonAPIAccount is the account BROKER_API_ACCOUNTS lists, whose own projected token
-	// reads an introspection: the one caller here that is no person's pod.
-	podPersonAPIAccount = "system:serviceaccount:dispatch:api"
+	podPersonAPIAccount    = "system:serviceaccount:dispatch:api"
 )
 
-// startPodPersonDirectory starts a Directory whose members.list answers, with the token every
-// account's mint answers at fakeGoogle (requesterMintedToken), engineering's roster group holding
-// podPersonTeam and, among its derived members alone, ada; research's lists nobody. It answers the
-// Directory's URL.
 func startPodPersonDirectory(t *testing.T) string {
 	t.Helper()
 	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,24 +55,6 @@ func startPodPersonDirectory(t *testing.T) string {
 	return directory.URL
 }
 
-// TestAPersonsPodActsForItsOwnerWithNoEntry drives the REAL compiled broker on a real Postgres,
-// with two named cluster issuers, and the REAL compiled agent-secrets as each pod runs it: `enroll
-// --pod`, with no --service, and the pod's own projected token, bound to its pod.
-//
-// The broker's settings name no account and no person: BROKER_PERSON_ROSTER_GROUPS names
-// engineering's and research's roster groups, of podPersonCluster, whose API server is a stand-in
-// the broker reads as its cluster account, and whose groups it reads at a stand-in Directory as
-// its directory account, both accounts' tokens minted at fakeGoogle. Ada's pod, as engineering's
-// one account, labelled ada, enrols as ada, whom engineering's roster group lists through a group
-// it holds: its enrolment names her as its operator, her agent-tier secret is granted at once, and
-// her human-tier secret waits for her approval.
-//
-// The negative controls run on the same broker, each enrolling the same way, and each is refused
-// at the login, so none enrols: the same account with a token of the other cluster, an account of
-// a namespace no roster names, a pod labelled bob, whom no roster lists, an unlabelled pod, and a
-// pod the cluster no longer holds, whose token it no longer accepts.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)

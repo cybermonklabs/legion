@@ -34,13 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// unknownAuthority is crypto/x509's words for a certificate no root this machine trusts signed,
-// which gax reads to stop retrying a call.
 const unknownAuthority = "x509: certificate signed by unknown authority"
 
-// gcpInterceptor is the interceptor a GCP writer's Secret Manager client calls every call through,
-// which words each failure, as OpenWriter builds it under a lent token: the client dial it hands it
-// to (gcp.Options.ClientDial) keeps it and dials nothing a call reaches.
 func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 	t.Helper()
 	stores := newTestStores(t)
@@ -64,16 +59,12 @@ func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 	return interceptor
 }
 
-// unreachedTarget is a Secret Manager address no call reaches, with the dial options that make it
-// so, and the texts of it no line may print.
 type unreachedTarget struct {
 	target string
 	opts   []grpc.DialOption
 	hidden []string
 }
 
-// tlsUnreached is a TLS listener that offers h2, as gRPC asks, and whose certificate no root of
-// this machine's signed, so the handshake fails with unknownAuthority.
 func tlsUnreached(t *testing.T) unreachedTarget {
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
 	srv.EnableHTTP2 = true
@@ -83,14 +74,11 @@ func tlsUnreached(t *testing.T) unreachedTarget {
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{}))}, []string{addr}}
 }
 
-// refusedUnreached is a loopback port that refuses every dial for the whole test.
 func refusedUnreached(t *testing.T) unreachedTarget {
 	addr := testport.Refused(t)
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{addr}}
 }
 
-// unresolvedUnreached is a host whose lookup finds no such host: the dial fails as net's lookup
-// does, with no network asked, as the passthrough resolver's dial of a real name fails.
 func unresolvedUnreached() unreachedTarget {
 	const host = "secretmanager.unreached.invalid"
 	dial := func(context.Context, string) (net.Conn, error) {
@@ -99,8 +87,6 @@ func unresolvedUnreached() unreachedTarget {
 	return unreachedTarget{"passthrough:///" + host + ":443", []grpc.DialOption{grpc.WithContextDialer(dial), grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{host}}
 }
 
-// dialFailing is an address whose every dial fails with err, with no network asked: gRPC words
-// the failure "connection error: desc = ..." around err's text.
 func dialFailing(err error) func(*testing.T) unreachedTarget {
 	return func(*testing.T) unreachedTarget {
 		dial := func(context.Context, string) (net.Conn, error) { return nil, err }
@@ -108,16 +94,12 @@ func dialFailing(err error) func(*testing.T) unreachedTarget {
 	}
 }
 
-// baseBalancerName is a balancer built on grpc's balancer/base, which words a connection it could
-// not make "last connection error: ..." before gRPC's own words for it, as base's users and
-// grpclb do; Secret Manager's own dial uses pick_first, which does not.
 const baseBalancerName = "agent_secrets_test_base"
 
 func init() {
 	balancer.Register(base.NewBalancerBuilder(baseBalancerName, firstReady{}, base.Config{}))
 }
 
-// firstReady picks a ready connection, the one the base balancer gives it.
 type firstReady struct{}
 
 func (firstReady) Build(info base.PickerBuildInfo) balancer.Picker {
@@ -127,22 +109,18 @@ func (firstReady) Build(info base.PickerBuildInfo) balancer.Picker {
 	return base.NewErrPicker(balancer.ErrNoSubConnAvailable)
 }
 
-// pickOnly picks sc for every call.
 type pickOnly struct{ sc balancer.SubConn }
 
 func (p pickOnly) Pick(balancer.PickInfo) (balancer.PickResult, error) {
 	return balancer.PickResult{SubConn: p.sc}, nil
 }
 
-// baseBalancedRefused is a refused loopback port dialed under baseBalancerName.
 func baseBalancedRefused(t *testing.T) unreachedTarget {
 	addr := testport.Refused(t)
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"` + baseBalancerName + `":{}}]}`)}, []string{addr}}
 }
 
-// zeroAddressesUnreached is a name the resolver answers with no address, as gRPC's dns resolver
-// answers a name that does not exist.
 func zeroAddressesUnreached() unreachedTarget {
 	r := manual.NewBuilderWithScheme("unreached")
 	r.InitialState(resolver.State{})
@@ -165,9 +143,8 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 	planted := "hunter2pw-" + "unavailable-" + "6d2c"
 	forbidden := []string{planted, "connection error", "transport:", "desc =", "127.0.0.1", "resolver error", "zero addresses"}
 	for _, row := range []struct {
-		name string
-		to   func(t *testing.T) unreachedTarget
-		// answers is the message of the Unavailable a local server answers, where to is nil.
+		name    string
+		to      func(t *testing.T) unreachedTarget
 		answers string
 		says    string
 	}{
@@ -270,11 +247,6 @@ func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
 	})
 }
 
-// withShortRetryPauses is the call option that retries a call as defaults (a method's own call
-// options, such as client.CallOptions.AccessSecretVersion) retry it, with each pause taken down to
-// 1 ms (shortRetryPauses): whether a call is tried again stays the decision of the retryer defaults
-// give, and no row waits out gax's backoff, which before AccessSecretVersion's first retry is
-// uniform in (0, 2 s].
 func withShortRetryPauses(defaults []gax.CallOption) gax.CallOption {
 	var settings gax.CallSettings
 	for _, o := range defaults {
@@ -291,8 +263,6 @@ func withShortRetryPauses(defaults []gax.CallOption) gax.CallOption {
 	})
 }
 
-// shortRetryPauses answers its Retryer's decision on each error with a 1 ms pause in place of the
-// pause that Retryer answers, so a retry it allows comes at once.
 type shortRetryPauses struct{ gax.Retryer }
 
 func (r shortRetryPauses) Retry(err error) (time.Duration, bool) {

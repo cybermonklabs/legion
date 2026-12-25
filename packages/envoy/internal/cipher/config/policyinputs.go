@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
-// optionalPolicySettings are the settings of LoadPolicyInputs that take a default when given ""
-// (PolicyInputs.Defaulted): the store's name, the second prefix, the service sets, the azure-login
-// secret, the project check, the sign-in, uppercase-names and GitHub-field switches and lists,
-// and, beside them, each provider's service bindings (boot.ServiceBindingSettings).
-// BROKER_SECRETS_PREFIX and each store's own variables are not among them: a store requires its
-// own, and refuses another store's.
 var optionalPolicySettings = []string{
 	"BROKER_SECRETS_STORE", secretstore.SecondPrefixVariable,
 	"BROKER_SERVICES", "BROKER_SERVICE_LOGINS", "BROKER_SERVICE_ENROLLERS", "BROKER_SERVICE_ACCOUNT_SECRETS",
@@ -25,13 +19,6 @@ var optionalPolicySettings = []string{
 	gitHubAppFieldSetting, gitHubAppFieldRequestersSetting, gitHubAppFieldSecretsSetting,
 }
 
-// PolicySettings is every setting LoadPolicyInputs can read in this build, on any branch, sorted
-// and each once: the fixed, source-owned list `cipherd policy-config settings` prints and a
-// settings file names in full. It is the optional settings (optionalPolicySettings),
-// BROKER_SECRETS_PREFIX, and every store's variables, each of which the parse reads to refuse it
-// beside another store. It holds no credential and no setting whose value is one: the sign-in
-// client and the project-access token file stay Load's (checkSignInOff, and Load's
-// project-access cross-check).
 func PolicySettings() []string {
 	settings := append(slices.Clone(optionalPolicySettings), "BROKER_SECRETS_PREFIX")
 	for _, backend := range backends.All() {
@@ -42,52 +29,21 @@ func PolicySettings() []string {
 	return slices.Compact(settings)
 }
 
-// PolicyInputs is the one parse of the policy settings that the boot and the offline
-// descriptor share (LoadPolicyInputs). Configuration is its canonical policy descriptor; the other
-// fields are the parsed results Load keeps rather than parsing a setting again. Nothing here holds
-// a client, a credential or an opened file.
 type PolicyInputs struct {
-	// Configuration is the resolved descriptor (policy.Configuration.Resolved).
-	Configuration policy.Configuration
-	// Secrets is the store's configuration as its backend parsed it, the memory store's file path
-	// among it, which the descriptor leaves out.
-	Secrets secretstore.Config
-	// ServicesByAccount is BROKER_SERVICES keyed by account (servicesByAccount), nil when unset.
+	Configuration     policy.Configuration
+	Secrets           secretstore.Config
 	ServicesByAccount map[string]string
-	// loginEntries is BROKER_SERVICE_LOGINS as parseServiceAccounts read it, each entry with the
-	// issuer names it lists, which Load resolves against the providers' settings
-	// (serviceLogins).
-	loginEntries []serviceAccountEntry
-	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS, each enroller service to its pod services'
-	// names (parseServiceEnrollers), nil when unset.
-	ServiceEnrollers map[string][]string
-	// ServiceBindings is the providers' service bindings (boot.LoadServiceBindings), which Load
-	// hands the full identity load.
-	ServiceBindings boot.ServiceBindings
-	// ProjectAccessURL is BROKER_PROJECT_ACCESS_URL trimmed of space and a closing slash, held to
-	// an absolute http(s) URL when set.
-	ProjectAccessURL string
-	// Defaulted is each optional setting given "" (optionalPolicySettings), sorted: the settings
-	// that took this binary's defaults. It is no part of the descriptor or its digest.
-	Defaulted []string
+	loginEntries      []serviceAccountEntry
+	ServiceEnrollers  map[string][]string
+	ServiceBindings   boot.ServiceBindings
+	ProjectAccessURL  string
+	Defaulted         []string
 }
 
-// registeredServices is the policy's service names: the services BROKER_SERVICES binds accounts to
-// and those the identity providers register, which LoadPolicyInputs' Resolved sorts and keeps each
-// once. It is the descriptor's registered_services and the Loader's service registry alike
-// (cmd/cipherd's serviceNames reads it from Config.PolicyConfiguration). Which account proves which
-// service is identity, and stays out of it.
 func registeredServices(servicesByAccount map[string]string, providerServices []string) []string {
 	return slices.AppendSeq(slices.Clone(providerServices), maps.Values(servicesByAccount))
 }
 
-// LoadPolicyInputs reads every setting the policy descriptor needs (PolicySettings) with the
-// parsers and defaults Load reads them with, and Load calls it, so the boot and the offline
-// descriptor share one parse; getenv is all it reads. It opens no file, network connection or
-// credential, loads no identity provider and reads no setting whose value is a credential: a
-// refusal that needs another setting, such as BROKER_SIGNIN=off beside the sign-in client's
-// settings or BROKER_PROJECT_ACCESS_URL without its token file, stays in Load, after it. Each
-// refusal is the parser's own, which quotes no credential.
 func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	var p PolicyInputs
 	var err error
@@ -175,11 +131,6 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	return p, nil
 }
 
-// openStoreSettings reads the store's open settings (secretstore.Backend.ParseOpen) into secrets,
-// the policy parse's configuration of the store, and refuses each other store's
-// (Backend.OpenVariables) as the parse refuses another store's policy settings. They are a
-// credential's file and a runtime budget, no policy input, so LoadPolicyInputs reads none of them
-// and Load reads them here, at boot, before the store opens.
 func openStoreSettings(getenv func(string) string, secrets secretstore.Config) (secretstore.Config, error) {
 	backend, err := lookupStore(secrets.Store())
 	if err != nil {
@@ -191,9 +142,6 @@ func openStoreSettings(getenv func(string) string, secrets secretstore.Config) (
 	return backend.ParseOpen(secrets, getenv)
 }
 
-// refuseOtherStores refuses the first variable set in getenv that variables lists for a store
-// other than backend: the policy parse asks it of each store's policy settings
-// (Backend.Variables), and Load of each store's open settings (Backend.OpenVariables).
 func refuseOtherStores(getenv func(string) string, backend secretstore.Backend, variables func(secretstore.Backend) []string) error {
 	for _, other := range backends.All() {
 		if other.Name() == backend.Name() {

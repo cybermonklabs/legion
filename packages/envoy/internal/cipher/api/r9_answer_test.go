@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore exercises registration without
-// the optional key binding and generation and checks what the broker actually stored.
 // If this test fails because it is brittle, delete it.
 func TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore(t *testing.T) {
 	t.Parallel()

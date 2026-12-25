@@ -52,11 +52,6 @@ func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
 	return reasons
 }
 
-// A suspension the operator or the controller holds over a pod a role's start waits for is a
-// wait nothing ends until the one who suspended the claim acts: the idle release of a pod no
-// claim holds (releaseUnownedPod) keeps the pod for the suspension. The controller is told once
-// for each streak of that hold, with what holds the pod and who suspended the claim, and told
-// again only when a later streak begins.
 func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -122,10 +117,6 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 	})
 }
 
-// The notice of a held suspension that keeps a waiting pod says what the pod was made without or
-// before, as the notice of a held update round says it (podMadeList), from what the runtime reads
-// the pod the issue's Sandbox holds as lacking (startPodLack): both the start's slot and role
-// where the pod lacks both.
 func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -154,14 +145,6 @@ func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T)
 	}
 }
 
-// The notice of a held suspension that keeps a waiting pod names no cause of a start's wait that
-// the runtime does not read (startPodLack): where the runtime names no pod the issue's Sandbox
-// holds, or reads no lack of a start in the pod it names, the notice says the pod was made without
-// a slot or a role the start needs, and not which; beside a start whose slot the runtime reads the
-// pod as lacking, it names that slot, then those words. A start's own slot and role cannot say
-// which the pod lacks. The control is unownedPodWaiters reading a start the runtime read nothing
-// of from the start itself, its slot where that is not its role's own, else its role: the
-// checker's start was told as waiting on its role.
 func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -219,12 +202,6 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 	}
 }
 
-// The notice of a held suspension that keeps a waiting pod words each start's wait as the runtime
-// reads the pod the issue's Sandbox holds (startPodLack, the walk's one rule of what a pod lacks of
-// a start), not from the start's slot's name: a start of `implementer-2` waits on its slot where
-// the pod lacks it, and a start of the checker on its role. Where they wait together, the notice
-// names the slot, then the role. The control is the notice read from the start's slot's name: a
-// start of `implementer-2` whose slot the pod has would read as a lacked slot.
 func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -308,14 +285,6 @@ func refusePodHolds(t *testing.T, pool *store.Pool) (lift func()) {
 	}
 }
 
-// The notice of a held suspension that keeps a waiting pod and the streak it is told once for are
-// one write: the pass queues the notice in the transaction that records its hold
-// (store.RecordPodHoldTx), so a store that refuses either write keeps neither. A refused notice
-// leaves no streak, and a refused hold record leaves no notice; once the store takes both, the next
-// pass opens the streak and tells it, and the pass after it tells nothing. The control is the
-// notice queued in a transaction of its own before the hold is recorded, which recorded the streak
-// of a refused notice, so no later pass told it, and kept the notice of a refused record, so the
-// next pass told the streak again.
 func TestASuspensionsNoticeAndItsStreakAreWrittenTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
