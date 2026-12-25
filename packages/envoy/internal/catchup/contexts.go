@@ -1073,12 +1073,14 @@ func registrationHead(h head, change, origin string, accepted []string, parts ui
 // A batch the stream refused while another write of its subjects was in flight or at its limit of
 // open batches is sent again after batchBusyWait, until ctx ends. It answers the head's revision,
 // or errHeadMoved where the batch must be decided again from fresh reads: an expectation it carried
-// was refused or the guard found a value. A slot record the guard cannot read, a first write
-// refused at sequence 0 included, and the full bucket's refusal (fullBucket) are answered
-// unavailable, and a batch whose answer was lost is bus.ErrUnacknowledged, which the caller
-// resolves by reading the head again. answered, where not nil, is told how each send of the batch
-// ended, the stream's answer or the refusal that kept it unsent, as the send returns, before a read
-// again can end the commit with another error.
+// was refused or the guard found a value. A slot record the guard cannot read and the full bucket's
+// refusal (fullBucket) are answered unavailable. So is a first slot record's batch refused at
+// sequence 0 while the head still holds h's revision: that refusal names no subject, and a head
+// whose delete marker expired draws it too, which a read of the head tells apart. A batch whose
+// answer was lost is bus.ErrUnacknowledged, which the caller resolves by reading the head again.
+// answered, where not nil, is told how each send of the batch ended, the stream's answer or the
+// refusal that kept it unsent, as the send returns, before a read again can end the commit with
+// another error.
 func (s *Service) commitWithSlot(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, slots listenerwire.CatchupSlotRecord, slotRevision uint64, answered func(error)) (uint64, error) {
 	value.ExpectedRevision = h.revision
 	body, err := listenerwire.EncodeCatchup(value)
@@ -1171,6 +1173,15 @@ func (s *Service) commitWithSlot(ctx context.Context, conn *bus.Client, h head, 
 	case errors.Is(err, bus.ErrBatchConflict), errors.Is(err, bus.ErrSubjectExists):
 		return 0, errHeadMoved
 	case errors.Is(err, bus.ErrUnreadableSubject):
+		if h.revision != 0 {
+			current, readErr := s.readHead(ctx, conn, h.sid, h.cid)
+			if readErr != nil {
+				return 0, readErr
+			}
+			if current.revision != h.revision {
+				return 0, errHeadMoved
+			}
+		}
 		return 0, fmt.Errorf("commit the head of %s.%s at %d with its slot record's first write: %w: %w", h.sid, h.cid, h.revision, refusedWith(listenerwire.CatchupRefusalUnavailable), err)
 	}
 	return 0, s.fullBucket(fmt.Errorf("commit the head of %s.%s at %d with its slot record: %w", h.sid, h.cid, h.revision, err))
