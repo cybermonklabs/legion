@@ -13,8 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,29 +39,22 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	}
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-	database := storetest.Open(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	registry := metrics.New()
-	startup := startupState{
-		ctx: ctx, boot: bootConfig{OutboxLaneWindow: 200}, outboxClient: &outboxConnection{Client: client, changed: make(chan struct{})},
-		database: database, broker: events.NewBroker(), met: registry, serving: make(chan struct{}),
-	}
-	startup.startOutbox(startup.openOutboxPools())
+	state := &startupState{ctx: ctx, cancel: cancel, env: envGetter(nil), boot: bootConfig{MachineID: "histogram.example"}, met: registry,
+		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
+	closeStream, closeNATS := state.connectMessageBus()
 	t.Cleanup(func() {
 		cancel()
-		testwait.Receive(t, "the outbox stopped without ever entering the serving gate", startup.outboxStopped)
+		closeStream()
+		closeNATS()
 	})
+	testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) { return true, state.replyPath.Connected() })
 	item := contracts.Envelope{
 		EventID: "send-histogram-event", DedupeKey: "send-histogram-event", Source: "dispatch", SourceEventID: "1",
 		Topic: contracts.LegacyDispatchIssueSubject("T-1", "message.created"), Payload: `{}`,
 	}
-	if err := testwait.Receive(t, "the real client's acknowledged owner-topic send", client.WindowUntil(nil).PublishAsync(item)); err != nil {
+	if err := testwait.Receive(t, "the reply path's acknowledged owner-topic send", state.replyPath.WindowUntil(nil).PublishAsync(item)); err != nil {
 		t.Fatal(err)
 	}
 	scrape := func() string {
@@ -80,7 +72,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 		t.Fatalf("startup's histogram did not observe the real acknowledgement:\n%s", body)
 	}
 	item.Topic = "notifications.dispatch.issue.invalid subject"
-	if err := testwait.Receive(t, "the invalid subject refused before a send", client.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, bus.ErrRefused) {
+	if err := testwait.Receive(t, "the invalid subject refused before a send", state.replyPath.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, bus.ErrRefused) {
 		t.Fatalf("invalid subject = %v, want ErrRefused", err)
 	}
 	if body := scrape(); !slices.Contains(strings.Split(body, "\n"), sample) {
