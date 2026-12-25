@@ -144,9 +144,9 @@ export function decideForecast(
   const { finished, overdue, sample, covered } = validation;
   let reason: string;
   if (finished < minimumSample)
-    reason = `Only ${finished} test issues with an ended range finished${overdue ? `, and ${overdue} more are still open` : ""}. The test needs ${minimumSample} finished issues.`;
+    reason = `Only ${finished} test issues with an ended range finished${overdue ? `, and ${overdue} more are still open` : ""}, but the test needs ${minimumSample} finished issues.`;
   else if (!forecastGatePassed(validation))
-    reason = `Only ${covered} of ${sample} test issues with an ended range finished inside it. The test needs ${minimumCoverage * 100}%.`;
+    reason = `Only ${covered} of ${sample} test issues with an ended range (${Number(((100 * covered) / sample).toFixed(1))}%) finished inside it, but the test needs ${minimumCoverage * 100}%.`;
   else if (dated === 0)
     reason = `No open issue in this selection has ${minimumTraining} earlier finishes of the same project and type label.`;
   else return { status: "available", reason: null, validation, dated };

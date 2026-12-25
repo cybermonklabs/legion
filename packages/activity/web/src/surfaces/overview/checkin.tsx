@@ -12,7 +12,15 @@ import {
 import type { Coverage, Page, Receipt, Selection } from "../../../../shared/contract";
 import { LoadError } from "../../receipt";
 import { changeEffectHref } from "../change-effect/link";
-import { Card, CheckpointControl, Claimed, formatCount, ReadThrough, Timestamp } from "./layout";
+import {
+  Card,
+  CheckpointControl,
+  Claimed,
+  formatCount,
+  Period,
+  ReadThrough,
+  Timestamp,
+} from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
 import { changeLabel, changeLink, type HostRead, holdView, laggingHosts } from "./present";
 
@@ -108,7 +116,11 @@ function OpenPullRow({
 }) {
   const view = row.hold && holdView(row.hold, cutoff);
   return (
-    <li className="overview-item" data-open-pull={`${row.repository}#${row.number}`}>
+    <li
+      className="overview-item"
+      data-open-pull={`${row.repository}#${row.number}`}
+      data-reason={row.hold || searched ? undefined : "unknown"}
+    >
       <PullTitle row={row} />
       <p className="overview-meta">
         {row.repository} #{row.number}
@@ -129,29 +141,45 @@ function OpenPullRow({
             </a>
           </span>
         </p>
-      ) : searched ? (
-        <p className="overview-muted" data-hold="none">
-          No recorded reason
-        </p>
       ) : (
-        <p className="overview-muted" data-hold="unknown">
-          Reason not known
-        </p>
+        searched && (
+          <p className="overview-muted" data-hold="none">
+            No recorded reason
+          </p>
+        )
       )}
     </li>
+  );
+}
+
+/** The one sentence above the open pull requests that says for how many shown rows no hold is known. */
+function UnknownReasons({
+  rows,
+  searched,
+}: {
+  rows: readonly CheckinOpenPull[];
+  searched: boolean;
+}) {
+  const unknown = searched ? 0 : rows.filter(({ hold }) => hold === null).length;
+  if (unknown === 0) return null;
+  return (
+    <p className="overview-muted" data-unknown-reasons={unknown}>
+      No hold record is known for {formatCount(unknown)} of the {formatCount(rows.length)} pull
+      requests shown, so their reason is not known.
+    </p>
   );
 }
 
 function HostLine({ host, through, detail }: HostRead) {
   return (
     <li data-lagging-host={host}>
-      Agent records from {host}{" "}
+      {host}:{" "}
       {through ? (
         <>
-          read through <Timestamp at={through} />. Work after that time is not shown yet.
+          agent records read through <Timestamp at={through} />.
         </>
       ) : (
-        "not read. Work on that host is not shown."
+        "no agent records read."
       )}
       {detail && ` ${detail}`}
     </li>
@@ -177,7 +205,8 @@ function LaggingHosts({
       {older.length > 0 && (
         <details data-older-hosts={older.length}>
           <summary>
-            {formatCount(older.length)} more hosts have no agent records since before the checkpoint
+            {formatCount(older.length)} other hosts with agent records that end before the
+            checkpoint
           </summary>
           <ul>
             {older.map((read) => (
@@ -230,9 +259,7 @@ export function CheckinCard({
   const { checkpoint, counts, pullCounts, claims } = checkin;
   const hosts = (
     <Claimed block figure="hosts" claim={claims.hosts} value={checkin.coverage}>
-      {(coverage) => (
-        <LaggingHosts coverage={coverage} checkpoint={checkpoint.at} />
-      )}
+      {(coverage) => <LaggingHosts coverage={coverage} checkpoint={checkpoint.at} />}
     </Claimed>
   );
   if (receipt.scope.kind === "experiments")
@@ -250,7 +277,10 @@ export function CheckinCard({
   const scopeKey = ["overview-checkin", receipt.generation, receipt.scope, receipt.window, query];
   const reader =
     <S extends CheckinSection>(section: S) =>
-    async (cursor: string, signal: AbortSignal): Promise<{ page: SectionPage<S>; claim: Coverage }> => {
+    async (
+      cursor: string,
+      signal: AbortSignal
+    ): Promise<{ page: SectionPage<S>; claim: Coverage }> => {
       const result = await readOverviewPage(
         "/api/overview/checkin/page",
         checkinPageSchema,
@@ -309,7 +339,7 @@ export function CheckinCard({
       </div>
       <section className="overview-subsection" aria-labelledby="done-heading">
         <h3 id="done-heading" className="overview-item-title">
-          Done:{" "}
+          Done from <Period from={checkpoint.at} to={checkin.asOf} />:{" "}
           <Claimed figure="merged" claim={claims.merged} value={pullCounts}>
             {({ merged }) => `${formatCount(merged)} pull requests merged`}
           </Claimed>
@@ -351,7 +381,11 @@ export function CheckinCard({
         <h3 id="open-pulls-heading" className="overview-item-title">
           Not merged:{" "}
           <Claimed figure="openPulls" claim={claims.openPulls} value={pullCounts}>
-            {({ open }) => `${formatCount(open)} open pull requests`}
+            {({ open }) => (
+              <>
+                {formatCount(open)} open pull requests at <Timestamp at={checkin.pullsObservedAt} />
+              </>
+            )}
           </Claimed>
         </h3>
         <ReadThrough figure="notMergedThrough" claim={claims.notMergedThrough} />
@@ -364,6 +398,9 @@ export function CheckinCard({
               </p>
               <PagedRows
                 {...rows("openPulls", first, claims.openPulls)}
+                note={(shown) => (
+                  <UnknownReasons rows={shown} searched={claims.openPulls.state === "complete"} />
+                )}
                 empty="No open pull request recorded in this selection"
                 render={(row) => (
                   <OpenPullRow

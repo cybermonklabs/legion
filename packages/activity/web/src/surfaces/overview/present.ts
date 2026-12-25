@@ -111,13 +111,10 @@ export function checkpointFromInput(input: string): string | null {
   return Number.isFinite(ms) && new Date(ms).toISOString() === candidate ? candidate : null;
 }
 
-const utcDateTime = new Intl.DateTimeFormat("en-GB", {
+const utcDay = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
   month: "short",
   day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
 });
 const utcDate = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
@@ -126,8 +123,21 @@ const utcDate = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
+/** A UTC time to the minute without its zone, such as "23 Dec 21:00". */
+export function formatUtcTime(at: string) {
+  const ms = Date.parse(at);
+  return `${utcDay.format(ms)} ${new Date(ms).toISOString().slice(11, 16)}`;
+}
+
+/** A UTC time to the minute, such as "23 Dec 21:00 UTC". */
 export function formatUtc(at: string) {
-  return `${utcDateTime.format(Date.parse(at))} UTC`;
+  return `${formatUtcTime(at)} UTC`;
+}
+
+/** A UTC time to the second, for the title of a time element. */
+export function formatUtcFull(at: string) {
+  const ms = Date.parse(at);
+  return `${utcDay.format(ms)} ${new Date(ms).toISOString().slice(11, 19)} UTC`;
 }
 
 export function formatUtcDate(at: string) {

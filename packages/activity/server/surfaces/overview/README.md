@@ -15,9 +15,12 @@ The Pull requests surface reads the pull request records.
 The Overview adds the open prerequisite only when the pull request has no record of its own, and dates it from the first issue snapshot that holds the link.
 A merge shows the issues it was credited to when it merged if Dispatch later moved the credit.
 
-**Done** also lists each host whose agent records stop before the cutoff, with the time they were read through.
-Work on that host after that time is not shown yet, so an empty list there does not mean that nothing was done.
+**Done** also lists each host whose agent records are not complete through the cutoff, with the time they were read through and the receipt's detail.
+The block says once that the lists leave out work done on those hosts after those times, so an empty list there does not mean that nothing was done.
 A host whose records stop after the checkpoint comes first; a host whose records stop before the checkpoint is listed apart.
+
+Each number on the page states the time or the period it covers, and times read to the minute; a time's full value, to the second, is its title.
+When a row's reason or status is not known, one sentence above the list says so and for how many of the rows shown, and the rows leave the label out.
 
 The change list uses native event times.
 It lists comments, asks that are no longer open, issue state changes, claims, document creations and approvals, pull request credit changes and deployments.
@@ -53,7 +56,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Merged pull requests | The pull request data is missing | The pull request data is older or still loading; the credit at merge shows only when the check-in data is current |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
-| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; a row with none says that its reason is not known. "No recorded reason" shows only when every search was ready |
+| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; for the rows with none, one sentence above the list says that their reason is not known. "No recorded reason" shows only when every search was ready |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
 | Open-work counts and list | The work data is missing | The work data is older or still loading |

@@ -264,7 +264,10 @@ test("S3+S4 never prepared: each unknown figure's reason names its block's data,
     const restore = f.flip.overviewMissing();
     const missing = await read(f);
     for (const figure of ["counts", "series", "forecast", "workThrough"] as const)
-      expect([figure, missing.claims[figure].detail?.includes("work data")]).toEqual([figure, true]);
+      expect([figure, missing.claims[figure].detail?.includes("work data")]).toEqual([
+        figure,
+        true,
+      ]);
     for (const figure of ["finished", "records", "recordsThrough"] as const)
       expect([figure, missing.claims[figure].detail?.includes("check-in data")]).toEqual([
         figure,

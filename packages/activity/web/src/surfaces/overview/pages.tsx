@@ -38,9 +38,10 @@ export async function readOverviewPage<T>(
 }
 
 /**
- * A list read a page at a time. A later page keeps the claim its response gave: when that claim
- * differs from `claim`, the first page's, and is not complete, its state and reason follow the
- * rows it brought.
+ * A list read a page at a time. `note` says, above the rows, what is not known about the rows
+ * shown, so the rows leave that out. A later page keeps the claim its response gave: when that
+ * claim differs from `claim`, the first page's, and is not complete, its state and reason follow
+ * the rows it brought.
  */
 export function PagedRows<T>({
   queryKey,
@@ -48,6 +49,7 @@ export function PagedRows<T>({
   claim,
   read,
   render,
+  note,
   empty,
   reload,
 }: {
@@ -56,6 +58,7 @@ export function PagedRows<T>({
   claim: Coverage;
   read: (cursor: string, signal: AbortSignal) => Promise<ClaimedPage<T>>;
   render: (row: T) => ReactNode;
+  note?: (rows: readonly T[]) => ReactNode;
   empty: string;
   reload: () => void;
 }) {
@@ -75,15 +78,16 @@ export function PagedRows<T>({
     pages.data.pages
       .slice(1)
       .flatMap(({ claim: page }) =>
-        page.state === "complete" || said(page) === said(claim)
-          ? []
-          : [[said(page), page] as const]
+        page.state === "complete" || said(page) === said(claim) ? [] : [[said(page), page] as const]
       )
   );
   return (
     <>
       {rows.length > 0 ? (
-        <ul className="overview-list">{rows.map(render)}</ul>
+        <>
+          {note?.(rows)}
+          <ul className="overview-list">{rows.map(render)}</ul>
+        </>
       ) : (
         <NoRows label={empty} />
       )}

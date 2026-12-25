@@ -37,10 +37,11 @@ test("the Forecast figure shows dates and the test's coverage of all counted tes
     counts
   );
   for (const value of [dated, counts.open]) expect(eligible.value).toMatch(number(value));
-  for (const value of [counts.open, counts.blocked, scored.covered, scored.sample])
-    expect(eligible.detail).toMatch(number(value));
-  expect(eligible.detail).toMatch(number(`${scored.coverage * 100}%`));
-  expect(eligible.detail).not.toMatch(number(scored.finished));
+  for (const value of [counts.open, counts.blocked]) expect(eligible.work).toMatch(number(value));
+  for (const value of [scored.covered, scored.sample])
+    expect(eligible.coverage).toMatch(number(value));
+  expect(eligible.coverage).toMatch(number(`${scored.coverage * 100}%`));
+  expect(eligible.coverage).not.toMatch(number(scored.finished));
   const withheld = forecastSummary(
     {
       status: "unavailable",
@@ -50,8 +51,8 @@ test("the Forecast figure shows dates and the test's coverage of all counted tes
     counts
   );
   expect(withheld.value).not.toMatch(/\d/);
-  for (const value of [counts.open, counts.blocked]) expect(withheld.detail).toMatch(number(value));
-  expect(withheld.detail).not.toContain("%");
+  for (const value of [counts.open, counts.blocked]) expect(withheld.work).toMatch(number(value));
+  expect(withheld.coverage).toBeNull();
 });
 
 test("an issue range shows its UTC dates", () => {

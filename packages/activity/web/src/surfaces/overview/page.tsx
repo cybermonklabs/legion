@@ -3,7 +3,7 @@ import type { Overview } from "../../../../server/surfaces/overview/contract";
 import type { Selection } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { CheckinCard } from "./checkin";
-import { Claimed, formatCount, Kpi, Timestamp } from "./layout";
+import { Claimed, formatCount, Kpi, Period, Timestamp } from "./layout";
 import { forecastSummary, WorkCards } from "./work";
 
 /** The Overview page for one read of `/api/overview` and its check-in. Every figure shows its claim. */
@@ -49,13 +49,22 @@ export function OverviewPage({
             {scope.kind === "experiments" ? (
               <>
                 <Claimed figure="sessions" claim={claims.sessions} value={activity.linkedSessions}>
-                  {(sessions) => `${formatCount(sessions)} sessions in the selected experiments.`}
+                  {(sessions) => (
+                    <>
+                      {formatCount(sessions)} sessions in the selected experiments,{" "}
+                      <Period from={receipt.window.from} to={receipt.window.to} />.
+                    </>
+                  )}
                 </Claimed>{" "}
                 Experiments have no issue records.
               </>
             ) : (
               <Claimed figure="issues" claim={claims.issues} value={activity.issues}>
-                {(issues) => `${formatCount(issues)} issues in the selected scope`}
+                {(issues) => (
+                  <>
+                    {formatCount(issues)} issues at <Timestamp at={work.asOf} />
+                  </>
+                )}
               </Claimed>
             )}
           </p>
@@ -77,7 +86,7 @@ export function OverviewPage({
           value={
             checkin ? (
               <Claimed figure="merged" claim={checkin.claims.merged} value={checkin.pullCounts}>
-                {({ merged }) => `${formatCount(merged)} merged`}
+                {({ merged }) => `${formatCount(merged)} pull requests merged`}
               </Claimed>
             ) : checkinPending ? (
               "Loading…"
@@ -85,22 +94,7 @@ export function OverviewPage({
               "Unknown"
             )
           }
-          detail={
-            checkin && (
-              <Claimed
-                quiet
-                figure="checkpoint"
-                claim={checkin.claims.checkpoint}
-                value={checkin.checkpoint.at}
-              >
-                {(at) => (
-                  <>
-                    since <Timestamp at={at} />
-                  </>
-                )}
-              </Claimed>
-            )
-          }
+          detail={checkin && <Period from={checkin.checkpoint.at} to={checkin.asOf} />}
         />
         <Kpi
           label="Forecast"
@@ -112,7 +106,15 @@ export function OverviewPage({
           }
           detail={
             <Claimed quiet figure="counts" claim={work.claims.counts} value={planned}>
-              {({ forecast, counts }) => forecastSummary(forecast, counts).detail}
+              {({ forecast, counts }) => {
+                const { work: open, coverage } = forecastSummary(forecast, counts);
+                return (
+                  <>
+                    {open} at <Timestamp at={work.asOf} />
+                    {coverage && ` · ${coverage}`}
+                  </>
+                );
+              }}
             </Claimed>
           }
         />
@@ -123,7 +125,12 @@ export function OverviewPage({
               {(sessions) => `${formatCount(sessions)} sessions`}
             </Claimed>
           }
-          detail="Sessions that belong to the selection in the window, one per host and session"
+          detail={
+            <>
+              <Period from={receipt.window.from} to={receipt.window.to} />, one per host and session
+              that belongs to the selection
+            </>
+          }
         />
       </dl>
       <div className="overview-columns">

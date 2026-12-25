@@ -22,12 +22,14 @@ function coverageText({ coverage, covered, sample }: Validation) {
     : `${percent.format(coverage)} in range: ${formatCount(covered)} of ${formatCount(sample)} test issues with an ended range`;
 }
 
+/** The Forecast figure: its value, the open and blocked counts, and the test's coverage when dates show. */
 export function forecastSummary(forecast: Forecast, counts: Counts) {
-  const work = `${formatCount(counts.open)} open · ${formatCount(counts.blocked)} blocked`;
-  if (forecast.status === "unavailable") return { value: "No reliable date", detail: work };
+  const work = `${formatCount(counts.open)} open, ${formatCount(counts.blocked)} blocked`;
+  if (forecast.status === "unavailable") return { value: "No reliable date", work, coverage: null };
   return {
     value: `Dated ${formatCount(forecast.dated)} of ${formatCount(counts.open)} open`,
-    detail: `${work} · ${coverageText(forecast.validation)}`,
+    work,
+    coverage: coverageText(forecast.validation),
   };
 }
 
@@ -44,11 +46,13 @@ function ForecastDetail({ forecast }: { forecast: Forecast }) {
       <p>
         {forecast.status === "available"
           ? `Each dated issue shows a range meant to hold ${percent.format(forecast.validation.targetCoverage)} of finishes.`
-          : `No reliable date. ${forecast.reason}`}
+          : `No reliable date, because ${forecast.reason.charAt(0).toLowerCase()}${forecast.reason.slice(1)}`}
       </p>
       {validation && (
         <details>
-          <summary>{coverageText(validation)}</summary>
+          <summary>
+            {forecast.status === "available" ? coverageText(validation) : "How the test works"}
+          </summary>
           <p>{validation.method}</p>
           <p>Outcome: {validation.outcome}</p>
           <p>
@@ -102,8 +106,7 @@ function WorkIssue({
         mark={issue.status ? { domain: "issue", state: issue.status } : { bullet: true }}
       />
       <div className="overview-blockers overview-muted">
-        {issue.status?.replaceAll("_", " ") ?? "Status unknown"}
-        {issue.owner ? ` · ${issue.owner}` : ""}
+        {[issue.status?.replaceAll("_", " "), issue.owner].filter(Boolean).join(" · ")}
         {issue.ownerEstimate && (
           <a
             className="text-link"
@@ -153,6 +156,18 @@ function WorkIssue({
   );
 }
 
+/** The one sentence above the open issues that says for how many shown rows no status is recorded. */
+function NoStatus({ rows }: { rows: readonly WorkRow[] }) {
+  const missing = rows.filter(({ status }) => status === null).length;
+  if (missing === 0) return null;
+  return (
+    <p className="overview-muted" data-no-status={missing}>
+      No status is recorded for {formatCount(missing)} of the {formatCount(rows.length)} issues
+      shown.
+    </p>
+  );
+}
+
 /** The Open work and completion cards. Each figure shows what its claim allows. */
 export function WorkCards({
   work,
@@ -184,9 +199,7 @@ export function WorkCards({
               {work.prerequisiteChain.length > 0 && (
                 <div className="overview-section-note">
                   <h3 className="overview-item-title">One recorded prerequisite chain</h3>
-                  <p className="overview-muted">
-                    Read from the work that waits to the work it needs.
-                  </p>
+                  <p className="overview-muted">Each issue in the chain waits on the next one.</p>
                   <ol className="overview-actions">
                     {work.prerequisiteChain.map(({ key, href }, i) => (
                       <li key={key}>
@@ -198,8 +211,12 @@ export function WorkCards({
                 </div>
               )}
               {counts.unknown > 0 && (
-                <p className="overview-section-note overview-muted">
-                  State unknown for {counts.unknown} issues.
+                <p
+                  className="overview-section-note overview-muted"
+                  data-unknown-states={counts.unknown}
+                >
+                  State unknown for {formatCount(counts.unknown)} issues. The list leaves out those
+                  with no Dispatch record at the cut.
                 </p>
               )}
               <PagedRows
@@ -212,6 +229,7 @@ export function WorkCards({
                 ]}
                 first={work.issues}
                 claim={claims.counts}
+                note={(shown) => <NoStatus rows={shown} />}
                 empty={counts.unknown ? "No issues known to be open" : "No open issues"}
                 reload={reload}
                 render={(issue) => (
@@ -251,8 +269,9 @@ function CompletionsChart({ points }: { points: readonly CompletionPoint[] }) {
   return (
     <>
       <p className="overview-section-note overview-muted">
-        {latest.done} done · {latest.total} in scope at the end of the window.
-        {latest.unknown > 0 && ` State unknown for ${latest.unknown}.`}
+        {formatCount(latest.done)} done of {formatCount(latest.total)} in scope at{" "}
+        <Timestamp at={latest.at} />.
+        {latest.unknown > 0 && ` State unknown for ${formatCount(latest.unknown)}.`}
       </p>
       <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
         <CompletionsPlot

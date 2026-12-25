@@ -478,6 +478,7 @@ test.each([
   expect(work.forecast).toMatchObject({ status: "unavailable", validation });
   for (const number of numbers)
     expect(work.forecast?.reason).toMatch(new RegExp(`\\b${number}\\b`));
+  expect(work.forecast?.reason?.match(/[.?!]\s/g) ?? []).toEqual([]);
   expect(work.issues.rows.map(({ range }) => range)).toEqual([null, null, null]);
 });
 

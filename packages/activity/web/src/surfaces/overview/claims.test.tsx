@@ -127,6 +127,129 @@ test("a ready page renders every figure through its claim, with no word about ce
   expect(container.querySelector('[data-hold="dependency"]')).not.toBeNull();
 });
 
+const kpi = (container: HTMLElement, label: string) =>
+  [...container.querySelectorAll<HTMLElement>(".overview-kpi")].find(
+    (node) => node.querySelector("dt")?.textContent === label
+  ) ?? expect.unreachable();
+
+test("every time on the page reads to the minute and keeps the time to the second in its title", () => {
+  const container = show(pages.ready);
+  const times = [
+    ...container.querySelectorAll(
+      '[data-figure="issues"] time, .overview-kpis time, .overview-columns time'
+    ),
+  ];
+  expect(times.length).toBeGreaterThan(5);
+  for (const time of times) {
+    expect([time.textContent, /\d\d:\d\d:\d\d/.test(time.textContent ?? "")]).toEqual([
+      time.textContent,
+      false,
+    ]);
+    expect(time.getAttribute("title")).toMatch(/\d\d:\d\d:\d\d UTC$/);
+  }
+  for (const name of ["ready", "overviewBehind", "hostBeforeWindow", "hostGap"] as const) {
+    const text = [...show(pages[name]).querySelectorAll(".overview-kpis, .overview-columns")]
+      .map((node) => node.textContent)
+      .join(" ");
+    expect([name, text.match(/\d\d:\d\d:\d\d/)?.[0] ?? null]).toEqual([name, null]);
+  }
+});
+
+test("each number states the time or period it covers", () => {
+  const container = show(pages.ready);
+  const { overview, checkin } = pages.ready;
+  const times = (node: Element | null | undefined) =>
+    [...(node?.querySelectorAll("time") ?? [])].map((time) => time.getAttribute("dateTime"));
+  expect(times(container.querySelector('[data-figure="issues"]'))).toEqual([overview.work.asOf]);
+  expect(times(kpi(container, "Since check-in"))).toEqual([checkin.checkpoint.at, checkin.asOf]);
+  expect(times(kpi(container, "Forecast"))).toEqual([overview.work.asOf]);
+  expect(times(kpi(container, "Agent activity"))).toEqual([
+    overview.receipt.window.from,
+    overview.receipt.window.to,
+  ]);
+  expect(times(container.querySelector("#done-heading"))).toEqual([
+    checkin.checkpoint.at,
+    checkin.asOf,
+  ]);
+  expect(times(container.querySelector("#open-pulls-heading"))).toEqual([checkin.pullsObservedAt]);
+});
+
+test("finished work carries no attention colour: no merged pull request or done issue row has a hold mark", () => {
+  const container = show(pages.ready);
+  const finished = container.querySelectorAll(
+    '[data-merged-pull], [aria-labelledby="done-heading"] .overview-item'
+  );
+  expect(finished.length).toBeGreaterThan(1);
+  for (const row of finished) expect(row.querySelector(".overview-hold, [data-hold]")).toBeNull();
+});
+
+test("an open issue with no status leaves the label out, and one sentence above the list says for how many shown rows", () => {
+  const { overview } = pages.ready;
+  const [first, ...rest] = overview.work.issues.rows;
+  if (!first) expect.unreachable();
+  const container = show({
+    ...pages.ready,
+    overview: {
+      ...overview,
+      work: {
+        ...overview.work,
+        issues: { ...overview.work.issues, rows: [{ ...first, status: null }, ...rest] },
+      },
+    },
+  });
+  const card = container.querySelector("#open-work") ?? expect.unreachable();
+  expect(card.textContent).not.toContain("Status unknown");
+  expect(card.querySelector("[data-no-status]")?.textContent).toContain(
+    `1 of the ${rest.length + 1} issues shown`
+  );
+  expect(show(pages.ready).querySelector("[data-no-status]")).toBeNull();
+});
+
+test("each host line says its read time once, and the block says once what the lists leave out", () => {
+  const container = show(pages.hostBeforeWindow);
+  const line = container.querySelector('[data-lagging-host="beta"]') ?? expect.unreachable();
+  expect(line.textContent).not.toContain("not shown");
+  const detail = pages.hostBeforeWindow.checkin.claims.hosts.detail ?? expect.unreachable();
+  const card = container.querySelector("#check-in")?.textContent ?? "";
+  expect(card.split(detail).length - 1).toBe(1);
+});
+
+test("the forecast detail says why there is no date once, and its test summary does not repeat the numbers", () => {
+  const { overview } = pages.ready;
+  const validation = {
+    method: "Earlier finishes of the same project and type",
+    outcome: "First close to done",
+    testFrom: overview.work.asOf,
+    testTo: overview.work.asOf,
+    training: 40,
+    targetCoverage: 0.8,
+    minimumCoverage: 0.7,
+    minimumSample: 20,
+    finished: 30,
+    overdue: 4,
+    sample: 34,
+    covered: 17,
+    coverage: 0.5,
+    abstained: 0,
+    censored: 0,
+  } as const;
+  const reason =
+    "Only 17 of 34 test issues with an ended range (50%) finished inside it, but the test needs 70%.";
+  const container = show({
+    ...pages.ready,
+    overview: {
+      ...overview,
+      work: { ...overview.work, forecast: { status: "unavailable", reason, validation } },
+    },
+  });
+  const card = container.querySelector("#open-work") ?? expect.unreachable();
+  const summary = card.querySelector("details > summary")?.textContent ?? "";
+  expect([summary, /\d/.test(summary)]).toEqual([summary, false]);
+  expect(card.querySelector(".overview-section-note > p")?.textContent).toBe(
+    "No reliable date, because only 17 of 34 test issues with an ended range (50%) finished inside it, but the test needs 70%."
+  );
+});
+
 for (const [name, figures] of [
   ["staleSessions", ["sessions", "hosts"]],
   [
@@ -163,11 +286,36 @@ test("Pulls missing while the check-in is current: the Done line shows the check
   expect(line?.textContent).toContain(pages.pullsMissing.checkin.claims.merged.detail ?? "");
 });
 
-test("older check-in and work data: each figure keeps its number and its gap, and an open pull request with no Pulls hold says its reason is not known", () => {
-  const container = show(pages.overviewBehind);
-  expectClaimed(container, pages.overviewBehind);
+test("older check-in and work data: each figure keeps its number and its gap, and one sentence above the open pull requests says for how many shown rows the reason is not known, while the rows leave the label out", () => {
+  expectClaimed(show(pages.overviewBehind), pages.overviewBehind);
+  const { checkin } = pages.overviewBehind;
+  const [row] = checkin.openPulls.rows;
+  if (!row || row.hold !== null) expect.unreachable();
+  const held = {
+    ...row,
+    number: row.number + 100,
+    hold: {
+      kind: "review" as const,
+      label: "reviewer",
+      outcome: "changes_requested",
+      at: checkin.pullsObservedAt,
+      receivedAt: checkin.pullsObservedAt,
+      href: "https://github.com/example/overview/pull/112",
+    },
+  };
+  const container = show({
+    ...pages.overviewBehind,
+    checkin: { ...checkin, openPulls: { ...checkin.openPulls, rows: [held, row] } },
+  });
   expect(container.querySelector('[data-hold="none"]')).toBeNull();
-  expect(container.querySelector('[data-hold="unknown"]')).not.toBeNull();
+  const unknownRows = container.querySelectorAll('[data-open-pull][data-reason="unknown"]');
+  expect(unknownRows).toHaveLength(1);
+  const sentence = container.querySelector("[data-unknown-reasons]");
+  expect(sentence?.textContent).toContain("1 of the 2 pull requests shown");
+  for (const unknown of unknownRows) expect(unknown.textContent).not.toContain("not known");
+  const ready = show(pages.ready);
+  expect(ready.querySelector("[data-unknown-reasons]")).toBeNull();
+  expect(ready.querySelector('[data-reason="unknown"]')).toBeNull();
 });
 
 test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cutoff, not the older Dispatch cutoff", () => {

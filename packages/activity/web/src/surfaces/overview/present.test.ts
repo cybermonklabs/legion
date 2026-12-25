@@ -131,17 +131,19 @@ test("a host whose receipt is not complete is listed with its read time and deta
   });
 });
 
-test("timestamps and dates read in UTC whatever the machine's time zone", async () => {
+test("times read in UTC to the minute, with the full time to the second for a title, and dates in UTC, whatever the machine's time zone", async () => {
   const at = "2026-12-23T19:47:42.775Z";
   const script = `const present = await import(${JSON.stringify(`${import.meta.dir}/present.ts`)});
-    console.log(JSON.stringify([present.formatUtc(${JSON.stringify(at)}), present.formatUtcDate(${JSON.stringify(at)})]));`;
+    const at = ${JSON.stringify(at)};
+    console.log(JSON.stringify([present.formatUtc(at), present.formatUtcFull(at), present.formatUtcDate(at)]));`;
   const child = Bun.spawnSync([process.execPath, "-e", script], {
     env: { ...process.env, TZ: "Pacific/Kiritimati" },
   });
   expect(child.stderr.toString()).toBe("");
-  const [dateTime, date] = JSON.parse(child.stdout.toString()) as [string, string];
-  expect(dateTime).toContain("19:47:42");
-  expect(dateTime).toMatch(/\b23\b/);
+  const [minute, full, date] = JSON.parse(child.stdout.toString()) as [string, string, string];
+  expect(minute).toBe("23 Dec 19:47 UTC");
+  expect(full).toContain("19:47:42");
+  expect(full).toMatch(/\b23\b/);
   expect(date).toMatch(/\b23\b/);
   expect(date).not.toMatch(/\b24\b/);
 });

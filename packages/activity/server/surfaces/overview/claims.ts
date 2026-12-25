@@ -133,19 +133,13 @@ export function tablesObserved(sources: OverviewSources, observedAt: number) {
   return sources.overview.state === "missing" ? observedAt : sources.overview.observed;
 }
 
-const clock = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
 const calendarDay = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   day: "numeric",
   timeZone: "UTC",
 });
-const time = (at: number) => `${clock.format(at)} UTC`;
+const time = (at: number) =>
+  `${calendarDay.format(at)} ${new Date(at).toISOString().slice(11, 16)} UTC`;
 
 /**
  * The gap of `data`, a source in the words of the block that reads it, for a figure whose records
@@ -156,7 +150,9 @@ const time = (at: number) => `${clock.format(at)} UTC`;
 function gap(source: SourceState, data: string, start = Number.NEGATIVE_INFINITY): string | null {
   if (source.state === "missing") return `${data} is not ready: ${source.reason}.`;
   const behind =
-    source.state === "behind" ? `${data} is from ${time(source.observed)}: ${source.reason}.` : null;
+    source.state === "behind"
+      ? `${data} is from ${time(source.observed)}: ${source.reason}.`
+      : null;
   const loading =
     source.completeFrom !== null && source.completeFrom > start
       ? `${data} is complete only from ${calendarDay.format(source.completeFrom)}; earlier days are still loading.`
@@ -193,8 +189,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       : [
           [
             read === null
-              ? `Agent records from ${host} not read. Work on that host is not shown.`
-              : `Agent records from ${host} read through ${time(Date.parse(read))}. Work after that time is not shown yet.`,
+              ? `${host}: no agent records read.`
+              : `${host}: agent records read through ${time(Date.parse(read))}.`,
             detail,
           ]
             .filter((text) => text !== null)
@@ -253,9 +249,15 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     issues: figure("Dispatch issues", [], null, [
       workData && `${workData} The count may include issues created after the cut.`,
     ]),
-    sessions: figure("session periods", [sessions], noSessions, [lagging.join(" ") || null]),
+    sessions: figure("session periods", [sessions], noSessions, [
+      lagging.length > 0
+        ? `The count can miss sessions on hosts whose agent records are not complete. ${lagging.join(" ")}`
+        : null,
+    ]),
     hosts: figure("transcripts", [sessions], noSessions, [
-      lagging.length > 0 ? "Work on these hosts after their read time is not shown yet." : null,
+      lagging.length > 0
+        ? "The lists leave out work done on these hosts after the time shown for each."
+        : null,
     ]),
     merged: figure(pullRequests, [pulls], noIssues ?? missing(pulls, pullData), [pullLists]),
     finished: pageRecords,
