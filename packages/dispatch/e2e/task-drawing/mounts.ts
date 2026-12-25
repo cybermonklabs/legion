@@ -28,8 +28,12 @@ export async function expectCompleted(root: Locator, what: string): Promise<void
   expect(await settledValue(`${what}'s render mode`, () => renderMode(root))).toBe("completed");
 }
 
-async function openDrawingRoute(page: Page, path: string): Promise<void> {
-  if (page.url() === "about:blank") {
+async function openDrawingRoute(page: Page, issueKey: string, view: string): Promise<void> {
+  const issuePath = `/issues/${issueKey}/`;
+  const path = `${issuePath}${view}`;
+  const previous = new URL(page.url());
+  // The same issue can keep its live editor mounted underneath its version view.
+  if (previous.href === "about:blank" || previous.pathname.startsWith(issuePath)) {
     await page.goto(path);
     return;
   }
@@ -50,7 +54,7 @@ export async function openLiveDocument(
   page: Page,
   issueKey: string
 ): Promise<{ readonly root: Locator; readonly state: EditorState }> {
-  await openDrawingRoute(page, `/issues/${issueKey}/spec`);
+  await openDrawingRoute(page, issueKey, "spec");
   const root = documentEditor(page);
   await expect(root).toBeVisible();
   await expect(connectedDot(page)).toHaveText("connected");
@@ -62,7 +66,7 @@ export async function openReadOnlyDocument(
   page: Page,
   issueKey: string
 ): Promise<{ readonly root: Locator; readonly state: EditorState }> {
-  await openDrawingRoute(page, `/issues/${issueKey}/spec`);
+  await openDrawingRoute(page, issueKey, "spec");
   const root = documentEditor(page);
   await expect(page.locator('.dispatch-doc[data-read-only="true"]').first()).toBeVisible();
   await expect(root).toHaveAttribute("contenteditable", "false");
@@ -75,7 +79,7 @@ export async function openVersion(
   issueKey: string,
   version: number
 ): Promise<{ readonly root: Locator; readonly state: EditorState }> {
-  await openDrawingRoute(page, `/issues/${issueKey}/artifacts/spec?v=${version}`);
+  await openDrawingRoute(page, issueKey, `artifacts/spec?v=${version}`);
   const root = page.locator(VERSION_EDITOR);
   await expect(root).toBeVisible();
   await expect(root).toHaveAttribute("contenteditable", "false");
