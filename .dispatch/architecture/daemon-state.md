@@ -1,6 +1,0 @@
----
-title: Coordinator state and issue record
-parent: daemon
-depends_on: [daemon-supervision, daemon-identity]
-paths: [packages/daemon/internal/store, packages/daemon/internal/registry, packages/daemon/internal/platform/pg]
----

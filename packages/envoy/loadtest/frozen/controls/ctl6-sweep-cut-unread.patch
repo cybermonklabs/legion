@@ -1,8 +1,0 @@
---- a/cshaped/cshaped-v26.sh
-+++ b/cshaped/cshaped-v26.sh
-@@ -1330,5 +1330,4 @@
-   [ -z "$1" ] || [[ $1 =~ (^|\ )cut=[0-9]+(\ |$) ]] ||
-     fail "the sweep's end line names no cut (the issues whose comparison its statement bound cut), which the tested head logs: $1"
-   SWEPT=$(grep -oE '(^| )issues=[0-9]+' <<< "$1" | cut -d= -f2)
--  SWEEP_CUT=$(grep -oE '(^| )cut=[0-9]+' <<< "$1" | cut -d= -f2)
- }
