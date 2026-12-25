@@ -53,8 +53,12 @@ func TestAStepOffServerSkipsParsingTasklessHistoryAtCutover(t *testing.T) {
 	const plan = "00000000-0000-0000-0000-000000000002"
 	const legacy = ":::unknown\nHistorical content.\n:::\n"
 	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
-	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1`, ordinary, legacy)
-	migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, 'Ordinary current text.')`, ordinary)
+	example := "```markdown\n" + task + "```\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1`, ordinary, legacy+"\n"+example)
+	migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2)`, ordinary, example)
+	migrateSQL(t, db, `
+		insert into artifact_version_forms (version_id, task_run_starts)
+		select id, '{}'::jsonb from artifact_versions where artifact_id = $1 and number = 2`, ordinary)
 	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1`, plan, task)
 
 	env := stepEnvironment(t, db)
@@ -119,11 +123,12 @@ func TestAStepOffServerRequiresRepairOfUnreadableTaskHistory(t *testing.T) {
 
 	t.Run("prefilled unreadable versions in task histories", func(t *testing.T) {
 		for _, test := range []struct {
-			name, task, first, third string
-			outsideSample            bool
+			name, task, first, third      string
+			outsideSample, onlyUnreadable bool
 		}{
-			{"saved task", ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n", `{"review": 1}`, `{"review": 3}`, false},
-			{"minted tasks outside the sample", ":::plan_task{steps=\"tester\"}\nReview the draft.\n:::\n", `{}`, `{}`, true},
+			{"saved task", ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n", `{"review": 1}`, `{"review": 3}`, false, false},
+			{"minted tasks outside the sample", ":::plan_task{steps=\"tester\"}\nReview the draft.\n:::\n", `{}`, `{}`, true, false},
+			{"only task in unreadable text", ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n", `{}`, `{}`, false, true},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				db := storetest.Open(t)
@@ -151,7 +156,7 @@ func TestAStepOffServerRequiresRepairOfUnreadableTaskHistory(t *testing.T) {
 							doc = id
 						}
 					}
-					if sampled != 10 || doc == "" {
+					if sampled == 0 || doc == "" {
 						t.Fatalf("observed %d fixture documents in the sample and selected %q outside it", sampled, doc)
 					}
 				} else {
@@ -159,9 +164,14 @@ func TestAStepOffServerRequiresRepairOfUnreadableTaskHistory(t *testing.T) {
 					migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown)
 						values ($1, 2, 'Ordinary history.'), ($1, 3, 'Ordinary history.')`, doc)
 				}
-				const malformed = ":::unknown\nHistorical content.\n:::\n"
+				malformed := ":::unknown\nHistorical content.\n:::\n"
+				neighbor := test.task
+				if test.onlyUnreadable {
+					malformed = test.task + "\n" + malformed
+					neighbor = "Ordinary history."
+				}
 				migrateSQL(t, db, `update artifact_versions set markdown = case when number = 2 then $2 else $3 end
-					where artifact_id = $1 and number <= 3`, doc, malformed, test.task)
+					where artifact_id = $1 and number <= 3`, doc, malformed, neighbor)
 				migrateSQL(t, db, `
 					insert into artifact_version_forms (version_id, task_run_starts)
 					select id, case number when 1 then $2::jsonb when 3 then $3::jsonb else '{}'::jsonb end

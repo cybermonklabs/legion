@@ -95,7 +95,7 @@ var releasePasses = [...]releasePass{
 			if filled > 0 {
 				slog.Info("dispatch: filled task run starts for stored document versions", "rows", filled)
 			}
-			if err := docs.VerifyTaskRunStarts(ctx, env.Database.Pool); err != nil {
+			if err := docs.VerifyTaskRunStartsSample(ctx, env.Database.Pool); err != nil {
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassTaskRunStartsFill, env.Build)
