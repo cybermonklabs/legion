@@ -629,3 +629,38 @@ func (c *readingConn) asked() [][]string {
 	defer c.mu.Unlock()
 	return slices.Clone(c.heads)
 }
+
+// A pod of a SHA-256 repository answers 64-digit commits; the read again that leaves out a commit
+// origin holds sends that commit as a merged head, so the request takes the width the answer took.
+func TestAReadOfASHA256WorkspaceLeavesOutTheCommitOriginHolds(t *testing.T) {
+	t.Parallel()
+	published, unpushed, head := strings.Repeat("ab", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	g := newRig(t, nil,
+		withOptions(func(o *Options) {
+			o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) {
+				return map[string]bool{published: true}, nil
+			}
+		}),
+		withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+			answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) {
+				work := []string{published, unpushed}
+				if slices.Contains(request.MergedHeads, published) {
+					work = []string{unpushed}
+				}
+				return head, false, work, nil
+			})
+			return answer
+		}))
+	loc := g.spawn(workerSpec(t))
+
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, nil)
+	if err != nil {
+		t.Fatalf("the read through the launcher: %v", err)
+	}
+	if !slices.Equal(work.Commits, []string{unpushed}) || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID || !slices.Equal(work.OriginHeld, []string{published}) {
+		t.Fatalf("the read of a SHA-256 workspace = %+v, want the work %s alone in pod %s and %s held by origin", work, unpushed, loc.Sandbox.PodUID, published)
+	}
+	if sent := g.workspaceReadsSent(); len(sent) != 2 || len(sent[0].MergedHeads) != 0 || !slices.Equal(sent[1].MergedHeads, []string{published}) {
+		t.Fatalf("the launcher was sent %+v, want a read with no merged head, then one with the 64-digit %s", sent, published)
+	}
+}
