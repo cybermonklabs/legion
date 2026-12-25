@@ -329,12 +329,22 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 func TestTimelineHistoryAndCredits(t *testing.T) {
 	store := migratedStoreNoReader(t)
 	// The cases read live views and the insert-triggered change feed, not refreshed rows.
-	holdTimelineRefreshes(t, store)
+	admin := store.Client(telemetrytest.Admin)
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		if err := admin.Exec(t.Context(), "SYSTEM STOP VIEW events."+view); err != nil {
+			t.Fatalf("stop events.%s's refresh: %v", view, err)
+		}
+	}
+	t.Run("TestALiveDispatchEventOutranksItsHistoryCopy", func(t *testing.T) {
+		liveDispatchEventOutranksItsHistoryCopy(t, store)
+	})
+	t.Run("TestAVisibilityChangeOnlyInHistoryGuardsTheReaders", func(t *testing.T) {
+		visibilityChangeOnlyInHistoryGuardsTheReaders(t, store)
+	})
+	resetEventRows(t, store)
 	runStoreCases(t, store,
-		storeCase{"TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits", githubDeliveryInsertReadsOnlyItsPullRequestsCredits},
-		storeCase{"TestALiveDispatchEventOutranksItsHistoryCopy", liveDispatchEventOutranksItsHistoryCopy},
-		storeCase{"TestAVisibilityChangeOnlyInHistoryGuardsTheReaders", visibilityChangeOnlyInHistoryGuardsTheReaders},
 		storeCase{"TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair", historyCheckFindsACrossKeyPairUntilTheRepair},
+		storeCase{"TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits", githubDeliveryInsertReadsOnlyItsPullRequestsCredits},
 	)
 }
 
@@ -397,12 +407,12 @@ func githubDeliveryInsertReadsOnlyItsPullRequestsCredits(t *testing.T, store *te
 	}
 	credit := func(first, count int) {
 		t.Helper()
-		exec(fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
-SELECT 8000000 + number, 'issue.pull_request_attribution_changed', 'TL', concat('TL-', toString(number)), '', 'session', 'legion-daemon',
+		exec(fmt.Sprintf(`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, payload, written_at)
+SELECT 'TL', 8000000 + number,
     toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
     concat('{"repo":"acme/history-', toString(number %% 50), '","number":', toString(number), ',"to":"TL-', toString(number), '"}'),
-    '', 'TL', '', [], now64(3)
-FROM numbers(%d, %d)`, first, count))
+    now64(3)
+FROM numbers(%d, %d) WHERE number != 7007`, first, count))
 	}
 	deliver := func(number int) int {
 		t.Helper()
@@ -419,13 +429,27 @@ SELECT '%s', '%s', '', 'acme/history-%d', 'pr', 'synchronize', %d, now64(3, 'UTC
 		return count(t, store, fmt.Sprintf("SELECT count() FROM events.timeline_changes WHERE project = 'TL' AND issue_key = 'TL-%d'", number))
 	}
 
+	exec(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 8007007, 'issue.pull_request_attribution_changed', 'TL', 'TL-7007', '', 'session', 'legion-daemon',
+    toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + INTERVAL 7007 SECOND,
+    '{"repo":"acme/history-7","number":7007,"to":"TL-7007"}', '', 'TL', '', [], now64(3)`)
+	const fixture = `SELECT count(), countIf(repo = 'acme/history-7' AND number = 7007 AND to_issue = 'TL-7007')
+FROM events.pull_request_credit_events FINAL`
+	checkFixture := func(want string) {
+		t.Helper()
+		if got := store.Query(t, telemetrytest.Admin, fixture); got != want {
+			t.Fatalf("credit fixture holds (all rows, rows for the delivered pull request) %q, want %q", got, want)
+		}
+	}
 	credit(0, 20_000)
+	checkFixture("20000\t1")
 	before := changed(7_007)
 	small := deliver(7_007)
 	if changed(7_007) != before+1 {
 		t.Fatalf("a delivery of the pull request credited to TL-7007 marked TL-7007 changed %d times, want once", changed(7_007)-before)
 	}
 	credit(20_000, 180_000)
+	checkFixture("200000\t1")
 	large := deliver(7_007)
 	t.Logf("one delivery's insert read %d rows over 20,000 credit events and %d over 200,000", small, large)
 	if bound := 2*small + 8_192; large > bound {
@@ -681,12 +705,12 @@ func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetr
 	if got := shown("HP"); got != "1" {
 		t.Fatalf("legion_reader reads %s issues of HP, public by its live event, want 1", got)
 	}
-	dispatchRow(t, store, historyEvents, 9200003, changed, "HP", "", at, `{"visibility":"private"}`)
+	insertDispatchRows(t, store, historyEvents,
+		dispatchValues(9200003, changed, "HP", "", at, `{"visibility":"private"}`),
+		dispatchValues(9200011, "project.created", "HQ", "", at, `{"visibility":"public"}`),
+	)
 	want("HP", "0", "private by a later event only in the history")
-	dispatchRow(t, store, historyEvents, 9200011, "project.created", "HQ", "", at, `{"visibility":"public"}`)
 	withIssue("HQ", 9200012)
-	batch.flush(t, store)
-	want("HQ", "1", "public by an event only in the history")
 
 	for i, project := range []string{"VP1", "VP2", "VP3", "VP4", "VX", "VY", "VZ", "VW", "VP5"} {
 		batch.liveRow(9200100+i, "project.created", project, "", at, `{"visibility":"public"}`)
@@ -695,6 +719,7 @@ func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetr
 	batch.liveRow(9200305, changed, "VY", "", at, `{"visibility":"private"}`)
 	batch.liveRow(9200306, changed, "VW", "", at, `{"visibility":"private"}`)
 	batch.flush(t, store)
+	want("HQ", "1", "public by an event only in the history")
 	batch.pair(false, 9200301, changed, at, visibility("VP1", "public"), visibility("VP1", "private"))
 	batch.pair(false, 9200302, changed, at, visibility("VP2", "private"), visibility("VP2", "public"))
 	batch.pair(true, 9200303, changed, at, visibility("VP3", "public"), visibility("VP3", "private"))
