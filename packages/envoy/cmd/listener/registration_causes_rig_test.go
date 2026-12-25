@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -149,6 +150,33 @@ type causeRig struct {
 	hooks *causeHooks
 }
 
+type causeRouteClock struct {
+	*heldBounds
+	mu       sync.Mutex
+	confirms []time.Time
+}
+
+func (c *causeRouteClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	if ctx.Done() == nil && bus.LockHeld(ctx) {
+		c.mu.Lock()
+		c.confirms = append(c.confirms, at)
+		c.mu.Unlock()
+	}
+	return c.heldBounds.WithDeadline(ctx, at)
+}
+
+func (c *causeRouteClock) confirmCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.confirms)
+}
+
+func (c *causeRouteClock) confirmsSince(from int) []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.confirms[from:])
+}
+
 func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *causeRig {
 	t.Helper()
 	clientURL := url
@@ -170,7 +198,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
 	consumers.deps.consumers.checkCounters = counters
-	consumers.deps.clock = &heldBounds{Fake: heldToTheGiveUp(t)}
+	consumers.deps.clock = &causeRouteClock{heldBounds: &heldBounds{Fake: heldToTheGiveUpOn(t, clocktest.New(time.Now()))}}
 	if cfg.grantNow != nil {
 		consumers.deps.consumers.now = cfg.grantNow
 	}
@@ -279,6 +307,12 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 func registerOnWire(t *testing.T, wire *causeWire, rig *sessionConsumerRig, met *metrics.Registry, s *causeSession, what string, want causeWant, send func() *httptest.ResponseRecorder) (subscribeAnswer, int) {
 	t.Helper()
 	from := wire.syncRig(t, rig)
+	route, recorded := rig.deps.clock.(*causeRouteClock)
+	var confirmsFrom int
+	var ends time.Time
+	if recorded {
+		confirmsFrom, ends = route.confirmCount(), route.Now().Add(rig.deps.registrationBudgetOr())
+	}
 	fullBefore, unchangedBefore := registrationsOn(t, met)
 	recorder := send()
 	fullAfter, unchangedAfter := registrationsOn(t, met)
@@ -317,6 +351,14 @@ func registerOnWire(t *testing.T, wire *causeWire, rig *sessionConsumerRig, met 
 		if full != 0 || unchanged != 1 || infos != 0 {
 			t.Errorf("%s did not take the unchanged path by both oracles: envoy_listener_registrations_total moved unchanged by %d and full by %d (want unchanged by 1 and full by 0), and the wire carried %d CONSUMER.INFO of %s (want none)",
 				what, unchanged, full, infos, s.consumer)
+		}
+	}
+	if recorded {
+		for _, asked := range route.confirmsSince(confirmsFrom) {
+			if !asked.Equal(ends) {
+				t.Errorf("%s armed its consumer confirm's deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
+					what, asked.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), rig.deps.registrationBudgetOr(), s.id)
+			}
 		}
 	}
 	return answer, from
