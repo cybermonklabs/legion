@@ -57,7 +57,7 @@ release="$state/releases/$revision"
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8790/api/preview   # 401
 curl -s -H 'Tailscale-User-Login: activity-preview-probe@localhost' http://127.0.0.1:8790/api/preview
-curl -s http://127.0.0.1:8790/healthz   # on heads with the read pool
+curl -s http://127.0.0.1:8790/healthz   # ready, warming or unavailable
 systemctl --user restart legion-activity-preview.service
 bash "$state/activity-preview.sh" rollback
 bash "$state/activity-preview.sh" activate "$revision"
