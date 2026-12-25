@@ -1,0 +1,348 @@
+/** The page half of `rewrite-feel.e2e.ts`. `recordFeel` runs in the page as an init script, so it
+ *  names nothing outside its own body: Playwright sends the function's text, not its closure. */
+
+type Json = Record<string, unknown>;
+
+export interface FeelLog {
+  readonly press: number | null;
+  readonly timeOrigin: number;
+  readonly flash: Json | null;
+  readonly scroller: string | null;
+  readonly frames: readonly Json[];
+  readonly streams: readonly Json[];
+  readonly shifts: readonly Json[];
+  readonly longFrames: readonly Json[];
+  readonly loafs: readonly Json[];
+  readonly marks: readonly Json[];
+}
+
+export interface FeelRecorder {
+  readonly start: (card: string) => Promise<void>;
+  readonly read: () => FeelLog;
+}
+
+declare global {
+  interface Window {
+    __feel?: FeelRecorder;
+  }
+}
+
+export function recordFeel(): void {
+  if (window.__feel !== undefined) return;
+  const round = (value: number) => Math.round(value * 10) / 10;
+  const describe = (node: Node | null | undefined): string | null => {
+    if (node == null) return null;
+    if (node.nodeType === Node.TEXT_NODE) {
+      return `#text ${JSON.stringify((node.textContent ?? "").slice(0, 32))}`;
+    }
+    if (!(node instanceof Element)) return node.nodeName;
+    const named = [...node.attributes]
+      .filter(
+        (attribute) =>
+          attribute.name === "id" ||
+          attribute.name === "role" ||
+          attribute.name === "aria-label" ||
+          attribute.name.startsWith("data-")
+      )
+      .map((attribute) =>
+        attribute.value === ""
+          ? attribute.name
+          : `${attribute.name}=${attribute.value.slice(0, 40)}`
+      );
+    return [node.tagName.toLowerCase(), ...named].join(" ");
+  };
+  const rectOf = (rect: DOMRectReadOnly | undefined) =>
+    rect === undefined
+      ? null
+      : {
+          height: round(rect.height),
+          left: round(rect.left),
+          top: round(rect.top),
+          width: round(rect.width),
+        };
+
+  let press: number | null = null;
+  let armed = false;
+  let cardSelector: string | null = null;
+  let flash: Json | null = null;
+  let scroller: Element | null = null;
+  let scrollerCard: Element | null = null;
+  let last = "";
+  let lastFrameAt = 0;
+  const counts = { card: 0, doc: 0, question: 0, questionAdded: 0, questionRemoved: 0 };
+  const frames: Json[] = [];
+  const streams: Json[] = [];
+  const shifts: Json[] = [];
+  const longFrames: Json[] = [];
+  const loafs: Json[] = [];
+
+  window.addEventListener(
+    "keydown",
+    (event: KeyboardEvent) => {
+      if (armed && press === null && event.key === "r" && !event.repeat) press = event.timeStamp;
+    },
+    true
+  );
+
+  const pageFetch = window.fetch.bind(window);
+  window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const startedAt = performance.now();
+    const response = await pageFetch(input, init);
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const path = new URL(url, location.href).pathname;
+    if (!path.endsWith("/rewrites/stream") || response.body === null) return response;
+    const pieces: Json[] = [];
+    const stream: Json = {
+      headersAt: performance.now(),
+      path,
+      pieces,
+      startedAt,
+      status: response.status,
+    };
+    streams.push(stream);
+    const text = new TextDecoder();
+    const passed = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        flush() {
+          stream.endedAt = performance.now();
+        },
+        transform(chunk, controller) {
+          const words = text.decode(chunk, { stream: true });
+          pieces.push({
+            bytes: chunk.byteLength,
+            events: [...words.matchAll(/^event: ?(.*)$/gm)].map((found) => found[1]),
+            t: performance.now(),
+            text: words,
+          });
+          controller.enqueue(chunk);
+        },
+      })
+    );
+    Object.defineProperty(response, "body", { configurable: true, value: passed });
+    return response;
+  }) as typeof fetch;
+
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as (PerformanceEntry & {
+        value: number;
+        hadRecentInput: boolean;
+        sources?: { node?: Node; previousRect?: DOMRectReadOnly; currentRect?: DOMRectReadOnly }[];
+      })[]) {
+        shifts.push({
+          recentInput: entry.hadRecentInput,
+          sources: (entry.sources ?? []).map((source) => ({
+            current: rectOf(source.currentRect),
+            node: describe(source.node),
+            previous: rectOf(source.previousRect),
+          })),
+          t: entry.startTime,
+          value: entry.value,
+        });
+      }
+    }).observe({ buffered: true, type: "layout-shift" });
+  } catch {}
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as (PerformanceEntry & {
+        blockingDuration?: number;
+        renderStart?: number;
+        styleAndLayoutStart?: number;
+        scripts?: {
+          duration: number;
+          invoker?: string;
+          sourceURL?: string;
+          sourceFunctionName?: string;
+        }[];
+      })[]) {
+        loafs.push({
+          blocking: entry.blockingDuration,
+          d: entry.duration,
+          renderStart: entry.renderStart,
+          scripts: (entry.scripts ?? []).slice(0, 4).map((script) => ({
+            d: script.duration,
+            fn: script.sourceFunctionName,
+            invoker: script.invoker,
+            source: script.sourceURL?.split("/").pop(),
+          })),
+          styleAndLayoutStart: entry.styleAndLayoutStart,
+          t: entry.startTime,
+        });
+      }
+    }).observe({ buffered: true, type: "long-animation-frame" });
+  } catch {}
+
+  const parts = (card: Element) => {
+    const frame = card.closest('[data-proof-block-type="ask"]');
+    const question = card.querySelector("[data-ask-question]");
+    const doc = frame?.querySelector("[data-proof-block-content]") ?? null;
+    return { doc, frame, question };
+  };
+
+  new MutationObserver((records) => {
+    if (cardSelector === null) return;
+    const card = document.querySelector(cardSelector);
+    if (card === null) return;
+    const { doc, frame, question } = parts(card);
+    const region = frame ?? card;
+    for (const record of records) {
+      if (record.type !== "childList" || !region.contains(record.target)) continue;
+      counts.card += 1;
+      if (question?.contains(record.target)) {
+        counts.question += 1;
+        counts.questionAdded += record.addedNodes.length;
+        counts.questionRemoved += record.removedNodes.length;
+      }
+      if (doc?.contains(record.target)) counts.doc += 1;
+    }
+  }).observe(document, { childList: true, subtree: true });
+
+  const scrollerOf = (card: Element): Element | null => {
+    if (scrollerCard === card) return scroller;
+    scrollerCard = card;
+    scroller = document.scrollingElement;
+    for (let at = card.parentElement; at !== null; at = at.parentElement) {
+      if (/(auto|scroll|overlay)/.test(getComputedStyle(at).overflowY)) {
+        scroller = at;
+        break;
+      }
+    }
+    return scroller;
+  };
+
+  const measured = (element: Element) => {
+    const rect = element.getBoundingClientRect();
+    const text = (element as HTMLElement).innerText;
+    return { height: round(rect.height), len: text.length, text, top: round(rect.top) };
+  };
+
+  const readCard = (card: Element): Json => {
+    const { doc, frame, question } = parts(card);
+    const shown = question ?? doc;
+    const options =
+      [...card.querySelectorAll("fieldset")].find(
+        (set) => set.querySelector("[data-ask-option]") !== null
+      ) ?? null;
+    const answer = card.querySelector("[data-ask-answer]");
+    const badge = (frame ?? card).querySelector("[data-ask-rewrite]");
+    const active = document.activeElement;
+    const selection = getSelection();
+    const unfurls = [
+      ...(frame ?? card).querySelectorAll<HTMLElement>('section[aria-label="References"]'),
+    ];
+    const box = card.getBoundingClientRect();
+    const own = scrollerOf(card);
+    return {
+      active:
+        active === null
+          ? null
+          : {
+              label: active.getAttribute("aria-label"),
+              role: active.getAttribute("role"),
+              tag: active.tagName.toLowerCase(),
+            },
+      answer: answer === null ? null : round(answer.getBoundingClientRect().top),
+      badge: badge?.textContent ?? null,
+      bottom: round(box.bottom),
+      doc:
+        doc === null ? null : { ...measured(doc), shown: (doc as HTMLElement).checkVisibility() },
+      options: options === null ? null : measured(options),
+      original: frame === null ? null : frame.hasAttribute("data-ask-original"),
+      question:
+        question === null
+          ? null
+          : {
+              ...measured(question),
+              markdown: {
+                fallback: question.querySelector("[data-markdown-fallback]") !== null,
+                pending: question.querySelector("[data-markdown-pending]") !== null,
+                source:
+                  question
+                    .querySelector("[data-markdown-source]")
+                    ?.getAttribute("data-markdown-source") ?? null,
+              },
+            },
+      scrollTop: own === null ? null : round(own.scrollTop),
+      scrollY: round(scrollY),
+      selection:
+        selection === null || selection.rangeCount === 0
+          ? null
+          : {
+              anchor: describe(selection.anchorNode),
+              anchorOffset: selection.anchorOffset,
+              collapsed: selection.isCollapsed,
+              focus: describe(selection.focusNode),
+              focusOffset: selection.focusOffset,
+              inQuestion:
+                shown !== null &&
+                selection.anchorNode !== null &&
+                shown.contains(selection.anchorNode),
+            },
+      top: round(box.top),
+      unfurls: { count: unfurls.length, texts: unfurls.map((unfurl) => unfurl.innerText) },
+    };
+  };
+
+  const tick = (now: number) => {
+    const card = cardSelector === null ? null : document.querySelector(cardSelector);
+    const values = card === null ? { card: null } : readCard(card);
+    const signature = JSON.stringify(values);
+    const mutated = counts.card + counts.question + counts.doc > 0;
+    if (signature !== last || mutated) {
+      frames.push({ mutations: { ...counts }, t: now, ...values });
+      last = signature;
+      counts.card = 0;
+      counts.doc = 0;
+      counts.question = 0;
+      counts.questionAdded = 0;
+      counts.questionRemoved = 0;
+    }
+    if (lastFrameAt > 0 && now - lastFrameAt > 50) {
+      longFrames.push({ dt: round(now - lastFrameAt), t: lastFrameAt });
+    }
+    lastFrameAt = now;
+    requestAnimationFrame(tick);
+  };
+
+  window.__feel = {
+    read: () => ({
+      flash,
+      frames,
+      loafs,
+      longFrames,
+      marks: performance.getEntriesByType("mark").map((mark) => ({
+        detail: (mark as PerformanceMark).detail ?? null,
+        name: mark.name,
+        t: mark.startTime,
+      })),
+      press,
+      scroller: describe(scroller),
+      shifts,
+      streams,
+      timeOrigin: performance.timeOrigin,
+    }),
+    start: (card: string) => {
+      cardSelector = card;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      // The square gives the video one frame whose page time is known, which maps each logged
+      // frame to its place in the video.
+      const square = document.createElement("div");
+      square.style.cssText =
+        "position:fixed;left:0;top:0;width:32px;height:32px;background:#ff00ff;z-index:2147483647;pointer-events:none";
+      document.body.append(square);
+      requestAnimationFrame((on) => {
+        flash = { on };
+        setTimeout(() => {
+          square.remove();
+          requestAnimationFrame((off) => {
+            if (flash !== null) flash.off = off;
+            armed = true;
+            requestAnimationFrame(tick);
+            resolve();
+          });
+        }, 600);
+      });
+      return promise;
+    },
+  };
+}
