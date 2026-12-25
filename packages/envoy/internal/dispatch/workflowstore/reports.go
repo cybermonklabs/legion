@@ -11,11 +11,9 @@ import (
 )
 
 type ReportRun struct {
-	Issue, ID, Task, Kind, Role, Writer, Result string
-	Place                                       int
-	Generation                                  int64
-	StartedAt                                   *time.Time
-	Ended                                       bool
+	Step
+	Writer string
+	Ended  bool
 }
 
 func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (ReportRun, error) {
@@ -33,18 +31,19 @@ func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (Rep
 	if err != nil {
 		return ReportRun{}, err
 	}
-	return ReportRun{
-		Issue: step.Issue, ID: step.ID, Task: step.Task, Kind: step.Kind, Role: step.Role,
-		Writer: step.MadeBy.ID, Result: step.Result, Place: step.Place, Generation: step.Generation,
-		StartedAt: step.StartedAt, Ended: step.EndedAt != nil,
-	}, nil
+	return ReportRun{Step: step, Writer: step.MadeBy.ID, Ended: step.EndedAt != nil}, nil
 }
 
 // Superseded reports whether the issue's current projections have moved past this run.
-// The same-step comparison follows compareRuns even before the newer run binds its launch.
-func (run ReportRun) Superseded(ctx context.Context, q store.Queryer) (bool, error) {
+// A projected or bound start ordinal orders same-step runs. Older unbound projections use compareRuns.
+func (run ReportRun) Superseded(ctx context.Context, q store.Queryer, startOrdinal int64) (bool, error) {
 	rows, err := q.Query(ctx, `
-		select n.id, n.attributes, n.made_by, n.made_at, (n.attributes->>'generation')::bigint > $2
+		select n.id, n.attributes, n.made_by, n.made_at, (n.attributes->>'generation')::bigint > $2,
+		       case when t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
+		               and not n.attributes ? 'start_ordinal'
+		            then coalesce((select l.start_no from workflow_run_launches l
+		                 where l.issue_key = $1 and l.run_id = n.id::uuid order by l.launch desc limit 1), 0)
+		            else 0 end
 		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
 		  and t.from_kind in ('step', 'plan')
@@ -60,13 +59,13 @@ func (run ReportRun) Superseded(ctx context.Context, q store.Queryer) (bool, err
 		return false, err
 	}
 	defer rows.Close()
-	reported := Step{ID: run.ID, Generation: run.Generation, StartedAt: run.StartedAt}
 	for rows.Next() {
 		var id string
 		var attributes, madeBy []byte
 		var madeAt time.Time
 		var newerGeneration bool
-		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &newerGeneration); err != nil {
+		var candidateOrdinal int64
+		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &newerGeneration, &candidateOrdinal); err != nil {
 			return false, err
 		}
 		if newerGeneration {
@@ -76,7 +75,19 @@ func (run ReportRun) Superseded(ctx context.Context, q store.Queryer) (bool, err
 		if err != nil {
 			return false, err
 		}
-		if compareRuns(candidate, reported) > 0 {
+		if candidate.StartedAt == nil {
+			continue
+		}
+		if candidate.StartOrdinal != nil {
+			candidateOrdinal = *candidate.StartOrdinal
+		}
+		if candidateOrdinal > 0 {
+			if candidateOrdinal > startOrdinal {
+				return true, nil
+			}
+			continue
+		}
+		if compareRuns(candidate, run.Step) > 0 {
 			return true, nil
 		}
 	}
