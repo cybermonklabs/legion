@@ -18,44 +18,69 @@ func acceptsApplied(set []Migration, m Migration, checksum string) bool {
 
 // RecordSuperseding records migration and its superseded file in one statement, preserving any
 // existing superseded row while still refusing a conflict on migration's own version.
-func RecordSuperseding(ctx context.Context, q versionTable, table string, set []Migration, migration Migration) error {
+// It returns newly inserted versions, with migration first.
+func RecordSuperseding(ctx context.Context, q versionTable, table string, set []Migration, migration Migration) ([]int, error) {
 	if migration.Supersedes == nil {
-		return Record(ctx, q, table, migration)
+		if err := Record(ctx, q, table, migration); err != nil {
+			return nil, err
+		}
+		return []int{migration.Version}, nil
 	}
 	old, ok := supersededMigration(set, *migration.Supersedes)
 	if !ok {
-		return fmt.Errorf("record migration %s: superseded identity %s is not in the set", migration.Name, *migration.Supersedes)
+		return nil, fmt.Errorf("record migration %s: superseded identity %s is not in the set", migration.Name, *migration.Supersedes)
 	}
 	newID, oldID := migration.RecordedIdentity(), old.RecordedIdentity()
+	quoted := pgx.Identifier{table}.Sanitize()
 	insert := `with applied as (
-		insert into ` + pgx.Identifier{table}.Sanitize() + ` (version, name, checksum, applied_checksum)
+		insert into ` + quoted + ` (version, name, checksum, applied_checksum)
 		values ($1::bigint, $2, $3, $4) returning applied_checksum
-	) insert into ` + pgx.Identifier{table}.Sanitize() + ` (version, name, checksum, applied_checksum)
-		select $5::bigint, $6, $7, applied_checksum from applied on conflict (version) do nothing`
-	if _, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, migration.Version, newID.Name, newID.Checksum, migration.AppliedChecksum(), old.Version, oldID.Name, oldID.Checksum); err != nil {
-		return fmt.Errorf("record migration %s and its superseded file %s: %w", migration.Name, old.Name, err)
+	), skipped as (
+		insert into ` + quoted + ` (version, name, checksum, applied_checksum)
+		select $5::bigint, $6, $7, applied_checksum from applied
+		on conflict (version) do nothing returning version
+	) select exists (select from skipped)
+		where 1 / case when exists (select from applied) and (
+			exists (select from skipped) or exists (select from ` + quoted + ` where version = $5::bigint)
+		) then 1 else 0 end = 1`
+	var skipped bool
+	if err := q.QueryRow(ctx, insert, pgx.QueryExecModeExec, migration.Version, newID.Name, newID.Checksum, migration.AppliedChecksum(), old.Version, oldID.Name, oldID.Checksum).Scan(&skipped); err != nil {
+		return nil, fmt.Errorf("record migration %s and its superseded file %s: %w", migration.Name, old.Name, err)
 	}
-	return nil
+	if skipped {
+		return []int{migration.Version, old.Version}, nil
+	}
+	return []int{migration.Version}, nil
 }
 
 // RepairSuperseded records a missing superseded row from the actual text recorded for migration.
-// It executes neither migration's SQL.
-func RepairSuperseded(ctx context.Context, q versionTable, table string, set []Migration, migration Migration) error {
+// It returns only the newly inserted version and executes neither migration's SQL.
+func RepairSuperseded(ctx context.Context, q versionTable, table string, set []Migration, migration Migration) ([]int, error) {
 	if migration.Supersedes == nil {
-		return nil
+		return nil, nil
 	}
 	old, ok := supersededMigration(set, *migration.Supersedes)
 	if !ok {
-		return fmt.Errorf("repair migration %s: superseded identity %s is not in the set", migration.Name, *migration.Supersedes)
+		return nil, fmt.Errorf("repair migration %s: superseded identity %s is not in the set", migration.Name, *migration.Supersedes)
 	}
 	id := old.RecordedIdentity()
-	insert := `insert into ` + pgx.Identifier{table}.Sanitize() + ` (version, name, checksum, applied_checksum)
-		select $1::bigint, $2, $3, coalesce(applied_checksum, checksum) from ` + pgx.Identifier{table}.Sanitize() + `
-		where version = $4::bigint on conflict (version) do nothing`
-	if _, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, old.Version, id.Name, id.Checksum, migration.Version); err != nil {
-		return fmt.Errorf("record missing skip of %s by %s: %w", old.Name, migration.Name, err)
+	quoted := pgx.Identifier{table}.Sanitize()
+	insert := `with skipped as (
+		insert into ` + quoted + ` (version, name, checksum, applied_checksum)
+		select $1::bigint, $2, $3, coalesce(applied_checksum, checksum) from ` + quoted + `
+		where version = $4::bigint on conflict (version) do nothing returning version
+	) select exists (select from skipped)
+		where 1 / case when exists (select from skipped) or
+			exists (select from ` + quoted + ` where version = $1::bigint)
+		then 1 else 0 end = 1`
+	var skipped bool
+	if err := q.QueryRow(ctx, insert, pgx.QueryExecModeExec, old.Version, id.Name, id.Checksum, migration.Version).Scan(&skipped); err != nil {
+		return nil, fmt.Errorf("record missing skip of %s by %s: %w", old.Name, migration.Name, err)
 	}
-	return nil
+	if skipped {
+		return []int{old.Version}, nil
+	}
+	return nil, nil
 }
 
 // LogSuperseded logs a committed skip when the table records migration's text under the old file.

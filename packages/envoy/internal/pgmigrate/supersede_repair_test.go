@@ -25,7 +25,7 @@ func TestRepairSupersededUsesTheRecordedSupersederText(t *testing.T) {
 	if err := Record(ctx, conn, "versions", recordedN); err != nil {
 		t.Fatal(err)
 	}
-	if err := RepairSuperseded(ctx, conn, "versions", set, newer); err != nil {
+	if _, err := RepairSuperseded(ctx, conn, "versions", set, newer); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := ReadRecorded(ctx, conn, "versions")
@@ -39,7 +39,7 @@ func TestRepairSupersededUsesTheRecordedSupersederText(t *testing.T) {
 	if _, err := conn.Exec(ctx, "update versions set applied_checksum=$1, applied_at='2002-01-01 UTC' where version=1", old.Checksum); err != nil {
 		t.Fatal(err)
 	}
-	if err := RepairSuperseded(ctx, conn, "versions", set, newer); err != nil {
+	if _, err := RepairSuperseded(ctx, conn, "versions", set, newer); err != nil {
 		t.Fatal(err)
 	}
 	var preserved bool

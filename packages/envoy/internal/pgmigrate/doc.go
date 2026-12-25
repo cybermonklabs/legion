@@ -55,6 +55,8 @@
 // In a normal run, [PlanRun] skips all of L's text where L has no recorded row and N is recorded
 // or selected to run. Applying N records N and the skip in one write: L's recorded identity with
 // N's applied checksum. An existing row of L stays unchanged. A failed N records no new row.
+// A trigger or rule that suppresses either required record fails that write, including outside a
+// caller's transaction. The returned versions name only rows the write inserted, N before L.
 // A run that finds N recorded and L missing records the skip again; one that finds L's skip and
 // N missing applies N again. A run that leaves N out applies L. An exact list of versions applies
 // each listed file, without superseding or a baseline that covers a superseded migration.

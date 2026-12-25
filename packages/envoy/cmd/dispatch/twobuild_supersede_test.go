@@ -69,7 +69,7 @@ func TestThePreviousReleaseServesAfterASupersedingMigration(t *testing.T) {
 			if applied {
 				withoutNew := maps.Clone(pair.files)
 				delete(withoutNew, pair.new.Name)
-				if err := db.MigrateVersions(testwait.Context(t), withoutNew, nil); err != nil {
+				if _, err := db.MigrateVersions(testwait.Context(t), withoutNew, nil); err != nil {
 					t.Fatalf("apply L before N: %v", err)
 				}
 			}
@@ -124,7 +124,7 @@ func TestThePreviousReleaseRefusesAVersionRecordedAsSkipped(t *testing.T) {
 		next:        {Data: []byte("-- pgmigrate:supersedes " + landed.Identity().String() + "\ncreate table previous_held_superseder (value text);\n")},
 	}
 	migrateSQL(t, db, `delete from schema_migrations where version = $1`, landed.Version)
-	if err := db.MigrateVersions(testwait.Context(t), files, nil); err != nil {
+	if _, err := db.MigrateVersions(testwait.Context(t), files, nil); err != nil {
 		t.Fatalf("record previous release's held version as skipped: %v", err)
 	}
 	before := supersedeVersions(t, db)

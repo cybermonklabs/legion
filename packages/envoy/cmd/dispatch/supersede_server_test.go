@@ -95,7 +95,7 @@ func supersedeVersion(t *testing.T, db *store.Store, version int) string {
 
 func applySupersedeSet(t *testing.T, db *store.Store, pair supersedeServerSet) {
 	t.Helper()
-	if err := db.MigrateVersions(testwait.Context(t), pair.files, nil); err != nil {
+	if _, err := db.MigrateVersions(testwait.Context(t), pair.files, nil); err != nil {
 		t.Fatalf("migrate %s with %s: %v", pair.old.Name, pair.new.Name, err)
 	}
 }

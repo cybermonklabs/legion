@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
@@ -31,6 +33,114 @@ func TestASupersededMigrationIsSkipped(t *testing.T) {
 	files := func() fstest.MapFS {
 		return fstest.MapFS{"migrations/0001_first.up.sql": {Data: []byte("select 1;")}, "migrations/" + oldName: {Data: []byte(oldSQL)}, "migrations/" + newName: {Data: []byte(newSQL)}}
 	}
+	t.Run("recorded versions", func(t *testing.T) {
+		for _, mode := range []struct {
+			name             string
+			nonTransactional bool
+		}{
+			{name: "transactional"},
+			{name: "nontransactional", nonTransactional: true},
+		} {
+			t.Run(mode.name, func(t *testing.T) {
+				for _, tc := range []struct {
+					name string
+					want []int
+				}{
+					{name: "new pair", want: []int{1, 3, 2}},
+					{name: "preexisting applied L", want: []int{3}},
+					{name: "N present L absent repair", want: []int{2}},
+					{name: "another runner records the pair after planning"},
+					{name: "failed N records nothing"},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						ctx := testwait.Context(t)
+						s := openEmptyTestStore(t)
+						set := files()
+						set["migrations/0001_first.up.sql"] = &fstest.MapFile{Data: []byte("create table supersede_results (id integer);")}
+						newerSQL := newSQL
+						if mode.nonTransactional {
+							newerSQL = "-- pgmigrate:non-transactional\n-- pgmigrate:supersedes " + old.String() +
+								"\ncreate index concurrently if not exists supersede_n_idx on supersede_results (id);"
+						}
+						if tc.name == "failed N records nothing" {
+							if mode.nonTransactional {
+								newerSQL = strings.Replace(newerSQL, "on supersede_results", "on missing_supersede_results", 1)
+							} else {
+								newerSQL += "\nselect missing_supersede_results();"
+							}
+						}
+						set["migrations/"+newName] = &fstest.MapFile{Data: []byte(newerSQL)}
+						directory, err := fs.Sub(set, "migrations")
+						if err != nil {
+							t.Fatal(err)
+						}
+						var winner []int
+						var winnerErr error
+						switch tc.name {
+						case "preexisting applied L":
+							if _, err := s.MigrateVersions(ctx, directory, []int{1, 2}); err != nil {
+								t.Fatal(err)
+							}
+						case "N present L absent repair":
+							if _, err := s.MigrateVersions(ctx, directory, nil); err != nil {
+								t.Fatal(err)
+							}
+							if _, err := s.Pool.Exec(ctx, "delete from schema_migrations where version = 2"); err != nil {
+								t.Fatal(err)
+							}
+						case "another runner records the pair after planning", "failed N records nothing":
+							if _, err := s.MigrateVersions(ctx, directory, []int{1}); err != nil {
+								t.Fatal(err)
+							}
+							if tc.name == "another runner records the pair after planning" {
+								other := openStoreAt(t, s.Pool.Config().ConnString())
+								acquires := 0
+								s = storeWithPool(t, s.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+									config.BeforeAcquire = func(ctx context.Context, _ *pgx.Conn) bool {
+										acquires++
+										if acquires == 2 {
+											winner, winnerErr = other.MigrateVersions(ctx, directory, nil)
+										}
+										return true
+									}
+								})
+							}
+						}
+						got, err := s.MigrateVersions(ctx, directory, nil)
+						if tc.name == "failed N records nothing" {
+							if err == nil || !strings.Contains(err.Error(), "missing_supersede_results") {
+								t.Fatalf("MigrateVersions answered %v, %v; want N's statement failure", got, err)
+							}
+						} else if err != nil {
+							t.Fatal(err)
+						}
+						if !slices.Equal(got, tc.want) || tc.want == nil && got != nil {
+							t.Errorf("MigrateVersions answered %#v; want %#v", got, tc.want)
+						}
+						if tc.name == "another runner records the pair after planning" {
+							if winnerErr != nil || !slices.Equal(winner, []int{3, 2}) {
+								t.Errorf("other runner answered %v, %v; want [3 2], nil", winner, winnerErr)
+							}
+						}
+						wantRecorded := []int{1, 2, 3}
+						if tc.name == "failed N records nothing" {
+							wantRecorded = []int{1}
+						}
+						if recorded := recordedVersions(t, s); !slices.Equal(recorded, wantRecorded) {
+							t.Errorf("schema_migrations records %v; want %v", recorded, wantRecorded)
+						}
+						var oldExists bool
+						if err := s.Pool.QueryRow(ctx, "select to_regclass('supersede_l') is not null").Scan(&oldExists); err != nil {
+							t.Fatal(err)
+						}
+						if wantOld := tc.name == "preexisting applied L"; oldExists != wantOld {
+							t.Errorf("L ran=%t; want %t", oldExists, wantOld)
+						}
+					})
+				}
+			})
+		}
+	})
 	baseline := "-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) + "\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n" +
 		(pgmigrate.Covered{Version: 2, Identity: old, Applied: newID.Checksum}).Line() + "\n" +
 		(pgmigrate.Covered{Version: 3, Identity: newID, Applied: newID.Checksum}).Line() + "\ncreate table supersede_n ();"
@@ -74,7 +184,7 @@ func TestASupersededMigrationIsSkipped(t *testing.T) {
 				var directory fs.FS
 				directory, err = fs.Sub(set, "migrations")
 				if err == nil {
-					err = s.MigrateVersions(ctx, directory, []int{1, 2, 3, 4})
+					_, err = s.MigrateVersions(ctx, directory, []int{1, 2, 3, 4})
 				}
 			default:
 				err = s.migrate(ctx, set)
