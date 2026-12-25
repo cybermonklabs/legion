@@ -4,7 +4,7 @@ import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const query = "quasar";
@@ -37,11 +37,55 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
     )
     .toContain(fixture.octant);
   await forgetEmbedCalls();
+  await page.clock.install();
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
+  await page.clock.pauseAt(Date.now() + 60_000);
+}
+
+async function typeWithoutMeaning(
+  page: Page,
+  box: Locator,
+  options: Locator,
+  words: string
+): Promise<void> {
+  for (const letter of words) {
+    await box.pressSequentially(letter);
+    await page.clock.runFor(25);
+  }
+  const [keyword] = await Promise.all([
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === "/api/v1/search/results" &&
+        url.searchParams.get("q") === words &&
+        url.searchParams.get("keywords_only") === "true"
+      );
+    }),
+    page.clock.runFor(150),
+  ]);
+  await keyword.finished();
+  // Advance just enough for rendering after the real keyword response, without
+  // spending the pause that starts the meaning request.
+  await expect
+    .poll(
+      async () => {
+        await page.clock.runFor(1);
+        return options.count();
+      },
+      { intervals: [100] }
+    )
+    .toBe(2);
+  expect(await embeddedQueries()).toEqual([]);
+}
+
+async function expectMeaningAfterPause(page: Page, words: string): Promise<void> {
+  await page.clock.runFor(500);
+  await page.clock.resume();
+  await expect.poll(embeddedQueries).toEqual([words]);
 }
 
 // SLOW(>=2s): three seeded issues, the wait for the queue to embed them, and the two searches
@@ -59,13 +103,11 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const box = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
 
-    await box.pressSequentially(query, { delay: 25 });
-    expect(await embeddedQueries()).toEqual([]);
-    await expect(options).toHaveCount(2);
+    await typeWithoutMeaning(page, box, options, query);
     const highlighted = await box.getAttribute("aria-activedescendant");
     expect(highlighted).toMatch(/^search-option-issue-/);
 
-    await expect.poll(embeddedQueries).toEqual([query]);
+    await expectMeaningAfterPause(page, query);
     await expect(options).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.octant}`)).toBeVisible();
 
@@ -93,17 +135,13 @@ test("a query typed faster than the pause embeds once however many letters it ha
     await openBarOnFixture(page, fixture);
     const dialog = page.getByRole("dialog", { name: "Search" });
     const box = page.getByRole("combobox", { name: "Search" });
+    const options = dialog.getByRole("option");
 
     const typed = `${query} sightings`;
-    await box.pressSequentially(typed, { delay: 25 });
-    expect(await embeddedQueries()).toEqual([]);
-    await expect(dialog.getByRole("option")).toHaveCount(2);
-    await expect(dialog.getByRole("option").first()).toHaveAttribute(
-      "id",
-      `search-option-issue-${fixture.sightings}`
-    );
+    await typeWithoutMeaning(page, box, options, typed);
+    await expect(options.first()).toHaveAttribute("id", `search-option-issue-${fixture.sightings}`);
 
-    await expect.poll(embeddedQueries).toEqual([typed]);
+    await expectMeaningAfterPause(page, typed);
     await expect(page.locator(`#search-option-issue-${fixture.sightings}`)).toBeVisible();
     expect(await embeddedQueries()).toEqual([typed]);
   } finally {
