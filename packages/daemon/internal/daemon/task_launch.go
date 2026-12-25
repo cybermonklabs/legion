@@ -309,7 +309,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		return nil
 	}
-	start := withTaskLaunch(ctx, taskLaunchSpec{Definition: attempt.Definition, Placement: *confirmed.Placement, Snapshot: snapshot})
+	start := withTaskLaunch(ctx, taskLaunchSpec{Task: launch.Task, Definition: attempt.Definition, Placement: *confirmed.Placement, Snapshot: snapshot})
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	return m.StartTaskProcess(start, func(ctx context.Context, generation uint64) error {
 		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)

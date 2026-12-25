@@ -18,6 +18,7 @@ import (
 type taskLaunchSpecKey struct{}
 
 type taskLaunchSpec struct {
+	Task       string
 	Definition dispatch.WorkflowTask
 	Placement  report.Placement
 	Snapshot   dispatch.WorkflowSnapshot
