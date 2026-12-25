@@ -92,7 +92,7 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 		"bazel/commented.sh":           "#!/bin/sh\n",
 		"bazel/message-only.sh":        "#!/bin/sh\n",
 		"bazel/unrelated.sh":           "#!/bin/sh\n",
-		"bazel/dot-sibling.sh":         "#!/bin/sh\n",
+		"dot-sibling.sh":               "#!/bin/sh\n",
 		"bazel/outside.sh":             "#!/bin/sh\n",
 		"bazel/subst.sh":               "#!/bin/sh\n",
 		"scripts/root-helper.sh":       "#!/bin/sh\n",
@@ -124,9 +124,9 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 	}
 	want := struct{ Files, Data, Tools []string }{
 		Files: []string{
-			"bazel/change-base-archive.sh", "bazel/change-base.sh", "bazel/dot-sibling.sh", "bazel/helper.py",
+			"bazel/change-base-archive.sh", "bazel/change-base.sh", "bazel/helper.py",
 			"bazel/link.sh", "bazel/linkdir/x.sh", "bazel/rel.py", "bazel/stage.py", "bazel/subst.sh",
-			"scripts/fstring.sh", "scripts/root-helper.sh", "scripts/spaced.sh",
+			"dot-sibling.sh", "scripts/fstring.sh", "scripts/root-helper.sh", "scripts/spaced.sh",
 		},
 		Data:  []string{".github/data/table.json"},
 		Tools: []string{"//tools/digest:digest", "//tools/py:tool", "@tools_repo//pkg:tool"},
@@ -246,9 +246,10 @@ bash "$(dirname "$0")/../scripts/moved/sub.sh"
 bazel version
 run //does-not-exist:phantom
 `,
-		"root-sibling.sh":      "#!/bin/sh\n",
-		"nested/step.sh":       "#!/bin/sh\n",
-		"scripts/moved/sub.sh": "#!/bin/sh\n",
+		"root-sibling.sh":       "#!/bin/sh\n",
+		"bazel/root-sibling.sh": "#!/bin/sh\nbazel run //does-not-exist:decoy\n",
+		"nested/step.sh":        "#!/bin/sh\n",
+		"scripts/moved/sub.sh":  "#!/bin/sh\n",
 	})
 	got := inventory(t, root, "bazel/steps.sh")
 	for _, name := range []string{"bazel/steps.sh", "root-sibling.sh", "nested/step.sh", "scripts/moved/sub.sh"} {
@@ -256,7 +257,46 @@ run //does-not-exist:phantom
 			t.Errorf("Files %v lack %s, which the script runs from the checkout's root", got.Files, name)
 		}
 	}
+	if slices.Contains(got.Files, "bazel/root-sibling.sh") {
+		t.Errorf("Files %v hold bazel/root-sibling.sh: ./root-sibling.sh runs from the checkout's root", got.Files)
+	}
 	if len(got.Tools) != 0 {
-		t.Errorf("Tools = %v: a shell function call run //x:y on a line after bazel version is no bazel run", got.Tools)
+		t.Errorf("Tools = %v: a shell function call run //x:y on a line after bazel version is no bazel run, and the unrun bazel/root-sibling.sh adds none", got.Tools)
+	}
+}
+
+func TestExecutedInputsResolvesALinkBeforeItsParentStep(t *testing.T) {
+	root := writeCheckout(t, map[string]string{
+		"scripts/stage-change-base.py": `from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+args = ["bash", HERE / "change-base.sh"]
+archive = ["bash", HERE / "change-base-archive.sh"]
+`,
+		"scripts/change-base.sh":         "#!/bin/sh\n",
+		"scripts/change-base-archive.sh": "#!/bin/sh\n",
+		"scripts/nested/keep":            "",
+		"links/stage-change-base.py":     "print('a decoy at the path a lexical .. would reach')\n",
+	})
+	for name, target := range map[string]string{
+		"links/alias":                "../scripts/nested",
+		"bazel/stage-change-base.py": "../links/alias/../stage-change-base.py",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := inventory(t, root, "bazel/stage-change-base.py")
+	for _, name := range []string{"bazel/stage-change-base.py", "scripts/stage-change-base.py", "scripts/change-base.sh", "scripts/change-base-archive.sh"} {
+		if !slices.Contains(got.Files, name) {
+			t.Errorf("Files %v lack %s, which the command runs through links/alias", got.Files, name)
+		}
+	}
+	if slices.Contains(got.Files, "links/stage-change-base.py") {
+		t.Errorf("Files %v hold links/stage-change-base.py, which no link names once links/alias resolves", got.Files)
 	}
 }

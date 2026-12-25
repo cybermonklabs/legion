@@ -25,15 +25,17 @@ failed-targets reads the file as --executed: a change to one of these files reac
 target of the part, since the command ran it outside Bazel's sandbox.
 Each --entry is a file of the checkout that the command runs. From each one the command follows
 the scripts it names by text: a path from the checkout's root under .github/, bazel/, scripts/,
-tools/ or packages/; a relative script path (name.sh, ./name.sh, nested/name.sh,
-../dir/name.sh, also after $dir/, {name}/ or $(...)/), taken both from the file's own directory
-and from the checkout's root, where the command runs; and a Python module imported beside the
-file (import x, from x import y, from . import x). A path that continues another path, such as
-/elsewhere/bazel/x.sh, is not the checkout's. In Python it reads each string, f-strings and
-strings with spaces included, such as "bash scripts/b.sh" or f"{ROOT}/scripts/a.sh"; it does not
-join a path that the program builds from parts, so os.path.join(ROOT, "scripts", "a.sh") gives
-only a.sh. Files lists each entry and each script it reached. A script reached through a
-relative link inside the checkout is listed with the file that the link names, and that file's
+tools/ or packages/; a relative script path (name.sh, nested/name.sh, ../dir/name.sh, also after
+$dir/, {name}/ or $(...)/), taken from both the file's own directory and the checkout's root,
+since the text does not say which one the program uses; a path written ./name, taken from the
+checkout's root alone, the working directory the part command runs in; and a Python module
+imported beside the file (import x, from x import y, from . import x). A path that continues
+another path, such as /elsewhere/bazel/x.sh, is not the checkout's. In Python it reads each
+string, f-strings and strings with spaces included, such as "bash scripts/b.sh" or
+f"{ROOT}/scripts/a.sh"; it does not join a path that the program builds from parts, so
+os.path.join(ROOT, "scripts", "a.sh") gives only a.sh. Files lists each entry and each script it
+reached. A script reached through relative links inside the checkout is listed with the file
+that the links name, resolved one path step at a time as the system does, and that file's
 relative paths are followed too. A script reached through a link that leaves the checkout, on
 the file or on a directory of its path, is listed and not read, as is an absolute link inside
 the checkout. Data lists the other files under .github/ that a reached file names, leaving out
@@ -181,7 +183,11 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 					continue
 				}
 				relative := line[start:loc[1]]
-				for _, candidate := range []string{path.Join(here, relative), path.Clean(relative)} {
+				candidates := []string{path.Join(here, relative), path.Clean(relative)}
+				if strings.HasPrefix(relative, "./") {
+					candidates = candidates[1:]
+				}
+				for _, candidate := range candidates {
 					if executedScript(candidate) {
 						queue = append(queue, candidate)
 					}
@@ -271,30 +277,40 @@ func executedBoundary(c byte) bool {
 }
 
 func executedRealPath(root *os.Root, name string) (string, bool) {
-	parts := strings.Split(name, "/")
-	for i, hops := 0, 0; i < len(parts); i++ {
-		prefix := strings.Join(parts[:i+1], "/")
-		info, err := root.Lstat(prefix)
+	var resolved []string
+	pending := strings.Split(name, "/")
+	for hops := 0; len(pending) > 0; {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if len(resolved) == 0 {
+				return "", false
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+		current := strings.Join(slices.Concat(resolved, []string{part}), "/")
+		info, err := root.Lstat(current)
 		if err != nil {
 			return "", false
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
+			resolved = append(resolved, part)
 			continue
 		}
 		if hops++; hops > 40 {
 			return "", false
 		}
-		link, err := root.Readlink(prefix)
+		link, err := root.Readlink(current)
 		if err != nil || path.IsAbs(link) {
 			return "", false
 		}
-		resolved := path.Join(path.Dir(prefix), link, strings.Join(parts[i+1:], "/"))
-		if !filepath.IsLocal(resolved) {
-			return "", false
-		}
-		parts, i = strings.Split(resolved, "/"), -1
+		pending = slices.Concat(strings.Split(link, "/"), pending)
 	}
-	return strings.Join(parts, "/"), true
+	return strings.Join(resolved, "/"), true
 }
 
 func executedLinkOut(root *os.Root, name string) bool {
