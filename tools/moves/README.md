@@ -694,10 +694,13 @@ Bazel downloads every module version these files name into a module tree (`bazel
 The test runs each added map's `splitter` and `joiner` as the carry runs them, as written, from a `GOCACHE` seeded with the prebuilt standard library that the target declares (`//bazel/tools:go_stdlib_trimpath_cache`, a `-trimpath` build of all of it) and with `CGO_ENABLED=0`, so a `go run` command compiles only the map's own files, unless the command as written asks for more: one with `-a` rebuilds the standard library.
 It runs them offline, with the standard library alone, so a map's programs import the standard library only.
 Before it runs a map, the test reads the imports of every `.go` file in the map's registry directory, and it refuses the map for any other import (cgo's `"C"`, a module, or a vendored or locally replaced dependency), naming each such import with its file and line.
-It refuses a map with a `.go` file that does not parse too, naming the parse error, and runs none of a refused map's commands.
+It refuses a map with a `.go` file that does not parse too, naming the parse error.
+It also refuses a map whose registry directory holds an entry that is not a regular file (a symbolic link or a submodule), naming its path, and a map whose `splitter` or `joiner` runs `go` with `-overlay`, naming the command, since go would then compile files whose imports the test does not read.
+It runs none of a refused map's commands.
 Before any map runs, the test checks with `go list` that every public standard-library package loads and that the seeded `GOCACHE` serves it and its dependencies, and otherwise fails, naming the first package that does not load or is stale and why, since each `go run` would then fail or compile the standard library.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
+The registry unit tests, which make maps of their own, run apart from the map test, as `//tools/moves/registry:registry_fixtures_test`.
 
 ## Take `main` forward in a move
 

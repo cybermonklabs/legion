@@ -21,11 +21,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
+
+const main = "origin/main"
+
+var processDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "registry-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	processDir = dir
+	code := testwait.Run(m)
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 type comparison struct {
 	Base     string
@@ -75,44 +91,30 @@ func readDeclared(t *testing.T, path string) declaredComparison {
 	return data
 }
 
-func checkDeclared(t *testing.T) {
-	t.Helper()
-	path := runfile(t, "LEGION_REGISTRY_COMPARISON")
-	data := readDeclared(t, path)
-	switch data.State {
-	case "none":
-		t.Skip("this run has no base (CI_COMPARISON_KIND=none): no registry map is checked against a base")
-	case "unset":
-		t.Fatal("Bazel registry test requires LEGION_BASE_SHA or CI_COMPARISON_KIND=none; use go test for the local origin/main comparison")
-	case "base":
-		if data.Entries == nil || (data.Mode != "head" && data.Mode != "merged-range") {
-			t.Fatalf("missing registry comparisons or unknown mode %q", data.Mode)
+func registryReport(ctx context.Context, dir, mode string, named bool, base, head string) (check.Report, error) {
+	if !named {
+		return check.Head(ctx, dir, main)
+	}
+	if base == "" || head == "" {
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q and the range needs REGISTRY_HEAD_SHA (%q) and REGISTRY_BASE_SHA (%q): "+
+			"for a native run, set REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main) beside the other two, or set none of the three", mode, head, base)
+	}
+	switch mode {
+	case "head":
+		report, err := check.Head(ctx, dir, base)
+		if err == nil && report.Head != head {
+			return check.Report{}, fmt.Errorf("the checkout's head is %s, and the run names REGISTRY_HEAD_SHA %s", report.Head, head)
 		}
+		return report, err
+	case "merged-range":
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			return check.Report{}, err
+		}
+		return check.MergedRange(ctx, r, head, base)
 	default:
-		t.Fatalf("unknown registry comparison state %q", data.State)
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q: a run names head or merged-range", mode)
 	}
-
-	ctx := t.Context()
-	var r *gitx.Repo
-	if data.ObjectFormat != "" {
-		setupMoveTools(t, runfile(t, "LEGION_REGISTRY_MODULES"))
-		var stopBridge func() error
-		ctx, stopBridge = tsbridge.With(tsbridge.WithTypeScript(ctx, runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
-		t.Cleanup(func() {
-			if err := stopBridge(); err != nil {
-				t.Error(err)
-			}
-		})
-		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
-	}
-	report, err := compareDeclared(ctx, t.Logf, r, data.Entries)
-	if err != nil {
-		failRegistry(t, err)
-	}
-	for _, problem := range report.Problems {
-		t.Error(problem)
-	}
-	t.Logf("checked registry maps [%s] in %d %s comparisons", strings.Join(report.Moves, " "), len(data.Entries), data.Mode)
 }
 
 func compareDeclared(ctx context.Context, logf func(string, ...any), r *gitx.Repo, entries []comparison) (check.Report, error) {
@@ -136,7 +138,7 @@ func compareDeclared(ctx context.Context, logf func(string, ...any), r *gitx.Rep
 			}
 			for _, move := range moves {
 				report.Moves = append(report.Moves, move.ID)
-				problem, err := importsOutsideStandardLibrary(ctx, logf, r, move)
+				problem, err := unreadGoSources(ctx, logf, r, move)
 				if err != nil {
 					return report, err
 				}
@@ -155,17 +157,32 @@ func compareDeclared(ctx context.Context, logf func(string, ...any), r *gitx.Rep
 	return report, nil
 }
 
-func importsOutsideStandardLibrary(ctx context.Context, logf func(string, ...any), r *gitx.Repo, m manifest.Loaded) (problem, err error) {
+func unreadGoSources(ctx context.Context, logf func(string, ...any), r *gitx.Repo, m manifest.Loaded) (problem, err error) {
 	start := time.Now()
 	entries, err := r.LsTree(ctx, m.Registry)
 	if err != nil {
 		return nil, err
 	}
+	var irregular, oids []string
 	var goFiles []gitx.Entry
-	var oids []string
 	for _, e := range entries {
-		if e.Type == "blob" && strings.HasSuffix(e.Path, ".go") {
-			goFiles, oids = append(goFiles, e), append(oids, e.OID)
+		switch e.Mode {
+		case "100644", "100755":
+			if strings.HasSuffix(e.Path, ".go") {
+				goFiles, oids = append(goFiles, e), append(oids, e.OID)
+			}
+		case "120000":
+			irregular = append(irregular, e.Path+" (a symbolic link)")
+		case "160000":
+			irregular = append(irregular, e.Path+" (a submodule)")
+		default:
+			irregular = append(irregular, e.Path+" (mode "+e.Mode+")")
+		}
+	}
+	var overlays []string
+	for _, argv := range [][]string{m.Splitter, m.Joiner} {
+		if overlaid(argv) {
+			overlays = append(overlays, strings.Join(argv, " "))
 		}
 	}
 	sources, err := r.Blobs(ctx, oids)
@@ -175,17 +192,14 @@ func importsOutsideStandardLibrary(ctx context.Context, logf func(string, ...any
 	var imports, unparsed []string
 	files := token.NewFileSet()
 	for _, e := range goFiles {
-		file, err := parser.ParseFile(files, e.Path, sources[e.OID], parser.ImportsOnly)
+		file, err := parser.ParseFile(files, e.Path, sources[e.OID], parser.SkipObjectResolution)
 		if err != nil {
 			unparsed = append(unparsed, err.Error())
 			continue
 		}
 		for _, spec := range file.Imports {
-			at := files.Position(spec.Path.Pos()).String()
-			path, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				return nil, fmt.Errorf("map %s: %s: import %s: %w", m.ID, at, spec.Path.Value, err)
-			}
+			at := files.PositionFor(spec.Path.Pos(), false).String()
+			path, _ := strconv.Unquote(spec.Path.Value)
 			switch {
 			case standardLibrary.public[path]:
 			case path == "C":
@@ -197,6 +211,13 @@ func importsOutsideStandardLibrary(ctx context.Context, logf func(string, ...any
 	}
 	logf("scanned map %s's %d Go files for imports in %s", m.ID, len(goFiles), time.Since(start).Round(time.Microsecond))
 	var problems []error
+	if len(irregular) > 0 {
+		problems = append(problems, fmt.Errorf("map %s's registry directory holds entries that are not regular files (%s): the registry test reads the imports of regular files alone, "+
+			"and go would compile what a symbolic link names, so a map's registry directory holds regular files only", m.ID, strings.Join(irregular, ", ")))
+	}
+	if len(overlays) > 0 {
+		problems = append(problems, fmt.Errorf("map %s runs go with -overlay (%s): go would compile the overlay's files, whose imports the registry test does not read", m.ID, strings.Join(overlays, "; ")))
+	}
 	if len(imports) > 0 {
 		problems = append(problems, fmt.Errorf("map %s imports %s, outside the standard library: the registry test runs a map's Go splitter and joiner offline, "+
 			"with the standard library alone, so they import only the standard library (tools/moves/README.md)", m.ID, strings.Join(imports, ", ")))
@@ -207,28 +228,58 @@ func importsOutsideStandardLibrary(ctx context.Context, logf func(string, ...any
 	return errors.Join(problems...), nil
 }
 
+var goBoolFlags = map[string]bool{"a": true, "asan": true, "buildvcs": true, "cover": true, "json": true, "linkshared": true,
+	"modcacherw": true, "msan": true, "n": true, "race": true, "trimpath": true, "v": true, "work": true, "x": true}
+
+func overlaid(argv []string) bool {
+	if len(argv) == 0 || filepath.Base(argv[0]) != "go" {
+		return false
+	}
+	command := false
+	for i := 1; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--" {
+			return false
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			if command {
+				return false
+			}
+			command = true
+			continue
+		}
+		name, _, valued := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if name == "overlay" {
+			return true
+		}
+		if !valued && !goBoolFlags[name] {
+			i++
+		}
+	}
+	return false
+}
+
 func setupMoveTools(t *testing.T, modules string) {
 	t.Helper()
 	goBin, err := filepath.EvalSymlinks(runfile(t, "LEGION_REGISTRY_GO"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bun := runfile(t, "LEGION_REGISTRY_BUN")
-	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bun), filepath.Dir(goBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
+	stdlib := runfile(t, "LEGION_REGISTRY_GO_STDLIB")
+	t.Setenv("PATH", filepath.Dir(goBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOROOT", filepath.Dir(filepath.Dir(goBin)))
 	declaredGo(t, modules)
-	cache := filepath.Join(t.TempDir(), "cache")
-	if err := linkTree(runfile(t, "LEGION_REGISTRY_GO_STDLIB"), cache); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cache, "trim.txt"), []byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	cache := filepath.Join(processDir, "gocache")
 	t.Setenv("GOCACHE", cache)
 	t.Setenv("CGO_ENABLED", "0")
 	standardLibrary.once.Do(func() {
 		start := time.Now()
-		standardLibrary.public, standardLibrary.err = servesStandardLibrary(t.Context(), filepath.Dir(cache))
+		if standardLibrary.err = seedGoCache(stdlib, cache); standardLibrary.err != nil {
+			return
+		}
+		t.Logf("seeded the test process's GOCACHE from the prebuilt standard library in %s", time.Since(start).Round(time.Millisecond))
+		start = time.Now()
+		standardLibrary.public, standardLibrary.err = servesStandardLibrary(t.Context(), processDir)
 		t.Logf("go list checked the seeded GOCACHE against the public standard library in %s", time.Since(start).Round(time.Millisecond))
 	})
 	if standardLibrary.err != nil {
@@ -240,6 +291,13 @@ var standardLibrary struct {
 	once   sync.Once
 	public map[string]bool
 	err    error
+}
+
+func seedGoCache(stdlib, cache string) error {
+	if err := linkTree(stdlib, cache); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(cache, "trim.txt"), []byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"), 0o644)
 }
 
 func goList(ctx context.Context, dir string, args ...string) ([]byte, error) {
