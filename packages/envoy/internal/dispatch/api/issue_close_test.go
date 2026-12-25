@@ -439,10 +439,28 @@ func TestAVerifiedCloseRefusesAnOpenAsk(t *testing.T) {
 	ask := decodeBody[struct {
 		ID string `json:"id"`
 	}](t, asked).ID
-	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseAskOpen, ask)
+	answered := createIssueAsk(t, rig.handler, rig.issue, "Which way does the close go after the answer?")
+	resolved := createChangeableAsk(t, rig.handler, rig.issue).ID
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseAskOpen, ask, answered, resolved)
 	if rig.status(t) == "done" {
 		t.Fatalf("the refused close closed %s", rig.issue)
 	}
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"text": "This way."}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("answer ask %s: %d %s", answered, response.Code, response.Body.String())
+	}
+	if response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve", map[string]any{
+		"kind": "resolved", "reason": "Settled in the thread.", "actor": sessionActor(),
+	}); response.Code != http.StatusOK {
+		t.Fatalf("resolve ask %s: %d %s", resolved, response.Code, response.Body.String())
+	}
+	refusal := wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseAskOpen, ask)
+	if strings.Contains(refusal.Reason, answered) || strings.Contains(refusal.Reason, resolved) {
+		t.Fatalf("the refusal %q names an ask that is answered or resolved", refusal.Reason)
+	}
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "That way."}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("answer ask %s: %d %s", ask, response.Code, response.Body.String())
+	}
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 }
 
 func (rig closeRig) putPlan(t *testing.T, id string, body map[string]any) *httptest.ResponseRecorder {
@@ -517,8 +535,12 @@ func TestAVerifiedCloseTakesADefectAsAnsweredByItsDeliveredTask(t *testing.T) {
 	rig.protectedMerge(t, 70)
 	receipt := rig.seedDefect(t)
 	plan := uuid.NewString()
-	wantStatus(t, "plan the fix", rig.putPlan(t, plan, map[string]any{"tasks": []any{closeTask("work", nil),
-		closeTask("fix", map[string]any{"fixes_defect": receipt})}}), http.StatusOK)
+	fix := map[string]any{"tasks": []any{closeTask("work", nil), closeTask("fix", map[string]any{"fixes_defect": receipt})}}
+	wantStatus(t, "plan the fix", rig.putPlan(t, plan, fix), http.StatusOK)
+	stored := decodeBody[model.PlanRecord](t, wantStatus(t, "read the stored plan back", rig.putPlan(t, plan, fix), http.StatusOK))
+	if len(stored.Tasks) != 2 || stored.Tasks[1].ID != "fix" || stored.Tasks[1].FixesDefect != receipt || stored.Tasks[0].FixesDefect != "" {
+		t.Fatalf("the stored plan holds tasks %+v, want fix naming fixes_defect %s and work naming none", stored.Tasks, receipt)
+	}
 	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDefectOpen, receipt)
 	rig.seedAttempt(t, "fix", uuid.NewString(), uuid.NewString(), `{"repository":"`+closeRepo+`","number":70}`)
 	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
@@ -542,10 +564,9 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 			rig := newCloseRig(t, test.project)
 			rig.protectedMerge(t, 70)
 			receipt := rig.seedDefect(t)
-			plan := uuid.NewString()
-			wantStatus(t, "plan the fix", rig.putPlan(t, plan, map[string]any{"tasks": []any{closeTask("work", nil),
+			wantStatus(t, "plan the fix", rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": []any{closeTask("work", nil),
 				closeTask("fix", map[string]any{"fixes_defect": receipt})}}), http.StatusOK)
-			refused := rig.putPlan(t, plan, map[string]any{"tasks": []any{closeTask("work", nil), closeTask("fix", map[string]any{"fixes_defect": receipt})},
+			refused := rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": []any{closeTask("work", nil), closeTask("fix", map[string]any{"fixes_defect": receipt})},
 				"cancellations": []any{map[string]any{"task": "work", "reason": "Not removed."}}})
 			if body := decodeBody[errorBody](t, refused); refused.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() {
 				t.Fatalf("a cancellation of a kept task answered %d %s, want 400 %s", refused.Code, refused.Body.String(), apicode.PlanInput.Name())
@@ -554,7 +575,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 			if test.reason != "" {
 				removal["cancellations"] = []any{map[string]any{"task": "fix", "reason": test.reason}}
 			}
-			wantStatus(t, "cancel the fix", rig.putPlan(t, plan, removal), http.StatusOK)
+			wantStatus(t, "cancel the fix", rig.putPlan(t, uuid.NewString(), removal), http.StatusOK)
 			route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.issue + "/workflow"}}
 			snapshot := decodeBody[closeSnapshotTasks](t, wantStatus(t, "read the workflow", rig.serve(rig.request(t, route, tourRequest{As: tourPerson("alice")}, "")), http.StatusOK))
 			var stored *string
