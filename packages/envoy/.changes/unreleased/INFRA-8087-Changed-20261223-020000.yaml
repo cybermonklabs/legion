@@ -30,6 +30,10 @@ body: |-
   square of the input growth, reaches 2^32. The build refuses missing or changed
   runtime rune-counting, goroutine-start, map-hash adapter, equality and coverage hooks
   instead of silently returning zero counts.
+  The many-marks case runs in its own small Bazel part so other counted rows cannot
+  consume its parallel-slot wait. The API's four independent counted-walk rows run
+  concurrently under the existing limits, with successful child exit and complete
+  coverage profiles still required.
 time: 2026-12-23T02:00:00Z
 custom:
     Issue: INFRA-8087
