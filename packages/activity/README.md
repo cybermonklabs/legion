@@ -78,6 +78,11 @@ Experiments have transcript evidence, not Dispatch issue events.
 3. Use the returned continuation as `cursor`. Repeat the same scope and window selector.
 4. For detail, repeat the same selection and pass `receipt.generation` as `generation`. On a conflict, reload Timeline before you continue.
 
+`receipt.publishedAt` is when the generation was published. `receipt.refreshError` is set when the last refresh failed; the data is then the last good generation.
+`receipt.ageLimitSeconds`, when present, is how old the data gets in normal running, in seconds after `publishedAt`: the wait between refreshes (`ACTIVITY_REFRESH_SECONDS`) plus the median time, from cut to publication, of the last 9 refreshes. A refresh slower than usual can pass it.
+After a restart on an empty read model, reads answer 503 `warming` with the first build's stage and `Retry-After` until the first generation is published; wait that many seconds and read again. A read can also answer 503 `model_building`, which means the same.
+If the first build's refresh failed, reads answer 503 `model_unavailable` with the reason and when the next try runs, and `/healthz` answers 503 `unavailable`.
+
 The service returns HTTP 400 and names the field in `error.field` when it rejects an undeclared query parameter.
 
 Session identity includes the host and session ID.
