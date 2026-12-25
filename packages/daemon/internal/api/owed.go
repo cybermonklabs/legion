@@ -52,23 +52,40 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	native, matched, err := s.nativeTaskOwed(r.Context(), c)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: the claim's task launch could not be read for what it owes", "claim", req.ClaimToken)
-		s.writeFailure(w, r, http.StatusServiceUnavailable, "TASK_OWED_UNAVAILABLE", "could not read what the claim's task launch owes")
-		return
+	var position *completionPosition
+	var native OwedResponse
+	var matched, confirmedLook bool
+	if pending := c.Pending; pending != nil && pending.CheckLook.Look > 0 && !pending.ConfirmedAt.IsZero() {
+		read, ok := s.readOwedPosition(w, r, c)
+		if !ok {
+			return
+		}
+		position = &read
+		_, kind := owedOf(c, read, "")
+		confirmedLook = kind == owedLook
 	}
-	if !matched && !architect && !isPhaseWorker(c.Role) {
-		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
-		return
+	if !confirmedLook {
+		var err error
+		native, matched, err = s.nativeTaskOwed(r.Context(), c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: the claim's task launch could not be read for what it owes", "claim", req.ClaimToken)
+			s.writeFailure(w, r, http.StatusServiceUnavailable, "TASK_OWED_UNAVAILABLE", "could not read what the claim's task launch owes")
+			return
+		}
+		if !matched && !architect && !isPhaseWorker(c.Role) {
+			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
+			return
+		}
 	}
-	position, err := s.claimPosition(r.Context(), c)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
-		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
-		return
+	if position == nil {
+		read, ok := s.readOwedPosition(w, r, c)
+		if !ok {
+			return
+		}
+		position = &read
 	}
 	var owner claim.Token
+	var err error
 	if position.issue != nil && !architect {
 		if owner, err = s.owningArchitect(r.Context(), *position.issue); err != nil {
 			s.logRequestFailure(r, err, "api: the architect that owns a claim could not be read for what it owes", "claim", req.ClaimToken)
@@ -80,7 +97,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if matched {
 		answer.Architect = owner
 	} else {
-		answer = owedBy(c, position, owner)
+		answer = owedBy(c, *position, owner)
 	}
 	if position.issue != nil && answer.Wait == nil {
 		run, standing, err := s.claimRun(r.Context(), c, *position.issue)
@@ -121,6 +138,16 @@ func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim
 		return nil, supervise.Claim{}, false
 	}
 	return m, c, true
+}
+
+func (s *server) readOwedPosition(w http.ResponseWriter, r *http.Request, c supervise.Claim) (completionPosition, bool) {
+	position, err := s.claimPosition(r.Context(), c)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", c.Token)
+		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
+		return completionPosition{}, false
+	}
+	return position, true
 }
 
 func (s *server) claimPosition(ctx context.Context, c supervise.Claim) (completionPosition, error) {

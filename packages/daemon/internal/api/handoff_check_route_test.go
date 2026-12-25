@@ -105,7 +105,7 @@ func newCheckLookClaim(t *testing.T, h *harness, key string, role claim.Role, lo
 	return c
 }
 
-func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
+func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role, configure ...func(*Options)) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
 	t.Helper()
 	ctx := t.Context()
 	const task, attempt, brief = "work", "0888d1f0-7f77-4cd5-aad7-b6fcc04f1a10", "Finish the selected task."
@@ -119,11 +119,16 @@ func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role) (*ha
 	}
 	board.givePlan(planDoc, 1, dispatch.DocumentBlock{
 		ID: task, BlockID: issue + "/plan-md#work@1", Type: plan.TaskBlockType, Text: brief,
-		Attributes: map[string]string{"role": string(role)},
+		Attributes: map[string]string{"role": string(role), "agent": string(role)},
 	})
 	h, _, facts := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}, Clock: func() time.Time { return checkOpenedAt.Add(time.Hour) },
-	}, func(options *Options) { options.Dispatch = board })
+	}, func(options *Options) {
+		options.Dispatch = board
+		for _, change := range configure {
+			change(options)
+		}
+	})
 	seedIssueAt(t, h, root, phase.Admitted)
 	if issue != root {
 		seedMember(t, h, issue, root)
@@ -133,8 +138,9 @@ func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role) (*ha
 		t.Fatalf("select the task of %s: %d %s", issue, given.Code, given.Body)
 	}
 	selected := board.snapshot.Plan
-	if selected == nil || len(selected.Tasks) != 1 || selected.Tasks[0].ID != task || selected.Tasks[0].Role != string(role) {
-		t.Fatalf("selected plan = %+v, want one %s task named %s", selected, role, task)
+	if selected == nil || len(selected.Tasks) != 1 || selected.Tasks[0].ID != task ||
+		selected.Tasks[0].Role != string(role) || selected.Tasks[0].Agent != string(role) {
+		t.Fatalf("selected plan = %+v, want %s task %s on its conventional agent key %s", selected, role, task, role)
 	}
 	token, boot := h.launchIn(root, issue, role)
 	session := "ses_" + string(role) + "_" + issue
@@ -184,11 +190,11 @@ func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role) (*ha
 	return h, facts, worker, machine
 }
 
-func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
+func mergedCloseBehindATestingTurn(t *testing.T, configure ...func(*Options)) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
 	t.Helper()
 	const issue, root = "LEGION-209", "LEGION-208"
 	const merge = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
-	h, facts, tester, machine := taskTurnBeforeClose(t, issue, root, claim.RoleTester)
+	h, facts, tester, machine := taskTurnBeforeClose(t, issue, root, claim.RoleTester, configure...)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, rows record.Store) error {
 		if err := rows.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: issue, Repo: "acme/widgets",
 			Number: 42, Branch: "legion/LEGION-209", HeadSHA: headSHA, MergeSHA: merge, Failing: []string{}}); err != nil {

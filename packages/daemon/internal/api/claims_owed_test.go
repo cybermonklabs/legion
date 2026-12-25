@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -663,13 +664,53 @@ func TestClaimOwedIsTheProductionCheckLookItsTesterHolds(t *testing.T) {
 	tester.owesNothing(t)
 }
 
+type owedLookAfterTaskDispatch struct {
+	*taskRegistrationDispatch
+	dispatch.TaskWorkflowClient
+	launch  claim.TaskLaunch
+	proof   claim.TaskLaunchProof
+	session string
+	reads   int
+}
+
+func (d *owedLookAfterTaskDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return d.taskRegistrationDispatch.WorkflowSnapshot(ctx, issue)
+}
+
+func (d *owedLookAfterTaskDispatch) TaskLaunchEligible(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	d.reads++
+	if launch != d.launch || session != d.session || proof != d.proof {
+		return false, errors.New("the prior task eligibility read did not carry the exact launch")
+	}
+	return false, nil
+}
+
 func TestClaimOwedIsNoLookItsTesterHasNotTaken(t *testing.T) {
 	t.Parallel()
-	h, _, tester, _ := mergedCloseBehindATestingTurn(t)
+	var authority *owedLookAfterTaskDispatch
+	h, _, tester, machine := mergedCloseBehindATestingTurn(t, func(options *Options) {
+		authority = &owedLookAfterTaskDispatch{taskRegistrationDispatch: options.Dispatch.(*taskRegistrationDispatch)}
+		options.Dispatch = authority
+	})
+	pending := machine.Claim().Pending
+	if pending == nil || pending.TaskLaunch == nil || pending.ConfirmedAt.IsZero() {
+		t.Fatalf("want the confirmed testing delivery before the look; held %+v", pending)
+	}
+	authority.launch, authority.proof, authority.session = *pending.TaskLaunch, pending.TaskLaunchProof, tester.session
 	tester.owesNothing(t)
+	if authority.reads != 1 {
+		t.Fatalf("before a look is taken, read prior task eligibility %d times, want one", authority.reads)
+	}
 
+	retireClosedTaskDelivery(t, tester, machine)
 	tester.worksLook(t, 1, recordedCheck(t, h, "LEGION-209").OpenedAt)
-	tester.owes(t, "the production check of LEGION-209")
+	first, repeated := tester.owed(t), tester.owed(t)
+	if !first.Owes || first.Work != "the production check of LEGION-209" || first.WorkID == "" || repeated.WorkID != first.WorkID {
+		t.Fatalf("held look answered %+v and %+v, want the same production look identity", first, repeated)
+	}
+	if authority.reads != 1 {
+		t.Fatalf("the confirmed look read the prior task's eligibility again: %d total reads", authority.reads)
+	}
 }
 
 func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
