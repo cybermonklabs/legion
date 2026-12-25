@@ -56,11 +56,9 @@ func buildSettings() (buildOptions, error) {
 		}
 		build.limits.HeadWriteRedeliverAfter = after
 	}
-	if holdLinesBuild != "" {
-		if holdLinesBuild != "on" {
-			return buildOptions{}, fmt.Errorf("main.holdLinesBuild=%q is not on", holdLinesBuild)
-		}
-		build.holdLines = true
+	var err error
+	if build.holdLines, err = buildSwitch("holdLinesBuild", holdLinesBuild); err != nil {
+		return buildOptions{}, err
 	}
 	if stopGraceBuild != "" {
 		grace, err := time.ParseDuration(stopGraceBuild)
@@ -69,17 +67,11 @@ func buildSettings() (buildOptions, error) {
 		}
 		build.grace = grace
 	}
-	if serveFailureBuild != "" {
-		if serveFailureBuild != "on" {
-			return buildOptions{}, fmt.Errorf("main.serveFailureBuild=%q is not on", serveFailureBuild)
-		}
-		build.serveFailure = true
+	if build.serveFailure, err = buildSwitch("serveFailureBuild", serveFailureBuild); err != nil {
+		return buildOptions{}, err
 	}
-	if holdStopBuild != "" {
-		if holdStopBuild != "on" {
-			return buildOptions{}, fmt.Errorf("main.holdStopBuild=%q is not on", holdStopBuild)
-		}
-		build.holdStop = true
+	if build.holdStop, err = buildSwitch("holdStopBuild", holdStopBuild); err != nil {
+		return buildOptions{}, err
 	}
 	if githubRateFirstAfterBuild != "" {
 		after, err := time.ParseDuration(githubRateFirstAfterBuild)
@@ -89,6 +81,13 @@ func buildSettings() (buildOptions, error) {
 		build.githubRateFirstAfter = after
 	}
 	return build, nil
+}
+
+func buildSwitch(name, value string) (bool, error) {
+	if value != "" && value != "on" {
+		return false, fmt.Errorf("main.%s=%q is not on", name, value)
+	}
+	return value == "on", nil
 }
 
 func mustBuildSettings() buildOptions {
