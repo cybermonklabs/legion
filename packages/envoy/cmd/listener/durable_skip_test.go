@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -137,17 +140,62 @@ func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 		cached, ok := harness.registry.Cached(sessionID)
 		return ok && slices.Contains(cached.Topics, private)
 	})
+	if err := harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: harness.config.machineID}); err != nil {
+		t.Fatalf("register the session: %v", err)
+	}
 	if verdict, skipped := durableNeedsDelivery(harness.config, private, 1, false); verdict != durableAcknowledge || skipped != 0 {
 		t.Errorf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v), counting no skipped delivery", private, verdict, skipped, durableAcknowledge)
 	}
-	decoded := func() int { return strings.Count(harness.logs.String(), "listener decode failed") }
-	undecodable := []byte("not an envelope")
-	harness.handler(&natsgo.Msg{Subject: private, Data: undecodable})
-	if got := decoded(); got != 0 {
-		t.Fatalf("the private wake reached the listener's fan-out: decoded %d times, want none:\n%s", got, harness.logs.String())
-	}
-	harness.handler(&natsgo.Msg{Subject: bus.LegionWakeTopic, Data: undecodable})
-	if got := decoded(); got != 1 {
+	privateWake := listenerTestEnvelope(private, "private-wake-filter."+id.New())
+	sharedWake := listenerTestEnvelope(bus.LegionWakeTopic, "shared-wake-filter."+id.New())
+	decodesOfPrivate := watchStoredDecodes(t, privateWake.EventID)
+	decodesOfShared := watchStoredDecodes(t, sharedWake.EventID)
+	harness.handler(&natsgo.Msg{Subject: private, Data: marshalListenerEnvelope(t, privateWake)})
+	harness.handler(&natsgo.Msg{Subject: bus.LegionWakeTopic, Data: marshalListenerEnvelope(t, sharedWake)})
+	if got := decodesOfShared(); got != 1 {
 		t.Fatalf("the shared wake under the same row was decoded %d times, want once: the row never reached the fan-out", got)
+	}
+	waitFor(t, "the shared wake under the same row to reach "+sessionID+" through the fan-out", func() bool {
+		return harness.config.dedupeCache.Seen(bus.MsgIDKey(sharedWake), sessionID)
+	})
+	if got := decodesOfPrivate(); got != 0 {
+		t.Fatalf("the durable decoded the private wake %d times, want none: it reached the listener's delivery path", got)
+	}
+	if harness.config.dedupeCache.Seen(bus.MsgIDKey(privateWake), sessionID) {
+		t.Fatalf("the private wake was delivered to %s, which a row that names it does not earn", sessionID)
+	}
+}
+
+var storedDecodes = struct {
+	sync.Mutex
+	counts map[string]int
+}{counts: map[string]int{}}
+
+func init() {
+	storedEnvelopeDecoded = func(data []byte) {
+		storedDecodes.Lock()
+		defer storedDecodes.Unlock()
+		for marker := range storedDecodes.counts {
+			if bytes.Contains(data, []byte(marker)) {
+				storedDecodes.counts[marker]++
+			}
+		}
+	}
+}
+
+func watchStoredDecodes(t *testing.T, marker string) func() int {
+	t.Helper()
+	storedDecodes.Lock()
+	storedDecodes.counts[marker] = 0
+	storedDecodes.Unlock()
+	t.Cleanup(func() {
+		storedDecodes.Lock()
+		delete(storedDecodes.counts, marker)
+		storedDecodes.Unlock()
+	})
+	return func() int {
+		storedDecodes.Lock()
+		defer storedDecodes.Unlock()
+		return storedDecodes.counts[marker]
 	}
 }
