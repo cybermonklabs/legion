@@ -166,8 +166,10 @@ func laterSameGroupHistoricalKeyRow(t *testing.T) {
 		rig := newRelayRig(t, newStandInListener(t, nil, nil))
 		db := rig.database
 		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		laterExec(t, db, "the addressee's session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
+		claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterHeld})
 		thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
-		post, _ := seedLaterMirroredPair(t, db, rig, thread, laterPaired)
+		post, event := seedLaterMirroredPair(t, db, rig, thread, laterPaired)
 		deliveries, err := mentionDeliveriesOf(context.Background(), db.Pool, post)
 		if err != nil {
 			t.Fatal(err)
@@ -182,6 +184,28 @@ func laterSameGroupHistoricalKeyRow(t *testing.T) {
 		}
 		if state := deliveries.sessions.state(laterPaired); state != mentionLaterRelease {
 			t.Errorf("retry's copy outcome=%v, want release-1-only without changing its failed predecessor's key", state)
+		}
+		reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
+		before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
+		publisher := &laterRolePublisher{lanePublisher: rig.published}
+		deps := rig.deps(t)
+		deps.Publisher = publisher
+		outbox := holding(t, deps)
+		outbox.scan(context.Background(), unfenced{})
+		if publishedAt(t, db, event) == nil {
+			t.Errorf("same-group later-release retry left event %d unpublished, want the event finished", event)
+		}
+		if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != 0 {
+			t.Errorf("same-group later-release retry sent %d base copies to addressee %s, want none despite its historical failed key", count, laterPaired)
+		}
+		if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 1 {
+			t.Errorf("same-group later-release retry sent %d copies to unrelated claimant %s, want exactly one", count, laterHeld)
+		}
+		if sends := rig.listener.allSends(); len(sends) != 0 {
+			t.Errorf("listener took relay sends %+v, want none", sends)
+		}
+		if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(before, after) {
+			t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 		}
 	})
 }
