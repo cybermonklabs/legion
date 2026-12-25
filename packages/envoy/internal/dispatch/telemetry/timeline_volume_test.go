@@ -432,7 +432,7 @@ FROM (SELECT p, k, number, issue_no * 60 + number AS n FROM ` + volumeLoadKeys +
 	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 8700000 + issue_no, 'issue.pull_request_attribution_changed', p, k, '', 'session', 'legion-daemon',
     toDateTime64('2026-10-25 00:00:00', 3, 'UTC'),
-    concat('{"repo":"theorem-labs/machcsl-riscv-proofs-', toString(issue_no % 50), '","number":',
+    concat('{"repo":"example/proofs-', toString(issue_no % 50), '","number":',
         toString(1 + intDiv(issue_no, 50)), ',"to":"', k, '"}'), '', p, '', [], now64(3)
 FROM ` + volumeChangedKeys + ` WHERE k != 'TL-9000'`,
 	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
@@ -475,7 +475,7 @@ SELECT 6000000 + number,
         number % 10 < 6, 'comment.created', number % 10 = 6, 'issue.updated', number % 10 = 7, 'handoff.recorded', number % 10 = 8, 'ask.opened', 'result.recorded'),
     'TL', 'TL-9000', '', 'session', concat('ses_9000_', toString(number % 40)),
     toDateTime64('2026-11-20 00:00:00', 3, 'UTC') + toIntervalSecond(number * 600),
-    multiIf(number = 1, '{"repo":"theorem-labs/machcsl-riscv-proofs-0","number":400,"to":"TL-9000"}',
+    multiIf(number = 1, '{"repo":"example/proofs-0","number":400,"to":"TL-9000"}',
         number % 10 = 6, '{"status":"in_progress","labels":["type:proof"],"blocked_by":[],"assignee":"ann@example.com","title":"t","created_at":"2026-11-20T00:00:00Z"}',
         number % 10 = 7, concat('{"handoff_id":"h', toString(number), '","phase":"implement","version":1}'),
         number % 10 = 8, concat('{"id":"a', toString(number % 50), '","kind":"question","state":"', if(number % 20 = 8, 'open', 'answered'), '","asked_of":""}'),
@@ -497,7 +497,7 @@ SELECT 'ZZ', concat('ZZ-', toString(number + 1)), now64(3, 'UTC') FROM numbers(8
 }
 
 const timelineRawDeliveryNoise = `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
-SELECT concat('github.', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number %% 50)),
+SELECT concat('github.', toString(number)), toString(number), '', concat('example/proofs-', toString(number %% 50)),
     if(number %% 3 = 0, 'review', 'pr'), if(number %% 3 = 0, 'submitted', ['opened', 'synchronize', 'labeled', 'enqueued', 'dequeued', 'closed'][number %% 6 + 1]),
     1 + intDiv(number, 50) %% 400, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
     concat('{"state":"commented","updated_at":"2026-11-02T00:00:00Z","submitted_at":"2026-11-02T00:00:00Z","merged":"false","body":"', repeat('review text ', 50), '"}'),

@@ -796,7 +796,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A subcommand that an operator runs beside the serving builds neither publishes nor registers: run it from an image at or above the rollback floor.
   No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
   The file-backfill Job remains separate from migration execution.
-  The deployment stack's `declareFileJob` (`theorem-labs/agent-infra`, `dispatch/main.go`) starts `backfill-files` once the server has rolled out, and only when a file move or restore is set.
+  The deployment stack starts `backfill-files` once the server has rolled out, and only when a file move or restore is set.
   The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 

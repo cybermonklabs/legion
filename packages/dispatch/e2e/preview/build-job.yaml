@@ -54,6 +54,7 @@ spec:
         env:
         - {name: COMMIT, value: '@COMMIT@'}
         - {name: ARCHIVE_PREFIX, value: '@ARCHIVE_PREFIX@'}
+        - {name: PREVIEW_ARCHIVE_BUCKET, value: '@ARCHIVE_BUCKET@'}
         - {name: HOME, value: /work/home}
         command: [/bin/bash, -c]
         args:
