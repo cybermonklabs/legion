@@ -699,6 +699,7 @@
 ["TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped"]	120
 ["TestAStartForAnotherAgentStartsTheClaimInANewSession"]	120
 ["TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd"]	120
+["TestAStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeLingers"]	120
 ["TestAStartOfALeftIssueRetiresItsUnstartedClaim"]	120
 ["TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim"]	120
 ["TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim"]	120

@@ -3839,6 +3839,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAStartForAnotherAgentStartsTheClaimInANewSession"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_75","go",["TestAStartForAnotherAgentStartsTheClaimInANewSession"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_81","go",["TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd"]]
+//packages/daemon/internal/daemon:daemon_test	go	["TestAStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeLingers"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAStartOfALeftIssueRetiresItsUnstartedClaim"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_82","go",["TestAStartOfALeftIssueRetiresItsUnstartedClaim"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_71","go",["TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_47","go",["TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim"]]
@@ -6866,6 +6867,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/projection:projection_test	go	["TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm"]	300	-
 //packages/daemon/internal/projection:projection_test	go	["TestTheIssueWhoseTreeRootTheRecordDoesNotHoldIsUnclassified"]	300	-
 //packages/daemon/internal/projection:projection_test	go	["TestTheJudgedAdmissionBlockIsTheBlockTheStateServes"]	300	-
+//packages/daemon/internal/projection:projection_test	go	["TestTheMemberOfARootOutOfTheWorkflowIsUnclassified"]	300	["//packages/daemon/internal/projection:projection_test","go",["TestTheMemberOfARootOutOfTheWorkflowUnderAnOpenGateIsUnclassified"]]
 //packages/daemon/internal/projection:projection_test	go	["TestTheProjectedCheckHoldsNoLookID"]	300	-
 //packages/daemon/internal/projection:projection_test	go	["TestTheServedIssueNamesTheStartThatWaitsForItsPod"]	300	-
 //packages/daemon/internal/projection:projection_test	go	["TestTheStateCountsAndListsTheProjectsOpenGiveUps"]	300	-
