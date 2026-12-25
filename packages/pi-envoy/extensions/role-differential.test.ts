@@ -129,6 +129,22 @@ const SEED_3_393: Scenario = {
     { kind: "claim", role: "R" },
   ],
 };
+const SEED_2_135: Scenario = {
+  start: "opened",
+  bRole: false,
+  sharedT: false,
+  events: [
+    { kind: "reads", interest: "held", holder: "held" },
+    { kind: "subscribe" },
+    { kind: "switch", reason: "new", to: "B" },
+    { kind: "frame", topic: "T", stored: "before" },
+    { kind: "claimed", answer: "409" },
+    { kind: "hold" },
+    { kind: "reads", interest: "known", holder: "known" },
+    { kind: "answer", answer: "403U" },
+    { kind: "claimed", answer: "409self" },
+  ],
+};
 const SEED_2_313: Scenario = {
   start: "opened",
   bRole: false,
@@ -502,15 +518,83 @@ const REVIEWED: readonly (readonly [string, Scenario])[] = [
     },
   ],
   [
-    "39, seed 1's #3: a claim of R held across a resume, a return and a fork",
+    "40, seed 2's #177: the role_set answer of a claim of R that lands after the host left and came back",
     {
-      start: "clock",
+      start: "opened",
       bRole: false,
       events: [
-        { kind: "claim", role: "R" },
         { kind: "switch", reason: "resume", to: "B" },
+        { kind: "claim", role: "R" },
         { kind: "switch", reason: "resume", to: "A" },
-        { kind: "switch", reason: "fork", to: "B" },
+        { kind: "switch", reason: "resume", to: "B" },
+      ],
+    },
+  ],
+  [
+    "41, seed 1's #200: a subscribe of another session's agent subject while the plugin is still on that session after a silent move",
+    {
+      start: "plain",
+      bRole: false,
+      events: [{ kind: "move", to: "C" }, { kind: "subscribe", topic: "O" }, { kind: "heartbeat" }],
+    },
+  ],
+  [
+    "42, seed 3's #95: a registration main sends after taking a foreign T back, beside this head's equal one",
+    {
+      start: "opened",
+      bRole: false,
+      sharedT: true,
+      events: [
+        { kind: "subscribe" },
+        { kind: "claim", role: "S" },
+        { kind: "subscribe", topic: "O" },
+        { kind: "switch", reason: "new", to: "B" },
+        { kind: "claimed", answer: "grant" },
+        { kind: "switch", reason: "resume", to: "A" },
+        { kind: "childRemoval", topic: "T" },
+        { kind: "switch", reason: "none", to: "B" },
+      ],
+    },
+  ],
+  [
+    "43, seed 2's #11: a repeated subscribe of the session's own U before a switch",
+    {
+      start: "own",
+      bRole: true,
+      sharedT: false,
+      events: [
+        { kind: "hold" },
+        { kind: "subscribe", topic: "P" },
+        { kind: "claimed", answer: "409self" },
+        { kind: "park" },
+        { kind: "answer", answer: "503" },
+        { kind: "reads", interest: "held", holder: "known" },
+        { kind: "subscribe" },
+        { kind: "switch", reason: "resume", to: "B" },
+        { kind: "claimed", answer: "grant" },
+        { kind: "answer", answer: "lost" },
+      ],
+    },
+  ],
+  [
+    "44, seed 2's #135: main's two registrations after refusing a foreign U, beside this head's one",
+    SEED_2_135,
+  ],
+  [
+    "45, seed 3's #139: main's registration after its unsubscribe of a foreign U, beside this head's retry of a lost answer",
+    {
+      start: "own",
+      bRole: false,
+      sharedT: false,
+      events: [
+        { kind: "claim", role: "R" },
+        { kind: "switch", reason: "resume", to: "C" },
+        { kind: "hold" },
+        { kind: "reads", interest: "held", holder: "unknown" },
+        { kind: "claimed", answer: "grant" },
+        { kind: "unsubscribe" },
+        { kind: "answer", answer: "lost" },
+        { kind: "heartbeat" },
       ],
     },
   ],

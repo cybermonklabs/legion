@@ -675,8 +675,10 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
  *   foreign token, and the next registration of that session
  *   it sends after it, in that step or a later one (with that registration's answer and, if accepted,
  *   the inbound-restored notices it brings, which this head may give later), when that registration is
- *   no retry of a 503 or lost answer, this head sent no equal one in the step, and its other tokens
- *   equal this head's previous registration.
+ *   no retry of a 503 or lost answer and its other tokens equal this head's previous registration.
+ *   Each registration of the session this head sent in the step with the same tokens apart from
+ *   foreign ones, and no retry, pairs with one such registration of main's, in order; only main's
+ *   surplus is taken back.
  * - main's earlier carry: a token main registered for the session in an earlier step as foreign, which
  *   the session does not own now, and which main follows or registers again from that row.
  * - this head catching up: a registration main did not need because main's row for the session, or
@@ -693,7 +695,9 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
  *   that carried it), every other field equal, landing in the same step or not; a notice only by a
  *   refusal of such a token that the build's listener made in that step; and a frame of its topic only
  *   as `shown, received` in the build that carried it and `not shown, received,done` in the other.
- * A registration's role subject counts as the session's own only if the registration carries the
+ * A request is judged with the role holders, grants and transcript role records as of its place in the
+ * log, and a token the session is entitled to there is never excused by an earlier moment. A
+ * registration's role subject counts as the session's own only if the registration carries the
  * role's other subjects too and the listener named the session as the role's holder before it; and a
  * holder's role subject stops being its own once main takes it out of another session's row, until the
  * holder claims the role, is granted it, or comes back while holder reads are answered. Follows
@@ -749,7 +753,8 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       if (
         recorded === undefined ||
         !subjects.includes(subject) ||
-        moment.closed(session).has(subject)
+        moment.closed(session).has(subject) ||
+        moment.roleClosed(session).has(subject)
       ) {
         return false;
       }
@@ -850,7 +855,12 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     const outcomes: string[] = [];
     for (const token of base) {
       if (mine.includes(token) || foreign(session, token, moment)) continue;
-      if (before.some((then) => foreign(session, token, then))) continue;
+      if (
+        !entitled(session, subjectOf(token), moment) &&
+        before.some((then) => foreign(session, token, then))
+      ) {
+        continue;
+      }
       if (earlier.has(subjectOf(token))) continue;
       const outcome = outcomeOf(session, token, moment);
       if (outcome !== undefined) outcomes.push(outcome);
@@ -1129,6 +1139,18 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     };
     const kept = (who: string, tokens: readonly string[]) =>
       JSON.stringify(tokens.filter((token) => !foreignHere(who, token)));
+    const retryAt = (requests: readonly Request[], index: number): boolean => {
+      const request = requests[index];
+      const previous = requests[index - 1];
+      return (
+        request !== undefined &&
+        previous?.kind === "answer" &&
+        (previous.answer === "503" || previous.answer === "lost") &&
+        previous.session === request.session &&
+        previous.tokens.join(" ") === request.tokens.join(" ")
+      );
+    };
+    const unpaired = new Map<string, number>();
     let takenUp = false;
     const takenBack = new Set<number>();
     theirAll.forEach((request, index) => {
@@ -1168,22 +1190,32 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         }
       } else if (request.kind === "register") {
         const before = lastRegistered(request.session);
-        const previousEntry = theirAll[index - 1];
-        const retry =
-          previousEntry?.kind === "answer" &&
-          (previousEntry.answer === "503" || previousEntry.answer === "lost") &&
-          `${previousEntry.session}: ${previousEntry.tokens.join(" ")}` === line;
+        const sameKept = kept(request.session, request.tokens);
         if (
-          !retry &&
-          (owed.get(request.session) ?? 0) > 0 &&
-          before !== undefined &&
-          kept(request.session, request.tokens) === kept(request.session, before) &&
-          !ourRequests.some((each) => each.entry === request.entry)
+          retryAt(theirAll, index) ||
+          (owed.get(request.session) ?? 0) <= 0 ||
+          before === undefined ||
+          sameKept !== kept(request.session, before)
         ) {
-          takenBack.add(index);
-          owe(request.session, -1);
-          takenAnswers.push(line);
+          return;
         }
+        const key = `${request.session}:${sameKept}`;
+        const ours =
+          unpaired.get(key) ??
+          ourRequests.filter(
+            (each, at) =>
+              each.kind === "register" &&
+              each.session === request.session &&
+              kept(each.session, each.tokens) === sameKept &&
+              !retryAt(ourRequests, at)
+          ).length;
+        if (ours > 0) {
+          unpaired.set(key, ours - 1);
+          return;
+        }
+        takenBack.add(index);
+        owe(request.session, -1);
+        takenAnswers.push(line);
       }
     });
     const theirRequests = theirAll.filter((_, index) => !takenBack.has(index));
@@ -1281,10 +1313,14 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         const granted = new Map(
           (main[at - 1]?.granted ?? []).map((each) => each.split(":") as [string, string])
         );
+        const recorded: Record<string, string> = { ...(main[at - 1]?.recorded ?? {}) };
         for (const claim of theirAll.slice(0, place)) {
           if (claim.kind !== "claimed") continue;
           const [, who = "", role = "", , answer = ""] = claim.entry.split(" ");
-          if (answer === "grant" || answer === "409self") holders.set(role, who);
+          if (answer === "grant" || answer === "409self") {
+            holders.set(role, who);
+            recorded[who] = role;
+          }
           if (answer === "grant") granted.set(role, who);
           else granted.delete(role);
         }
@@ -1298,7 +1334,9 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
           request.session,
           request.tokens,
           base.tokens,
-          positive ? shown(moment, { holders: listed(holders), granted: listed(granted) }) : moment,
+          positive
+            ? shown(moment, { holders: listed(holders), granted: listed(granted), recorded })
+            : moment,
           positive,
           (sentAt === -1
             ? [previous]
