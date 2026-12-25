@@ -45,6 +45,7 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     embed = [":buckets"],
+    race = "on",  # keep
     shards = 3,  # keep
     visibility = ["//packages/envoy/infra/writerhold/race2153:__pkg__"],  # keep
     deps = [
