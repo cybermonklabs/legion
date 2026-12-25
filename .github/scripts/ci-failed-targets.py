@@ -125,7 +125,6 @@ def case_evidence(path):
         return 'case_failure', signals
     if skipped == count:
         return 'all_cases_skipped', signals
-    # Some reporters never record their retries in XML. This is not proof of a first pass.
     return 'reported_cases', signals
 
 
@@ -189,7 +188,6 @@ def main():
     if args.termination == 'exited':
         evidence = read_events(args.bep, args.command, args.exit_code, args.head_sha)
     else:
-        # A server can outlive its client and append results during teardown, even a finish event.
         evidence = Evidence(state='incomplete' if args.bep.exists() else 'missing')
     tests = len(evidence.tests)
     if args.command == 'test' and evidence.state != 'complete' and not tests:

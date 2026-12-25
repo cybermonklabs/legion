@@ -200,9 +200,44 @@ jobs:
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
       - name: Build and test
-        # The inner deadline lets the step record why Bazel stopped before GitHub kills the shell.
+        # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
-        run: bash .github/scripts/ci-build-and-test.sh run 1190s
+        run: |
+          source .github/scripts/ci-build-and-test.sh
+          ci_bazel_prepare 1190
+          bazel() { ci_bazel_run "$@"; }
+          # A remote cache lookup holds a job slot without reserving local execution resources.
+          bazel_flags=(--config=ci --remote_download_minimal
+            --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            --jobs=64)
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          # A selection that the selector step did not complete for this head may miss a test, and
+          # "no eligible tests" from it would pass. Without a complete one, test every target.
+          if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+            echo '::warning::No complete selection of affected targets for this head; test every target.'
+            printf '//...\n' > "$selected"
+          fi
+          patterns="--target_pattern_file=$selected"
+          # Affected labels can include native Arm tests not runnable on this x86 runner.
+          # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+            --build_event_json_file="$BEP_DIR/build.json" \
+            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+          status=0
+          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+            --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+            --build_event_json_file="$BEP_DIR/bep.json" \
+            --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+          # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+          # the complete selection above.
+          if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
@@ -311,7 +346,6 @@ jobs:
               # Only the first unsharded attempt uses the historical unsuffixed path.
               suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
               if report_key(identity) in repeated_keys:
-                  # Different Bazel configurations can use the same label and attempt numbers.
                   suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
               xml = None
               for output in result.get('testActionOutput', []):
