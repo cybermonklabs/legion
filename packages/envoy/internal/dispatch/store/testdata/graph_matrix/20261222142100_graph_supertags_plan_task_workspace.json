@@ -1,0 +1,6 @@
+{
+  "basis": "INSERT and UPDATE on graph_nodes and INSERT on graph_tuples store the workspace attribute and schema changes. The attribute and attribute_of backlink triggers insert into backlink_pending; node foreign keys can check referencing tables.",
+  "mode": "transactional",
+  "allowed": ["ask_followers", "asks", "block_refs", "comments", "document_blocks"],
+  "required": ["backlink_pending", "graph_nodes", "graph_tuples"]
+}
