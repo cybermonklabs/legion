@@ -164,14 +164,15 @@ export function codexDispatchClient(
   })
 }
 
-export function codexSessionDispatch(
+function codexSessionDispatch(
   configFile: SessionConfigFile,
   cwd: string,
+  podSession: string | undefined,
 ): (ms: number) => Promise<DispatchClient | undefined> {
   return async (ms) => {
     const { dispatch } = await sessionDispatchSettings(configFile, process.env, {
       cwd,
-      session: registeredCodexSession(process.env),
+      session: podSession,
     })
     const active = activeDispatchSettings(dispatch)
     return active === null ? undefined : codexDispatchClient(active, ms)
@@ -588,6 +589,8 @@ async function codexRuntimeOptions(
     build: await runningBuild(installRoot, stateDirectory, warn),
     codexPid,
     configFile: sessionConfigFile("codex", process.env),
+    podSession: registeredCodexSession(process.env),
+    podRegistration: process.env["CODEX_ENVOY_POD_REGISTRATION_PID"] === String(codexPid),
     stateDirectory,
     warn,
   }
@@ -778,6 +781,16 @@ async function serveCodex(): Promise<void> {
 
   try {
     await server.connect(new StdioServerTransport())
+    if (options.podSession !== undefined && !options.podRegistration) {
+      notReady = "only the launched Codex app server can register the pod session"
+      warn(notReady)
+      if (!stopped()) {
+        const { promise, resolve } = Promise.withResolvers<void>()
+        stopping.signal.addEventListener("abort", () => resolve(), { once: true })
+        await promise
+      }
+      return
+    }
     notReady = STANDBY_NOTE
     const owning = await waitForOwnership(
       serversDirectory,
@@ -854,6 +867,7 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
     codexPid,
     warn,
   )
+  if (options.podSession !== undefined && !options.podRegistration) return
   const { stateDirectory } = options
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   const stopping = new AbortController()
@@ -967,6 +981,8 @@ interface CodexRuntimeOptions {
   readonly stateDirectory: string
   readonly codexPid: number
   readonly configFile: ReturnType<typeof sessionConfigFile>
+  readonly podSession?: string | undefined
+  readonly podRegistration: boolean
   readonly warn: (text: string) => void
 }
 
@@ -983,13 +999,12 @@ async function runSharedCodexOwner(
   signal: AbortSignal,
   standbyFor?: string,
 ): Promise<void> {
-  const { stateDirectory, codexPid, warn } = options
+  const { stateDirectory, codexPid, podSession, warn } = options
   const started = processStarted(codexPid)
   if (started === undefined || (standbyFor !== undefined && started !== standbyFor)) {
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
     return
   }
-  const podSession = registeredCodexSession(process.env)
   const threads = new Map<string, { generation: string; runtime: CodexThreadRuntime }>()
   const closeTools = await serveSharedCodexTools(
     serversDirectory,
@@ -1129,13 +1144,17 @@ async function runSharedCodexOwner(
           if (state.live.get(thread)?.generation !== slot.generation) slot.runtime.stop()
         }
         backoff.forgetChanged(state.live)
-        const registeredThread =
-          podSession === undefined ? undefined : state.liveRegistrations[0]?.record.session_id
-        for (const [thread, record] of state.live) {
-          if (podSession !== undefined && threads.size !== 0) break
-          if (registeredThread !== undefined && thread !== registeredThread) continue
-          if (threads.has(thread)) continue
-          if (!backoff.mayStart(thread)) continue
+        const ready = state.live
+          .entries()
+          .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
+        const preferred = state.liveRegistrations[0]?.record.session_id
+        const candidates =
+          podSession === undefined
+            ? ready
+            : threads.size !== 0
+              ? []
+              : ready.filter(([thread]) => preferred === undefined || thread === preferred).take(1)
+        for (const [thread, record] of candidates) {
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
           const slot = { generation: record.generation, runtime }
@@ -1217,7 +1236,7 @@ async function runSharedCodexOwner(
 
 export async function cleanEndedSharedRegistrations(
   registrations: SharedCodexState["endedRegistrations"],
-  { configFile, warn }: Pick<CodexRuntimeOptions, "configFile" | "warn">,
+  { configFile, podSession, warn }: Pick<CodexRuntimeOptions, "configFile" | "podSession" | "warn">,
   backoff: ThreadStartBackoff,
 ): Promise<void> {
   backoff.forgetChanged(
@@ -1230,7 +1249,7 @@ export async function cleanEndedSharedRegistrations(
       if (!backoff.mayStart(file)) return
       const startedAt = performance.now()
       try {
-        const sessionID = registeredCodexSession(process.env) ?? record.session_id
+        const sessionID = podSession ?? record.session_id
         const { envoy } = await sessionSettings(configFile, process.env, {
           cwd: record.cwd,
           session: sessionID,
@@ -1258,7 +1277,7 @@ export async function cleanEndedSharedRegistrations(
 
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
-  { stateDirectory, codexPid, configFile, build, warn }: CodexRuntimeOptions,
+  { stateDirectory, codexPid, configFile, build, podSession, warn }: CodexRuntimeOptions,
   legacy?: {
     recordFile: string
     endedNow: (thread: string) => Promise<boolean>
@@ -1323,7 +1342,6 @@ function startCodexThreadRuntime(
         },
         RECORD_POLL_MS,
       )
-    const podSession = registeredCodexSession(process.env)
     const id = new SessionIdentity(podSession ?? bound.session_id, bound.cwd)
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
       cwd: bound.cwd,
@@ -1451,7 +1469,7 @@ function startCodexThreadRuntime(
 
     moveTo = (next) => {
       if (stopping.signal.aborted) return
-      stream?.rebind(podSession ?? next.session_id)
+      if (podSession === undefined) stream?.rebind(next.session_id)
       follow(next.session_id, next.transcript_path)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
@@ -1531,7 +1549,7 @@ function startCodexThreadRuntime(
         }
         await requireActive()
       }
-      const sessionDispatch = codexSessionDispatch(configFile, bound.cwd)
+      const sessionDispatch = codexSessionDispatch(configFile, bound.cwd, podSession)
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,

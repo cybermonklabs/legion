@@ -4,6 +4,7 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { cipherTokenResponse, unregisteredPodResponse } from "@legion/test-fixtures/cipher-exchange"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -106,6 +107,8 @@ async function startSharedAppServer(
     readonly beforeDeregister?: (session: string) => Promise<void>
     readonly preload?: string
     readonly podSession?: string
+    readonly requestedSession?: string
+    readonly services?: Readonly<Record<string, string>>
   } = {},
 ) {
   const root = makeDirectory()
@@ -113,12 +116,13 @@ async function startSharedAppServer(
   mkdirSync(state, { recursive: true })
   const podSession = options.podSession
   const hub = new FakeNatsServer(podSession === undefined ? {} : { nonce: "pod-nonce" })
-  const machineToken = fixtureSecret("pod")
-  const accessToken = fixtureSecret("cipher")
+  const machineToken = podSession === undefined ? undefined : fixtureSecret("pod")
+  const accessToken = podSession === undefined ? undefined : fixtureSecret("cipher")
+  let tradedSession: string | null = null
   const refusedSessions: (string | null)[] = []
   const lookups: string[] = []
   const tokenFile = join(root, "projected-token")
-  if (podSession !== undefined) writeFileSync(tokenFile, `${machineToken}\n`)
+  if (machineToken !== undefined) writeFileSync(tokenFile, `${machineToken}\n`)
   const registrations: Registration[] = []
   const deregistrations: Deregistration[] = []
   const listener = Bun.serve({
@@ -127,6 +131,7 @@ async function startSharedAppServer(
     fetch: async (request) => {
       const url = new URL(request.url)
       const proved =
+        tradedSession !== null &&
         request.headers.get("authorization") === `DPoP ${accessToken}` &&
         request.headers.has("dpop")
       if (podSession !== undefined && request.method === "POST" && url.pathname === "/v1/oauth/token") {
@@ -137,25 +142,15 @@ async function startSharedAppServer(
         const session = form.get("session")
         if (session !== podSession) {
           refusedSessions.push(session)
-          return Response.json(
-            {
-              error: "invalid_grant",
-              error_description: `pod_session_not_registered: No registration says this pod may write under the session name '${session}'.`,
-            },
-            { status: 400 },
-          )
+          return unregisteredPodResponse(session ?? "")
         }
-        return Response.json({
-          access_token: accessToken,
-          credential_id: "pod-credential",
-          expires_in: 900,
-          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-          token_type: "DPoP",
-        })
+        tradedSession = session
+        if (accessToken === undefined) throw new Error("pod exchange has no access token")
+        return cipherTokenResponse(accessToken, 900, "pod-credential")
       }
       if (podSession !== undefined && request.method === "GET" && url.pathname === "/api/v1/whoami") {
         return proved
-          ? Response.json({ kind: "agent", owner: "ada@example.com", service: null, session: podSession })
+          ? Response.json({ kind: "agent", owner: "ada@example.com", service: null, session: tradedSession })
           : Response.json({ error: "unauthorized" }, { status: 401 })
       }
       if (podSession !== undefined && proved && request.method === "GET") {
@@ -177,7 +172,7 @@ async function startSharedAppServer(
           plugin: string
           client_instance_id?: string
         }
-        if (podSession !== undefined && (!proved || body.session_id !== podSession)) {
+        if (podSession !== undefined && (!proved || body.session_id !== tradedSession)) {
           return Response.json({ error: "the access token does not authorize this session" }, { status: 403 })
         }
         registrations.push({
@@ -197,7 +192,7 @@ async function startSharedAppServer(
       }
       if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
         const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
-        if (podSession !== undefined && (!proved || session !== podSession)) {
+        if (podSession !== undefined && (!proved || session !== tradedSession)) {
           return Response.json({ error: "the access token does not authorize this session" }, { status: 403 })
         }
         deregistrations.push({
@@ -227,7 +222,8 @@ async function startSharedAppServer(
   const podEnv = podSession === undefined
     ? {}
     : {
-        AGENT_SESSION_OMP_ID: podSession,
+        AGENT_SESSION_OMP_ID: options.requestedSession ?? podSession,
+        CODEX_ENVOY_POD_REGISTRATION_PID: "self",
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
         AGENT_SECRETS_URL: listener.url.origin,
@@ -239,8 +235,8 @@ async function startSharedAppServer(
   const env = {
     PATH: process.env["PATH"] ?? "",
     HOME: root,
-    ENVOY_NATS_URL: hub.url,
-    ENVOY_URL: listener.url.origin,
+    ENVOY_NATS_URL: options.services?.["ENVOY_NATS_URL"] ?? hub.url,
+    ENVOY_URL: options.services?.["ENVOY_URL"] ?? listener.url.origin,
     PLUGIN_DATA: state,
     XDG_RUNTIME_DIR: root,
     ENVOY_SESSION_TITLE: "the shared app server's own title",
@@ -248,20 +244,25 @@ async function startSharedAppServer(
     TMUX_PANE: "%999",
     ...NO_TRANSPILER_CACHE,
   }
-  const mcpEnv = {
+  const mcpEnv: Record<string, string | undefined> = {
     ...env,
     ...Object.fromEntries(
-      Object.entries(podEnv).filter(([name]) => mcpServers.envoy.env_vars.includes(name)),
+      Object.entries({ ...podEnv, ...options.services }).filter(([name]) =>
+        mcpServers.envoy.env_vars.includes(name),
+      ),
     ),
   }
+  const bindAppPid =
+    'if [ "$CODEX_ENVOY_POD_REGISTRATION_PID" = self ]; then export CODEX_ENVOY_POD_REGISTRATION_PID=$$; fi; '
   const app = Bun.spawn(
     [
       "sh",
       "-c",
-      options.standby === true
-        ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
-        : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
-          'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+      bindAppPid +
+        (options.standby === true
+          ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
+          : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
+            'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait'),
       options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
@@ -330,13 +331,14 @@ async function startSharedAppServer(
     directory: string,
     source = "startup",
     transcriptPath: string | null = null,
+    executable = codex,
   ): Promise<void> => {
     const cwd = join(root, directory)
     mkdirSync(cwd, { recursive: true })
     const generation = crypto.randomUUID()
     generations.set(thread, generation)
     const value = {
-      codex_executable: codex,
+      codex_executable: executable,
       codex_home: join(root, "codex-home"),
       codex_started: started,
       cwd,
@@ -426,7 +428,12 @@ async function startSharedAppServer(
       ],
       {
         cwd: state,
-        env: { ...env, ...NO_TRANSPILER_CACHE },
+        env: {
+          ...mcpEnv,
+          ...(mcpEnv["CODEX_ENVOY_POD_REGISTRATION_PID"] === "self"
+            ? { CODEX_ENVOY_POD_REGISTRATION_PID: String(app.pid) }
+            : {}),
+        },
         stdin: "ignore",
         stdout: "ignore",
         stderr: "pipe",
@@ -447,7 +454,7 @@ async function startSharedAppServer(
     describeState,
     lookups,
     end,
-    env: { ...env, ...podEnv },
+    env: { ...env, ...podEnv, ...options.services },
     hub,
     live,
     leaveRegistration,
@@ -457,7 +464,6 @@ async function startSharedAppServer(
     registrations,
     refusedSessions,
     accessToken,
-    machineToken,
     relaySubscribed,
     root,
     send,

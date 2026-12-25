@@ -30,7 +30,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
 
 - In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
-  There is only one message recipient under that registration, so the shared app server gives it to one loaded thread at a time, preferring its previously registered thread on owner takeover.
+  The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.
+  A second Codex can use Dispatch without taking over message delivery.
+  A shared app server gives the registration to one loaded thread at a time, preferring its previously registered thread on owner takeover.
   The inbox, transcript and Codex queue still use the recipient thread's Codex id.
 
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
