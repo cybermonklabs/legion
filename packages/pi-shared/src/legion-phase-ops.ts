@@ -540,10 +540,10 @@ export function legionToolDescription(host: {
     "4. CHECK_LOOK_NOT_OPEN: the `look_id` is not the id of the current look. " +
     "Then the daemon refuses a wake on a pass, a fail or the last look (CHECK_WAKE_UNEXPECTED). " +
     "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
-    `A retro's completion may carry \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, which the retro's task asks for, and the daemon records them. ` +
-    "A completion without them is taken. A rating on any other completion is taken and not recorded. The daemon refuses a malformed rating (PLAN_RATING_INPUT). " +
-    "The report of a retro that Legion runs after the issue's close, or beside the merge, carries `summary` and no `verdict`, no `report` and no commit. " +
-    "The tool sends a completion with no `verdict` as that report only where the daemon's record says your claim serves that retro (`completionRetroReport`) and one of these holds: the completion carries `plan_rating`, the record names no phase for your claim (`completionPhase`), or a root architect sends it. " +
+    `A retro's completion may carry \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\` together. An unrated completion still counts. ` +
+    "A retro with a `Task report identity:` line sends `summary`, the copied `task_report`, and the optional rating pair to Dispatch. Omit `verdict`, `report` and `failed_tasks`. Dispatch accepts the rating from the retro that holds the task. " +
+    "Without a task report identity, the retro report carries `summary` and no `verdict`, no `report` and no commit. The daemon discards valid ratings on other unbound completions and refuses malformed ratings (PLAN_RATING_INPUT). " +
+    "On that unbound path, the tool sends a completion with no `verdict` as a retro report where the daemon's record says your claim serves the retro (`completionRetroReport`) and one of these holds: the completion carries `plan_rating`, the record names no phase for your claim (`completionPhase`), or a root architect sends it. " +
     "So where the record names a `completionPhase` for your claim, a completion with no rating takes the phase path, since once that report is recorded it is your next phase completion, but a root architect's completion with no `verdict` goes as that retro's report, rated or not. " +
     "A root architect's completion whose record says its claim serves no retro takes the phase path, rated or not, where the record names the phase retro for it (a run of the line before the retro of no phase, whose retro the root architect does as the owner of a task with no implementation step), and is refused where the record names another phase or none. " +
     "The daemon refuses the report when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
@@ -975,6 +975,8 @@ async function completeTaskReport(
   task: NonNullable<Completion["task_report"]>
 ): Promise<Readonly<Record<string, unknown>>> {
   const { phase } = task;
+  const { role, sessionID } = runtime.claim;
+  const retro = role === "retro" && phase === "step";
   if (
     (phase !== "planning" &&
       phase !== "implementing" &&
@@ -984,14 +986,19 @@ async function completeTaskReport(
     namesCheck(args) ||
     args.verdict === "pending" ||
     args.wake_at !== undefined ||
-    args.plan_rating !== undefined ||
+    (!retro && args.plan_rating !== undefined) ||
     args.merged_pull_request !== undefined
   ) {
     throw new Error(
       "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
     );
   }
-  const { role, sessionID } = runtime.claim;
+  if (
+    retro &&
+    (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
+  ) {
+    throw new Error("A retro task report carries no verdict, handoff report or failed_tasks.");
+  }
   const issue = task.issue ?? runtime.claim.issue;
   const identity: TaskReportIdentity = [
     sessionID,
@@ -1003,7 +1010,19 @@ async function completeTaskReport(
   ];
   const store = new TaskReportStore(runtime.env ?? process.env, sessionID);
   let pending = store.find(identity);
-  if (pending === undefined) {
+  const submission = {
+    launch: task.launch,
+    binding_id: task.binding_id,
+    ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
+    summary: args.summary,
+  };
+  if (pending === undefined && retro) {
+    const { plan_rating: rating, plan_reason: reason } = args;
+    pending = store.save(identity, {
+      ...submission,
+      ...(rating === undefined || reason === undefined ? {} : { rating, rating_reason: reason }),
+    });
+  } else if (pending === undefined) {
     const env =
       task.issue === undefined
         ? (runtime.env ?? { LEGION_ISSUE: issue })
@@ -1021,10 +1040,7 @@ async function completeTaskReport(
     const pull = reportPullRequest.safeParse(JSON.parse(args.report ?? "{}"));
     const pullRequest = pull.success ? pull.data.pull_request : undefined;
     pending = store.save(identity, {
-      launch: task.launch,
-      binding_id: task.binding_id,
-      ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
-      summary: args.summary,
+      ...submission,
       ...(args.verdict === undefined ? {} : { verdict: args.verdict }),
       ...(commit === undefined ? {} : { commit }),
       ...(report === undefined ? {} : { body: report }),

@@ -491,6 +491,74 @@ test("Claude sends a bound review using the head in the report, not the review c
   expect(requests).toEqual([])
 })
 
+test("Claude completes a bound retro through Dispatch with its optional plan rating", async () => {
+  const { client, requests } = await daemon()
+  const run = "00000000-0000-4000-8000-000000000011"
+  const binding = "00000000-0000-4000-8000-000000000012"
+  const claim = { ...implementer, role: "retro", sessionID: "ses_retro" }
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000013",
+    issue: claim.issue,
+    run,
+    launch: 2,
+    session: claim.sessionID,
+    summary: "Reviewed the plan.",
+    body: "",
+    status: "accepted",
+  }
+  const sent: Request[] = []
+  const fetchReport = (async (input, init) => {
+    const body = JSON.parse(String(init?.body))
+    sent.push({
+      method: init?.method ?? "",
+      path: new URL(input.toString()).pathname,
+      body,
+    })
+    return Response.json({
+      ...receipt,
+      launch: body.launch,
+      rating: body.rating,
+      rating_reason: body.rating_reason,
+    })
+  }) as typeof fetch
+  const adapter = {
+    daemon: client,
+    claim: () => claim,
+    env: { ...paneEnv, DISPATCH_STATE_DIR: scratch() },
+    handoffReport: noReport,
+    branchHead: noBranchHead,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  }
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    task_report: { run, launch: 2, binding_id: binding, phase: "step" },
+  }
+  const reason = "The plan matched the work."
+  await expect(
+    executeLegionTool(adapter, { ...input, plan_rating: 5, plan_reason: reason }),
+  ).resolves.toEqual({ ...receipt, rating: 5, rating_reason: reason })
+  await expect(
+    executeLegionTool(adapter, { ...input, task_report: { ...input.task_report, launch: 3 } }),
+  ).resolves.toEqual({ ...receipt, launch: 3 })
+  expect(sent).toEqual([
+    {
+      method: "PUT",
+      path: `/api/v2/issues/${claim.issue}/runs/${run}/report`,
+      body: {
+        launch: 2, binding_id: binding, summary: receipt.summary, rating: 5, rating_reason: reason,
+      },
+    },
+    {
+      method: "PUT",
+      path: `/api/v2/issues/${claim.issue}/runs/${run}/report`,
+      body: { launch: 3, binding_id: binding, summary: receipt.summary },
+    },
+  ])
+  expect(requests).toEqual([])
+})
+
 test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
   const { client, requests } = await daemon()
   const reviewer = { ...implementer, role: "reviewer" as const }
