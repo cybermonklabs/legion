@@ -15,7 +15,7 @@ test.beforeEach(async () => {
 });
 
 async function openCard(page: Page, link: Locator): Promise<Locator> {
-  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.mouse.move(0, 0);
   await page.keyboard.press("Tab");
   await link.focus();
@@ -74,6 +74,11 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
   await expect(turn).toBeVisible();
   await expect(turn).toBeInViewport();
   await expect(turn).toContainText("Tuesday");
+  await expect(turn).toContainText("Ship once the review lands.");
+
+  await page.reload();
+  await expect(page).toHaveURL(`/issues/${issue.key}/asks/${ask.id}#b-${encodeURIComponent(part)}`);
+  await expect(turn).toBeInViewport();
   await expect(turn).toContainText("Ship once the review lands.");
 });
 
