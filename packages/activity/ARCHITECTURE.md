@@ -45,6 +45,7 @@ Each read worker holds a read-only connection and reads the last committed gener
 Every read-model connection waits up to 5 s for a lock.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
+Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks. The coverage then says "Stage marks of <project> are missing: the store did not answer (since <time> UTC)", the time of the first refresh that failed; the next refresh whose read works has the marks again. A missing measure would make numbers wrong, so every other read keeps the rule above.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: five tries over about two minutes, at the same pinned cut.
 A read worker makes one try, so a request still answers inside its deadline; when the door refuses that read or its connection fails before a row, the request answers 503 `unavailable` with `Retry-After`, and the browser tries it again.
 The service reports the selected window, generation, and source coverage together.

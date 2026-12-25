@@ -693,14 +693,18 @@ export async function runSqlWorkload(read: ReadSql) {
     const sourceMarkers = await Array.fromAsync(sources.markers(scope, signal));
     assert.deepEqual(
       sourceMarkers.map(({ kind }) => kind),
-      [
-        "issue.claimed",
-        "artifact.created",
-        "pull.opened",
-        "stage.review",
-        "pull.merged",
-        "compaction",
-      ]
+      ["issue.claimed", "artifact.created", "pull.opened", "pull.merged", "compaction"]
+    );
+    // Stage visits are read one project at a time, apart from the other marks.
+    assert.deepEqual(
+      (await Array.fromAsync(sources.stageMarkers?.(scope, "DEMO", signal) ?? [])).map(
+        ({ id, kind, label }) => [id, kind, label]
+      ),
+      [["stage-visit-id", "stage.review", "done"]]
+    );
+    assert.deepEqual(
+      await Array.fromAsync(sources.stageMarkers?.(scope, "OTHER", signal) ?? []),
+      []
     );
     assert.equal(sourceMarkers[1]?.href, "dispatch://DEMO-1/artifact/fixture");
     assert.equal(sourceMarkers[1]?.label, "Current label");

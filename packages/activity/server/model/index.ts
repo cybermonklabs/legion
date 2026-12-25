@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import type { ReadCut, Sources, TranscriptSpan } from "../sources/types";
+import type { MarkerRecord, ReadCut, Sources, TranscriptSpan } from "../sources/types";
 import {
   type ActivityPointCache,
   loadActivityPoints,
@@ -17,6 +17,19 @@ import {
 import { createWorkStager, publishWorkSums, stageWorkSumsSql } from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
+
+const utc = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+/** The coverage note for a project whose stage marks the writer could not read since `since`. */
+export function stageMarksMissingDetail(project: string, since: number) {
+  return `Stage marks of ${project} are missing: the store did not answer (since ${utc.format(since)} UTC).`;
+}
 
 export interface TimeRange {
   from: number;
@@ -290,6 +303,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const walCheckpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)");
   const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
+  // The projects the generation knows, whose stage marks the writer reads one at a time.
+  const knownProjects = db.query<{ project: string }, []>(
+    "SELECT DISTINCT project FROM stage_issues"
+  );
+  const memberIssueKeys = db.query<{ issue_key: string }, []>(
+    "SELECT DISTINCT issue_key FROM stage_memberships"
+  );
+  const missingStageMarks = db.query<{ project: string; since: number }, []>(
+    "SELECT project, since FROM stage_marks_missing"
+  );
   // Readers count these per selection. The causes are the keys of `uncountedWork` in selection.ts.
   const clearUncountedWork = db.query("DELETE FROM uncounted_work");
   const uncountedWork = db.query(`INSERT INTO uncounted_work
@@ -539,6 +562,47 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             row.sessionId ?? null
           );
         }
+        // Stage marks are marks, not measures: a project whose read fails (after the store
+        // reader's own retries) publishes without its stage marks, and the coverage says so.
+        // Every other read keeps the rule that a failure keeps the last whole generation.
+        const stageGaps = new Map<string, { since: number; cause: string }>();
+        if (sources.stageMarkers) {
+          operation = "reading stage marks";
+          const projects = new Set(knownProjects.all().map(({ project }) => project));
+          for (const { issue_key: key } of memberIssueKeys.all()) {
+            const separator = key.lastIndexOf("-");
+            if (separator > 0) projects.add(key.slice(0, separator));
+          }
+          const missing = new Map(
+            missingStageMarks.all().map(({ project, since }) => [project, since])
+          );
+          for (const project of [...projects].sort()) {
+            const rows: MarkerRecord[] = [];
+            try {
+              for await (const row of sources.stageMarkers(sessionCut, project, signal)) {
+                signal.throwIfAborted();
+                rows.push(row);
+              }
+            } catch (error) {
+              if (signal.aborted) throw error;
+              const cause = error instanceof Error ? error.message : String(error);
+              stageGaps.set(project, { since: missing.get(project) ?? observedAt, cause });
+              console.error(`Activity could not read the stage marks of ${project}.`, error);
+              continue;
+            }
+            for (const row of rows)
+              marker.run(row.issueKey, row.id, row.at, row.kind, row.label, row.href, null, null);
+          }
+        }
+        for (const [project, { since }] of stageGaps)
+          coverage.run(
+            "stage marks",
+            null,
+            null,
+            "partial",
+            stageMarksMissingDetail(project, since),
+            null
+          );
         for (const { issue_key: key } of missingIssueKeys.all()) {
           const separator = key.lastIndexOf("-");
           if (separator < 1) throw new Error("Cannot determine the project of a referenced issue.");
@@ -625,6 +689,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           extents.clear();
         }
         const apply: WriteGeneration[] = [];
+        // The gaps take effect with the generation: a project that reads again loses its row.
+        if (sources.stageMarkers)
+          apply.push((written) => {
+            written.run("DELETE FROM stage_marks_missing");
+            const keep = written.query("INSERT INTO stage_marks_missing VALUES (?, ?)");
+            for (const [project, { since }] of stageGaps) keep.run(project, since);
+            return undefined;
+          });
         operation = "preparing surface data";
         for (const step of steps) apply.push(await step.prepare(cut, signal));
         signal.throwIfAborted();

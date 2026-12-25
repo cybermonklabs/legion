@@ -273,11 +273,6 @@ export const queries = {
                    'artifact.created', 'ask.opened', 'ask.answered', 'ask.resolved', 'issue.updated')
       AND (type != 'issue.updated' OR has(JSONExtract(payload, 'changed', 'Array(String)'), 'status'))
     UNION ALL
-    SELECT issue_key, concat('stage-', vid), assumeNotNull(started_at), concat('stage.', stage),
-      coalesce(nullIf(result, ''), stage), CAST(NULL, 'Nullable(String)'), assumeNotNull(started_at)
-    FROM events.stage_visits_public
-    WHERE started_at >= ${lower} AND started_at < ${upper} AND ${issueFilter}
-    UNION ALL
     SELECT issue_key, concat('pull-', repo, '-', toString(number), '-', step.1), assumeNotNull(step.2),
       concat('pull.', step.1), concat('#', toString(number), ' ', step.1),
       concat('https://github.com/', repo, '/pull/', toString(number)), assumeNotNull(step.2)
@@ -289,6 +284,21 @@ export const queries = {
   FROM (
     SELECT issueKey, id, argMax((ts, kind, label, href), (revisionAt, ts, kind, label, ifNull(href, ''))) AS row
     FROM markers GROUP BY issueKey, id
+  ) ORDER BY at, issueKey, id`,
+  // Stage visits, read one project at a time. The view keeps its rows under FINAL in a table
+  // keyed by project, so a project predicate inside reaches that key; a read of the whole view
+  // passes the store's per-query memory limit when unmerged row versions pile up. The window
+  // filter stays outside.
+  stageMarkers: `SELECT issueKey, id, toUnixTimestamp64Milli(row.1) AS at, row.2 AS kind, row.3 AS label,
+    row.4 AS href
+  FROM (
+    SELECT issue_key AS issueKey, concat('stage-', vid) AS id,
+      argMax((assumeNotNull(started_at), concat('stage.', stage), coalesce(nullIf(result, ''), stage),
+        CAST(NULL, 'Nullable(String)')), assumeNotNull(started_at)) AS row
+    FROM (SELECT issue_key, vid, stage, started_at, result FROM events.stage_visits_public
+      WHERE project = {project:String})
+    WHERE started_at >= ${lower} AND started_at < ${upper} AND ${issueFilter}
+    GROUP BY issueKey, id
   ) ORDER BY at, issueKey, id`,
 
   // The lag view aggregates every stored classifier result for all hosts and exceeds the
