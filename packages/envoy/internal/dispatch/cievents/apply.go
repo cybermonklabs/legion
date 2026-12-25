@@ -326,8 +326,8 @@ func decodeRaw(raw Raw) decoded {
 // a deadlock (40P01), a serialization failure (40001), a lock not available (55P03), or a statement
 // Postgres ended while ctx lives (57014, which it answers both where the statement_timeout in force
 // ended the statement and where a cancel request did), also inside a handler's ErrPoison or its
-// Held. ApplyAlone rolls it back to the message's savepoint and returns it, as ApplyBatch does, so
-// the caller hands the message back.
+// Held, and where the handler joins another error in front of it. ApplyAlone rolls it back to the
+// message's savepoint and returns it, as ApplyBatch does, so the caller hands the message back.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -479,9 +479,35 @@ func poisonous(err error) bool {
 	return errors.As(err, &refused) && (strings.HasPrefix(refused.Code, "22") || strings.HasPrefix(refused.Code, "23"))
 }
 
+// lockConflict answers whether err holds a lock conflict (ApplyAlone). It reads every PostgreSQL
+// error of err's tree, not the first alone, since a handler that runs another statement after the
+// conflict ends its answer joins the 25P02 that statement answers in front of the conflict.
 func lockConflict(ctx context.Context, err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
-		store.ReadCancellation(ctx, err) == store.TimedOut
+	for _, pgErr := range pgErrorsOf(err) {
+		if store.ReadSQLState(pgErr).Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
+			store.ReadCancellation(ctx, pgErr) == store.TimedOut {
+			return true
+		}
+	}
+	return false
+}
+
+// pgErrorsOf answers every PostgreSQL error err holds: its own, and those of each error it wraps or
+// joins, in the order they are reached. errors.As answers the first of them alone.
+func pgErrorsOf(err error) []error {
+	var found []error
+	if pgErr, ok := err.(*pgconn.PgError); ok {
+		found = append(found, pgErr)
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		found = append(found, pgErrorsOf(wrapped.Unwrap())...)
+	case interface{ Unwrap() []error }:
+		for _, each := range wrapped.Unwrap() {
+			found = append(found, pgErrorsOf(each)...)
+		}
+	}
+	return found
 }
 
 func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, result Result) (Result, error) {

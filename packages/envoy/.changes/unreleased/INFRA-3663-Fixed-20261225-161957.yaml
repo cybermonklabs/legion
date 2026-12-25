@@ -6,7 +6,8 @@ body: |-
   unacknowledged, and the apply is tried again when the message is delivered again. From a
   message's fifth delivery the intake applies it alone, and it parked such a message as poison and
   acknowledged it, so a valid CI message was lost from the record. An error a handler answers that
-  holds none of those still parks the message as poison from its fifth delivery, and one that asks
+  holds none of those still parks the message as poison from its fifth delivery, a message a handler
+  holds is still left to its holder, and one that asks
   for a later retry still hands it back with a delay. A statement that ends because the intake's own
   context ended, at its stop, is no lock conflict and is handled as before.
 time: 2026-12-25T16:19:57Z
