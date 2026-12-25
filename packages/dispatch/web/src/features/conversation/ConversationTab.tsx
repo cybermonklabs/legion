@@ -143,7 +143,13 @@ export const ConversationTab = memo(function ConversationTab({
     queryKey: ["handoffs", issueKey],
     queryFn: () => api.listHandoffs(issueKey),
   });
-  const loading = !(threadsFetched && messages.isFetched && handoffs.isFetched);
+  const sidesFetched = messages.isFetched && handoffs.isFetched;
+  const loading = !(threadsFetched && sidesFetched);
+  const drawn = threadsFetched && (sidesFetched || focusItemId === undefined);
+  const lateSides = useRef(false);
+  useLayoutEffect(() => {
+    lateSides.current = drawn && !sidesFetched;
+  });
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   const unreadBoundary = useQuery({
@@ -328,7 +334,7 @@ export const ConversationTab = memo(function ConversationTab({
         />
       );
   }
-  const newestShown = loading ? undefined : shown.at(0);
+  const newestShown = drawn ? shown.at(0) : undefined;
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
   const failures = [
     commentsFailed ? "Could not load the comments." : undefined,
@@ -386,7 +392,7 @@ export const ConversationTab = memo(function ConversationTab({
   const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
   const awayFromLatest =
-    !loading && visible && phoneThread === undefined && !follow.atTop && !follow.newestCardOnScreen;
+    drawn && visible && phoneThread === undefined && !follow.atTop && !follow.newestCardOnScreen;
   const needsUnreadCount =
     awayFromLatest &&
     hasOlder &&
@@ -589,13 +595,15 @@ export const ConversationTab = memo(function ConversationTab({
   return (
     <TabValuesContext.Provider value={tabValues}>
       <TabAgents deliveryTargets={deliveryTargets} store={tabValues} visible={visible} />
-      {loading ? (
+      {!drawn ? (
         <p className={textMutedOnCanvas}>Loading conversation…</p>
       ) : (
         <ViewportAnchor
           as="section"
           className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
-          enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
+          enabled={() =>
+            visible && phoneThread === undefined && (lateSides.current || !follow.pinnedToTop())
+          }
           item="data-turn"
           label="Conversation"
           ownsScrollAnchoring="document"
@@ -624,7 +632,16 @@ export const ConversationTab = memo(function ConversationTab({
             />
           </div>
           {}
-          <div className="flex items-center justify-end">
+          <div className="flex items-center justify-end gap-3">
+            {sidesFetched ? null : (
+              <p className={`mr-auto text-sm ${textMutedOnCanvas}`} role="status">
+                {messages.isFetched
+                  ? "Loading handoffs…"
+                  : handoffs.isFetched
+                    ? "Loading messages…"
+                    : "Loading messages and handoffs…"}
+              </p>
+            )}
             <fieldset
               aria-label="Conversations"
               className={`flex rounded-md border ${secondaryButtonBorder}`}
@@ -796,7 +813,7 @@ export const ConversationTab = memo(function ConversationTab({
             </section>
           )}
           {}
-          {shown.length === 0 && failures.length === 0 && !hasOlder ? (
+          {shown.length === 0 && failures.length === 0 && !hasOlder && sidesFetched ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
             </p>

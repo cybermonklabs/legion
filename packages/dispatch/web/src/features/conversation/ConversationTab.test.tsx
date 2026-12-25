@@ -253,6 +253,53 @@ test("the first load reads 25 threads of each and no more", async () => {
   }
 });
 
+test("the threads draw before the messages answer, a status line says what is still loading, and the messages join when they answer", async () => {
+  const thread1 = comment("drawn-first", { created_at: "2026-09-20T01:00:00Z" });
+  const late = message("late-message", { created_at: "2026-09-21T00:00:00Z" });
+  const stub = stubLists({ comments: [thread1] });
+  const held = Promise.withResolvers<MessageRead[]>();
+  (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockReturnValue(held.promise);
+  const client = newQueryClient();
+  const view = render(tab({}, true, client));
+  try {
+    await screen.findByText(thread1.body);
+    expect(screen.getByText("Loading messages…")).toHaveAttribute("role", "status");
+    expect(screen.queryByText(late.body)).not.toBeInTheDocument();
+    await act(async () => held.resolve([thread(late)]));
+    await screen.findByText(late.body);
+    expect(screen.queryByText("Loading messages…")).not.toBeInTheDocument();
+  } finally {
+    held.resolve([]);
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("an address to one item keeps the conversation's wait for its messages and handoffs", async () => {
+  const thread1 = comment("drawn-later", { created_at: "2026-09-20T01:00:00Z" });
+  const focused = message("focused-message");
+  const stub = stubLists({ comments: [thread1] });
+  const held = Promise.withResolvers<MessageRead[]>();
+  (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockReturnValue(held.promise);
+  const client = newQueryClient();
+  const view = render(tab({}, true, client, false, new Map(), focused.id));
+  try {
+    await waitFor(() => expect(api.listCommentThreads).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.getByText("Loading conversation…")).toBeInTheDocument();
+    expect(screen.queryByText(thread1.body)).not.toBeInTheDocument();
+    await act(async () => held.resolve([thread(focused)]));
+    await screen.findByText(focused.body);
+    expect(screen.getByText(thread1.body)).toBeInTheDocument();
+  } finally {
+    held.resolve([]);
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
 test("a draft stays mounted when a new question pushes its card off a full page", async () => {
   const user = userEvent.setup();
   const oldest = askRow({
@@ -2025,6 +2072,7 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 
   try {
     await screen.findByText("Comment A");
+    await everyTurnMounted();
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
     let dialog = await screen.findByRole("dialog", { name: "Thread" });
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -2197,6 +2245,7 @@ test("a comment's Reply names its session author's mention as the picker does", 
 
   try {
     await screen.findByText("Comment B");
+    await everyTurnMounted();
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
