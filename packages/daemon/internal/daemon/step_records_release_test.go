@@ -398,15 +398,23 @@ func (r *stepRecordsRig) oneSendThroughTheReleasesOwnSweep(base string, tester c
 		}
 		return "", true
 	}
-	for over := time.Now().Add(previousReleaseSweep + liveSettle); time.Now().Before(over); time.Sleep(time.Second) {
+	window := previousReleaseSweep + liveSettle
+	watched := window
+	for over := time.Now().Add(window); time.Now().Before(over); time.Sleep(time.Second) {
 		if !serving() {
+			watched = window - time.Until(over)
 			break
 		}
 		if why, ok := steady(); !ok {
 			t.Fatalf("%s sent the tester its entry %d again over its own sweep: %s\n%s", previousReleaseVersion, entry, why, logs.String())
 		}
 	}
-	t.Logf("%s sent the tester nothing more over %s, its own sweep among it", previousReleaseVersion, previousReleaseSweep+liveSettle)
+	if watched < window {
+		t.Logf("%s stopped serving after %s of the %s window, so it sent the tester nothing more over that much of it",
+			previousReleaseVersion, watched.Round(time.Second), window)
+	} else {
+		t.Logf("%s sent the tester nothing more over %s, its own sweep among it", previousReleaseVersion, window)
+	}
 
 	again := api.DeliverRequest{Task: "Test the change again, under the release before."}
 	body, err := json.Marshal(again)
