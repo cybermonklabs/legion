@@ -544,6 +544,56 @@ func TestARebuildStoresAgainTheMarkerOfARegistrationItsRecoveredStateHolds(t *te
 	}
 }
 
+// A rebuild after a restore of both streams, each under a new identity, stores again the
+// registration marker of a registration whose record the restore of ENVOY_NOTIFICATIONS kept under
+// the id it was first stored under, since the identities a marker's id names are those that first
+// stored its record's position. Context c1 follows a topic; owner A copies s1 and registers context
+// c2, storing c2's marker; ENVOY_MAILBOXES is snapshotted with that marker; A registers context c3,
+// storing c3's marker, and checkpoints c3's registration; ENVOY_NOTIFICATIONS is snapshotted with
+// both registrations; both streams are restored from their snapshots under new identities. Owner B
+// recovers and decides both registrations again: its store of c2's marker answers the sequence of
+// the marker the restore kept, which c2's mailbox holds alone, and c3's mailbox holds the marker B
+// stored, once.
+func TestARebuildAfterARestoreOfBothStreamsStoresAgainAMarkerUnderItsFirstId(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1, c2, c3 := ctxN(1), ctxN(2), ctxN(3)
+	kept, lost := mailboxOf(t, sid(0), c2), mailboxOf(t, sid(0), c3)
+	r.register(t, aArm, c1, restoreTopic)
+	r.processNew(t, aArm, restoreTopic)
+	r.register(t, aArm, c2, restoreTopic)
+	keptSeqs := registrationMarkerSeqs(t, r, kept)
+	if len(keptSeqs) != 1 {
+		t.Fatalf("before the restore c2's mailbox holds registration markers at %v, want one", keptSeqs)
+	}
+	mailboxSnap := r.snapshot(t, native.MailboxStream)
+	r.register(t, aArm, c3, restoreTopic)
+	r.commit(t, a, aw, aArm.decided[len(aArm.decided)-1])
+	notificationsSnap := r.snapshot(t, bus.Stream)
+	const recovery = "restore-both-1"
+	r.restore(t, bus.Stream, notificationsSnap, "notifications-restored", recovery)
+	r.restore(t, native.MailboxStream, mailboxSnap, "mailboxes-restored", recovery)
+
+	_, bw := r.owner(t, 1, holderB)
+	_, bArm := r.recoverAndRebuild(t, bw, aArm.State())
+	stores := map[string][]uint64{}
+	for _, s := range bArm.stored {
+		if s.write.Kind == protocol.WriteMarker && s.write.Marker == native.MarkerRegistration {
+			stores[s.write.Mailbox] = append(stores[s.write.Mailbox], s.seq)
+		}
+	}
+	if !slices.Equal(stores[kept], keptSeqs) {
+		t.Fatalf("the rebuild's stores of c2's registration marker answered %v, want one answering %v, the marker the restore kept", stores[kept], keptSeqs)
+	}
+	if got := registrationMarkerSeqs(t, r, kept); !slices.Equal(got, keptSeqs) {
+		t.Fatalf("after the rebuild c2's registration marker is at %v, want only the one the restore kept, at %v", got, keptSeqs)
+	}
+	if got := registrationMarkerSeqs(t, r, lost); len(stores[lost]) != 1 || !slices.Equal(got, stores[lost]) {
+		t.Fatalf("c3's registration marker is at %v after the rebuild's stores answered %v, want one store of one marker", got, stores[lost])
+	}
+}
+
 // registrationMarkerSeqs are the sequences of ENVOY_MAILBOXES that hold a registration marker in
 // mailbox, oldest first.
 func registrationMarkerSeqs(t *testing.T, r *restoreRig, mailbox string) []uint64 {

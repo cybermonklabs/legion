@@ -284,10 +284,15 @@ func markerOf(write protocol.Write) Marker {
 
 // StoreMarker stores m into its mailbox, under the id native.FanoutMarkerID derives from its kind,
 // its kind's inputs and its mailbox, so a marker stored again is the same message, and answers the
-// sequence of ENVOY_MAILBOXES that holds it. A registration marker names ENVOY_NOTIFICATIONS'
-// identity in the writer's chain of recovery records as the one its pair was resolved under. A
-// stopped owner stores nothing and answers its stop. No source owns the marker: a nonce key it
-// needs settles one above the checkpoint in force, or, during a rebuild, past the rebuild's end.
+// sequence of ENVOY_MAILBOXES that holds it. A marker that names a position of ENVOY_NOTIFICATIONS,
+// a registration marker its registration's pair and a repository_withheld or retention marker its
+// gap's first sequence, names the identity that first stored that position, walking back through
+// the writer's chain of recovery records (listenerwire.RecoveryChain.FirstStored), as a copy's
+// publication id does; a registration marker names as the ENVOY_NOTIFICATIONS identity its pair was
+// resolved under the chain's identity walked back the same way. So a rebuild that decides again a
+// position a restore kept stores its marker under the id it was first stored under. A stopped owner
+// stores nothing and answers its stop. No source owns the marker: a nonce key it needs settles one
+// above the checkpoint in force, or, during a rebuild, past the rebuild's end.
 func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) {
 	return w.storeMarker(ctx, m, 0)
 }
@@ -307,12 +312,19 @@ func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (
 		GapLoss:              m.GapLoss,
 		FencePartition:       uint64(w.owner.cfg.Partition),
 	}
-	if m.Kind == native.MarkerRegistration {
-		notifications, err := w.notificationsIdentity(ctx)
+	switch m.Kind {
+	case native.MarkerRegistration:
+		pair, notifications, err := w.firstStoredIdentities(ctx, m.Registration)
 		if err != nil {
 			return 0, err
 		}
-		in.NotificationsStreamID = notifications
+		in.SourceStreamID, in.NotificationsStreamID = pair, notifications
+	case native.GapKindRepositoryWithheld, native.GapKindRetention:
+		first, err := w.firstStored(ctx, m.Gap)
+		if err != nil {
+			return 0, err
+		}
+		in.GapStreamID = first.StreamID
 	}
 	markerID, err := native.FanoutMarkerID(in)
 	if err != nil {
@@ -792,15 +804,17 @@ func (w *CopyWriter) firstStored(ctx context.Context, position protocol.Position
 	return protocol.Position{StreamID: w.streams.notifications.FirstStored(position.StreamID, position.Seq), Seq: position.Seq}, nil
 }
 
-// notificationsIdentity is ENVOY_NOTIFICATIONS' identity in its chain of recovery records, read
-// again first where a writer hold may have come since the last read.
-func (w *CopyWriter) notificationsIdentity(ctx context.Context) (string, error) {
+// firstStoredIdentities is the identity that first stored position and, walked back the same way,
+// ENVOY_NOTIFICATIONS' identity, from the chain of recovery records read again first where a
+// writer hold may have come since the last read.
+func (w *CopyWriter) firstStoredIdentities(ctx context.Context, position protocol.Position) (string, string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.readAfterHold(ctx); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return w.streams.notifications.Identity, nil
+	chain := w.streams.notifications
+	return chain.FirstStored(position.StreamID, position.Seq), chain.FirstStored(chain.Identity, position.Seq), nil
 }
 
 // readMailboxIdentity reads ENVOY_MAILBOXES' identity from its metadata

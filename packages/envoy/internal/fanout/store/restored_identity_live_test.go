@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -145,4 +146,39 @@ func TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegistrationMa
 	mailbox := mailboxOf(t, c2.SID, c2.Ctx)
 	r.requireLog(t, mailbox, native.MarkerRegistration, "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
 	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: max(s1, link.RestoredThrough) + 1})
+}
+
+// A repository_withheld or retention marker that names a position a restore of
+// ENVOY_NOTIFICATIONS kept goes under the id of the identity that first stored that position, so a
+// writer that stores it again after the restore, as a rebuild that decides the position again
+// does, stores the same message. Owner A stores the marker for s1's position under the stream's
+// identity; ENVOY_NOTIFICATIONS is restored from a snapshot holding s1 under a new identity; owner
+// B stores the marker for s1's position under that identity: its store answers the sequence of A's
+// marker, which the mailbox holds alone.
+func TestAGapMarkerOfAKeptPositionKeepsItsIdAcrossARestoreOfTheSourceStream(t *testing.T) {
+	for _, kind := range []string{native.GapKindRepositoryWithheld, native.GapKindRetention} {
+		t.Run(kind, func(t *testing.T) {
+			r := startRestoreRig(t)
+			_, aw := r.owner(t, 0, holderA)
+			mailbox := mailboxOf(t, sid(0), ctxN(1))
+			s1 := r.publish(t, restoreTopic, bus.Stream)
+			old := r.streamID(t, bus.Stream)
+			first, err := aw.StoreMarker(testnats.Context(t), store.Marker{Kind: kind, Mailbox: mailbox, Gap: protocol.Position{StreamID: old, Seq: s1}})
+			if err != nil {
+				t.Fatalf("A's %s marker for s1 at %d: %v", kind, s1, err)
+			}
+			const restored = "notifications-restored"
+			r.restore(t, bus.Stream, r.snapshot(t, bus.Stream), restored, "restore-notifications-1")
+
+			_, bw := r.owner(t, 1, holderB)
+			again, err := bw.StoreMarker(testnats.Context(t), store.Marker{Kind: kind, Mailbox: mailbox, Gap: protocol.Position{StreamID: restored, Seq: s1}})
+			if err != nil {
+				t.Fatalf("B's %s marker for s1 at %d under %s: %v", kind, s1, restored, err)
+			}
+			if again != first {
+				t.Fatalf("B's store of the %s marker for s1 answered %d, want %d, A's marker of the position the restore kept", kind, again, first)
+			}
+			r.requireLog(t, mailbox, "gap "+kind)
+		})
+	}
 }

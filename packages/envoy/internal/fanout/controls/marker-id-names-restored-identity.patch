@@ -1,0 +1,38 @@
+Control marker-id-names-restored-identity of the ids of the markers a rebuild stores again: a
+registration marker's id names its pair and ENVOY_NOTIFICATIONS' identity as the writer reads them
+now, and a repository_withheld or retention marker's id its gap's identity as given, so after a
+restore of ENVOY_NOTIFICATIONS under a new identity a marker of a position the restore kept is
+stored again under a new id beside the kept one.
+It must fail TestARebuildAfterARestoreOfBothStreamsStoresAgainAMarkerUnderItsFirstId and
+TestAGapMarkerOfAKeptPositionKeepsItsIdAcrossARestoreOfTheSourceStream:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuildAfterARestoreOfBothStreamsStoresAgainAMarkerUnderItsFirstId$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAGapMarkerOfAKeptPositionKeepsItsIdAcrossARestoreOfTheSourceStream$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -312,19 +312,12 @@ func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (
+ 		GapLoss:              m.GapLoss,
+ 		FencePartition:       uint64(w.owner.cfg.Partition),
+ 	}
+-	switch m.Kind {
+-	case native.MarkerRegistration:
+-		pair, notifications, err := w.firstStoredIdentities(ctx, m.Registration)
+-		if err != nil {
+-			return 0, err
+-		}
+-		in.SourceStreamID, in.NotificationsStreamID = pair, notifications
+-	case native.GapKindRepositoryWithheld, native.GapKindRetention:
+-		first, err := w.firstStored(ctx, m.Gap)
+-		if err != nil {
+-			return 0, err
+-		}
+-		in.GapStreamID = first.StreamID
++	// Control marker-id-names-restored-identity: a marker's id names the identities as the writer
++	// reads them now, the restored identity of ENVOY_NOTIFICATIONS after a restore.
++	if m.Kind == native.MarkerRegistration {
++		w.mu.Lock()
++		in.NotificationsStreamID = w.streams.notifications.Identity
++		w.mu.Unlock()
+ 	}
+ 	markerID, err := native.FanoutMarkerID(in)
+ 	if err != nil {
