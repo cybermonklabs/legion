@@ -15,6 +15,19 @@ func FillTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
 }
 
 func FillReadableTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
+	var pending bool
+	if err := pool.QueryRow(ctx, `
+		select exists (
+			select 1 from artifact_versions v
+			left join public.artifact_version_forms f on f.version_id = v.id
+			where f.task_run_starts is null
+			  and coalesce(octet_length(v.markdown), f.text_length, 0) > 0
+		)`).Scan(&pending); err != nil {
+		return 0, fmt.Errorf("find versions without task run starts: %w", err)
+	}
+	if !pending {
+		return 0, nil
+	}
 	var lastDeferred string
 	return fillTaskRunStarts(ctx, pool, func(version versions.TaskRunStartsCursor, err error) {
 		if version.ArtifactID != lastDeferred {
@@ -28,7 +41,7 @@ func fillTaskRunStarts(ctx context.Context, pool *Pool, deferUnreadable func(ver
 	var plans []string
 	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		plans, err = versions.FindTaskRunPlanHistories(ctx, tx, deferUnreadable != nil)
+		plans, err = versions.FindTaskRunPlanHistories(ctx, tx, "", deferUnreadable != nil)
 		return err
 	}); err != nil {
 		return 0, err
