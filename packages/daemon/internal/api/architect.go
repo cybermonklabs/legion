@@ -284,7 +284,7 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since, readAt := root.LastSeq, time.Now().UTC()
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, "register_gate")
+	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, "register_gate", req.Version)
 	if !ok {
 		return
 	}
@@ -455,7 +455,7 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 	return current, true
 }
 
-func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
+func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string, version int) (dispatch.Approval, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Approval{}, false
@@ -469,7 +469,7 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
 		return dispatch.Approval{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, artifactID, operation)
+		s.refuseDispatchRead(w, r, fmt.Sprintf("the approval of %s for version %d", artifactID, version), operation, err)
 		return dispatch.Approval{}, false
 	}
 	return approval, true

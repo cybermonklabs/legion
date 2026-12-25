@@ -94,11 +94,13 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 			what, answer))
 		return
 	}
-	s.refuseDispatchRead(w, r, what, "register_gate")
+	s.refuseDispatchRead(w, r, what, "register_gate", cause)
 }
 
-func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string) {
-	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed; retry %s", what, operation))
+func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string, err error) {
+	detail := dispatch.ReadFailureDetail(err)
+	s.log.WarnContext(r.Context(), "api: Dispatch read failed", "operation", operation, "read", what, "cause", detail)
+	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%s); retry %s", what, detail, operation))
 }
 
 func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit func(above dispatch.Issue) (stop bool, err error)) error {

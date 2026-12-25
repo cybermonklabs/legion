@@ -107,7 +107,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute)
+	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
 	if !ok {
 		return
 	}
@@ -409,7 +409,7 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			version, artifactID))
 		return plan.Plan{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
+		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err)
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
