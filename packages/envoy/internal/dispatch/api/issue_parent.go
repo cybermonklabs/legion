@@ -124,15 +124,6 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func shareDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`); err != nil {
-		return fmt.Errorf("share deployment issue dependencies: %w", err)
-	}
-	return nil
-}
-
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits issueWaitsInput, parent string) error {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent)
 	if err != nil {

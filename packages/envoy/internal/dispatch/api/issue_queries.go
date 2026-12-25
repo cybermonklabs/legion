@@ -520,7 +520,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + advances + `,
 	       ` + moved + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + store.IssueUnmetBlockersOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, coalesce(blockers.unmet, '{}'), i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -550,8 +550,10 @@ const issueProgressGroupedJoin = `left join (
 
 func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
 	joins := `left join (
-		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
+		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys,
+		       array_agg(l.target_key order by l.target_key) filter (where t.status <> 'done') as unmet
 		from issue_links l
+		left join issues t on t.key = l.target_key
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
