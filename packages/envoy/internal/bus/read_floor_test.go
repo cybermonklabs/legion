@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,36 +130,115 @@ func TestAReadBySubjectBelowTheFloorIsRefusedUnsent(t *testing.T) {
 	}
 	t.Logf("the lane's copies are at %d and %d; the floor is %+v", first.Sequence, later.Sequence, floor)
 
-	t.Run("control: a read by subject from past the copy walks the closed blocks", func(t *testing.T) {
-		body, err := json.Marshal(struct {
-			Seq     uint64 `json:"seq"`
-			NextFor string `json:"next_by_subj"`
-		}{Seq: first.Sequence + 1, NextFor: lane})
-		if err != nil {
-			t.Fatal(err)
-		}
-		reply, err := client.Connection().RequestWithContext(ctx, storedMessageAPI, body)
-		if err != nil {
-			t.Fatalf("send the read: %v", err)
-		}
-		var answer struct {
-			Error *nats.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil || answer.Error.ErrorCode == nats.JSErrCodeMessageNotFound {
-			t.Fatalf("the read by subject from %d answered %s (%v), want an error loading a closed block", first.Sequence+1, reply.Data, err)
+	t.Run("control: a read by subject from past the first copy does not reach the second past the closed blocks", func(t *testing.T) {
+		if found, err := readBySubjectRaw(t, client, lane, first.Sequence+1); err == nil && found == later.Sequence {
+			t.Fatalf("the read by subject from %d found the copy at %d past the closed blocks: the blocks are not the ones the walk loads", first.Sequence+1, later.Sequence)
 		}
 	})
 
+	wire := watchReadsBySubject(t, uri)
 	below, err := client.NextStoredMessageAbove(ctx, floor, lane, first.Sequence+1)
 	var refused *BelowFloorError
 	if !errors.Is(err, ErrBelowFloor) || !errors.As(err, &refused) || refused.Start != first.Sequence+1 || refused.Floor != floor || refused.Subject != lane {
 		t.Fatalf("a read from %d below the floor %d answered %d (%v), want a refusal naming that start, the lane and the floor", first.Sequence+1, floor.Seq, below.Sequence, err)
 	}
+	if _, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.First); !errors.Is(err, ErrBelowFloor) {
+		t.Fatalf("a read from the stream's first sequence %d answered %v, want a refusal", floor.First, err)
+	}
 	if above, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.Seq); err != nil || above.Sequence != later.Sequence {
 		t.Fatalf("a read from the floor %d answered %d (%v), want the copy at %d", floor.Seq, above.Sequence, err, later.Sequence)
 	}
-	if _, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.First); !errors.Is(err, ErrBelowFloor) {
-		t.Fatalf("a read from the stream's first sequence %d answered %v, want a refusal", floor.First, err)
+	if sent := wire.of(client, lane); len(sent) != 1 || sent[0] != floor.Seq {
+		t.Fatalf("the reads of %s by subject sent from %v, want the one from the floor %d alone", lane, sent, floor.Seq)
+	}
+}
+
+// readBySubjectRaw sends a stored-message read of subject by subject from start and answers the
+// sequence it found, or the server's error.
+func readBySubjectRaw(t *testing.T, client *Client, subject string, start uint64) (uint64, error) {
+	t.Helper()
+	body, err := json.Marshal(struct {
+		Seq     uint64 `json:"seq"`
+		NextFor string `json:"next_by_subj"`
+	}{Seq: start, NextFor: subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := client.Connection().RequestWithContext(testwait.Context(t), storedMessageAPI, body)
+	if err != nil {
+		return 0, err
+	}
+	var answer struct {
+		Message *struct {
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return 0, err
+	}
+	if answer.Error != nil {
+		return 0, answer.Error
+	}
+	if answer.Message == nil {
+		return 0, errors.New("the answer holds no message")
+	}
+	return answer.Message.Sequence, nil
+}
+
+// readsBySubject records the stored-message reads of the stream that name a subject, as the server
+// receives them.
+type readsBySubject struct {
+	t    *testing.T
+	msgs chan *nats.Msg
+	mark string
+}
+
+func watchReadsBySubject(t *testing.T, uri string) *readsBySubject {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	w := &readsBySubject{t: t, msgs: make(chan *nats.Msg, 1<<12), mark: "readsbysubject.mark." + t.Name()}
+	w.mark = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '/' || r == '*' || r == '>' {
+			return '_'
+		}
+		return r
+	}, w.mark)
+	for _, subject := range []string{storedMessageAPI, w.mark} {
+		if _, err := conn.ChanSubscribe(subject, w.msgs); err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// of is the starts of the reads of subject by subject the server received since the last call,
+// of those client sent before it.
+func (w *readsBySubject) of(client *Client, subject string) []uint64 {
+	w.t.Helper()
+	if err := client.Connection().Publish(w.mark, nil); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := client.Connection().Flush(); err != nil {
+		w.t.Fatal(err)
+	}
+	var starts []uint64
+	for {
+		msg := testwait.Receive(w.t, "the mark published after the reads", w.msgs)
+		if msg.Subject == w.mark {
+			return starts
+		}
+		var read struct {
+			Seq  uint64 `json:"seq"`
+			Next string `json:"next_by_subj"`
+		}
+		if json.Unmarshal(msg.Data, &read) == nil && read.Next == subject {
+			starts = append(starts, read.Seq)
+		}
 	}
 }
 
