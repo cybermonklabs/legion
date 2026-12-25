@@ -198,6 +198,30 @@ func deregister(t *testing.T, registrations ...*processes.Registration) {
 	}
 }
 
+func TestFleetCensusKeepsAReportReceivedBeforeTheRoster(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	member := registerStopped(t, database, c1)
+	keys := auth.SingleSigningKey("early-pod-report-test-key")
+	deps := serving(database.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{SigningKeys: keys}
+	a := New(deps)
+	body, err := json.Marshal(podReport{ID: member.ID, Pod: "new-pod", DocumentDelete: "project:SDCHECK", At: databaseNow(t, database)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := string(body)
+	a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
+	if _, err := a.announce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pods := a.FleetPods()
+	if len(pods) != 1 || pods[0].Pod != "new-pod" || pods[0].Commit != c1 ||
+		pods[0].DocumentDelete == nil || *pods[0].DocumentDelete != "project:SDCHECK" {
+		t.Fatalf("first roster after a registration reports: %+v, want the new pod and its reported flag", pods)
+	}
+}
+
 func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
 	t.Parallel()
 	fake := fakeLoopClock()
