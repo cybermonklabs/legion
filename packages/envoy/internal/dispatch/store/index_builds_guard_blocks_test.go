@@ -11,11 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func init() { crossCheckedBlocks = true }
-
 // TestEachBlocksFastPassAgreesWithItsFullRead compares each guard shortcut with the full catalog
-// verdict at size boundaries and under changes to relation kind, inheritance, schema identity and
-// session settings. Store tests also cross-check every production shortcut against its full read.
+// verdict in production and diagnostic modes at size boundaries and under changes to relation
+// kind, inheritance, schema identity and session settings.
 func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -107,40 +105,65 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 			if row.bound != nil {
 				bound = row.bound(t, tx)
 			}
-			g := newRunGuard(bound, guardFacts{})
-			g.atStep = []stepMeasure{{measure: row.measure}, {measure: row.measure}}
-			small, err := g.smallStepRelations(ctx, tx, pgmigrate.Locking{}, "0001_block.up.sql")
-			if err != nil {
-				t.Fatal(err)
+			guards := []struct {
+				name  string
+				guard *runGuard
+				reads int
+			}{
+				{"cross-check", newRunGuard(bound, guardFacts{}), 2},
+				{"production", newRunGuard(bound, guardFacts{}), 1},
 			}
-			if got := small[row.measure.relation]; got != row.preflight {
-				t.Errorf("preflight reads small=%v, want %v", got, row.preflight)
-			}
-			plain := row.measure
-			plain.relation, plain.anySize, plain.condition = "ib_none", false, ""
-			g.plan.migrations[1] = measuredMigration{measures: []measure{plain, row.measure}}
-			g.atStep = []stepMeasure{{measure: plain, version: 1, number: 0}, {measure: row.measure, version: 1, number: 1}}
-			refusals, err := g.stepRefusals(ctx, tx, pgmigrate.Locking{}, "0001_block.up.sql")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := len(refusals) > 0; got != row.refused {
-				t.Errorf("preflight refuses=%v, want %v", got, row.refused)
-			}
-			wantMeasures := 2
-			if row.unplanned {
-				wantMeasures--
-			}
-			if got := len(g.plan.migrations[1].measures); got != wantMeasures {
-				t.Errorf("preflight retained %d measures, want %d", got, wantMeasures)
-			}
-			fast := verdict(t, tx, measureBlockReading(7, row.measure, bound, !row.measure.anySize, false))
-			full := verdict(t, tx, measureBlockReading(7, row.measure, bound, false, false))
-			if fast != full {
-				t.Errorf("the block with its fast pass %s, and with its full read alone %s", fast, full)
-			}
-			if refused := full != "passed"; refused != row.refused {
-				t.Errorf("the block's full read %s, want refused %v", full, row.refused)
+			guards[0].guard.plan.crossChecked = true
+			for _, mode := range guards {
+				t.Run(mode.name, func(t *testing.T) {
+					g := mode.guard
+					g.atStep = []stepMeasure{{measure: row.measure}, {measure: row.measure}}
+					small, err := g.smallStepRelations(ctx, tx, pgmigrate.Locking{}, "0001_block.up.sql")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := small[row.measure.relation]; got != row.preflight {
+						t.Errorf("preflight reads small=%v, want %v", got, row.preflight)
+					}
+					if row.preflight {
+						g.plan.migrations[1] = measuredMigration{measures: []measure{row.measure}}
+						g.atStep = []stepMeasure{{measure: row.measure, version: 1}}
+						reads := &countingGuardReads{Querier: tx}
+						refusals, err := g.stepRefusals(ctx, reads, pgmigrate.Locking{}, "0001_block.up.sql")
+						if err != nil || len(refusals) != 0 {
+							t.Fatalf("preflight of the small relation refused %v (%v)", refusals, err)
+						}
+						if reads.reads != mode.reads {
+							t.Errorf("preflight of the small relation read %d queries, want %d", reads.reads, mode.reads)
+						}
+					}
+					plain := row.measure
+					plain.relation, plain.anySize, plain.condition = "ib_none", false, ""
+					g.plan.migrations[1] = measuredMigration{measures: []measure{plain, row.measure}}
+					g.atStep = []stepMeasure{{measure: plain, version: 1, number: 0}, {measure: row.measure, version: 1, number: 1}}
+					refusals, err := g.stepRefusals(ctx, tx, pgmigrate.Locking{}, "0001_block.up.sql")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := len(refusals) > 0; got != row.refused {
+						t.Errorf("preflight refuses=%v, want %v", got, row.refused)
+					}
+					wantMeasures := 2
+					if row.unplanned {
+						wantMeasures--
+					}
+					if got := len(g.plan.migrations[1].measures); got != wantMeasures {
+						t.Errorf("preflight retained %d measures, want %d", got, wantMeasures)
+					}
+					fast := verdict(t, tx, g.plan.measureBlock(7, row.measure))
+					full := verdict(t, tx, measureBlockReading(7, row.measure, bound, false, false))
+					if fast != full {
+						t.Errorf("the block with its fast pass %s, and with its full read alone %s", fast, full)
+					}
+					if refused := full != "passed"; refused != row.refused {
+						t.Errorf("the block's full read %s, want refused %v", full, row.refused)
+					}
+				})
 			}
 		})
 	}
@@ -180,14 +203,34 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fast := verdict(t, tx, settingsBlockReading(3, pinned, true, false))
-			full := verdict(t, tx, settingsBlockReading(3, pinned, false, false))
-			if fast != full {
-				t.Errorf("the settings block with its fast pass %s, and with its full read alone %s", fast, full)
-			}
-			if refused := full != "passed"; refused != row.refused {
-				t.Errorf("the settings block's full read %s, want refused %v", full, row.refused)
+			for _, mode := range []struct {
+				name string
+				plan guardPlan
+			}{
+				{"cross-check", guardPlan{crossChecked: true}},
+				{"production", guardPlan{}},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					fast := verdict(t, tx, mode.plan.settingsBlock(3, pinned))
+					full := verdict(t, tx, settingsBlockReading(3, pinned, false, false))
+					if fast != full {
+						t.Errorf("the settings block with its fast pass %s, and with its full read alone %s", fast, full)
+					}
+					if refused := full != "passed"; refused != row.refused {
+						t.Errorf("the settings block's full read %s, want refused %v", full, row.refused)
+					}
+				})
 			}
 		})
 	}
+}
+
+type countingGuardReads struct {
+	pgmigrate.Querier
+	reads int
+}
+
+func (q *countingGuardReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.reads++
+	return q.Querier.Query(ctx, sql, args...)
 }

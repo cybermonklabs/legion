@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// Touches gives each object a statement may change, a column or a constraint alone as TouchPart and
-// every other change of a relation, a drop constraint's among them, as TouchRelation, and a row reads
-// each statement kind the reader gives.
 func TestTouchesNamesWhatEachKindChanges(t *testing.T) {
 	t.Parallel()
 	touch := func(kind TouchKind) func(string) Touch {
@@ -26,7 +23,8 @@ func TestTouchesNamesWhatEachKindChanges(t *testing.T) {
 		{"grant select on t to public", []Touch{part("t")}},
 		{"alter table t drop column c", []Touch{part("t")}},
 		{"alter table t add constraint k check (c > 0)", []Touch{part("t")}},
-		{"alter table t rename constraint k to k2", []Touch{part("t")}},
+		{"alter table t rename constraint k to k2", []Touch{rel("t")}},
+		{"alter trigger g on t rename to g2", []Touch{rel("t")}},
 		{"alter table t rename column a to b", []Touch{part("t")}},
 		{"alter table t add column c int", []Touch{part("t")}},
 		{"alter table p detach partition q", []Touch{rel("p"), rel("q")}},

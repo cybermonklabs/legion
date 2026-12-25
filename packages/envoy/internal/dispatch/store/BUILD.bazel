@@ -120,9 +120,16 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
+        "//:.github/scripts/ci-selection-inputs.py",  # keep
+        "//:.github/workflows/main-cache.yaml",  # keep
+        "//:MODULE.bazel",  # keep
+        "//bazel:change-base.sh",  # keep
+        "//bazel:change-base-archive.sh",  # keep
+        "//bazel:stage-change-base.py",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
+        "//packages/envoy/scripts:dispatch_build_prepare",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
@@ -132,10 +139,11 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
+        "git",
         "jq",
         "postgresql",
+        "pyyaml",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -261,12 +269,14 @@ go_test_part(
         data = [
             "@dispatch_migrations_base//:base",
             template,
-        ],
+        ] + ([":role_policy_seeded_template"] if name == "added_migrations_restore_test" else []),
         deadline = 60,
         env = {
             "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
             variable: "$(rlocationpath %s)" % template,
-        },
+        } | ({
+            "DISPATCH_ROLE_POLICY_SEEDED_TEMPLATE": "$(rlocationpath :role_policy_seeded_template)",
+        } if name == "added_migrations_restore_test" else {}),
         tools = ["postgresql"],
     )
     for name, (variable, template) in ADDED_MIGRATIONS_TEMPLATE_PARTS.items()
@@ -291,6 +301,14 @@ dispatch_seeded_template(
     testonly = True,
     base = "@dispatch_migrations_base//:base",
     migrations = "packages/envoy/internal/dispatch/store/migrations",
+    writer = SEEDED_TEMPLATE_WRITER,
+)
+
+# keep
+dispatch_seeded_template(
+    name = "role_policy_seeded_template",
+    testonly = True,
+    role_policy_fixture = True,
     writer = SEEDED_TEMPLATE_WRITER,
 )
 

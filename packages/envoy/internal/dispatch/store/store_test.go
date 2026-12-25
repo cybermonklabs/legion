@@ -1593,6 +1593,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
 	adminExec(t, admin, testdb.WithoutJIT(rung.name))
+	if base != nil {
+		copySeededTemplateRoleSettings(t, admin, base.name, rung.name)
+	}
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1628,6 +1631,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if l.atEach != nil {
 		l.atEach(t, database)
 	}
+	rememberSeededTemplateRoleSettings(t, database)
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
@@ -1667,11 +1671,17 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return store
 }
 
-// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
+// copyOfTemplate copies template and its recorded database-specific role settings, with JIT off,
 // and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
 func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	destination, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("parse the cloned database URL")
+	}
+	copySeededTemplateRoleSettings(t, admin, template, strings.TrimPrefix(destination.Path, "/"))
+	return databaseURL
 }
 
 // databaseOn is the server admin names with its path set to database.

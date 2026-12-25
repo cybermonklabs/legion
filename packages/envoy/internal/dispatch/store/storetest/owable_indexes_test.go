@@ -59,10 +59,6 @@ func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 	}
 }
 
-// The check that each database Open, OpenFrom, OpenFilled and OpenBuilt hand out must pass where
-// WithoutOwableIndexesEnv is 1 (checkNoOwableIndexStands) answers no error on Open's clone once its
-// owable indexes are dropped, and names graph_tuples_current_in once that index is built again by
-// hand, as an operator could build it before a release owes it.
 func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -81,6 +77,14 @@ func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "public.graph_tuples_current_in") {
 		t.Fatalf("the check of a clone that holds graph_tuples_current_in answers %v; want an error that names public.graph_tuples_current_in", err)
+	}
+	DropOwableIndexes(t, database)
+	after := indexNames(t, database)
+	if stands := slices.Contains(after, "public.graph_tuples_current_in"); stands == WithoutOwableIndexes() {
+		t.Errorf("after restoring the fixture graph_tuples_current_in stands=%t with index-free mode=%t", stands, WithoutOwableIndexes())
+	}
+	if !slices.Contains(after, "public.graph_tuples_pkey") {
+		t.Error("restoring the fixture dropped graph_tuples' primary key")
 	}
 }
 

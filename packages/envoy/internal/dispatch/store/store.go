@@ -445,23 +445,23 @@ const versionTable = "schema_migrations"
 
 const migrationSchema = "public"
 
-func refuseAnotherSchema(ctx context.Context, tx pgx.Tx) error {
+func refuseAnotherSchema(ctx context.Context, q pgmigrate.Querier) error {
 	var schema *string
 	var path string
 	var resolved []string
-	if err := tx.QueryRow(ctx, `select pg_catalog.current_schema(), pg_catalog.current_setting('search_path'), `+
+	if err := q.QueryRow(ctx, `select pg_catalog.current_schema(), pg_catalog.current_setting('search_path'), `+
 		resolvedSchemaNames).Scan(&schema, &path, &resolved); err != nil {
 		return fmt.Errorf("read the schema the migrations would be created in: %w", err)
 	}
 	const remedy = "give the connection a search_path that resolves to pg_catalog and then public alone, as search_path=public in " + DSNSetting + " does"
 	if schema == nil {
-		return fmt.Errorf("migrations refused, none applied: the connection's search_path names no schema that exists, so current_schema() is null and no schema was found to create the migrations in, and Dispatch's migrations name schema %s; %s", migrationSchema, remedy)
+		return fmt.Errorf("the connection's search_path names no schema that exists, so current_schema() is null and no schema was found to create the migrations in, and Dispatch's migrations name schema %s; %s", migrationSchema, remedy)
 	}
 	if *schema != migrationSchema {
-		return fmt.Errorf("migrations refused, none applied: the migrations would be created in schema %q, the connection's current_schema(), and Dispatch's migrations name schema %s; %s", *schema, migrationSchema, remedy)
+		return fmt.Errorf("the migrations would be created in schema %q, the connection's current_schema(), and Dispatch's migrations name schema %s; %s", *schema, migrationSchema, remedy)
 	}
 	if !slices.Equal(resolved, []string{"pg_catalog", migrationSchema}) {
-		return fmt.Errorf("migrations refused, none applied: the connection's search_path %q resolves to the schemas %s, the session's temporary schema aside, and the large-table guard judges each unqualified name of a migration as PostgreSQL resolves it in pg_catalog and then %s alone; %s", path, strings.Join(resolved, ", "), migrationSchema, remedy)
+		return fmt.Errorf("the connection's search_path %q resolves to the schemas %s, the session's temporary schema aside, and the large-table guard judges each unqualified name of a migration as PostgreSQL resolves it in pg_catalog and then %s alone; %s", path, strings.Join(resolved, ", "), migrationSchema, remedy)
 	}
 	return nil
 }
@@ -787,7 +787,7 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 				return fmt.Errorf("pin the runner's settings: %w", err)
 			}
 			if err := refuseAnotherSchema(ctx, tx); err != nil {
-				return err
+				return fmt.Errorf("migrations refused, none applied: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `
 				create table if not exists schema_migrations (
@@ -852,6 +852,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
+		}
+		if err := refuseAnotherSchema(ctx, tx); err != nil {
+			return fmt.Errorf("migration %s refused (earlier migrations of this run may already be applied): %w", migration.Name, err)
 		}
 		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 		if err != nil {
@@ -950,6 +953,9 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {
 		return fmt.Errorf("pin the runner's settings: %w", err)
+	}
+	if err := refuseAnotherSchema(ctx, conn); err != nil {
+		return fmt.Errorf("migration %s refused (earlier migrations of this run may already be applied): %w", migration.Name, err)
 	}
 	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
 	if err != nil {

@@ -24,7 +24,18 @@ exports_files([
 
 exports_files(
     ["change-base.sh"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "change-base-archive.sh",
+        "stage-change-base.py",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 harness_test(

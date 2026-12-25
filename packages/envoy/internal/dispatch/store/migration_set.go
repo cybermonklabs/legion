@@ -50,5 +50,8 @@ func extendedMigrations(extra fs.FS) ([]pgmigrate.Migration, error) {
 	}
 	set := slices.Concat(embedded, added)
 	slices.SortStableFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) })
+	if err := pgmigrate.ValidateBaselines(set); err != nil {
+		return nil, err
+	}
 	return set, nil
 }

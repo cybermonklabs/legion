@@ -5,18 +5,27 @@
 # an execroot's paths do not fit in that; the database the writer migrates and seeds on it; and
 # pg_dump of that database.
 #
-# usage: dispatch_seeded_template.sh <pg_start.sh> <bin/postgres> <locale C.utf8/LC_CTYPE> <writer>
-#          <dump> <keys> [<change base state>]
+# usage: dispatch_seeded_template.sh [--fixture=<name>] <pg_start.sh> <bin/postgres>
+#          <locale C.utf8/LC_CTYPE> <writer> <dump> <keys> [<change base state>]
 #
 # The writer is Dispatch's store test binary. With DISPATCH_SEEDED_TEMPLATE_KEYS set, its TestMain
 # migrates the database DISPATCH_SEEDED_TEMPLATE_DATABASE names through the set, seeds it and writes
-# the set's digest and the made keys to the keys file. DISPATCH_SEEDED_TEMPLATE_BASE names the change
-# base's state file, whose set the writer reads in place of its embedded one; where the state is not
-# base, the writer makes no database and leaves the keys file empty, and the dump is empty too.
+# the set's digest, the made keys and the roles the database's policies and grants name to the keys
+# file. DISPATCH_SEEDED_TEMPLATE_BASE names the change base's state file, whose set the writer reads
+# in place of its embedded one; where the state is not base, the writer makes no database and leaves
+# the keys file empty, and the dump is empty too. DISPATCH_SEEDED_TEMPLATE_FIXTURE, which --fixture
+# sets, names a fixture set of the writer's own, which it migrates in place of either set.
 set -euo pipefail
 
+fixture=
+case ${1:-} in
+  --fixture=*)
+    fixture=${1#--fixture=}
+    shift
+    ;;
+esac
 if [ $# -ne 6 ] && [ $# -ne 7 ]; then
-  echo "usage: dispatch_seeded_template.sh <pg_start.sh> <postgres> <locale ctype> <writer> <dump> <keys> [<state>]" >&2
+  echo "usage: dispatch_seeded_template.sh [--fixture=<name>] <pg_start.sh> <postgres> <locale ctype> <writer> <dump> <keys> [<state>]" >&2
   exit 2
 fi
 start=$1 postgres=$2 locale_ctype=$3 writer=$4 dump=$5 keys=$6 state=${7:-}
@@ -80,7 +89,8 @@ done
 
 if ! DISPATCH_TEST_DATABASE_URL="postgres://postgres@/postgres?host=$work&sslmode=disable" \
   DISPATCH_SEEDED_TEMPLATE_DATABASE="$database" DISPATCH_SEEDED_TEMPLATE_KEYS="$keys" \
-  DISPATCH_SEEDED_TEMPLATE_BASE="$state" "$writer" >"$work/writer.log" 2>&1; then
+  DISPATCH_SEEDED_TEMPLATE_BASE="$state" DISPATCH_SEEDED_TEMPLATE_FIXTURE="$fixture" \
+  "$writer" >"$work/writer.log" 2>&1; then
   tail -n 60 -- "$work/writer.log" >&2
   fail "the writer failed; the end of its output is above"
 fi

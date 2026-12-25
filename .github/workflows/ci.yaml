@@ -136,11 +136,12 @@ jobs:
         run: |
           set -euo pipefail
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
-          bash bazel/check-inventory.sh
+          LEGION_BASE_SHA=${LEGION_INVENTORY_BASE_SHA-$LEGION_BASE_SHA} bash bazel/check-inventory.sh
 
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
+          selection_base=${LEGION_INVENTORY_BASE_SHA-$LEGION_BASE_SHA}
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -149,12 +150,12 @@ jobs:
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
-          shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$selection_base" "$TESTED_SHA")
           if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
             printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
             printf '//...\n' > "$selected"
-          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
-             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+          elif ! git cat-file -e "$selection_base:MODULE.bazel" ||
+             [[ $(git show "$selection_base:.bazelversion") != "$(<.bazelversion)" ]]; then
             echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
             printf '//...\n' > "$selected"
           elif [[ "$shared" == '//...' ]]; then
@@ -164,7 +165,7 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
-            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+            git worktree add --quiet --detach "$base_tree" "$selection_base"
             bazel_bin=$(command -v bazel)
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \

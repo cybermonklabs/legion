@@ -208,6 +208,7 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string)
 		defer store.Pool.Close()
 		var migrated, seeded time.Duration
 		template.made, migrated, seeded = migrateAndSeed(t, ctx, store, set)
+		rememberSeededTemplateRoleSettings(t, store)
 		t.Logf("added migrations: the seeded template of %s (%s): its migration took %v, its seed %v", what, key, migrated, seeded)
 		store.Pool.Close()
 	}

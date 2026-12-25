@@ -606,6 +606,7 @@ filegroup(
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 

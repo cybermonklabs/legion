@@ -221,10 +221,14 @@ func attachCondition(s pgmigrate.AttachPartition) string {
 const attachTemplate = `(with dispatch_measure_pi(dispatch_measure_name, dispatch_measure_def, dispatch_measure_con) as (
 			select dispatch_measure_c.relname::pg_catalog.text, ` + indexDefinitionSQL + `, ` + indexConstraintSQL + `
 			from pg_catalog.pg_index dispatch_measure_x join pg_catalog.pg_class dispatch_measure_c on dispatch_measure_c.oid = dispatch_measure_x.indexrelid
+				join pg_catalog.pg_class dispatch_measure_t on dispatch_measure_t.oid = dispatch_measure_x.indrelid
+				join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.oid = dispatch_measure_t.relnamespace
 			where dispatch_measure_x.indrelid = pg_catalog.to_regclass(%[1]s)
 		), dispatch_measure_qi(dispatch_measure_def, dispatch_measure_con) as (
 			select ` + indexDefinitionSQL + `, ` + indexConstraintSQL + `
 			from pg_catalog.pg_index dispatch_measure_x join pg_catalog.pg_class dispatch_measure_c on dispatch_measure_c.oid = dispatch_measure_x.indexrelid
+				join pg_catalog.pg_class dispatch_measure_t on dispatch_measure_t.oid = dispatch_measure_x.indrelid
+				join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.oid = dispatch_measure_t.relnamespace
 			where dispatch_measure_x.indrelid = dispatch_measure_s.dispatch_measure_oid and dispatch_measure_x.indisvalid and not dispatch_measure_c.relispartition
 		)
 		select coalesce(
@@ -243,7 +247,13 @@ const attachTemplate = `(with dispatch_measure_pi(dispatch_measure_name, dispatc
 				order by dispatch_measure_a.dispatch_measure_name limit 1)))`
 
 const (
-	indexDefinitionSQL = `pg_catalog.regexp_replace(pg_catalog.pg_get_indexdef(dispatch_measure_x.indexrelid), '^(CREATE (UNIQUE )?INDEX) \S+ ON (ONLY )?\S+ ', '\1 ')`
+	indexDefinitionSQL = `case when dispatch_measure_x.indisunique then 'CREATE UNIQUE INDEX ' else 'CREATE INDEX ' end
+				|| pg_catalog.substr(pg_catalog.pg_get_indexdef(dispatch_measure_x.indexrelid),
+					pg_catalog.length('CREATE ' || case when dispatch_measure_x.indisunique then 'UNIQUE ' else '' end
+						|| 'INDEX ' || pg_catalog.quote_ident(dispatch_measure_c.relname::pg_catalog.text) || ' ON '
+						|| case when dispatch_measure_c.relkind = 'I' then 'ONLY ' else '' end
+						|| pg_catalog.quote_ident(dispatch_measure_n.nspname::pg_catalog.text) || '.'
+						|| pg_catalog.quote_ident(dispatch_measure_t.relname::pg_catalog.text) || ' ') + 1)`
 	indexConstraintSQL = `coalesce((select dispatch_measure_k.contype::pg_catalog.text from pg_catalog.pg_constraint dispatch_measure_k
 				where dispatch_measure_k.conindid = dispatch_measure_x.indexrelid and dispatch_measure_k.conrelid = dispatch_measure_x.indrelid
 					and dispatch_measure_k.contype in ('p', 'u', 'x') limit 1), '')`

@@ -21,11 +21,10 @@ const (
 	fastPassSQLState = "DG002"
 )
 
-var crossCheckedBlocks bool
-
 type guardPlan struct {
-	bound      int64
-	migrations map[int]measuredMigration
+	bound        int64
+	migrations   map[int]measuredMigration
+	crossChecked bool
 }
 
 type measuredMigration struct {
@@ -108,12 +107,12 @@ func (p guardPlan) measuredPieces(planned measuredMigration, pinned guardSetting
 	for i, piece := range planned.pieces {
 		var b strings.Builder
 		if i > 0 {
-			b.WriteString(settingsBlock(i, pinned))
+			b.WriteString(p.settingsBlock(i, pinned))
 		}
 		var inBody []int
 		for ; next < len(planned.measures) && planned.measures[next].piece == i; next++ {
 			if planned.measures[next].at < 0 {
-				b.WriteString(measureBlock(next, planned.measures[next], p.bound))
+				b.WriteString(p.measureBlock(next, planned.measures[next]))
 			} else {
 				inBody = append(inBody, next)
 			}
@@ -205,8 +204,8 @@ func (m measure) refused(v verdict, bound int64, atStatement bool) *LargeTableRe
 	return &r
 }
 
-func measureBlock(number int, m measure, bound int64) string {
-	return measureBlockReading(number, m, bound, !m.anySize, crossCheckedBlocks)
+func (p guardPlan) measureBlock(number int, m measure) string {
+	return measureBlockReading(number, m, p.bound, !m.anySize, p.crossChecked)
 }
 
 func measureBlockReading(number int, m measure, bound int64, fast, crossChecked bool) string {
@@ -252,8 +251,8 @@ $dispatch_measure$
 
 const settingsHead = "settings"
 
-func settingsBlock(piece int, pinned guardSettings) string {
-	return settingsBlockReading(piece, pinned, true, crossCheckedBlocks)
+func (p guardPlan) settingsBlock(piece int, pinned guardSettings) string {
+	return settingsBlockReading(piece, pinned, true, p.crossChecked)
 }
 
 func settingsBlockReading(piece int, pinned guardSettings, fast, crossChecked bool) string {

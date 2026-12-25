@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -621,15 +622,8 @@ func TestASmallBuildThatWaitedForItsTableLockIsEndedAtTheBudgetsEnd(t *testing.T
 	stepLine(t, lines[0], "0002_things_slow", "public.things_slow", "public.things")
 }
 
-// A small build still waiting for its table's lock when the budget ends is ended there, before it
-// lists itself in pg_stat_progress_create_index: H holds things in share mode for the whole run,
-// so the marked partial build of things waits for H's lock until the statement_timeout the step set
-// to the budget of 3 s right before the statement ends the wait. Migrate returns nil within 5 s,
-// while H still holds its lock, with the version recorded, things_slow not valid and one budget
-// line naming the migration, the index and its table. The control is a runner that leaves the
-// build's statement_timeout at 0, whose build waits on H past the bound.
+//nolint:paralleltest // logtest.SetDefault swaps the process logger, and concurrent load can break the five-second bound.
 func TestASmallBuildStillWaitingForItsTableLockAtTheBudgetsEndIsOwed(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the step's lines, and it holds Migrate to 5 s of wall time.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
@@ -728,26 +722,23 @@ var leftoverSet = fstest.MapFS{
 	"migrations/0003_b_k.up.sql":    {Data: markedBuildText("b_k", "b (k)")},
 }
 
-// Under a budget, a small build whose INVALID leftover of its own name stands on its own table is
-// recorded as owed at once and spends nothing of the budget: its drop would wait for H's lock on a
-// before the step sets the build's statement_timeout, so Migrate returns within the budget, 2 s,
-// with a_k's version recorded, the leftover still standing, the leftover's own line logged and no
-// budget line, and b_k, a later small build of the same run, built. Without the budget the same
-// database drops the leftover and builds a_k once H commits. The control is a runner that tries the
-// leftover's drop under the budget, which waits for H to the budget's end and records b_k as owed
-// too.
+//nolint:paralleltest // logtest.SetDefault swaps the process logger, and concurrent load can break the two-second budget assertion.
 func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the step's lines, and it holds Migrate to 2 s of wall time.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
 
-	store, leftover, _ := leftoverDatabase(t)
+	store, leftover, endHeldLock := leftoverDatabase(t)
+	loaded, err := pgmigrate.LoadBuilt(leftoverSet, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.migrations = loaded
 	store.budget = 2 * time.Second
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	started := time.Now()
-	err := store.migrate(bounded, leftoverSet)
+	err = store.Migrate(bounded)
 	took := time.Since(started)
 	if err != nil {
 		t.Fatalf("migrate over the leftover under a budget of 2s = %v after %v, want nil", err, took)
@@ -771,6 +762,34 @@ func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
 	stepLine(t, lines[0], "0002_a_k", "public.a_k", "public.a")
 	if spent := loggedLines(records, owedByTheBudget); len(spent) != 0 {
 		t.Errorf("the run logged %d lines reading %q, want none: the leftover spent nothing of the budget", len(spent), owedByTheBudget)
+	}
+	if got, want := declarations(t, store), ([]declaration{
+		{Version: 2, Schema: "public", Table: "a", Index: "a_k", OwedSinceApplied: true},
+		{Version: 3, Schema: "public", Table: "b", Index: "b_k", OwedSinceApplied: true},
+	}); !slices.Equal(got, want) {
+		t.Errorf("index_build_declarations = %+v, want %+v", got, want)
+	}
+	if got := owedNames(t, store); !slices.Equal(got, []string{"public.a_k"}) {
+		t.Errorf("OwedIndexes = %q, want [public.a_k]", got)
+	}
+	if got := declaredNames(t, store); !slices.Equal(got, []string{"public.a_k"}) {
+		t.Errorf("DeclaredIndexes = %q, want [public.a_k]", got)
+	}
+	if drops := loggedLines(records, "pgmigrate: dropping an INVALID index of this migration's own name, then building it again"); len(drops) != 0 {
+		t.Errorf("the budgeted run attempted %d leftover drops, want none", len(drops))
+	}
+	if err := endHeldLock(); err != nil {
+		t.Fatalf("commit the transaction that held a: %v", err)
+	}
+	built, err := store.BuildOwedIndexes(ctx, nil, nil)
+	if err != nil || !slices.Equal(built, []string{"public.a_k"}) {
+		t.Fatalf("BuildOwedIndexes after the holder committed = %q, %v; want [public.a_k], nil", built, err)
+	}
+	if oid, valid, found := indexValidity(t, store, "a_k"); !found || !valid || oid == leftover {
+		t.Errorf("after the job a_k is oid %d, valid %t, found %t; want a valid replacement for leftover %d", oid, valid, found, leftover)
+	}
+	if got := owedNames(t, store); len(got) != 0 {
+		t.Errorf("OwedIndexes after the job = %q, want none", got)
 	}
 
 	plain, plainLeftover, commit := leftoverDatabase(t)
@@ -1074,15 +1093,6 @@ func TestTheEmbeddingsWindowIndexesBuildInTheStepWhileTheirDropsArePending(t *te
 	}
 }
 
-// OwableIndexes holds the embedded set's marked builds whose indexes no later migration drops:
-// graph_tuples_current_in, and none of the four whose indexes later migrations drop. A store whose
-// set holds a marked build of a retired index (RetiredIndexes) leaves it out, and one opened with
-// WithNoLongerOwedIndexes leaves out each index that option names. A later drop leaves an index
-// out in each spelling PostgreSQL reads as its name, its letters upper-case, quoted or as a
-// Unicode escape, and with a comment between its keywords, though the owable read reads only the
-// later texts that hold drop and index and name the index; a drop of another index whose name
-// holds the index's leaves it in. The control is an owable set of every marked build, which holds
-// all of them.
 func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
 	t.Parallel()
 	names := func(t *testing.T, store *Store) []string {
@@ -1132,22 +1142,41 @@ func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
 	if len(held) != len(embedded)-1 {
 		t.Errorf("that store owes %d indexes, want the embedded set's %d less graph_tuples_current_in", len(held), len(embedded))
 	}
-	for _, row := range []struct{ drop string }{
-		{drop: "DROP INDEX IF EXISTS IB_SPELLED"},
-		{drop: `drop index if exists "ib_spelled"`},
-		{drop: `drop index if exists U&"ib\005Fspelled"`},
-		{drop: "drop /* the build of an earlier release */ index if exists ib_spelled"},
+	for _, row := range []struct{ index, drop string }{
+		{index: "ib_spelled", drop: "DROP INDEX IF EXISTS IB_SPELLED"},
+		{index: "ib_spelled", drop: `drop index if exists "ib_spelled"`},
+		{index: "ib_spelled", drop: `drop index if exists U&"ib\005Fspelled"`},
+		{index: "ib_spelled", drop: "drop /* the build of an earlier release */ index if exists ib_spelled"},
+		{index: `ib"quoted`, drop: `drop index if exists "ib""quoted"`},
+		{index: `Ib"Quoted`, drop: `drop index if exists "Ib""Quoted"`},
+		{index: `ib"quoted`, drop: `drop index if exists "public"."ib""quoted"`},
+		{index: `ib"quoted`, drop: `drop index if exists ib_other, "ib""quoted"`},
 	} {
 		set, err := extendedMigrations(fstest.MapFS{
-			"29991231000004_spelled.up.sql": {Data: markedBuildText("ib_spelled", "issues (title)")},
-			"29991231000005_drop.up.sql":    {Data: []byte(row.drop)},
-			"29991231000006_other.up.sql":   {Data: []byte("drop index if exists ib_spelled_other")},
+			"29991231000004_spelled.up.sql": {Data: markedBuildText(pgx.Identifier{row.index}.Sanitize(), "issues (title)")},
+			"29991231000005_owed.up.sql":    {Data: markedBuildText(`"ib""quoted_other"`, "issues (title)")},
+			"29991231000006_drop.up.sql":    {Data: []byte(row.drop)},
+			"29991231000007_other.up.sql":   {Data: []byte("drop index if exists ib_spelled_other")},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if held := names(t, &Store{migrations: set}); slices.Contains(held, "public.ib_spelled") {
-			t.Errorf("the owable indexes of a set that drops ib_spelled later as %q hold public.ib_spelled", row.drop)
+		store := &Store{migrations: set}
+		held := names(t, store)
+		if slices.Contains(held, "public."+row.index) {
+			t.Errorf("the owable indexes of a set that drops %q later as %q hold that index", row.index, row.drop)
+		}
+		if !slices.Contains(held, `public.ib"quoted_other`) {
+			t.Errorf("the owable indexes of a set that drops %q later as %q do not hold public.ib\"quoted_other", row.index, row.drop)
+		}
+		for _, migration := range set {
+			if migration.Version != 29991231000004 && migration.Version != 29991231000005 {
+				continue
+			}
+			want := migration.Version == 29991231000005
+			if got := store.declares(context.Background(), set, migration); got != want {
+				t.Errorf("a set that drops %q later as %q declares %s: %v, want %v", row.index, row.drop, migration.Name, got, want)
+			}
 		}
 	}
 	set, err := extendedMigrations(fstest.MapFS{

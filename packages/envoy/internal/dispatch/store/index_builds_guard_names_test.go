@@ -39,21 +39,11 @@ func TestTheGuardKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
 	})
 }
 
-// A statement that writes an index's name is judged by the table PostgreSQL resolves that name to
-// right before the statement. A create index if not exists under the name of an index of things,
-// on a table the run creates, builds nothing in PostgreSQL, so a reindex index or an alter index …
-// set tablespace of that name after it reaches things_note on things, above the bound: the runner
-// refuses it at its statement, the run's first migration staying applied, the refused migration
-// leaving nothing and things_note on its file. The same reindex of things_note alone is refused
-// before the run applies anything, and a reindex of an index the run builds on the new table
-// applies. With things at the bound before the run, no earlier statement naming it, the guard's
-// read before the run admits a reindex of things_note and keeps its measure, and a call whose body
-// fills things before it takes things above the bound, so the runner refuses the reindex at its
-// statement.
 func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	t.Parallel()
 	const skipped = "create table ib_new (c integer);\ncreate index if not exists things_note on ib_new (c);\n"
-	runGuardRows(t, []guardRow{
+	rig := newGuardRig(t)
+	for _, row := range []guardRow{
 		{name: "reindex index things_note after a call fills things, with things at the bound before the run", before: []string{guardFillT}, bound: guardAtThings,
 			pending: []string{"create table marker_names (x integer)", "select fill_t();\nreindex index things_note"},
 			refused: []string{"reindex index", "things_note", "things"}, measured: true, applied: 1, stands: []string{"exists (select from things where id > 100000)"}},
@@ -67,7 +57,76 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 			pending: []string{"create table marker_names (x integer)", "reindex index things_note"}, refused: []string{"reindex index", "things_note"}},
 		{name: "reindex index of the run's own build on the new table", bound: guardBelowThings,
 			pending: []string{"create table marker_names (x integer)", "create table ib_new (c integer);\ncreate index if not exists ib_new_c on ib_new (c);\nreindex index ib_new_c"}},
-	})
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig.run(t, row).check(t, row)
+		})
+	}
+	const snapshot = `create table ib_index_before as
+		select c.relname::text as index_name, i.indexrelid as index_oid, i.indrelid as table_oid, c.relfilenode as file
+		from pg_class c join pg_index i on i.indexrelid = c.oid
+		where c.relname in ('old_key', 'big_key', 'small_key')`
+	for _, statement := range []struct {
+		name, sql string
+		reindex   bool
+	}{
+		{name: "alter index", sql: "alter index old_key set tablespace pg_default"},
+		{name: "reindex index", sql: "reindex index old_key", reindex: true},
+	} {
+		for _, rename := range []struct {
+			name, before, sql, table string
+			refused                  bool
+		}{
+			{name: "large to small constraint renames",
+				before: "alter table things add constraint old_key unique (id);\ncreate table ib_small (id integer constraint small_key unique);\ninsert into ib_small values (1)",
+				sql:    "alter table things rename constraint old_key to big_key;\nalter table ib_small rename constraint small_key to old_key",
+				table:  "ib_small"},
+			{name: "small to large constraint renames",
+				before: "alter table things add constraint big_key unique (id);\ncreate table ib_small (id integer constraint old_key unique);\ninsert into ib_small values (1)",
+				sql:    "alter table ib_small rename constraint old_key to small_key;\nalter table things rename constraint big_key to old_key",
+				table:  "things", refused: true},
+		} {
+			t.Run(statement.name+" after "+rename.name, func(t *testing.T) {
+				row := guardRow{before: []string{rename.before + ";\n" + snapshot},
+					pending: []string{rename.sql, statement.sql}, bound: guardBelowThings}
+				if rename.refused {
+					row.refused = []string{statement.name, "old_key", "things"}
+					row.measured, row.applied = true, 1
+				}
+				outcome := rig.run(t, row)
+				outcome.check(t, row)
+				if !rename.refused {
+					outcome.requireFilesKept(t)
+				}
+				var index, targetIndex, previousIndex uint32
+				var table, constraint string
+				var healthy, rebuilt bool
+				var bigBytes, smallBytes int64
+				if err := outcome.store.Pool.QueryRow(context.Background(), `select i.indexrelid, b.index_oid,
+					(select index_oid from ib_index_before where index_name = 'old_key'),
+					i.indrelid::regclass::text, k.conname,
+					i.indisvalid and i.indisready and i.indislive and i.indisunique,
+					c.relfilenode <> b.file, pg_total_relation_size('things'), pg_total_relation_size('ib_small')
+					from pg_index i join pg_class c on c.oid = i.indexrelid
+					join pg_constraint k on k.conindid = i.indexrelid and k.conrelid = i.indrelid
+					join ib_index_before b on b.table_oid = i.indrelid
+					where i.indexrelid = 'old_key'::regclass`).Scan(
+					&index, &targetIndex, &previousIndex, &table, &constraint, &healthy, &rebuilt, &bigBytes, &smallBytes); err != nil {
+					t.Fatalf("read the constraint-backed index after the run: %v", err)
+				}
+				if index != targetIndex || index == previousIndex || table != rename.table || constraint != "old_key" || !healthy {
+					t.Errorf("old_key is index %d on %s, constraint %q, healthy %t; want the original index %d on %s, not old_key's previous index %d",
+						index, table, constraint, healthy, targetIndex, rename.table, previousIndex)
+				}
+				if limit := outcome.store.LargeTableBytes(); bigBytes <= limit || smallBytes > limit {
+					t.Errorf("things has %d bytes and ib_small %d at bound %d; want things strictly above and ib_small at or below it", bigBytes, smallBytes, limit)
+				}
+				if statement.reindex && rebuilt != !rename.refused {
+					t.Errorf("old_key changed its file: %t; want %t", rebuilt, !rename.refused)
+				}
+			})
+		}
+	}
 }
 
 // A build on only a name is judged by the relation PostgreSQL resolves the name to right before

@@ -2255,7 +2255,6 @@ func textTreesPartitioned(more string, builds ...string) string {
 set local statement_timeout = '2s';
 create table public.text_trees_partitioned (
     sum bytea not null,
-    -- ATTACH needs the parent's columns to match the legacy table's types exactly.
     mode smallint not null,
     version integer not null,
     tree bytea not null,
@@ -2270,22 +2269,18 @@ alter index public.text_trees_partitioned_pkey rename to text_trees_pkey;
 alter table public.text_trees attach partition public.text_trees_legacy for values from (minvalue) to (11)`
 }
 
-// An attach of a partition above the bound under a parent the same run creates, 20261221081302's
-// shape, is decided right before it from the catalog: the parent's indexes, its primary key and
-// unique constraints and its builds under whatever names the run's renames gave them, against the
-// partition's valid indexes and the constraints they back. It applies where the partition holds
-// each, an index of an expression, of an include or of a sort order among them, also as the landed
-// 20261221081300, 20261221081301 and 20261221081302 run in one run under their own versions, which
-// AdmittedAnySize admits as written, and PostgreSQL then attaches the partition's own indexes and
-// builds none. It is refused at that statement, the run's first migration staying applied and the
-// parent gone with its migration, where the partition lacks one, holds it only as a plain index or
-// backs no constraint of its kind with it, where two indexes of the parent share a definition, and
-// where an earlier statement gave the parent a constraint the partition lacks; a do body's build of
-// the parent's index is refused at any size.
 func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *testing.T) {
 	t.Parallel()
 	const marker = "create table marker_attach (x integer)"
 	const sumConstraint = ",\n    constraint text_trees_partitioned_sum unique (sum, version)"
+	renamedTables := func(text, parent, partition string) string {
+		parentName := pgx.Identifier{parent}.Sanitize()
+		partitionName := pgx.Identifier{partition}.Sanitize()
+		return strings.Replace(text, "alter table public.text_trees attach partition public.text_trees_legacy",
+			"alter table public.text_trees rename to "+parentName+";\n"+
+				"alter table public.text_trees_legacy rename to "+partitionName+";\n"+
+				"alter table public."+parentName+" attach partition public."+partitionName, 1)
+	}
 	admitted := []struct {
 		row      guardRow
 		attached []string
@@ -2308,6 +2303,18 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 		{guardRow{name: "a parent index of a sort order the partition holds too", before: []string{guardTextTrees("create index text_trees_version_desc on text_trees (version desc)")},
 			pending: []string{textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_desc on public.text_trees_partitioned (version desc)")}},
 			[]string{"text_trees_legacy_pkey", "text_trees_version", "text_trees_version_desc"}},
+		{guardRow{name: "quoted index names with spaces", before: []string{guardTextTrees(`alter index text_trees_version rename to "child key"`)},
+			pending: []string{textTreesPartitioned("", `create index "parent key" on only public.text_trees_partitioned (version)`)}},
+			[]string{"child key", "text_trees_legacy_pkey"}},
+		{guardRow{name: "quoted index names with embedded quotes", before: []string{guardTextTrees(`alter index text_trees_version rename to "child""key"`)},
+			pending: []string{textTreesPartitioned("", `create index "parent""key" on only public.text_trees_partitioned (version)`)}},
+			[]string{`child"key`, "text_trees_legacy_pkey"}},
+		{guardRow{name: "quoted table names with spaces", before: []string{guardTextTrees()},
+			pending: []string{renamedTables(textTreesPartitioned("", textTreesByVersion), "parent table", "child table")}},
+			[]string{"text_trees_legacy_pkey", "text_trees_version"}},
+		{guardRow{name: "quoted table names with embedded quotes", before: []string{guardTextTrees()},
+			pending: []string{renamedTables(textTreesPartitioned("", textTreesByVersion), `parent"table`, `child"table`)}},
+			[]string{"text_trees_legacy_pkey", "text_trees_version"}},
 	}
 	refused := func(name, before, pending string, why ...string) guardRow {
 		return guardRow{name: name, before: []string{before}, pending: []string{marker, pending}, bound: guardEveryTable,
@@ -2321,8 +2328,20 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 			textTreesPartitioned("", textTreesByVersion, "create unique index text_trees_by_sum on public.text_trees_partitioned (sum, version)"), "text_trees_by_sum"),
 		refused("a unique constraint the partition holds only as a unique index", guardTextTrees("create unique index text_trees_sum on text_trees (sum, version)"),
 			textTreesPartitioned(sumConstraint, textTreesByVersion), "text_trees_partitioned_sum"),
+		refused("quoted index names with spaces and a different sort order", guardTextTrees(`alter index text_trees_version rename to "child key"`),
+			textTreesPartitioned("", `create index "parent key" on only public.text_trees_partitioned (version desc)`), "parent key", "PostgreSQL would build one"),
+		refused("quoted index names with embedded quotes and a different include", guardTextTrees(`alter index text_trees_version rename to "child""key"`),
+			textTreesPartitioned("", `create index "parent""key" on only public.text_trees_partitioned (version) include (mode)`), `parent"key`, "PostgreSQL would build one"),
+		{name: "quoted table names with spaces and a different access method", before: []string{guardTextTrees()}, bound: guardEveryTable,
+			pending: []string{marker, renamedTables(textTreesPartitioned("", "create index text_trees_by_version on only public.text_trees_partitioned using hash (version)"), "parent table", "child table")},
+			refused: []string{"attach partition", "child table", fixAttach, "text_trees_by_version", "PostgreSQL would build one"}, measured: true, applied: 1,
+			stands: standing(`"parent table"`, `"child table"`, "text_trees_partitioned", "text_trees_legacy")},
+		{name: "quoted table names with embedded quotes and a different expression", before: []string{guardTextTrees()}, bound: guardEveryTable,
+			pending: []string{marker, renamedTables(textTreesPartitioned("", "create index text_trees_by_version on only public.text_trees_partitioned ((version + 1))"), `parent"table`, `child"table`)},
+			refused: []string{"attach partition", `child"table`, fixAttach, "text_trees_by_version", "PostgreSQL would build one"}, measured: true, applied: 1,
+			stands: standing(`"parent""table"`, `"child""table"`, "text_trees_partitioned", "text_trees_legacy")},
 		refused("two parent indexes of one definition the partition holds twice", guardTextTrees("create index text_trees_version_again on text_trees (version)"),
-			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_again on public.text_trees_partitioned (version)"), "one definition"),
+			textTreesPartitioned("", textTreesByVersion, `create index "parent key again" on public.text_trees_partitioned (version)`), "one definition"),
 		refused("a unique constraint added to the parent after its create table", guardTextTrees(),
 			textTreesPartitioned("", textTreesByVersion, "alter table public.text_trees_partitioned add constraint text_trees_partitioned_sum unique (sum, version)"),
 			"text_trees_partitioned_sum", "PostgreSQL would build one"),
@@ -2337,9 +2356,9 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 			outcome := rig.run(t, a.row)
 			outcome.check(t, a.row)
 			rows, err := outcome.store.Pool.Query(context.Background(), `select c.relname::text, c.relispartition from pg_index i
-				join pg_class c on c.oid = i.indexrelid where i.indrelid = 'text_trees_legacy'::regclass order by 1`)
+				join pg_class c on c.oid = i.indexrelid where i.indrelid in (select inhrelid from pg_inherits) order by 1`)
 			if err != nil {
-				t.Fatalf("read the indexes of text_trees_legacy: %v", err)
+				t.Fatalf("read the partition's indexes: %v", err)
 			}
 			var indexes []string
 			var name string
@@ -2347,14 +2366,14 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 			if _, err := pgx.ForEachRow(rows, []any{&name, &attached}, func() error {
 				indexes = append(indexes, name)
 				if !attached {
-					t.Errorf("text_trees_legacy's index %s is attached to no index of text_trees", name)
+					t.Errorf("the partition's index %s is attached to no parent index", name)
 				}
 				return nil
 			}); err != nil {
-				t.Fatalf("read the indexes of text_trees_legacy: %v", err)
+				t.Fatalf("read the partition's indexes: %v", err)
 			}
 			if !slices.Equal(indexes, a.attached) {
-				t.Errorf("text_trees_legacy holds the indexes %q after the attach, want %q: PostgreSQL built what the partition lacked", indexes, a.attached)
+				t.Errorf("the partition holds the indexes %q after the attach, want %q: PostgreSQL built what the partition lacked", indexes, a.attached)
 			}
 		})
 	}

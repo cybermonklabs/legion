@@ -160,10 +160,9 @@ func (o OwableIndex) qualifiedTable() string { return o.Schema + "." + o.Table }
 // version order: the marked builds of the set Migrate applies, the embedded set or, in a test
 // process, the embedded set joined by WithExtraMigrations' files, less those whose index
 // RetiredIndexes retires, NoLongerOwedIndexes or WithNoLongerOwedIndexes lists, or a later
-// migration of the set drops. It reads with pgmigrate.ReadStatements each marked build, and each
-// later migration whose text, lower-cased, holds drop followed by index, by a comment or by white
-// space alone, and the build's index name or a Unicode escape (u&), since no other text can drop
-// it: a reading of the whole set costs a process about half a second of CPU and 66 MiB of
+// migration of the set drops. It reads with pgmigrate.ReadStatements each marked build and only
+// later migrations whose text could drop the index, accounting for quoted and Unicode-escaped
+// names: a reading of the whole set costs a process about half a second of CPU and 66 MiB of
 // allocations, which every process would spend as it starts, at the overdue check's first read. It
 // reads once per store and answers a copy of that reading. A run of MigrateSet over a set of its
 // own declares that set's builds by the same rule (applyMarkedBuild); the store's owed set stays
@@ -236,7 +235,8 @@ func (t *setTexts) dropsIndex(i int, index pgmigrate.RelationName) bool {
 		}
 	}
 	return text.lowered != "" &&
-		(strings.Contains(text.lowered, strings.ToLower(index.Name)) || strings.Contains(text.lowered, "u&")) &&
+		(strings.Contains(text.lowered, strings.ToLower(index.Name)) ||
+			strings.ContainsRune(index.Name, '"') || strings.Contains(text.lowered, "u&")) &&
 		slices.ContainsFunc(indexReadings.get(t.set[i].SQL, readIndexes).drops, index.Same)
 }
 
@@ -517,24 +517,12 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 	if step.spent >= step.budget {
 		return s.recordOwedByTheBudget(ctx, conn, step, migration, index, declare)
 	}
-	leftover, err := leftoverStands(ctx, conn, index)
-	if err != nil {
-		return stepReadError(locking, migration, err)
-	}
-	if leftover {
-		if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
-			return err
-		}
-		slog.Info("dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it",
-			"migration", migration.Name, "index", index.qualified(), "table", index.qualifiedTable())
-		return nil
-	}
 	left := step.budget - step.spent
 	bounded := locking
 	bounded.IndexBuildTimeout = max(left.Truncate(time.Millisecond), time.Millisecond)
 	started := s.clk().Now()
 	end := started.Add(left)
-	err = bounded.ExecNonTransactionalBefore(ctx, conn, migration, s.Pool.Config().BeforeConnect, func(ctx context.Context, conn *pgx.Conn) error {
+	err := bounded.ExecNonTransactionalBefore(ctx, conn, migration, s.Pool.Config().BeforeConnect, func(ctx context.Context, conn *pgx.Conn) error {
 		left := end.Sub(s.clk().Now()).Truncate(time.Millisecond)
 		if left < indexBuildBudgetFloor {
 			return errIndexBuildBudgetSpent
@@ -545,6 +533,14 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 		return nil
 	})
 	took := s.clk().Now().Sub(started)
+	if err == pgmigrate.ErrIndexBuildLeftover {
+		if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
+			return err
+		}
+		slog.Info("dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it",
+			"migration", migration.Name, "index", index.qualified(), "table", index.qualifiedTable())
+		return nil
+	}
 	step.spent += took
 	var timedOut *pgmigrate.LockTimeoutError
 	var deadlock *pgmigrate.GiveWayDeadlockError
@@ -572,16 +568,6 @@ func (s *Store) recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step 
 	slog.Info("dispatch: the step's index build budget is spent; recorded the index build as owed",
 		"migration", migration.Name, "index", index.qualified(), "table", index.qualifiedTable(), "budget", step.budget)
 	return nil
-}
-
-func leftoverStands(ctx context.Context, conn *pgx.Conn, index OwableIndex) (bool, error) {
-	var stands bool
-	if err := conn.QueryRow(ctx, `select exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = to_regclass($1) and c.relname = $2 and not i.indisvalid)`,
-		pgx.QueryExecModeExec, pgx.Identifier{index.Schema, index.Table}.Sanitize(), index.Index).Scan(&stands); err != nil {
-		return false, fmt.Errorf("read whether an INVALID index %s stands: %w", index.qualified(), err)
-	}
-	return stands, nil
 }
 
 func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {

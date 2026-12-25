@@ -443,7 +443,7 @@ func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pg
 	}
 	var b strings.Builder
 	for i, m := range g.atStep {
-		if !crossCheckedBlocks && !m.anySize && small[m.relation] {
+		if !g.plan.crossChecked && !m.anySize && small[m.relation] {
 			continue
 		}
 		if b.Len() == 0 {

@@ -20,6 +20,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
+  That ancestor anchors only inventory and target selection; migration comparisons use the push's previous tip, and release-order checks independently resolve the ancestor release tag.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
@@ -65,7 +66,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Leave `publish` off to build and scan the archives without creating a release.
   With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
   Use the published asset digests for Bazel's archive pins, not the build artifact names.
-  The scan checks named terms in binary and text files, including the public dependencies. It applies the hostname and proper-noun heuristics only to this repository's source.
+  The scan checks named terms in binary and text files, including the public dependencies.
+  It applies the hostname and proper-noun heuristics only to this repository's source.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 

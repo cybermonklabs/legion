@@ -144,6 +144,22 @@ var withoutOwableIndexes = os.Getenv(WithoutOwableIndexesEnv) == "1"
 // so no process builds the dropped indexes again.
 func WithoutOwableIndexes() bool { return withoutOwableIndexes }
 
+// DropOwableIndexes restores the index-free fixture state after a test applies more migrations.
+// With WithoutOwableIndexesEnv unset it changes nothing; otherwise it drops every standing index
+// of the store's owable set and verifies that none remains before the test reads the database.
+func DropOwableIndexes(t testing.TB, database *store.Store) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if err := dropOwableIndexes(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNoOwableIndexStands(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+}
+
 var templateSuffix = func() string {
 	if withoutOwableIndexes {
 		return "_no_owable"

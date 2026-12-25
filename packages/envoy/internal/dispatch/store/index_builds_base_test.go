@@ -118,6 +118,56 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	}
 }
 
+func TestOpenRefusesAnExtraBaselineThatOmitsTheEmbeddedBaselinesCoverage(t *testing.T) {
+	t.Parallel()
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("the embedded set: %v", err)
+	}
+	var older *pgmigrate.Migration
+	for i := len(embedded) - 1; i >= 0; i-- {
+		if embedded[i].Baseline != nil {
+			older = &embedded[i]
+			break
+		}
+	}
+	if older == nil {
+		t.Fatal("the embedded set holds no baseline")
+	}
+	const ordinaryName = "29991231000001_extra_covered.up.sql"
+	ordinary := fstest.MapFS{ordinaryName: {Data: []byte("select 1;\n")}}
+	loaded, err := pgmigrate.LoadBuilt(ordinary, ".")
+	if err != nil {
+		t.Fatalf("the ordinary extra migration: %v", err)
+	}
+	const baselineName = "29991231000002_extra_baseline.up.sql"
+	extra := fstest.MapFS{
+		ordinaryName: ordinary[ordinaryName],
+		baselineName: {Data: []byte(baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}, "select 1;\n"))},
+	}
+	if _, err := pgmigrate.LoadBuilt(extra, "."); err != nil {
+		t.Fatalf("the extra set on its own: %v", err)
+	}
+	const unreachable = "postgres://user@127.0.0.1:1/never-opened"
+	_, err = Open(context.Background(), unreachable, WithExtraMigrations(extra))
+	want := fmt.Sprintf("baseline %s does not cover %s as the older baseline %s does", baselineName, older.Baseline.Covers[0].Line(), older.Name)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Open with an individually valid extra baseline: %v; want the combined-set refusal %q before connecting", err, want)
+	}
+	combined, err := extendedMigrations(ordinary)
+	if err != nil {
+		t.Fatalf("the ordinary extra migration with the embedded set: %v", err)
+	}
+	if len(combined) != len(embedded)+1 || combined[len(combined)-1].Name != ordinaryName {
+		t.Fatalf("the combined set holds %d migrations; want %d with %s last", len(combined), len(embedded)+1, ordinaryName)
+	}
+	for i := range embedded {
+		if combined[i].AppliedAs != embedded[i].AppliedAs {
+			t.Errorf("the combined set records applied text %q for %s; want the embedded set's %q", combined[i].AppliedAs, embedded[i].Name, embedded[i].AppliedAs)
+		}
+	}
+}
+
 // Migrate and MigrateThrough apply the store's own set (migrationSet), which Open loads once for the
 // store: MigrateThrough of its first version applies that migration alone, and Migrate the rest.
 // The test gives an empty database's store a set of two migrations, so neither applies the
@@ -259,25 +309,14 @@ func TestABaselinesDropIndexLeavesAnEarlierMarkedBuildOwed(t *testing.T) {
 	}
 }
 
-// The owable read parses a later migration only where its lower-cased text holds drop, then white
-// space or a comment, then index, and the index's name or a Unicode escape (setTexts.dropsIndex),
-// and finds each drop the parse of every later text finds (readIndexes, which counts DROP INDEX
-// alone). Each row is one statement form, and the read must answer as the full parse does: a drop
-// of the index in each spelling and place PostgreSQL reads as its name, upper-case, quoted, a
-// Unicode escape, after a block or a line comment, concurrently, schema-qualified, beside another
-// index, and inside a do body; and no drop for a table, a schema, a rename, a string, a comment, an
-// escape string a do body executes, or another index whose name holds this one's. The read and the full
-// parse also agree on every marked build of the embedded set and each migration after it. The
-// control is a read without its lower-casing, its comment clauses or its u& clause, each of which
-// misses its row's drop.
 func TestTheOwableReadsFilterFindsEachDropTheFullParseFinds(t *testing.T) {
 	t.Parallel()
-	index := pgmigrate.RelationName{Name: "ib_spelled"}
-	full := func(sql string) bool {
+	full := func(sql string, index pgmigrate.RelationName) bool {
 		return slices.ContainsFunc(readIndexes(sql).drops, index.Same)
 	}
 	for _, row := range []struct {
 		later string
+		index string
 		drops bool
 	}{
 		{later: "drop index ib_spelled", drops: true},
@@ -300,10 +339,25 @@ func TestTheOwableReadsFilterFindsEachDropTheFullParseFinds(t *testing.T) {
 		{later: "alter table things rename to things_old"},
 		{later: "alter index ib_spelled set schema other"},
 		{later: "drop index ib_spelled_other"},
+		{later: `drop index "ib""quoted"`, index: `ib"quoted`, drops: true},
+		{later: `DROP INDEX IF EXISTS "ib""quoted"`, index: `ib"quoted`, drops: true},
+		{later: `drop index "Ib""Quoted"`, index: `Ib"Quoted`, drops: true},
+		{later: `drop index "ib""quoted"`, index: `Ib"Quoted`},
+		{later: `drop index if exists public."ib""quoted"`, index: `ib"quoted`, drops: true},
+		{later: `drop index if exists "public"."ib""quoted"`, index: `ib"quoted`, drops: true},
+		{later: `drop index if exists ib_other, "ib""quoted"`, index: `ib"quoted`, drops: true},
+		{later: `drop index U&"ib\0022quoted"`, index: `ib"quoted`, drops: true},
+		{later: `drop index if exists "ib""quoted_other"`, index: `ib"quoted`},
+		{later: `drop index if exists "ib""other"`, index: `ib"quoted`},
+		{later: `drop index if exists other."ib""quoted"`, index: `ib"quoted`},
+		{later: `drop index "Ib_Spelled"`, index: "Ib_Spelled", drops: true},
+		{later: "drop index ib_spelled", index: "Ib_Spelled"},
+		{later: `select 'drop index "ib""quoted"'`, index: `ib"quoted`},
 	} {
+		index := pgmigrate.RelationName{Name: cmp.Or(row.index, "ib_spelled")}
 		texts := &setTexts{set: []pgmigrate.Migration{{Version: 1, SQL: row.later}}}
-		if got, want := texts.dropsIndex(0, index), full(row.later); got != want || want != row.drops {
-			t.Errorf("%q: the owable read finds a drop of ib_spelled: %v, the full parse: %v, want %v", row.later, got, want, row.drops)
+		if got, want := texts.dropsIndex(0, index), full(row.later, index); got != want || want != row.drops {
+			t.Errorf("%q: the owable read finds a drop of %q: %v, the full parse: %v, want %v", row.later, index.Name, got, want, row.drops)
 		}
 	}
 	set, err := EmbeddedVersions()
