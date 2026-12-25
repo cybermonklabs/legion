@@ -211,15 +211,15 @@ func (k v2IssueListTextKey) name() string {
 
 var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
 
-func issueSeenV2(viewerParam string) func(alias string) string {
-	return func(alias string) string { return access.ProjectClause(alias+".project_key", viewerParam) }
-}
-
 func issueKeySeenV2(key, viewerParam string) string {
 	return access.ProjectClause(`split_part(`+key+`, '-', 1)`, viewerParam)
 }
 
-var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_descent", issuePriorityDescentSeedV2) + `, priority_inherited as (
+func issueSeenV2(viewerParam string) func(alias string) string {
+	return func(alias string) string { return access.ProjectClause(alias+".project_key", viewerParam) }
+}
+
+var issuePriorityFilterTermsV2WithAccess = refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"), issuePriorityDescentSeedV2) + `, priority_inherited as (
 		select key, level as priority from priority_descent where depth > 0
 	), priority_none as (
 		select i.key from issues i
@@ -249,6 +249,8 @@ const (
 
 const livePriorityIDArray = `array(select p.id from priority_nodes p where p.kind = '` + prioritystore.KindPriority +
 	`' and p.state = '` + prioritystore.StateLive + `')`
+
+const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and r.priority is not null and (r.priority = any($7::smallint[]) or $8::boolean)`
 
 var v2CutRoots = `v2_cut_roots as (
 		select unnest(array(
@@ -308,6 +310,15 @@ var issueChainWalksV2Stored = v2CutRoots + `, advances_tainted as (
 			select 1 from issues p join advances_tainted t on t.key = p.parent_key
 			where p.key = m.issue_key and t.priority = m.priority_id
 		  ))
+	), priority_tainted as (
+		select c.key, 0 as depth
+		from v2_cut_roots c
+		join issue_resolved r on r.issue_key = c.key
+		where r.priority_source is not null and ` + issuePriorityAskedV2 + `
+		union all
+		select c.key, t.depth + 1
+		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
+		where c.priority is null and t.depth < ` + parentDepthCapSQL + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
 	)`
 
 var issueListAdvancesFilterV2Stored = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
@@ -322,18 +333,30 @@ var issueListAdvancesFilterV2Stored = `((cardinality($11::text[]) = 0 and not $1
 		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
 
 func priorityStoredSideV2(drops bool) string {
-	name, asked := "priority_keys", priorityResolvedAskedV2
+	name, asked, cut := "priority_keys", priorityResolvedAskedV2, priorityCutAskedV2
 	if drops {
-		name, asked = "priority_drop", "("+asked+") is not true"
+		name, asked, cut = "priority_drop", "("+asked+") is not true", "("+cut+") is not true"
 	}
 	return name + ` as (
 		select r.issue_key as key
 		from issue_resolved r
-		where ` + asked + `
+		where ` + v2ReaderSeesEveryProject + ` and ` + asked + `
+		union all
+		select r.issue_key
+		from issue_resolved r
+		left join priority_tainted t on t.key = r.issue_key
+		where ` + v2ReaderCuts + ` and (cardinality($7::smallint[]) > 0 or $8::boolean)
+		  and ` + cut + `
 	)`
 }
 
 const priorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
+
+const priorityCutAskedV2 = `case
+			when r.priority_source is null then ` + priorityResolvedAskedV2 + `
+			when t.key is null then r.priority = any($7::smallint[])
+			else $8::boolean
+		  end`
 
 var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow, issueSeenV2("$19"))
 
@@ -426,7 +449,7 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	if k.pinned {
 		from = issuePlainPinnedFromV2(param(), k.filters.ProjectScan)
 	}
-	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2
+	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2WithAccess
 	if k.stored {
 		terms = issueChainFilterTermsV2Stored(k.drops)
 		from = `issues i
@@ -475,7 +498,7 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 	case k.filters.ProjectScan:
 		arm = issuePlainOneProjectFilterV2
 	}
-	last, with := issueListFiltersV2WithAccessParameters, `with recursive `+issueAdvancesFilterTermsV2+`, `+issuePriorityFilterTermsV2+`, `
+	last, with := issueListFiltersV2WithAccessParameters, `with recursive `+issueAdvancesFilterTermsV2+`, `+issuePriorityFilterTermsV2WithAccess+`, `
 	arms := issuePlainFilterArmsV2
 	switch {
 	case k.index:
@@ -552,7 +575,7 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 // create builds it, no write changes an issue's key or project_key (the issuecolumns rule), and a
 // project's key holds no hyphen (contracts.ProjectKeyPattern).
 func issueBoardRootsArmV2(roots, viewer string) string {
-	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + issueKeySeenV2(`i.parent_key`, viewer) + `)`
+	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + access.ProjectClause(`split_part(i.parent_key, '-', 1)`, viewer) + `)`
 }
 
 // issueBoardIndexArmsV2 answers roots=, claim=, unread=true and q= as issueBoardFilterArmsV2 does,
@@ -766,7 +789,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 	filterChainTerms := chainTerm("filter_chain", filterChainSeed) + `, filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
-		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
+		where ` + refs.IssuePrioritySeenOpen + ` and (cardinality($7::smallint[]) > 0 or $8::boolean)
 	), filter_priority as (
 		select c.start as key, max(c.priority) as priority
 		from filter_priority_chain c
@@ -861,7 +884,7 @@ func issueKeyedSummaryTerms(chain string) string {
 			` + issueComponentsModelJoin + `
 			where m.issue_key = o.owner_key
 		) cm
-	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
+	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOnSeen(chain) + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
 		where c.depth = 1 and c.seen_open
@@ -870,7 +893,7 @@ func issueKeyedSummaryTerms(chain string) string {
 
 var listingValuesSeenV2 = listingValues{
 	parent:          `parent_seen.parent_key`,
-	priorityColumns: refs.IssuePriorityResolved + `, case when ` + issueKeySeenV2(refs.IssuePrioritySource, "$19") + ` then ` + refs.IssuePrioritySource + ` end`,
+	priorityColumns: refs.IssuePriorityColumns,
 	repoColumns:     refs.IssueRepoColumns,
 }
 
