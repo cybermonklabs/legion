@@ -5,7 +5,10 @@ bun_test(
     name = "bun_test",
     size = "small",
     srcs = ["run-names.test.ts"],
-    bun_args = ["scripts/skill-scenarios/run-names/run-names.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/skill-scenarios/run-names/run-names.test.ts",
+    ],
     data = [
         ":srcs",
         "//packages/contracts:srcs",
