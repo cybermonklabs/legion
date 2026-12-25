@@ -471,7 +471,7 @@ func TestAProjectMadeLaterGetsItsPartitionThenItsIndex(t *testing.T) {
 	rig := newMovedMeaningRig(t, testServerOptions{movedVectorExactBound: 1}, "LATEA")
 	own := movedPosts(t, rig.database, rig.issue, rig.project, "The bobcat crossed the survey line at dawn.", "A bobcat was heard at night.")
 	const other = "LATEB"
-	others := movedPosts(t, rig.database, createInteractionIssue(t, rig.handler, other, "Shore gear", "Notes of the shore.").Key,
+	others := movedPosts(t, rig.database, movedMeaningIssue(t, rig.database, other),
 		other, "A bobcat walked the shore.", "The bobcat slept on the shore.")
 	requireCopiesIn(t, rig.database, "projects made after the migration", "moved_comment_vectors_default", append(own, others...)...)
 

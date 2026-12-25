@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -429,7 +428,16 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SafeDeleteHooks:       safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stopped := make(chan struct{})
+		var err error
+		go func() {
+			defer close(stopped)
+			err = documentService.Shutdown(ctx)
+		}()
+		storetest.AwaitStopped(t, "the document service's shutdown to return", stopped)
+		if err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -678,7 +686,7 @@ func waitBackgroundOf(t testing.TB, served *server) {
 		served.waitBackground()
 		close(waited)
 	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+	storetest.AwaitStopped(test, "the server's background work to end", waited)
 }
 
 func directServer(deps Deps) *server {

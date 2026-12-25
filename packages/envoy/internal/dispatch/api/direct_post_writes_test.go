@@ -114,9 +114,13 @@ func TestADirectPostCreateNeedsThePersonScope(t *testing.T) {
 // carries none. A create that recorded the person alone fails the first row.
 func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 	t.Parallel()
-	rig := newDirectPostRig(t)
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		directSession: {title: "alpha", capabilities: []string{"btw", "aside", "steer"}},
+	}, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.url, envoyTimeout: pastAnyRun, relay: true})
+	caller := newBrokerCaller(t)
 	token := "person-" + directSession
-	answer := personScopedTokenAnswer(rig.caller.jkt)
+	answer := personScopedTokenAnswer(caller.jkt)
 	answer.Session = outsideSession
 	rig.broker.Says(token, answer)
 	for _, row := range []struct {
@@ -125,7 +129,8 @@ func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 		withAct bool
 	}{
 		{"through the person's token an agent holds", func(text string) *httptest.ResponseRecorder {
-			return rig.asSession(t, token, http.MethodPost, "/api/v1/agents/"+directSession+"/comments", map[string]any{"body": text, "delivery": "steer"})
+			return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/agents/"+directSession+"/comments", token,
+				map[string]any{"body": text, "delivery": "steer"}))
 		}, true},
 		{"from the person's browser", func(text string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+directSession+"/comments", map[string]any{"body": text, "delivery": "steer"}, "alice")

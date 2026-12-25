@@ -111,8 +111,16 @@ func newMovedMeaningRig(t *testing.T, options testServerOptions, project string)
 	}
 	rig.handler, rig.database, rig.deps, rig.served = newRegisteredTestServer(t, options)
 	rig.database.TextVersionsReachMargin = asOfReachMargin
-	rig.issue = createInteractionIssue(t, rig.handler, project, "Survey gear", "Notes of the survey.").Key
+	rig.issue = movedMeaningIssue(t, rig.database, project)
 	return rig
+}
+
+func movedMeaningIssue(t *testing.T, database *store.Store, project string) string {
+	t.Helper()
+	issue := project + "-1"
+	writeBaseIssue(t, database, project, issue)
+	seedExec(t, database, "advance the project's issue number", `update projects set next_number = 2 where key = $1`, project)
+	return issue
 }
 
 func (rig *movedMeaningRig) recordPaths(paths map[string]store.MovedCommentVectorPath) {

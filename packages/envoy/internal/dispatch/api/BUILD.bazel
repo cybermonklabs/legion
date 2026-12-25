@@ -613,11 +613,12 @@ go_test_part(
         ],
         check = "//packages/envoy/scripts:database_skips_check",
         deadline = 60,
-        # Many of these tests clone a template other than Open's (a base release's schema, a
-        # broker's): each part makes its templates as its tests ask, side by side, and none ahead.
         env = dict(
             _API_ENV,
-            DISPATCH_TEST_TEMPLATES_ON_DEMAND = "1",
+            DISPATCH_TEST_TEMPLATES_ON_DEMAND = "" if name in [
+                "moved_post_meaning",
+                "moved_post_writes_and_attempts",
+            ] else "1",
         ),
         services = ["postgres"],
         shared = True,
