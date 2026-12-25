@@ -501,6 +501,29 @@ bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
 run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
 
+# INFRA-7548 tester's throwaway pair (never merged): load runs both sides in one container, one after the other.
+if [ "${1:-}" = load ] && [ -z "${ISSUE_LIST_PAIR_SIDE:-}" ]; then
+  pair_run=${ISSUE_LIST_RUN:?}
+  pair_root=${ISSUE_LIST_WORK:-/scratch}
+  pair_order=(base head)
+  [[ $pair_run != *-hb* ]] || pair_order=(head base)
+  pair_status=()
+  for pair_side in "${pair_order[@]}"; do
+    pair_rc=0
+    ISSUE_LIST_PAIR_SIDE=$pair_side ISSUE_LIST_SIDE=$pair_side ISSUE_LIST_WORK=$pair_root/$pair_side \
+      ISSUE_LIST_RUN=$pair_run-$pair_side bash "$job_dir/issue-list-run.sh" load || pair_rc=$?
+    pair_status+=("$pair_side=$pair_rc")
+    LOADTEST_ROOT=$pair_root/$pair_side/root bash "$job_dir/../stack.sh" stop || pair_status+=("stop-$pair_side-failed")
+    rm -rf -- "$pair_root/$pair_side/root"
+    df -h "$pair_root" >>"$pair_root/pair-df.txt" 2>&1 || true
+  done
+  printf 'order=%s\nstatus=%s\nended=%s\n' "${pair_order[*]}" "${pair_status[*]}" "$(date -u +%FT%TZ)" >"$pair_root/pair.txt"
+  cat -- "$pair_root/pair-df.txt" >>"$pair_root/pair.txt" 2>/dev/null || true
+  mkdir -p -- "$pair_root/gcloud-pair"
+  CLOUDSDK_CONFIG=$pair_root/gcloud-pair gcloud storage cp "$pair_root/pair.txt" "${ISSUE_LIST_BUCKET:?}/$pair_run/pair.txt" || true
+  exit 0
+fi
+
 
 stream_tests=(
   TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
