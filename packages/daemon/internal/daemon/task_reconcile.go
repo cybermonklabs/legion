@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -428,10 +429,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	}
 	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
 	for _, slot := range snapshot.Tasks {
-		task := definitions[slot.ID]
+		task, planned := definitions[slot.ID]
+		role := cmp.Or(slot.Role, task.Role)
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
-			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role), Type: task.Type,
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady, Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
+			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: role, Type: task.Type,
+			UndefinedRole: planned && task.RolePrompt == nil && !stepplan.IsLegionName(role),
+			Ready:         slot.Ready, LaunchReady: slot.LaunchReady, Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
 		})
 		slots[slot.Key] = slot
 	}

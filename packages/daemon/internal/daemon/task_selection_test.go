@@ -480,10 +480,12 @@ func TestTheTaskQueueStartsNoImplementationUntilDispatchsApprovalFact(t *testing
 	board := newSelectionBoard(t, r, issue)
 	build := selectionTask{id: "build", block: "block-build", role: "implementer", typ: "implementation"}
 	port := selectionTask{id: "port", block: "block-port", role: "porter", typ: "implementation"}
+	check := selectionTask{id: "check", block: "block-check", role: "checker"}
+	fuzz := selectionTask{id: "fuzz", block: "block-fuzz", role: "fuzzer", prompt: "Fuzz the parser."}
 	plan := selectionTask{id: "plan", block: "block-plan", role: "planner", typ: "planning"}
 	revision := board.set(func() {
 		board.planID = uuid.NewSHA1(uuid.NameSpaceOID, []byte(issue)).String()
-		board.plan = []selectionTask{build, port, plan}
+		board.plan = []selectionTask{build, port, check, fuzz, plan}
 		board.refuse = true
 	})
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
@@ -503,15 +505,22 @@ func TestTheTaskQueueStartsNoImplementationUntilDispatchsApprovalFact(t *testing
 	})
 	defer consumers.Close()
 	implementationTakes := func() string {
-		return fmt.Sprintf("%s took %d, %s took %d", build.id, board.took(build.block), port.id, board.took(port.block))
+		return fmt.Sprintf("%s took %d, %s took %d, %s took %d", build.id, board.took(build.block), port.id, board.took(port.block),
+			check.id, board.took(check.block))
+	}
+	held := func() bool {
+		return board.took(build.block) != 0 || board.took(port.block) != 0 || board.took(check.block) != 0
 	}
 
 	r.handled(r.publish(r.issueUpdated(issue, "in_progress", revision)))
 	if board.took(plan.block) == 0 {
 		t.Fatal("the snapshot that holds no approval fact: the planning task was never taken, so the queue never decided this snapshot")
 	}
-	if board.took(build.block) != 0 || board.took(port.block) != 0 {
-		t.Fatalf("the snapshot holds no approval fact, and an implementation task started: %s", implementationTakes())
+	if board.took(fuzz.block) == 0 {
+		t.Fatal("control: the snapshot that holds no approval fact: a role the plan defines with no type was never taken, want it taken as no implementation")
+	}
+	if held() {
+		t.Fatalf("the snapshot holds no approval fact, and an implementation task, or one whose role nothing defines and whose type nothing states, started: %s", implementationTakes())
 	}
 
 	revision = board.set(func() {
@@ -519,8 +528,8 @@ func TestTheTaskQueueStartsNoImplementationUntilDispatchsApprovalFact(t *testing
 			"cited": []any{map[string]any{"artifact_id": spec, "name": "spec.md", "version": 2, "approved": false}}}
 	})
 	r.handled(r.publish(r.issueUpdated(issue, "in_progress", revision)))
-	if board.took(build.block) != 0 || board.took(port.block) != 0 {
-		t.Fatalf("Dispatch says approval is required and not given, and an implementation task started: %s", implementationTakes())
+	if held() {
+		t.Fatalf("Dispatch says approval is required and not given, and an implementation task, or one whose role nothing defines and whose type nothing states, started: %s", implementationTakes())
 	}
 
 	revision = board.set(func() {
@@ -528,8 +537,8 @@ func TestTheTaskQueueStartsNoImplementationUntilDispatchsApprovalFact(t *testing
 			"cited": []any{map[string]any{"artifact_id": spec, "name": "spec.md", "version": 2, "approved": true}}}
 	})
 	r.handled(r.publish(r.approval(issue, spec, 2, revision, busPerson)))
-	if board.took(build.block) == 0 || board.took(port.block) == 0 {
-		t.Fatalf("Dispatch's approval fact arrived with its artifact.approved event, and an implementation task did not start: %s", implementationTakes())
+	if board.took(build.block) == 0 || board.took(port.block) == 0 || board.took(check.block) == 0 {
+		t.Fatalf("Dispatch's approval fact arrived with its artifact.approved event, and a task it held did not start: %s", implementationTakes())
 	}
 }
 

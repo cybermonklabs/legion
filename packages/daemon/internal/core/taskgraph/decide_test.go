@@ -123,3 +123,21 @@ func TestAnUnresolvedOpeningReferenceHoldsDefaultSelection(t *testing.T) {
 		t.Fatalf("decisions after resolving the opening reference = %+v, want a default plan", got)
 	}
 }
+
+func TestApprovalHoldsATaskWhoseRoleNothingDefinesAndWhoseTypeNothingStates(t *testing.T) {
+	t.Parallel()
+	slots := []Slot{
+		{Key: "undefined", Role: "checker", UndefinedRole: true, Ready: true},
+		{Key: "stated", Role: "checker", Type: "review", UndefinedRole: true, Ready: true},
+		{Key: "planned", Role: "fuzzer", Ready: true},
+		{Key: "build", Role: "implementer", Type: "implementation", Ready: true},
+	}
+	issue := Issue{Runnable: true, Admitted: true, Selected: true, Slots: slots}
+	if got, want := Decide(issue), []Action{{Kind: Launch, Task: "stated"}, {Kind: Launch, Task: "planned"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("decisions with no approval = %+v, want %+v: a role nothing defines with no type is held as an implementation", got, want)
+	}
+	issue.Approved = true
+	if got := Decide(issue); len(got) != len(slots) {
+		t.Fatalf("control: decisions once approved = %+v, want a launch of each of the %d tasks", got, len(slots))
+	}
+}
