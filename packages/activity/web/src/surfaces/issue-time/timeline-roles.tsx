@@ -34,7 +34,7 @@ export default function TimelineRoles({
   );
   const state = query.isPending ? "pending" : query.isError ? "error" : result?.time.state;
   return (
-    <section aria-label="Issue hours" data-state={state} className="grid gap-2 p-3">
+    <section aria-label="Issue hours" data-state={state} className="issue-hours grid gap-2 p-3">
       <h3 className="font-semibold">Issue hours</h3>
       {query.isPending && <p role="status">Loading issue hours…</p>}
       {query.isError &&

@@ -474,6 +474,16 @@ try {
   assert.match(singularIssueHours, /1 of 2 sessions/);
   await browser("click", 'section[aria-label="Issue hours"] details.coverage summary');
   await text("1 session not measured yet.");
+  const coverageOverhang = await evaluate(`(() => {
+    const panel = document.querySelector('section[aria-label="Issue hours"]');
+    const detail = panel.querySelector('details[open] .coverage-detail');
+    return detail.getBoundingClientRect().bottom -
+      panel.closest('[data-index]').getBoundingClientRect().bottom;
+  })()`);
+  assert.ok(
+    typeof coverageOverhang === "number" && coverageOverhang <= 1,
+    `Coverage extends ${coverageOverhang} px beyond the measured issue-hours lane`
+  );
   console.log("PASS /timeline redraw: a lane draws again when its data changes in place");
 } finally {
   await browser("close");
