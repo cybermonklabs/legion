@@ -256,7 +256,7 @@ func requireModuleVersion(t *testing.T, f *modfile.File, path, version string) {
 	t.Fatalf("root go.mod does not require %s@%s: %+v", path, version, f.Require)
 }
 
-func TestModuleMergeTidy(t *testing.T) {
+func TestModuleMergeSecondTidy(t *testing.T) {
 	t.Parallel()
 	f := newModuleMergeFixture(t)
 	f.mapCommit(t)
