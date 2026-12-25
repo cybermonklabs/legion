@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  The worker image pins `leak-check-v80`, in place of `leak-check-v72`. A pod on it differs in these ways:
+
+  - A push from a clone made with `--filter=blob:none` that holds a conflicted merge can pass the check. The history scan reads such a clone, which it could not on `leak-check-v72`. While the git the check watches computes the merge's diff on its own CPU, the check waits up to 600 s after git's last output or pack data, where it stopped git at 120 s and blamed the remote. A remote that sends nothing, or only keepalives, still makes the check exit 2.
+  - When the install a pod's launcher made holds `gitleaks-build/gitleaks`, the launcher tells each role it starts that file as `PUBLIC_LEAK_CHECK_GITLEAKS`. That gitleaks starts under an address-space limit (`prlimit --as`) of 2 GiB, where the gitleaks release exits 2 before it reads a line. The check runs the file only when its bytes have the build's or the release's pinned sha256, and runs the bytes it checked, so a missing file or other bytes make the check exit 2. The image's own `PUBLIC_LEAK_CHECK_GITLEAKS` stays the release at `/usr/local/bin/gitleaks`, for containers where no launcher installed the check, such as images built on this one that bake the check in.
+  - The rule `url-signature` matches the parameter names `X-Goog-Signature` and `X-Amz-Signature` in any letter case, so a signed link as `gcloud storage sign-url` writes it (`x-goog-signature=`) is refused, where `leak-check-v72` passed it, except in the known gap below. A refusal by `url-signature`, `microsoft-teams-webhook` or `jwt-base64` prints no part of the match.
+  - When the destination advances after a fetch, the pre-push check skips history already on the destination's default branch, once it has fetched and checked that branch's tip. A commit held only by a local tracking ref is still scanned.
+  - In a clone with 8,192 or more pack indexes, when the destination advertises 512 or more object ids, the pre-push check gives its first lookup of those ids 12 s. If the lookup times out, it lists the local objects once and looks up only the ids it found; if the list fails, it runs the whole lookup. Which commits it skips does not change.
+  - A tar archive whose PAX name is cut short has its regular files scanned, a PAX record the check admits is scanned whole, and an archive scan that stops part way is refused.
+  - In a public release asset, a match is passed only when a sha256 the check lists for that rule covers the match, or the match and the bytes it requires around it (public compiler and library text). A finding in decoded text is never passed this way.
+
+  Known gap, unchanged since `leak-check-v76`, whose `gitleaks.toml` is the same file: a signed URL, an Azure SAS link included, is passed when it stands within 1,000 characters, with no `<` or `>`, between a quoted `X-Goog-Signature` or `X-Amz-Signature` name and a `value="…"` of 32 or more of one lower-case letter from a to f, in either order. For `<input name="X-Goog-Signature" title="https://storage.googleapis.com/b/o?X-Goog-Signature=<64 hex>" value="<32 × f>">`, `leak-check-v80` exits 0.
+
+  Update `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) with the worker image. The five manifest files now hash to `064afa1818ee8933f786012fb3303a049c8ef1fc3478bc6080f3af4e4bc186b8`.
+time: 2026-12-25T12:27:39Z
+custom:
+  Issue: INFRA-3355

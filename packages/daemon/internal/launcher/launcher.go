@@ -835,6 +835,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = metadataEnv(env, m.metadataAddress)
 	env = watchmanEnv(env, m.watchmanSock)
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
+	env = gitleaksEnv(env, m.check.installedGitleaks())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	process, err := m.command(command, env)
 	if err != nil {
