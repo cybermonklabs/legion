@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -204,6 +205,53 @@ func setupMoveTools(t *testing.T, modules string) {
 	}
 	t.Setenv("GOCACHE", cache)
 	t.Setenv("CGO_ENABLED", "0")
+	standardLibrary.once.Do(func() {
+		start := time.Now()
+		standardLibrary.err = servesStandardLibrary(t.Context(), filepath.Dir(cache))
+		t.Logf("checked that the seeded GOCACHE serves the public standard library in %s", time.Since(start).Round(time.Millisecond))
+	})
+	if standardLibrary.err != nil {
+		t.Fatal(standardLibrary.err)
+	}
+}
+
+var standardLibrary struct {
+	once sync.Once
+	err  error
+}
+
+func servesStandardLibrary(ctx context.Context, dir string) error {
+	list := func(args ...string) ([]string, error) {
+		cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+			"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("go list %s: %w\n%s", args[0], err, stderr.String())
+		}
+		return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' }), nil
+	}
+	packages, err := list("-e", "-f", "{{if not .Error}}{{.ImportPath}}{{end}}", "std")
+	if err != nil {
+		return err
+	}
+	public := slices.DeleteFunc(packages, func(p string) bool {
+		return strings.HasPrefix(p, "vendor/") || slices.Contains(strings.Split(p, "/"), "internal")
+	})
+	stale, err := list(append([]string{"-deps", "-f", "{{if .Stale}}{{.ImportPath}}:{{.StaleReason}}{{end}}"}, public...)...)
+	if err != nil {
+		return err
+	}
+	if len(stale) > 0 {
+		path, reason, _ := strings.Cut(stale[0], ":")
+		return fmt.Errorf("the seeded GOCACHE does not serve the standard library that a map can import: %d packages are stale, first %s (%s): "+
+			"the declared prebuilt standard library (LEGION_REGISTRY_GO_STDLIB) is missing or is not a -trimpath, CGO_ENABLED=0 build for this Go, "+
+			"so each map's go run would compile the standard library", len(stale), path, reason)
+	}
+	return nil
 }
 
 func declaredGo(t *testing.T, modules string) {
