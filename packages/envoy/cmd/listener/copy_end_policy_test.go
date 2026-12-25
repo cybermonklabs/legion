@@ -201,7 +201,7 @@ func TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal(t *testing.T
 		topic, input := rig.bandForward(t, role, "the input")
 		rig.deliver(t, topic, input)
 		if got := attempts.Load(); got < 2 {
-			t.Fatalf("the dead letter was published %d times, want it tried again within the forward's bound", got)
+			t.Fatalf("the dead letter was published %d times, want it tried again within the end's bound", got)
 		}
 		requireUnaccounted(t, rig, "origin_too_large", "end_unsent", input)
 	})

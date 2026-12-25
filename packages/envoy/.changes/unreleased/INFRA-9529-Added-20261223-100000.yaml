@@ -13,9 +13,8 @@ body: |-
   `Envoy-Origin-Subject`, which no route takes from a caller. A message on the broker's lane or the
   notice lane reaches a session only under its writer's `Nats-Msg-Id` form and never as a direct
   get's answer, counted by `envoy_lane_messages_refused_total{reason,path}`; its raw header block
-  must have canonical CRLF lines and one `Nats-Msg-Id`. Dispatch reads a delivery recorded on
-  Dispatch's form with a well-formed project and session as the session's, and the event store's
-  reader drops the copies on Dispatch's form and the merge-state form.
+  must have canonical CRLF lines and one `Nats-Msg-Id`. While a hand-over is pending, unread mail on
+  a replaced session's own forms raises the pending line as mail on its agent subject does.
 time: 2026-12-23T10:00:00Z
 custom:
     Issue: INFRA-9529

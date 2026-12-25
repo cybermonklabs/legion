@@ -970,7 +970,7 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 // unsplit where splitting it over the Dispatch families would push the consumer's create request
 // past the server's max payload. That follow is wider than its split only inside Dispatch's form
 // lane, where the relay withholds every other session's form, so outside the lanes the consumer
-// still takes what main's reduction of its follows takes. The server refuses overlapping filters,
+// still takes what the reduction of its follows takes. The server refuses overlapping filters,
 // and merging the follow with the session's own Dispatch form would widen outside the lane, so the
 // consumer leaves out its own Dispatch form wherever the follow overlaps it; the follow still
 // carries the own-form copies it covers. The bound is weighed with the longest name and the largest

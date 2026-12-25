@@ -358,9 +358,9 @@ again as the successor's principal, and the successor was told once),
 dead letter to its sender and no expiry notice to Dispatch, so nobody is told: the ERROR
 `listener ended a kept role message it cannot forward` under `kind` `no_sender`,
 `dispatch_no_notice` or `end_unsent` and `reason` `too_large` or `origin_too_large`; an end that a
-dead letter, an expiry notice or the holder's current copy accounts for raises none, nor does an
-hour-end drop, a key conflict or a delivery-mode refusal, which
-`envoy_role_kept_expired_unaccounted_total` still counts) and
+dead letter, an expiry notice or the holder's current copy accounts for raises none, and nor does
+the end of a copy nobody is told of at the end of its hour, at a key conflict or at a
+delivery-mode refusal, which only `envoy_role_kept_expired_unaccounted_total` counts) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
