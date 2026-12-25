@@ -6,7 +6,6 @@ import { MemoryRouter } from "react-router-dom";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
-import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { AuthGate } from "./app";
@@ -256,7 +255,7 @@ export async function expectBobOnFreshLoad(bob: SavedDeleteFixture) {
   for (const [name, bytes] of kept) window.sessionStorage.setItem(name, bytes);
   const app = renderApp();
   try {
-    await screen.findByText(wholeText("Signed in as bob"));
+    await screen.findByRole("link", { name: "bob", exact: true });
     await expectSavedDeleteVisible(app.queryClient, bob);
     expect(
       writesOf(app.queryClient)

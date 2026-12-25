@@ -89,7 +89,7 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
     const app = renderApp();
     try {
       try {
-        await screen.findByText(wholeText("Signed in as alice"));
+        await screen.findByRole("link", { name: "alice", exact: true });
         await expectSavedDeleteVisible(app.queryClient, alice);
         expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
         expect(deleteBytes(bob.key)).toBe(bob.raw);
@@ -197,7 +197,7 @@ test("a second whoami observer cannot leave the former login's Delete saved", as
   });
   const app = renderApp();
   try {
-    await screen.findByText(wholeText("Signed in as alice"));
+    await screen.findByRole("link", { name: "alice", exact: true });
     await expectSavedDeleteVisible(app.queryClient, alice);
     const other = renderHook(() =>
       useQuery({ ...whoAmIQuery(), staleTime: Infinity }, app.queryClient)
@@ -206,7 +206,7 @@ test("a second whoami observer cannot leave the former login's Delete saved", as
       expect(other.result.current.data?.login).toBe("alice");
       login = "bob";
       await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-      await screen.findByText(wholeText("Signed in as bob"));
+      await screen.findByRole("link", { name: "bob", exact: true });
       expect(other.result.current.data?.login).toBe("bob");
       await expectSavedDeleteVisible(app.queryClient, bob);
       expect(screen.queryByText(new RegExp(alice.label))).not.toBeInTheDocument();
@@ -245,7 +245,7 @@ test.each([
     });
     const app = renderApp();
     try {
-      await screen.findByText(wholeText("Signed in as alice"));
+      await screen.findByRole("link", { name: "alice", exact: true });
       let first = http.requests.length;
       const refreshedIdentity = () => refresh.promise.then((answer) => answer.clone());
       if (!earlier) who = refreshedIdentity;
@@ -311,7 +311,7 @@ test.each([
       expect(pressed.raw()).toBe(ended);
       who = () => identityAnswer("alice");
       await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-      await screen.findByText(wholeText("Signed in as alice"));
+      await screen.findByRole("link", { name: "alice", exact: true });
       await waitFor(() => expect(pendingDeleteRow(pressed.id)).toHaveTextContent("Sign in again."));
       await afterFrameAndTasks();
       expect(pressed.raw()).toBe(ended);
