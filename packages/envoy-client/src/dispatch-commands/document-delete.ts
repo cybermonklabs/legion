@@ -19,12 +19,12 @@ function documentNames(resolved: ResolvedArtifact): {
   const named = `${artifact.name} (${artifact.slug}) of`;
   if (owner.kind === "project") {
     return {
-      args: { project: owner.project, artifact: artifact.slug },
+      args: { project: owner.project, artifact: artifact.id },
       text: `${named} ${documentLabel(owner.project, artifact.slug)}`,
     };
   }
   const issue = resolved.issue?.key ?? owner.issue;
-  return { args: { issue, artifact: artifact.slug }, text: `${named} ${issue}` };
+  return { args: { issue, artifact: artifact.id }, text: `${named} ${issue}` };
 }
 
 export async function artifactDeleteCommand(context: CommandContext): Promise<DispatchToolResult> {

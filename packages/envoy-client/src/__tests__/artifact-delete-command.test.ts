@@ -440,7 +440,7 @@ describe("dispatch artifact-delete", () => {
     expect(requests).toContain("GET /api/v1/artifacts/runbook-3/text");
   });
 
-  test("a repeated delete when restore is available keeps the first mark and offers its restore", async () => {
+  test("repeat delete keeps the mark and its restore command bypasses a live name collision", async () => {
     markedDeleteEnabled = true;
     deletedBefore("design-2");
     const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design-2"]);
@@ -457,6 +457,14 @@ describe("dispatch artifact-delete", () => {
     expect(stored("design-2")).toMatchObject({
       deleteCount: 1,
       deleted: { at: DELETED_AT, by: { id: "ses-other" } },
+    });
+    documents.push({
+      id: "other-4",
+      slug: "design-md-2",
+      name: "design-md",
+      kind: "doc",
+      primary: false,
+      issue: "DSP-1",
     });
 
     const restore = suggestedCommand(deleted.stdout, "artifact-restore");
