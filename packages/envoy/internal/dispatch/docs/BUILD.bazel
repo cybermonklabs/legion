@@ -474,6 +474,7 @@ go_test(
         "room_catch_up_test.go",
         "room_change_test.go",
         "room_door_test.go",
+        "room_handle_lifecycle_test.go",
         "room_handover_test.go",
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
