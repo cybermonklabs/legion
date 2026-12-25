@@ -265,16 +265,16 @@ func (a *Admission) deferFlowRoot(ctx context.Context, tx pgx.Tx, gate *flowPass
 	return true, a.store.SetFlowRestartOwed(ctx, tx, root.Key, true)
 }
 
-func (a *Admission) returnUntargetedRestarts(ctx context.Context, tx pgx.Tx, line []record.LineEntry, issues []record.Issue,
+func (a *Admission) returnUntargetedRestarts(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	facts record.LineFacts, gate *flowPassGate, held func(string) bool,
 ) (bool, error) {
 	wrote := false
-	for _, entry := range line {
-		if entry.Kind != record.LineFirstPhase || !entry.Issue.FlowRestartOwed || gate.targets(entry.Issue) || held(entry.Issue.Tree) {
+	for _, issue := range issues {
+		if !issue.FlowRestartOwed || record.OwesRankedRestart(issue) || gate.targets(issue) || held(issue.Tree) {
 			continue
 		}
 		wrote = true
-		if err := a.store.SetFlowRestartOwed(ctx, tx, entry.Issue.Key, false); err != nil {
+		if err := a.store.SetFlowRestartOwed(ctx, tx, issue.Key, false); err != nil {
 			return wrote, err
 		}
 	}
