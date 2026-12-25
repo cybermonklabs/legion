@@ -115,7 +115,7 @@ func TestAHeldRunAfterATopologyRunKeepsItsKeys(t *testing.T) {
 }
 
 // Each update names the resource version its writer read, so a write another writer's overtook is
-// refused, not landed over that writer's keys, and a held run reads the record and writes again.
+// refused, not landed over that writer's keys, and either run reads the record and writes again.
 // Each case lands one writer's update between the other's read and update.
 func TestTwoRacingWritersLoseNoKey(t *testing.T) {
 	t.Parallel()
@@ -183,10 +183,11 @@ func TestTwoRacingWritersLoseNoKey(t *testing.T) {
 				t.Errorf("the held run's end: superseded %t, %v", superseded, err)
 			}
 		})
-		require.ErrorIs(t, r.job.Start(r.ctx, digest, holdOf(r.job)), topologyrecord.ErrConflict)
-		require.Equal(t, "passed", r.data()["result"])
 		require.NoError(t, r.job.Start(r.ctx, digest, holdOf(r.job)))
 		requireAll(t, r)
+		require.Equal(t, r.job.ID, r.data()["run-id"])
+		require.Equal(t, digest, r.data()["digest"])
+		require.NotContains(t, r.data(), "result", "the held run's result stands under the Job's id")
 	})
 
 	t.Run("the held run starts inside the Job's end", func(t *testing.T) {
@@ -206,6 +207,40 @@ func TestTwoRacingWritersLoseNoKey(t *testing.T) {
 		require.NotContains(t, r.data(), "failure")
 		endHeld(t, held, topologyrecord.Outcome{}, heldKeys)
 		requireAll(t, r)
+	})
+
+	t.Run("the held run ends inside the Job's end", func(t *testing.T) {
+		r := begin(t)
+		held := startHeld(t, r.api)
+		require.NoError(t, r.job.Start(r.ctx, digest, holdOf(r.job)))
+		r.raceNextUpdate(func() {
+			if superseded, err := held.End(r.ctx, topologyrecord.Outcome{}, heldKeys); err != nil || !superseded {
+				t.Errorf("the held run's end: superseded %t, %v", superseded, err)
+			}
+		})
+		superseded, err := r.job.End(r.ctx, refusal)
+		require.NoError(t, err)
+		require.False(t, superseded)
+		requireAll(t, r)
+		require.Equal(t, r.job.ID, r.data()["run-id"])
+		require.Equal(t, "refused", r.data()["result"])
+	})
+
+	t.Run("the Job ends inside the held run's end", func(t *testing.T) {
+		r := begin(t)
+		held := startHeld(t, r.api)
+		require.NoError(t, r.job.Start(r.ctx, digest, holdOf(r.job)))
+		r.raceNextUpdate(func() {
+			if superseded, err := r.job.End(r.ctx, refusal); err != nil || superseded {
+				t.Errorf("the Job's end: superseded %t, %v", superseded, err)
+			}
+		})
+		superseded, err := held.End(r.ctx, topologyrecord.Outcome{}, heldKeys)
+		require.NoError(t, err)
+		require.True(t, superseded)
+		requireAll(t, r)
+		require.Equal(t, r.job.ID, r.data()["run-id"])
+		require.Equal(t, "refused", r.data()["result"])
 	})
 
 	t.Run("another writer's key lands inside the held run's end", func(t *testing.T) {
