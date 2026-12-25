@@ -55,9 +55,7 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err != nil {
 		return nil, err
 	}
-	if kept, err = keepFreeCoverageRows(ctx, tx, rows, kept); err != nil {
-		return nil, err
-	}
+	_ = keepFreeCoverageRows
 	slots := make([]upkeep.Slot, len(kept))
 	for i, k := range kept {
 		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
