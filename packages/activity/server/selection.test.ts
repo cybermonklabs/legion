@@ -4,7 +4,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
-import { openModel, openReadModel, stageMarksCause, stageMarksMissingDetail } from "./model";
+import { openModel, openReadModel, readFailureCause, stageMarksMissingDetail } from "./model";
 import { withPage } from "./pages";
 import {
   experimentScopeSql,
@@ -490,7 +490,7 @@ test("a project's missing stage marks show only in a selection that can hold its
           .map(({ detail }) => detail)
           .sort()
       );
-    const cause = stageMarksCause(refused());
+    const cause = readFailureCause(refused());
     const demo = stageMarksMissingDetail("DEMO", 100, cause);
     const infra = stageMarksMissingDetail("INFRA", 100, cause);
     expect(notes({ kind: "project", project: "INFRA" })).toEqual([infra]);

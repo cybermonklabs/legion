@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
 import { HttpError } from "./http";
-import { type ReadModel, stageMarksMissingStart } from "./model";
+import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
 import { belongingPeriods } from "./model/session-spans";
 
 export type Bindings = Record<string, number | string | null>;
@@ -151,6 +151,29 @@ export function readHostCoverage(
 
 export function iso(ms: number): string {
   return new Date(ms).toISOString();
+}
+
+/**
+ * Says on a surface page's receipt how its own data stands (see surface-steps.ts): from when it
+ * is and why, when it was not prepared in the receipt's generation; and from which UTC day it is
+ * complete, when a first fill is still loading earlier days inside the window.
+ */
+export function markSurfaceAge(
+  receipt: Receipt,
+  preparation: SurfacePreparation | null,
+  windowFrom: number = Date.parse(receipt.window.from)
+): Receipt {
+  if (preparation === null) return receipt;
+  const behind = preparation.generation !== receipt.generation;
+  const loading = preparation.completeFrom !== null && preparation.completeFrom > windowFrom;
+  if (!behind && !loading) return receipt;
+  receipt.surfaceData = {
+    dataFrom: behind && preparation.observedAt !== null ? iso(preparation.observedAt) : null,
+    reason: behind ? (preparation.reason ?? "the last refresh did not prepare it") : null,
+    completeFrom:
+      loading && preparation.completeFrom !== null ? iso(preparation.completeFrom) : null,
+  };
+  return receipt;
 }
 
 export function staleGeneration(): HttpError {
