@@ -7,6 +7,9 @@ body: |-
     with a timestamped version now also widens `schema_version.version` to bigint where the search
     path puts another schema ahead of the one that holds schema_version, rather than failing to
     record its version with `integer out of range (SQLSTATE 22003)`.
+    Each migration transaction now runs at read committed, so where the database's default isolation
+    is `repeatable read`, daemons that start together on an empty database or on one with a pending
+    migration no longer apply a migration again and fail with SQLSTATE 42P07.
 time: 2026-12-24T23:49:04Z
 custom:
     Issue: pr13672

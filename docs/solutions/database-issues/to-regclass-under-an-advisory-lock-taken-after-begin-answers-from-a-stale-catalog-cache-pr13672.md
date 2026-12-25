@@ -14,7 +14,7 @@ problem_type: database_issue
 component: database
 severity: high
 symptoms:
-  - "Every runner but the first that migrates one empty database at once fails: apply migration 0001_init.up.sql: ERROR: relation \"schema_version\" already exists (SQLSTATE 42P07)"
+  - "Runners after the first that migrate one empty database at once fail: apply migration 0001_init.up.sql: ERROR: relation \"schema_version\" already exists (SQLSTATE 42P07)"
 root_cause: concurrency
 resolution_type: code_fix
 related_issues:
@@ -94,7 +94,7 @@ The files below are in the PostgreSQL repository, not this one.
   on main a4651cf727f2: 6 rounds of 4 processes on `migrations.All()[:3]` gave 18 errors, 3 in
   each round, all `relation "schema_version" already exists (SQLSTATE 42P07)`
   (`TestConcurrentMigratesOfAnEmptyDatabaseApplyEachMigrationOnce`). With the check reading
-  `pg_tables`, it gave 0. sjawhar/legion#13672 fixes this; the fix is pending merge.
+  `pg_tables`, it gave 0. sjawhar/legion#13672 fixes this.
 - Control for the mechanism: main's runner with its start-up read removed (`recorded = nil` in
   place of `recordedVersions`) passes the same test with 0 errors. The stale entry therefore comes
   from that earlier read on the same backend.
