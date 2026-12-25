@@ -25,8 +25,9 @@ type roomServer struct {
 }
 
 type closeGate struct {
-	sem     *semaphore.Weighted
-	holders int
+	sem       *semaphore.Weighted
+	holders   int
+	fenceLoad bool
 }
 
 func (g *closeGate) LockContext(ctx context.Context) error { return g.sem.Acquire(ctx, math.MaxInt64) }
@@ -70,12 +71,13 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 		if err := r.lockCloseGate(ctx, room, gate); err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
-			gate.Unlock()
-			return err
-		}
-		err := try()
-		gate.Unlock()
+		err := func() error {
+			defer gate.Unlock()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return try()
+		}()
 		if !errors.Is(err, websocket.ErrRoomInUse) {
 			return err
 		}
@@ -149,14 +151,23 @@ func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.
 	return false, err
 }
 
-func (r *roomServer) closeOwned(ctx context.Context, room string, owns func(*crdt.Doc) bool, after func(error) error) error {
+func (r *roomServer) closeOwned(ctx context.Context, room string, waitForLoad bool, owns func(*crdt.Doc) bool, after func(error) error) error {
 	return r.closeWhenFree(ctx, room, func() error {
+		// The provider closes by name. Refuse new loads before selecting the
+		// room so a replacement cannot become ready between selection and close.
+		r.fenceRoomLoad(room, true)
+		defer r.fenceRoomLoad(room, false)
 		live := r.GetDoc(room)
 		if !owns(live) {
 			return nil
 		}
-		err := r.closeHeld(room, func() error { return r.closeLoaded(ctx, room, live) })
-		if ctx.Err() != nil && r.GetDoc(room) != live {
+		err := r.closeHeld(room, func() error {
+			if r.GetDoc(room) != live || (live == nil && !waitForLoad) {
+				return websocket.ErrRoomNotFound
+			}
+			return r.Server.CloseRoomContext(ctx, room, true)
+		})
+		if live != nil && ctx.Err() != nil && r.GetDoc(room) != live {
 			err = nil
 		}
 		if errors.Is(err, websocket.ErrRoomInUse) {
@@ -164,25 +175,6 @@ func (r *roomServer) closeOwned(ctx context.Context, room string, owns func(*crd
 		}
 		return after(err)
 	})
-}
-
-type roomCloseContextKey struct{}
-
-func (r *roomServer) closeLoaded(ctx context.Context, room string, live *crdt.Doc) error {
-	if live == nil || r.GetDoc(room) != live {
-		return websocket.ErrRoomNotFound
-	}
-	closing := withResidentRoom(context.WithValue(ctx, roomCloseContextKey{}, true))
-	closeErr := websocket.ErrRoomNotFound
-	err := r.Server.Apply(closing, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		if live == doc {
-			closeErr = r.Server.CloseRoomWithinContext(ctx, room, doc, true)
-		}
-	})
-	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return err
-	}
-	return closeErr
 }
 
 func (r *roomServer) holdOpen(room string, doc *crdt.Doc) (release func(), open bool) {
@@ -221,4 +213,17 @@ func (r *roomServer) releaseGate(room string, gate *closeGate) {
 	if gate.holders == 0 {
 		delete(r.gates, room)
 	}
+}
+
+func (r *roomServer) fenceRoomLoad(room string, fenced bool) {
+	r.gatesMu.Lock()
+	defer r.gatesMu.Unlock()
+	r.gates[room].fenceLoad = fenced
+}
+
+func (r *roomServer) roomLoadFenced(room string) bool {
+	r.gatesMu.Lock()
+	defer r.gatesMu.Unlock()
+	gate := r.gates[room]
+	return gate != nil && gate.fenceLoad
 }

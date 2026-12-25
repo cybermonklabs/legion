@@ -119,6 +119,9 @@ func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room str
 	if residentOnly, _ := ctx.Value(residentRoomContextKey{}).(bool); residentOnly {
 		return nil, websocket.ErrRoomNotFound
 	}
+	if a.service.srv.roomLoadFenced(room) {
+		return nil, websocket.ErrTooManyRooms
+	}
 	return a.LoadDoc(room)
 }
 
@@ -341,9 +344,6 @@ func (s *Service) allowWriteInject(ctx context.Context, info websocket.InjectInf
 }
 
 func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, open *bool) error {
-	if info.Op == websocket.OpApply && ctx.Value(roomCloseContextKey{}) != nil {
-		return nil
-	}
 	if err := s.refuseIfRebuilding(info.Room); err != nil {
 		return err
 	}

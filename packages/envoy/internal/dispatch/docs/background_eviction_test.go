@@ -179,7 +179,7 @@ func TestAColdSocketRetriesAfterItsRoomsBackgroundClose(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				done <- service.srv.closeOwned(ctx, room, func(doc *crdt.Doc) bool {
+				done <- service.srv.closeOwned(ctx, room, false, func(doc *crdt.Doc) bool {
 					return doc == live
 				}, func(err error) error { return service.forgetEvicted(room, nil, err) })
 			}()
@@ -249,7 +249,7 @@ func TestABackgroundCloseDoesNotAcquireTheDocumentLock(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- service.srv.closeOwned(ctx, room, func(doc *crdt.Doc) bool { return doc == live }, func(err error) error { return err })
+		done <- service.srv.closeOwned(ctx, room, false, func(doc *crdt.Doc) bool { return doc == live }, func(err error) error { return err })
 	}()
 	err, returned := testwait.Within(done, time.Second+500*time.Millisecond)
 	if !returned || err != nil {

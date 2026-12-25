@@ -1943,7 +1943,7 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 func (s *Service) evictRefusedInstance(ctx context.Context, room string, instance *roomInstance) {
 	var state *roomState
 	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
-		return s.srv.closeOwned(attempt, room,
+		return s.srv.closeOwned(attempt, room, false,
 			func(live *crdt.Doc) bool {
 				if live == nil || s.instanceOf(live) != instance {
 					return false
@@ -1964,7 +1964,7 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 		recorded bool
 	)
 	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
-		return s.srv.closeOwned(attempt, room, func(live *crdt.Doc) bool {
+		return s.srv.closeOwned(attempt, room, false, func(live *crdt.Doc) bool {
 			if live == nil || s.instanceOf(live) != instance {
 				return false
 			}
@@ -2184,7 +2184,7 @@ func (s *Service) Evict(ctx context.Context, artifactID string) error {
 }
 
 func (s *Service) evictFailed(ctx context.Context, room string, state *roomState, failed weak.Pointer[crdt.Doc]) error {
-	return s.srv.closeOwned(ctx, room,
+	return s.srv.closeOwned(ctx, room, failed == (weak.Pointer[crdt.Doc]{}),
 		func(live *crdt.Doc) bool {
 			state.mu.Lock()
 			defer state.mu.Unlock()
