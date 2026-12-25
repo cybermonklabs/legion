@@ -62,13 +62,16 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 		}
 		return rows, missing, extra
 	}
-	if count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'TL'") == 0 {
-		t.Fatal("project TL has no timeline change")
+	changedIssues := func(project string) []string {
+		t.Helper()
+		found := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = '"+project+"' ORDER BY issue_key"))
+		if len(found) == 0 {
+			t.Fatalf("project %s has no issue with a timeline change", project)
+		}
+		return found
 	}
-	mixIssues := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = 'MIX' ORDER BY issue_key"))
-	if len(mixIssues) == 0 {
-		t.Fatal("project MIX has no issue")
-	}
+	changedIssues("TL")
+	mixIssues := changedIssues("MIX")
 	mixQuadratic := make(map[string]map[string]int, len(columns))
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
 		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
