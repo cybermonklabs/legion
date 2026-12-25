@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    The issue state shows which version of its plan Legion is running, when each task last started, ended or merged, and the state of the worker claim assigned to its current step.
+time: 2026-12-22T07:54:28Z
+custom:
+    Issue: INFRA-9410

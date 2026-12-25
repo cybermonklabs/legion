@@ -346,6 +346,14 @@ func (s *seeding) putRecorded(rs ...recorded) {
 	}
 }
 
+func (s *seeding) runsStartedAt(key string, at time.Time) {
+	s.t.Helper()
+	s.in("the run starts of "+key, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update step_starts set started_at = $2 where issue = $1`, key, at)
+		return err
+	})
+}
+
 func (s *seeding) mirrorOnly(reading record.DispatchReading) {
 	s.t.Helper()
 	s.in("the mirror row of "+reading.Key, func(ctx context.Context, tx pgx.Tx) error {

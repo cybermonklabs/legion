@@ -391,10 +391,12 @@ type Store interface {
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (StepEntry, error)
 
 	EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit string) (Run, bool, error)
+	MarkRunEnded(ctx context.Context, tx pgx.Tx, ref StepRef, at time.Time) error
 
 	OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error)
 
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	TaskRunMovements(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[string]time.Time, error)
 
 	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
 
