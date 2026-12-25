@@ -31,7 +31,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { focusIsLoose, focusOnDocument } from "../../shell/roving";
-import { useDrawing } from "../drawing";
+import { useLandingLifecycle } from "../address-landing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -224,29 +224,41 @@ export function DecisionsFilterBody({
     opening.current = acts;
     return () => acts.abort();
   }, [addressActs]);
-  // The view lands the node its address names once for each drawing of the page (`drawing.ts`),
-  // since a page the shell drew again lost the focus of the row it had.
-  const drawing = useDrawing();
-  const taken = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    const landingKey = `${drawing}:${reveal}`;
-    if (reveal === undefined || taken.current === landingKey) return;
-    const restated = writeUps?.get(reveal);
-    const entry =
-      restated === undefined
-        ? drawn.find((each) => each.node.id === reveal)
-        : drawn.find((each) => restated.has(each.node.id));
-    if (entry === undefined) {
-      if (restated === undefined && partOf.get(reveal) === "agents") setFootShown(true);
-      return;
-    }
-    if (entry.node.type === "reading" && writeUps === undefined) return;
-    const row = rowOf(body.current, entry.node.id);
-    if (row === null) return;
-    taken.current = landingKey;
-    if ((addressActs ?? opening).current?.signal.aborted !== true)
-      focusForFollowing((addressActs ?? opening).current?.signal, row);
-  }, [addressActs, drawing, drawn, partOf, reveal, writeUps]);
+  // The view lands through the lifecycle every view's landing shares (`address-landing.ts`): one
+  // landing for each following and each drawing of the page. It gives that lifecycle a lookup of
+  // its own, since a node of this view is reached through the write-ups it draws, and a placing
+  // of its own, since it places the focus where the reads leave it rather than scrolling to it.
+  const landingActs = addressActs ?? opening;
+  const drawnRows = useMemo(() => drawn.map((each) => each.node.id).join(" "), [drawn]);
+  const findRow = useCallback(
+    (id: string): HTMLElement | null => {
+      const restated = writeUps?.get(id);
+      const entry =
+        restated === undefined
+          ? drawn.find((each) => each.node.id === id)
+          : drawn.find((each) => restated.has(each.node.id));
+      if (entry === undefined) {
+        if (restated === undefined && partOf.get(id) === "agents") setFootShown(true);
+        return null;
+      }
+      if (entry.node.type === "reading" && writeUps === undefined) return null;
+      return rowOf(body.current, entry.node.id);
+    },
+    [drawn, partOf, writeUps]
+  );
+  const placeRow = useCallback(
+    (row: HTMLElement) => {
+      focusForFollowing(landingActs.current?.signal, row);
+    },
+    [landingActs]
+  );
+  useLandingLifecycle({
+    acts: landingActs,
+    drawn: drawnRows,
+    find: findRow,
+    id: reveal,
+    place: placeRow,
+  });
   useLayoutEffect(() => {
     if (onRevealDrawn === undefined) return;
     if (reveal === undefined) {

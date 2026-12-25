@@ -12,6 +12,7 @@ import {
 import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { useDrawing } from "../drawing";
 import { primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
 import {
@@ -283,6 +284,10 @@ export function ViewStage({
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
   const watchFocus = useDelayedFocus();
+  // The shell hides this stage while another route's code loads (`app.tsx`) and draws it again
+  // where the reader comes back to it, which drops the focus of the row it placed. So the stage
+  // watches and places for each drawing of the page (`../drawing.ts`), not once for its mount.
+  const drawing = useDrawing();
   useEffect(() => {
     const stage = box.current;
     if (stage === null) return;
@@ -348,7 +353,7 @@ export function ViewStage({
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
     };
-  }, [box, followingActs, watchFocus]);
+  }, [box, drawing, followingActs, watchFocus]);
   return (
     <StageBox box={box} onRetry={onRetry}>
       {children}

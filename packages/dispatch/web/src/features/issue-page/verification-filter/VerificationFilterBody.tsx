@@ -67,7 +67,7 @@ import {
 } from "../page-words";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
+import { useAddressActed, useAddressLanding } from "../address-landing";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type CheckReading,

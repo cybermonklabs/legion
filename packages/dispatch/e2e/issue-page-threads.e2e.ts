@@ -2550,7 +2550,6 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
 test("an opened record drawn again after the shell's fallback focuses the address's message", async ({
   browser,
 }) => {
-  test.setTimeout(300_000);
   await phase(browser, seedWithSecond, async (page, seed) => {
     const message = seed.messages.agentsReply;
     const address = buildIssuePath({ id: message, key: seed.key, kind: "message" });

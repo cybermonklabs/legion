@@ -3,6 +3,7 @@ import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
+import { useDrawing } from "../drawing";
 import { ApiError, api } from "../../../api/client";
 import type { DeliveryCapability, Message } from "../../../api/types";
 import {
@@ -116,9 +117,13 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
+  // The box the reader opened takes the focus again for each drawing of the page
+  // (`../drawing.ts`): the shell hides it while another route's code loads and draws the same box
+  // again, with the reader's words in it and the focus dropped.
+  const drawing = useDrawing();
   useEffect(() => {
     if (autoFocus) field.current?.focus();
-  }, [autoFocus]);
+  }, [autoFocus, drawing]);
   const placeQuote = useQuotePlacement(field, body);
   useQuoteIntake(name, (blocks) =>
     placeQuote(blocks, (quoted) => unsent.write(name, { body: quoted, replacement: "" }))

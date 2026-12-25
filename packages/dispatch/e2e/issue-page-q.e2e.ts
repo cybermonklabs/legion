@@ -1013,7 +1013,6 @@ test("a view's late first row after a reader act and a live focus loss keeps foc
 test("the Decisions view drawn again after the shell's fallback lands the address's decision", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   await phase(browser, seedReviewList, async (page, seeded) => {
     const decision = blockNodeId(seeded.specSlug, seeded.tiedNewer);
     const address = `${presetPath(seeded.key, "decisions")}#b-${seeded.tiedNewer}`;
