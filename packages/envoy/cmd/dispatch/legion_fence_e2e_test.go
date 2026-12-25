@@ -180,8 +180,6 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 	for _, table := range servedFenceWriteTables {
 		rows := pgx.Identifier{table}.Sanitize() + " t"
 		if table == "message_block_state" {
-			// The served process's block-index pass sets and clears these two columns on its own
-			// schedule, which can fall inside a refused write's series.
 			rows = `(select to_jsonb(s) - array['owed_at', 'windows_owed_at'] as written from message_block_state s) t`
 		}
 		digests = append(digests, fmt.Sprintf(
@@ -290,15 +288,16 @@ type servedDaemonWrite struct {
 // and with no header (409 STALE_EPOCH), at FENCEA/3 (409 EPOCH_NOT_RAISED), and at FENCEB/2,
 // FENCEA/0, FENCEA/-1, FENCEA/x and FENCEA2 (400 EPOCH_INPUT). After each refusal every row of each
 // table servedFenceWriteTables lists (the business rows, request_keys and the document versions
-// among them), less the block-index pass's own columns of message_block_state, is as it stood
-// before the write's first refusal, the bucket was asked to store no object, and each write's own
-// rows, read by name, are absent: no tester, no status, no new version of the spec and its
-// settlement still owed, no row of the message's key, no object or version of the refused bytes. A
-// control upload first shows that an upload's object does reach the bucket. Then each is sent at
-// FENCEA/2 and answers as today, storing what it writes, the FENCEB issue's status among them: the
-// writer's fence decides, not the fence of the issue's project. A daemon of FENCEC, which has no
-// fence, has a write at FENCEC/1 refused 409 EPOCH_NOT_RAISED and its write with no header stored,
-// a daemon write that no route serves, the daemon's client's direct reply (api's
+// among them), less the two columns of message_block_state that the served process's block-index
+// pass sets and clears on its own schedule (owed_at, windows_owed_at), is as it stood before the
+// write's first refusal, the bucket was asked to store no object, and each write's own rows, read
+// by name, are absent: no tester, no status, no new version of the spec and its settlement still
+// owed, no row of the message's key, no object or version of the refused bytes. A control upload
+// first shows that an upload's object does reach the bucket. Then each is sent at FENCEA/2 and
+// answers as today, storing what it writes, the FENCEB issue's status among them: the writer's
+// fence decides, not the fence of the issue's project. A daemon of FENCEC, which has no fence, has
+// a write at FENCEC/1 refused 409 EPOCH_NOT_RAISED and its write with no header stored, a daemon
+// write that no route serves, the daemon's client's direct reply (api's
 // daemonClientWritesBeforeTheirRoute), answers 404 NO_ROUTE at FENCEA/2 and stores nothing, and a
 // person's write that carries FENCEA/1 is stored. Around each request /metrics is read:
 // envoy_dispatch_legion_fence_checks_total moves by one under check="request" and the request's
