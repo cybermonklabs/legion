@@ -1600,9 +1600,8 @@ Any other line helper call whose caller is not the function of a site in its own
 It runs before a merge as a program, so a later change that adds a JetStream API call site with no line is caught only by a run of the census or by a larger `/jsz` remainder in the measurement.
 To add a site, call `eventline.APIError("<function>", "<family>", err)` in the function that handles the answer, or `eventline.APIErrorCode` with the code it decoded from a raw answer, and run `go -C packages/envoy run ./internal/measurebounds/census -jsapi "$PWD/packages/envoy" ./<package>/...` from the repository's root (`"$PWD/packages/daemon"` for a daemon package); where the answer gets no line there, add the line `<import path> <function> <callee> <reason>` to `jsapi-exceptions.txt` instead.
 
-The check that the head adds no request is a program run by hand before a merge, `go -C packages/envoy run ./internal/headadds -test.v -test.timeout 75m` from the repository's root: it runs the listener, Dispatch, the intake receiver and the daemon at the base commit (`LEGION_BASE_SHA`, or else the merge base of `HEAD` and `origin/main`) and at the head, and fails where the head serves a metric series, makes a consumer, bucket or stream, or sends a JetStream API request that the base does not.
-It counts only the stored-message gets on the notification stream that ask by sequence alone, since the kept-lane sweep runs at fixed times of the wall clock and its gets ask by subject (`next_by_subj`, `last_by_subj`).
-So a new reader that asks by subject passes that count, a get whose `next_by_subj` is the wildcard that matches every subject among them, which in effect reads by sequence, as Dispatch's reads of role expiry notices do.
+The check that the head adds no request is a program run by hand before a merge, `internal/headadds`: it runs the listener, Dispatch, the intake receiver and the daemon at the base commit and at the head, and fails where the head serves a metric series, makes a consumer, bucket or stream, or sends a JetStream API request that the base does not.
+Its package doc gives the command, its flags and its pass rules.
 
 ### Where each number comes from
 
