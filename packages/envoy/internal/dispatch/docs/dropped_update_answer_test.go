@@ -40,6 +40,7 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		failed bool
+		margin time.Duration
 		drop   func(t *testing.T, r *droppedAnswerRoom)
 	}{
 		{name: "room-failed", failed: true, drop: func(t *testing.T, r *droppedAnswerRoom) {
@@ -50,9 +51,9 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 			writeIssueClosedAgo(t, r.database, "DOC-1", closeMargin+30*time.Second)
 			r.requireDropped(t, "An edit made after the close.")
 		}},
-		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedAnswerRoom) {
+		{name: "past-the-close-cut", margin: closeCutTestMargin, drop: func(t *testing.T, r *droppedAnswerRoom) {
 			const inTime, afterTheClose = "typed in time", "typed after the close"
-			queued := queueAKeystrokeEachSideOfTheClose(t, r.database, r.service, r.artifactID, "", func(_, text string) {
+			queued := queueAKeystrokeEachSideOfTheClose(t, r.database, r.service, r.artifactID, "", closeCutTestMargin, func(_, text string) {
 				sendUpdate(t, r.page, r.artifactID, typedParagraph(t, text))
 			})
 			if through, _, _ := r.service.roomBatchThrough(r.artifactID, queued[0], false); through != queued[1].seq {
@@ -72,7 +73,7 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newDroppedAnswerRoom(t)
+			r := newDroppedAnswerRoom(t, row.margin)
 			row.drop(t, r)
 			r.requireTheClose(t, row.failed)
 		})
@@ -89,11 +90,11 @@ type droppedAnswerRoom struct {
 	release            func()
 }
 
-func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
+func newDroppedAnswerRoom(t *testing.T, margin time.Duration) *droppedAnswerRoom {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsServiceWithCloseMargin(t, database, margin)
 	r := &droppedAnswerRoom{
 		service:    service,
 		database:   database,

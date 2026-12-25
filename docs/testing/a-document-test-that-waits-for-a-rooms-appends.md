@@ -26,9 +26,12 @@ For any other update on a browser's socket, a deletion among them, the wait is t
 A test that must not ask the room, or has no socket to ask on, delivers the room's update log itself (`observeRoomDoc`), which counts every update committed by then.
 
 A test of the close margin sets the times the append gate compares, never waits on the wall clock around them.
-`queueAKeystrokeEachSideOfTheClose` (`issue_open_test.go`), which `past-the-close-cut` (`dropped_update_answer_test.go`) also calls, holds the room's appends until the flush, types the second keystroke only once the room has counted the first, checks that the room observed both and in order, moves the first keystroke's observed time an hour back, and closes the issue half a close margin before it.
+`queueAKeystrokeEachSideOfTheClose` (`issue_open_test.go`), which `past-the-close-cut` (`dropped_update_answer_test.go`) also calls, holds the room's appends until the flush, types the second keystroke only once the room has counted the first, checks that the room observed both and in order, and moves the first keystroke's observed time an hour back.
+These four close-cut cases configure a one-hour margin through `Deps.CloseMargin` and close the issue half that margin before the first observation; other fixtures keep the default margin.
 The append gate admits an update while its age on Go's clock plus the margin is at least the time since the close on the database's clock (`observedBeforeClose`, `append_gate.go`), and it reads those two clocks a moment apart.
-So the first keystroke, taken after the close, is admitted only by the margin, and the second is refused unless that moment passes an hour less half a margin: no machine's delay decides either verdict.
+The first keystroke stands 30 minutes after the close and needs the configured margin; the second stands 90 minutes after the close and is refused.
+Passing twice the configured margin through either the joined or asynchronous append caller admits the second update and fails the integration's refusal checks.
+This arrangement tolerates about 30 minutes of difference between the database sample and Go's age read; that separation is a fixture choice, not a timeout or acceptance limit.
 The helper moves the first time back, never the second forward, because the room's linger waits for a time in the future (`roomBatchThrough`).
 It writes the time under the room's state lock and before it releases the hold.
 The room reads it under that lock while it lingers, and its asynchronous appender reads it outside the lock only after the hold is released.
