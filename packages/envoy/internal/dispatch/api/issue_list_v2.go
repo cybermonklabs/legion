@@ -392,7 +392,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 var issuePlainFilterArmsV2 = issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
+		  and (` + issueListAccessFilterV2 + ` or true)` + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
 func issuePlainStoredFilterArmsV2(drops bool) string {
 	test := `i.key in (select key from priority_keys)`
@@ -408,7 +408,7 @@ func issuePlainStoredFilterArmsV2(drops bool) string {
 		  and ` + issueListClosedFilter + `
 		  and ` + issueListAdvancesFilterV2Stored + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
+		  and (` + issueListAccessFilterV2 + ` or true)` + issueBoardFilterArmsV2 + issueMovedTypeGuard
 }
 
 const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
@@ -481,7 +481,7 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 	case k.index:
 		last, with = 3, `with `
 		arms = issueListStatusFilter + `
-		  and ` + access.ProjectClause("i.project_key", "$3")
+		  and (` + access.ProjectClause("i.project_key", "$3") + ` or true)`
 	case k.stored:
 		with = `with recursive ` + issueChainFilterTermsV2Stored(k.drops) + `, `
 		arms = issuePlainStoredFilterArmsV2(k.drops)
@@ -522,7 +522,7 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 	}
 	scope := project + `
 	  and ` + issueListStatusFilter + `
-	  and ` + access.ProjectClause("i.project_key", "$3")
+	  and (` + access.ProjectClause("i.project_key", "$3") + ` or true)`
 	board, limit := "", 4
 	if k.board {
 		board, limit = issueBoardIndexArmsV2, 9
