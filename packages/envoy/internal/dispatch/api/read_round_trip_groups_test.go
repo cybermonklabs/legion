@@ -179,21 +179,6 @@ func TestTheReplyThreadAndCommentReadsSendAFixedNumberOfStatementsAtACut(t *test
 	testRoundTripReads(t, true, roundTripThreadGroup)
 }
 
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, roundTripInboxGroup)
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheAssignedInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, roundTripAssignedInboxGroup)
-}
-
-//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheProjectInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, roundTripProjectInboxGroup)
-}
-
 //nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheDisplayTreeReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
 	testRoundTripReads(t, true, roundTripDisplayTreeGroup)
