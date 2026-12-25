@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
@@ -61,8 +62,6 @@ const (
 	TypeTesting        = "testing"
 	TypeReview         = "review"
 )
-
-const noCommit = "0000000000000000000000000000000000000000"
 
 const (
 	nullMergeableFloor     = 90 * 1000
@@ -217,7 +216,7 @@ func approvalSetAside(pr PullRequest, reviewed string) bool {
 
 func codeOnItsWay(pr PullRequest) bool {
 	return slices.ContainsFunc(pr.Pushes, func(p Push) bool {
-		return p.SHA != noCommit && (p.Before == "" || p.Before == pr.Head)
+		return !commitid.Zero(p.SHA) && (p.Before == "" || p.Before == pr.Head)
 	})
 }
 

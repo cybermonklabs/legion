@@ -66,6 +66,25 @@ func TestAStepRecordTakesItsCommitsOnce(t *testing.T) {
 	}
 }
 
+const (
+	sha256X = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
+	sha256Y = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"
+)
+
+func TestACommitsWriteTakesASHA256Commit(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	id := uuid.NewString()
+
+	put(t, pool, startOf(implementer(id), minute(0)), minute(0))
+	landed := put(t, pool, commitsOf(implementer(id), sha256X, sha256Y, ""), minute(1))
+	if landed.StartCommit != sha256X || landed.EndCommit != sha256Y {
+		t.Fatalf("the write of 64-digit commits answers start %q end %q, want %s to %s", landed.StartCommit, landed.EndCommit, sha256X, sha256Y)
+	}
+	if read := stepOf(t, pool, "LEG-1", id); read.StartCommit != sha256X || read.EndCommit != sha256Y {
+		t.Fatalf("the read lists start %q end %q, want %s to %s", read.StartCommit, read.EndCommit, sha256X, sha256Y)
+	}
+}
+
 func TestAFixRecordNamesItsCheck(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	first, fix := uuid.NewString(), uuid.NewString()
@@ -117,6 +136,8 @@ func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 		"start_commit in upper case":            commitsOf(implementer(uuid.NewString()), strings.ToUpper(commitX), "", ""),
 		"end_commit of a branch name":           commitsOf(implementer(uuid.NewString()), "", "main", ""),
 		"end_commit of 41 digits":               commitsOf(implementer(uuid.NewString()), "", commitY+"a", ""),
+		"start_commit of 63 digits":             commitsOf(implementer(uuid.NewString()), sha256X[:63], "", ""),
+		"end_commit of 65 digits":               commitsOf(implementer(uuid.NewString()), "", sha256Y+"a", ""),
 		"fix_check holding U+0000":              commitsOf(implementer(uuid.NewString()), "", "", "k\x00ci"),
 		"fix_check of a retro":                  commitsOf(retroOf(uuid.NewString()), "", "", "k-ci"),
 		"fix_check of a merge":                  commitsOf(merge, "", "", "k-ci"),

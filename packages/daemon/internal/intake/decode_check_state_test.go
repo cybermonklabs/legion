@@ -183,3 +183,38 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		})
 	}
 }
+
+// A check.state_changed of a pull request in a SHA-256 repository names its head in 64 digits, and
+// the event decodes to the state at that head, from the live consumer's decoder and from
+// DecodeDispatchEvent alike, as a SHA-1 repository's 40 do. A head one digit short of that format
+// or one past it is no commit id, so the event is the poison any other malformed head is, and the
+// error names the head.
+func TestTheIntakeDecodesACheckStateChangedEventAtASHA256Head(t *testing.T) {
+	t.Parallel()
+	fixture := readCheckStateChangedFixture(t)
+	head := strings.Repeat("0123456789abcdef", 4)
+	subject := "notifications.dispatch.issue.ACME.ACME-1." + fixture.Type
+	event := checkStateEvent(t, fixture, "ACME-1", 47, withPayloadField(t, fixture.CheckForm, "head", head))
+	live, err := decodeMessage(subject, "ACME", nil, nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+	if state, ok := live.Fact.(DispatchCheckState); err != nil || !ok || state.Head != head {
+		t.Fatalf("the live consumer decoded the state at a SHA-256 head to %#v, %v; want the state at %s", live.Fact, err, head)
+	}
+	if fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event); err != nil || !isStateAt(fact, head) {
+		t.Fatalf("DecodeDispatchEvent decoded the state at a SHA-256 head to %#v, %v; want the state at %s", fact, err, head)
+	}
+	for _, malformed := range []string{head[:63], head + "0"} {
+		event := checkStateEvent(t, fixture, "ACME-1", 48, withPayloadField(t, fixture.CheckForm, "head", malformed))
+		live, err := decodeMessage(subject, "ACME", nil, nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+		if err == nil || live.Fact != nil || !strings.Contains(err.Error(), malformed) {
+			t.Fatalf("the live consumer decoded a head of %d digits to %#v, %v; want an error naming it", len(malformed), live.Fact, err)
+		}
+		if fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event); err == nil || fact != nil || !strings.Contains(err.Error(), malformed) {
+			t.Fatalf("DecodeDispatchEvent decoded a head of %d digits to %#v, %v; want an error naming it", len(malformed), fact, err)
+		}
+	}
+}
+
+func isStateAt(fact Fact, head string) bool {
+	state, ok := fact.(DispatchCheckState)
+	return ok && state.Head == head
+}

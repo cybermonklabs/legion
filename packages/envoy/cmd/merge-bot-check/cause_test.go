@@ -55,6 +55,27 @@ func incidentArtifact(t *testing.T, file *mergebot.FailedTargetsFile) []byte {
 	return b.Bytes()
 }
 
+func TestCauseMembersTakeAFullCommitIDOfEitherFormat(t *testing.T) {
+	for _, tc := range []struct {
+		head  string
+		taken bool
+	}{
+		{head: strings.Repeat("a", 40), taken: true},
+		{head: strings.Repeat("a", 64), taken: true},
+		{head: strings.Repeat("a", 39)},
+		{head: strings.Repeat("a", 41)},
+		{head: strings.Repeat("a", 63)},
+		{head: strings.Repeat("a", 65)},
+		{head: strings.Repeat("A", 64)},
+		{head: strings.Repeat("g", 64)},
+	} {
+		members, err := parseCauseMembers("12269@" + tc.head)
+		if taken := err == nil && len(members) == 1 && members[0].head == tc.head; taken != tc.taken {
+			t.Errorf("--members 12269@%s: members %+v, error %v; want taken %t", tc.head, members, err, tc.taken)
+		}
+	}
+}
+
 func TestCauseReplaysRecordedStaging(t *testing.T) {
 	baseFile := incidentFailedTargets()
 	stagedFile := incidentFailedTargets()

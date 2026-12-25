@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
@@ -131,11 +133,17 @@ var cacheConfigKeys = map[string][]string{
 	"core.repositoryformatversion": {"0", "1"},
 	"core.filemode":                {"true", "false"},
 	"core.bare":                    {"true"},
-	"extensions.objectformat":      {"sha1", "sha256"},
-	"gc.auto":                      {"0"},
-	"maintenance.auto":             {"false"},
-	"fetch.unpacklimit":            {"1"},
-	"remote.origin.url":            nil,
+	"extensions.objectformat": func() []string {
+		var names []string
+		for format := range commitid.Formats() {
+			names = append(names, format.Name())
+		}
+		return names
+	}(),
+	"gc.auto":           {"0"},
+	"maintenance.auto":  {"false"},
+	"fetch.unpacklimit": {"1"},
+	"remote.origin.url": nil,
 }
 
 var (

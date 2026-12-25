@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const ciJobs = "\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
@@ -48,7 +51,7 @@ func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any))
 }
 
 func withCI(text string) func(*requiredSetRecord) {
-	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, gitBlobSHA(text) }
+	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, blobID(commitid.SHA1, text) }
 }
 
 func editChecks(edit func([]requiredCheck) []requiredCheck) func(*requiredSetRecord) {
@@ -256,6 +259,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/unrelated.yaml" }, 1, "holds .github/workflows/unrelated.yaml at main, not .github/workflows/ci.yaml at main"},
 		{"ci-other-ref", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Ref = "refs/heads/not-main" }, 1, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
 		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 1, "text has git blob hash 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
+		{"ci-sha-neither-format", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "abc123" }, 1, `has sha "abc123", which is no object id`},
 		{"ci-block-scalar", "cutover", withCI("on: |\n  merge_group\njobs: {}"), 3, "names an event as a block scalar"},
 		{"ci-no-triggers", "cutover", withCI("name: ci\njobs: {}"), 3, "has no on: key"},
 		{"ci-not-yaml", "cutover", withCI("on: [pull_request\njobs: {}"), 3, "not YAML"},
@@ -651,6 +655,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		name             string
 		edit             func(*requiredSetRecord)
 		sha, contents    string
+		format           string
 		protectionStatus int
 		protection       string
 		code             int
@@ -658,7 +663,9 @@ func TestRequiredSetLiveRead(t *testing.T) {
 	}{
 		{name: "push trigger", edit: withCI("on: [pull_request, push]" + ciJobs), protectionStatus: http.StatusNotFound, protection: notProtected, code: 1, want: "has a push trigger"},
 		{name: "contents GitHub did not send", contents: `{"path":".github/workflows/ci.yaml","sha":"abc123","encoding":"none","content":""}`, protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "ci.yaml"},
-		{name: "text that does not hash to its sha", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha abc123"},
+		{name: "text that does not hash to its sha", sha: "0000000000000000000000000000000000000001", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
+		{name: "a sha of neither format", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: `with sha "abc123", which is no object id`},
+		{name: "a SHA-256 repository's ci.yaml at its 64-digit sha", format: "sha256", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: "PASS: required-set"},
 		{name: "main not protected", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: "PASS: required-set"},
 		{name: "protection the token cannot read", protectionStatus: http.StatusForbidden, protection: `{"message":"Resource not accessible by integration","status":"403"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 403"},
 		{name: "protection hidden as not found", protectionStatus: http.StatusNotFound, protection: `{"message":"Not Found","status":"404"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 404"},
@@ -671,6 +678,9 @@ func TestRequiredSetLiveRead(t *testing.T) {
 				tc.edit(&fixture)
 			}
 			sha := cmp.Or(tc.sha, fixture.CIWorkflow.SHA)
+			if tc.format != "" {
+				sha = gitHashObject(t, tc.format, fixture.CIWorkflow.Text)
+			}
 			contents := cmp.Or(tc.contents, fmt.Sprintf(`{"path":".github/workflows/ci.yaml","sha":%q,"encoding":"base64","content":%q}`, sha, base64.StdEncoding.EncodeToString([]byte(fixture.CIWorkflow.Text))))
 			var ref string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -731,4 +741,29 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func gitHashObject(t *testing.T, format, text string) string {
+	t.Helper()
+	repo := t.TempDir()
+	git := func(args ...string) *exec.Cmd {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		return cmd
+	}
+	if out, err := git("init", "-q", "--object-format="+format, repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init --object-format=%s: %v: %s", format, err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "ci.yaml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := git("-C", repo, "hash-object", "ci.yaml").Output()
+	if err != nil {
+		t.Fatalf("git hash-object in a %s repository: %v", format, err)
+	}
+	id := strings.TrimSpace(string(out))
+	if f, ok := commitid.FormatOf(id); !ok || f.Name() != format {
+		t.Fatalf("git hash-object in a %s repository answered %q", format, id)
+	}
+	return id
 }

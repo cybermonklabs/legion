@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Legion tool works a SHA-256 repository: `assign_review` and `submit_review` take a head of 64
+  lower-case hex digits as they take one of 40, and `handoff_complete` reports a handoff record's 64-digit
+  `head`, and a merged pull request's, as it reports one of 40. Each refusal and description that
+  said a head has 40 characters names a whole commit id of either format, and so does the `legion-retro` skill.
+  `dispatch deploy` takes a 64-digit commit, and the plugin's NATS connection names a 64-digit
+  build-commit stamp as its build.
+time: 2026-12-18T22:15:00Z
+custom:
+  Issue: INFRA-9239

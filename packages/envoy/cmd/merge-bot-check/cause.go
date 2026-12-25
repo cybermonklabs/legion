@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
@@ -26,7 +27,7 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 	for word := range strings.SplitSeq(value, ",") {
 		n, head, found := strings.Cut(word, "@")
 		number, err := strconv.Atoi(n)
-		if !found || err != nil || number <= 0 || len(head) != 40 || strings.Trim(head, "0123456789abcdef") != "" || seen[number] {
+		if !found || err != nil || number <= 0 || !commitid.Valid(head) || seen[number] {
 			return nil, fmt.Errorf("--members must list distinct pull requests as number@full-commit-SHA")
 		}
 		seen[number] = true

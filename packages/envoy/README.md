@@ -169,9 +169,12 @@ CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most `maxQuestions` questions or pairs, and
 the Go client sends any number of forward-merge pairs `maxQuestions` at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that `shaRule` refuses (it takes a full SHA: 40
-lowercase hex digits, or 64 in a SHA-256 repository), is refused
-`400` before any git runs.
+`<owner>/<name>` in GitHub's characters, or a commit that `shaRule` refuses (it takes a full commit
+id of either object format, `commitid.Pattern`), is refused `400` before any git runs.
+A repository's clone takes the object format of the first commit the worker is asked about in it,
+SHA-1 or SHA-256.
+A question whose commits are of the other format replaces a clone that holds no objects yet, and
+answers an error naming both formats from a clone that holds objects.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.

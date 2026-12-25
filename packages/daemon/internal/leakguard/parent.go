@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -33,16 +34,16 @@ type parentRefs struct {
 }
 
 func (g *Guard) readParentRefs(ctx context.Context, req PushRequest, slug string) parentRefs {
+	url, err := g.publicParentURL(ctx, slug)
+	if err != nil || url == "" {
+		return parentRefs{err: err}
+	}
 	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
 	if err != nil {
 		return parentRefs{err: fmt.Errorf("git rev-parse of the clone's object format: %w", err)}
 	}
-	if format = strings.TrimSpace(format); format != "sha1" {
-		return parentRefs{err: fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1", format)}
-	}
-	url, err := g.publicParentURL(ctx, slug)
-	if err != nil || url == "" {
-		return parentRefs{err: err}
+	if format = strings.TrimSpace(format); format != commitid.SHA1.Name() {
+		return parentRefs{err: fmt.Errorf("git rev-parse reports the clone's object format as %q, not %s", format, commitid.SHA1.Name())}
 	}
 	out, err := g.parentAdvertisement(ctx, url)
 	if err != nil {
@@ -73,7 +74,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, refs parentRefs
 
 	p.consequence = "only the parent tips the clone has count as held"
 	var err error
-	p.scratch, err = g.historyScratch(ctx, "sha1", "legion-leak-parent-")
+	p.scratch, err = g.historyScratch(ctx, commitid.SHA1.Name(), "legion-leak-parent-")
 	if err != nil {
 		p.readErr = err
 		return p

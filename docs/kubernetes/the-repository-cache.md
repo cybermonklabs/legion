@@ -27,6 +27,7 @@ a move makes the pod again on the same volume, in the same zone, and each `/tar`
 A cache pod of a release before the annotation runs another image, so the daemon replaces it with an annotated one once it serves no stream (below).
 
 The process first fills its bare clone with `git init --bare` and a `git fetch --no-tags` of GitHub's current default branch, never with `git clone`: a clone asks GitHub for every annotated tag that points into the branch it brings, even with `--no-tags`, and the cache would then stream those tag objects.
+The clone takes the object format of the id GitHub lists for the repository's `HEAD` (`git ls-remote --symref`), SHA-1 or SHA-256, which no setting names; a clone in the other format is removed and filled afresh in GitHub's (`workspace.Fetch`).
 Each refresh fetches GitHub's current default branch alone with `--no-tags`.
 Before and after each fetch, the cache checks its clone under the write lock.
 An unmarked older volume, or a clone holding a ref outside the branch `HEAD` names, is narrowed:

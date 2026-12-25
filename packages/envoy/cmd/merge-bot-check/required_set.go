@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"gopkg.in/yaml.v3"
 )
@@ -80,7 +80,11 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 		return fmt.Errorf("%s on main is not valid base64", ciWorkflowPath)
 	}
 	r.CIWorkflow = workflowFile{Path: file.Path, Ref: "main", SHA: file.SHA, Text: string(text)}
-	if blob := gitBlobSHA(r.CIWorkflow.Text); blob != file.SHA {
+	blob, err := gitBlobSHA(r.CIWorkflow.Text, file.SHA)
+	if err != nil {
+		return fmt.Errorf("GitHub sent %s on main with %w", ciWorkflowPath, err)
+	}
+	if blob != file.SHA {
 		return fmt.Errorf("GitHub sent %s on main whose git blob hash is %s, not its sha %s", ciWorkflowPath, blob, file.SHA)
 	}
 	return nil
@@ -99,8 +103,16 @@ func readMainProtection(ctx context.Context, c *apiClient, repo string) (branchP
 	return protection, nil
 }
 
-func gitBlobSHA(text string) string {
-	h := sha1.New()
+func gitBlobSHA(text, sha string) (string, error) {
+	format, ok := commitid.FormatOf(sha)
+	if !ok {
+		return "", fmt.Errorf("sha %q, which is no object id: an object id has %s", sha, commitid.Words)
+	}
+	return blobID(format, text), nil
+}
+
+func blobID(format commitid.Format, text string) string {
+	h := format.Hash()()
 	_, _ = fmt.Fprintf(h, "blob %d\x00", len(text))
 	_, _ = io.WriteString(h, text)
 	return hex.EncodeToString(h.Sum(nil))
@@ -169,13 +181,16 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	checkBypassActors(&out, r.Ruleset)
 	checkMainProtection(&out, r.MainProtection)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
-	blob := gitBlobSHA(r.CIWorkflow.Text)
+	blob, blobErr := gitBlobSHA(r.CIWorkflow.Text, r.CIWorkflow.SHA)
 	switch {
 	case strings.TrimSpace(r.CIWorkflow.Text) == "":
 		out.unread("%s: the record holds no text", ciWorkflowPath)
 		return out
 	case r.CIWorkflow.Path != ciWorkflowPath || r.CIWorkflow.Ref != "main":
 		out.fail("the record holds %s at %s, not %s at main", r.CIWorkflow.Path, r.CIWorkflow.Ref, ciWorkflowPath)
+		return out
+	case blobErr != nil:
+		out.fail("the record's %s has %v", ciWorkflowPath, blobErr)
 		return out
 	case blob != r.CIWorkflow.SHA:
 		out.fail("the record's %s text has git blob hash %s, not its sha %s", ciWorkflowPath, blob, r.CIWorkflow.SHA)

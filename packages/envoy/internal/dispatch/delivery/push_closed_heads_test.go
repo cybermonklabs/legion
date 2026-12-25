@@ -82,6 +82,7 @@ func TestABranchPushThatSaysAPullRequestClosedLeavesItsOpenRowUnread(t *testing.
 	pool, ctx := deliveryTestPool(t)
 	pushHeads(t, ctx, pool)
 	const moved = "1111111111111111111111111111111111111111"
+	sha1Deleted, sha256Deleted := strings.Repeat("0", 40), strings.Repeat("0", 64)
 	for _, c := range []struct {
 		name, repository, branch, after, subject string
 		want                                     []int
@@ -93,10 +94,10 @@ func TestABranchPushThatSaysAPullRequestClosedLeavesItsOpenRowUnread(t *testing.
 		{"a subject that mentions the number and merges another", "acme/widgets", "main", moved, "feat: the harness of #81 lands (#99)", nil},
 		{"a merge of a pull request already merged", "acme/widgets", "main", moved, "fix: the work (#82)", nil},
 		{"a merge of a pull request already closed", "acme/widgets", "main", moved, "fix: the work (#84)", nil},
-		{"the head branch deleted", "acme/widgets", "topic", strings.Repeat("0", 40), "", []int{81}},
-		{"the head branch of a SHA-256 repository deleted", "acme/widgets", "topic", strings.Repeat("0", 64), "", []int{81}},
+		{"the head branch deleted", "acme/widgets", "topic", sha1Deleted, "", []int{81}},
+		{"the head branch of a SHA-256 repository deleted", "acme/widgets", "topic", sha256Deleted, "", []int{81}},
 		{"the head branch pushed on", "acme/widgets", "topic", moved, "fix: more work", nil},
-		{"another repository's branch deleted", "acme/gadgets", "topic", strings.Repeat("0", 40), "", nil},
+		{"another repository's branch deleted", "acme/gadgets", "topic", sha1Deleted, "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = now() - interval '1 hour'`); err != nil {

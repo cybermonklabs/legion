@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -19,7 +20,6 @@ const (
 	workflowWriteLag = 2 * time.Second
 	heldLabel        = "merge-window:held"
 	labelWriterAppID = legionAppID
-	zeroSHA          = "0000000000000000000000000000000000000000"
 	attributionEvent = delivery.AttributionEventType
 )
 
@@ -274,7 +274,7 @@ func (p dayPull) pushes(activity []repoActivity) []repoActivity {
 	var pushes []repoActivity
 	ref := "refs/heads/" + p.HeadRef
 	for _, entry := range activity {
-		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && entry.After != zeroSHA &&
+		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && !commitid.Zero(entry.After) &&
 			(p.ClosedAt == nil || !entry.Timestamp.After(*p.ClosedAt)) {
 			pushes = append(pushes, entry)
 		}
@@ -295,7 +295,7 @@ func (p dayPull) headAt(pushes []repoActivity, t time.Time) string {
 			if i > 0 {
 				return pushes[i-1].After
 			}
-			if push.Before != zeroSHA {
+			if !commitid.Zero(push.Before) {
 				return push.Before
 			}
 			return p.Head

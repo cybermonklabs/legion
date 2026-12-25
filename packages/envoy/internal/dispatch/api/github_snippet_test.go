@@ -28,6 +28,7 @@ const (
 	snippetRepository = "acme/widgets"
 	snippetBranchHead = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 	snippetCommit     = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+	snippetCommit256  = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
 	snippetSlashHead  = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
 	snippetTagHead    = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
 )
@@ -201,6 +202,7 @@ func snippetRigOn(t *testing.T, options testServerOptions) *snippetRig {
 		files: map[string]string{
 			snippetRepository + "@" + snippetBranchHead + ":main.go": snippetLines(30),
 			snippetRepository + "@" + snippetCommit + ":main.go":     snippetLines(30),
+			snippetRepository + "@" + snippetCommit256 + ":main.go":  snippetLines(30),
 			snippetRepository + "@" + snippetSlashHead + ":main.go":  snippetLines(30),
 			snippetRepository + "@" + snippetTagHead + ":README.md":  snippetLines(3),
 		},
@@ -533,20 +535,25 @@ func TestASnippetOfAFileOverTheBoundIsNoSnippet(t *testing.T) {
 
 func TestASecondSnippetAtACommitAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
-	rig := newSnippetRig(t)
-	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	sent := rig.github.sent()
-	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 10, 20)
-	requireLines(t, answer, snippetCommit, 10, 20)
-	if queries := rig.github.queries(sent); queries != 1 {
-		t.Fatalf("the first read asked GitHub %q, want one GraphQL request", rig.github.since(sent))
+	for _, commit := range []string{snippetCommit, snippetCommit256} {
+		t.Run(fmt.Sprintf("%d digits", len(commit)), func(t *testing.T) {
+			t.Parallel()
+			rig := newSnippetRig(t)
+			rig.privateProjectNaming(t, "VAULT", snippetRepository)
+			sent := rig.github.sent()
+			answer, _ := rig.snippet(t, "alice", snippetRepository, commit, "main.go", 10, 20)
+			requireLines(t, answer, commit, 10, 20)
+			if queries := rig.github.queries(sent); queries != 1 {
+				t.Fatalf("the first read asked GitHub %q, want one GraphQL request", rig.github.since(sent))
+			}
+			sent = rig.github.sent()
+			answer, _ = rig.snippet(t, "alice", snippetRepository, commit, "main.go", 10, 20)
+			requireLines(t, answer, commit, 10, 20)
+			answer, _ = rig.snippet(t, "alice", snippetRepository, strings.ToUpper(commit), "main.go", 5, 0)
+			requireLines(t, answer, commit, 5, 5)
+			requireQueries(t, rig.github, sent, 0, "the second reads")
+		})
 	}
-	sent = rig.github.sent()
-	answer, _ = rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 10, 20)
-	requireLines(t, answer, snippetCommit, 10, 20)
-	answer, _ = rig.snippet(t, "alice", snippetRepository, strings.ToUpper(snippetCommit), "main.go", 5, 0)
-	requireLines(t, answer, snippetCommit, 5, 5)
-	requireQueries(t, rig.github, sent, 0, "the second reads")
 }
 
 func TestASnippetAtTheCommitABranchWasReadAtAsksGitHubNothing(t *testing.T) {

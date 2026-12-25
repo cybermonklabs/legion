@@ -173,7 +173,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
-- The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
+- The envelope, the shared constants, the Dispatch tool specs, the block schema and the commit-id form (`commitid`) are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 

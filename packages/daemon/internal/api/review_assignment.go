@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -44,9 +44,9 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	case req.PullRequest < 1:
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PULL_REQUEST", "pullRequest must be the number of the pull request the reviewer reviews")
 		return
-	case !reviewround.IsHead(req.Head):
+	case !commitid.Valid(req.Head):
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_HEAD", fmt.Sprintf(
-			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters; nothing was recorded", req.Head))
+			"head %q is no full commit ID: name the pull request's head as GitHub spells it, its whole commit ID in lower-case hexadecimal; nothing was recorded", req.Head))
 		return
 	}
 	grant, issue, treeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)

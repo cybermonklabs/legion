@@ -4,11 +4,8 @@ import {
   type SchemaApi,
   zodSchemaApi,
 } from "@legion/contracts";
+import { COMMIT_ID, COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
-import {
-  COMMIT_ID_PATTERN,
-  COMMIT_ID_RULE_WORDS,
-} from "@legion/contracts/dispatch-tools-constants";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PLAN_RATING_LEAST,
@@ -96,7 +93,7 @@ const checkOpening = rfc3339String(
 const DEFECT_HEAD_REFUSAL = `report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: ${COMMIT_ID_RULE_WORDS}`;
 
 const defectHead = requiredString("report_defect", "head").refine(
-  (value) => value.trim() === "" || COMMIT_ID_PATTERN.test(value),
+  (value) => value.trim() === "" || COMMIT_ID.test(value),
   { error: DEFECT_HEAD_REFUSAL }
 );
 
@@ -123,7 +120,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
 });
 
 const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the full commit id your work was done against>","note":"<what the next role needs>"} is';
 
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
@@ -238,8 +235,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .strictObject({
           repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
           number: z.number().int().positive(),
-          head: z.string().regex(COMMIT_ID_PATTERN),
-          merge_commit: z.string().regex(COMMIT_ID_PATTERN),
+          head: z.string().regex(COMMIT_ID),
+          merge_commit: z.string().regex(COMMIT_ID),
         })
         .optional(),
     })
@@ -289,10 +286,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
+      head: z.string().regex(COMMIT_ID).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -452,7 +446,7 @@ export function legionToolDescription(host: {
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the full lower-case commit id the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
@@ -762,9 +756,9 @@ export async function executePhaseOp(
       // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
       const head =
         pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID.test(head))) {
         throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
+          "submit_review requires LEGION_REVIEW_HEAD, the full lower-case commit id your review pane read. Use the review pane that supplies legion review-read."
         );
       }
       return retryWhileDaemonRestarts(

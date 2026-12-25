@@ -50,22 +50,23 @@ func connectName(t *testing.T) (url string, name <-chan string) {
 }
 
 func TestTheDaemonsConnectionNameTheServerSeesEndsWithItsBuild(t *testing.T) {
-	const revision = "0123456789abcdef0123456789abcdef01234567"
-	url, names := connectName(t)
-	conn, err := natsauth.Connect([]string{url}, "", natsauth.ConnectionName("legion-daemon ACME", revision), nats.Timeout(5*time.Second), nats.NoReconnect())
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	select {
-	case name := <-names:
-		if want := "legion-daemon ACME legion@" + revision; name != want {
-			t.Fatalf("the server saw the connection named %q, want %q", name, want)
+	for _, revision := range []string{"0123456789abcdef0123456789abcdef01234567", strings.Repeat("0123456789abcdef", 4)} {
+		url, names := connectName(t)
+		conn, err := natsauth.Connect([]string{url}, "", natsauth.ConnectionName("legion-daemon ACME", revision), nats.Timeout(5*time.Second), nats.NoReconnect())
+		if err != nil {
+			t.Fatalf("connect: %v", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server saw no CONNECT")
+		t.Cleanup(conn.Close)
+		select {
+		case name := <-names:
+			if want := "legion-daemon ACME legion@" + revision; name != want {
+				t.Fatalf("the server saw the connection named %q, want %q", name, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the server saw no CONNECT")
+		}
 	}
-	for _, unstamped := range []string{"", "0123456", "not-a-commit"} {
+	for _, unstamped := range []string{"", "0123456", "not-a-commit", strings.Repeat("a", 63), strings.Repeat("a", 65)} {
 		if got := natsauth.ConnectionName("legion-daemon ACME", unstamped); got != "legion-daemon ACME" {
 			t.Fatalf("ConnectionName with revision %q = %q, want the name alone", unstamped, got)
 		}

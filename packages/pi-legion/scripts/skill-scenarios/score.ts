@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,
@@ -16,7 +17,6 @@ import {
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
 import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
@@ -178,7 +178,7 @@ const DaemonLine = z.looseObject({
 });
 const nonEmpty = z.string().min(1);
 const TEST_HANDOFF_KEYS = {
-  head: z.string().regex(RECORD_HEAD),
+  head: z.string().regex(COMMIT_ID),
   note: z.string().optional(),
   implementerProof: z.looseObject({ verdict: z.enum(["verified", "rejected"]), how: nonEmpty }),
   failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
@@ -462,8 +462,6 @@ function instant(text: string, what: string): bigint {
   return at;
 }
 
-const DELETED_REF_SHA = "0".repeat(40);
-
 function testerProof(runDir: string, run: string, label: string): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
@@ -532,7 +530,8 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     }
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
-  if (tip?.sha === DELETED_REF_SHA) problems.push("the push deleted the branch");
+  if (tip !== undefined && COMMIT_ID.test(tip.sha) && /^0+$/.test(tip.sha))
+    problems.push("the push deleted the branch");
   else if (tip !== undefined) {
     const diff = Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], {
       timeout: REQUEST_TIMEOUT_MS,

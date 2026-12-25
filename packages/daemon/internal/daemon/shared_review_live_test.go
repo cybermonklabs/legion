@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -103,7 +103,7 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_POD"], where)
 
 	commits := strings.Fields(awaitLiveFile(ctx, t, env["LEGION_E2E_COMMITS"], sharedReviewLiveWait, "fixture base and A"))
-	if len(commits) != 2 || !reviewround.IsHead(commits[0]) || !reviewround.IsHead(commits[1]) {
+	if len(commits) != 2 || !commitid.Valid(commits[0]) || !commitid.Valid(commits[1]) {
 		t.Fatalf("%s holds %q, want `<base> <head>`, two full commit IDs", env["LEGION_E2E_COMMITS"], commits)
 	}
 	base, head := commits[0], commits[1]
@@ -111,7 +111,7 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_RESULT"], where+" "+base+" "+head+" Spawn generation=1")
 
 	moved := strings.Fields(awaitLiveFile(ctx, t, env["LEGION_E2E_MOVED"], sharedReviewLiveWait, "fixture B and the observed reviewer session"))
-	if len(moved) != 2 || !reviewround.IsHead(moved[0]) || moved[0] == head {
+	if len(moved) != 2 || !commitid.Valid(moved[0]) || moved[0] == head {
 		t.Fatalf("%s holds %q, want `<B> <recorded session>` with B other than A", env["LEGION_E2E_MOVED"], moved)
 	}
 	second := roots.launchInPod(pod, claim.RoleReviewer, 2, moved[0], base, &first, moved[1])

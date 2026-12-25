@@ -154,7 +154,8 @@ The daemon is one pipeline, and each stage has one home:
 
 ### The pure cores and their runner
 
-- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so tests can exercise each step as a function of its state and event.
+- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core` and the commit-id form (`packages/envoy/commitid`), so tests can exercise each step as a function of its state and event.
+  `commitid` is the one outside import: it is a pure leaf, with no clock, I/O or state, and it is the one definition of a commit id every check of Legion reads, so the core reads it rather than keep a copy.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 

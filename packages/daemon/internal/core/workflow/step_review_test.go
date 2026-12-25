@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -563,5 +564,28 @@ func reviewSequences() []sequence {
 					stepEnd(4, StepRecord{Task: "d", Place: 3, Role: "checker", Claim: "LEG-7/checker", Entry: 1, Result: ResultFailed, ReturnedTo: 2, Commit: "h2"})}},
 			},
 		},
+	}
+}
+
+// A deletion of the branch names no code, whichever format the repository's ids are in: the id of
+// no commit is 40 zeros in a SHA-1 repository and 64 in a SHA-256 one, and any other id a push
+// leaves the head at is code on its way.
+func TestADeletionOfTheBranchIsNoCodeOnItsWayInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		sha      string
+		onItsWay bool
+	}{
+		{sha: strings.Repeat("0", 40)},
+		{sha: strings.Repeat("0", 64)},
+		{sha: "h3", onItsWay: true},
+		{sha: strings.Repeat("0", 39), onItsWay: true},
+		{sha: strings.Repeat("0", 65), onItsWay: true},
+		{sha: strings.Repeat("1", 64), onItsWay: true},
+	} {
+		pr := PullRequest{State: PullRequestOpen, Head: "h2", Pushes: []Push{{Before: "h2", SHA: tc.sha}}}
+		if got := codeOnItsWay(pr); got != tc.onItsWay {
+			t.Errorf("codeOnItsWay with a push to %q = %t, want %t", tc.sha, got, tc.onItsWay)
+		}
 	}
 }

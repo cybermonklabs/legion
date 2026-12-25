@@ -28,6 +28,7 @@ Change the source and regenerate; never edit these by hand.
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
   `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
+  `commitid/commitid_generated.go` (the commit-id form, from `src/commit-id.ts`),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),

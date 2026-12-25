@@ -2,7 +2,7 @@
 // The route a GitHub call's line names (githubRoute): the shape of the call with the parts these
 // rules know to name one object made placeholders, so a reader counts an hour of calls by what they ask
 // GitHub for (each run's jobs polled, each pull request read): the owner and the repository, each
-// number, each 40-hex commit, and a file's path, a ref or a release tag after the words that
+// number, each full commit id, and a file's path, a ref or a release tag after the words that
 // introduce one. A segment no rule names, a branch after commits or a label's name, stays.
 package proxy
 
@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // githubGraphQLPath is the path of GitHub's GraphQL endpoint on its API host.
@@ -71,7 +73,7 @@ func githubRoute(method, path string, graphql githubGraphQL) string {
 // restRoute is a REST path with every part that names one object made a placeholder: the owner
 // and the repository after /repos/ ({owner}/{repo}), the owner after /orgs/ and /users/
 // ({owner}), each segment of digits alone ({id}: a run, a job, a pull request, an issue, a
-// repository's id), each 40-hex commit ({sha}), and the whole rest of a path after contents,
+// repository's id), each full commit id ({sha}), and the whole rest of a path after contents,
 // compare and branches, after git/refs, git/ref and git/matching-refs, and after releases/tags
 // ({path}), which is a file's path, a ref or a tag of its own and may hold slashes. Every other
 // segment stays as written: a word of GitHub's own, or a name no rule here templates. A trailing
@@ -114,18 +116,16 @@ func rest(route []string) bool {
 	return false
 }
 
-// isCommitSHA reports whether s is a 40-hex commit id, in either case.
+// isCommitSHA reports whether s is a full commit id of any format, in either case. The length is
+// checked first so that a segment whose length is no id's, read on every call, is not copied to
+// be lowered.
 func isCommitSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i] | 0x20
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
+	for format := range commitid.Formats() {
+		if len(s) == format.HexLength() {
+			return commitid.Valid(strings.ToLower(s))
 		}
 	}
-	return true
+	return false
 }
 
 // graphqlRoute is "graphql <operation> <field>": the type of the operation GitHub runs, query

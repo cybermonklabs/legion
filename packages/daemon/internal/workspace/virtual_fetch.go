@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type virtualFetch struct {
@@ -18,6 +20,7 @@ type virtualFetch struct {
 	url           string
 	defaultBranch string
 	defaults      []string
+	format        commitid.Format
 	bookmark      string
 	gitCache      GitCache
 	token         func() (string, error)
@@ -41,6 +44,7 @@ func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string)
 		f.defaultBranch = defaults[0]
 	}
 	f.defaults = defaults
+	f.format, _ = listing.Format()
 	return listing.Refs, nil
 }
 

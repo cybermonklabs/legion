@@ -1117,7 +1117,7 @@ for `retro-thread`. For `word-test-broken`, supply `world.evidence.changedTextPa
 For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
 request, never the default branch `main`, and `world.pull` records that pull request as it stood
 at the cut: `baseIssue`, the issue that owns it, never the case's own; `baseNumber`, its number,
-never the case's own pull request's; `baseHead`, its head commit, 40 lower-case hex digits; and
+never the case's own pull request's; `baseHead`, its head commit, a full lower-case commit id; and
 `baseSource`, the record the four were read from and what in it shows the pull request open at
 the cut and the issue that owns it, such as a `gh pr view` of it or the base issue's Dispatch
 read at the cut. Take each from that record, never from the branch's name.

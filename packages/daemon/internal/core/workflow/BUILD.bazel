@@ -29,6 +29,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
+        "//packages/envoy/commitid",
     ],
 )
 
@@ -107,6 +108,5 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
-        "//packages/daemon/internal/reviewround",
     ],
 )

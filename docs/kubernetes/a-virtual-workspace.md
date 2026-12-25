@@ -110,7 +110,8 @@ Where the launch names no session, the shim of a virtual-mode pod chooses one an
 
 ## When vwsd cannot mount
 
-An issue volume that holds the issue's checkout, a sidecar that is not ready, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
+An issue volume that holds the issue's checkout, a sidecar that is not ready, a repository whose objects are not SHA-1, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
+A mount names its commit to vwsd in a SHA-1 commit's 20 bytes, so a SHA-256 repository takes the checkout, in its own format.
 A checkout on the volume may hold edits no jj command has snapshotted, which its own working copy alone holds, so the pod keeps it rather than forget its jj workspace.
 `workspace-init` logs `virtual workspace unavailable (<reason>); checking out`, checks the issue out at `/legion/workspaces/<owner>/<repo>/<issue>`, makes the virtual workspace's path a symbolic link to that checkout, and logs `virtual-miss reason=<reason>`.
 A clone an earlier virtual provision left with a shallow boundary, one that stopped before `commit-history`, is made whole by the checkout's fetch, with no blob.

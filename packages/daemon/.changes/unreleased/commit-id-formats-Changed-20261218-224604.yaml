@@ -1,0 +1,22 @@
+kind: Changed
+body: >-
+  The daemon takes a full commit id of either object format, 40 lower-case hex digits of a SHA-1
+  repository or 64 of a SHA-256 repository, wherever it checks a head: a review footer's head, a
+  reviewer's task sentences and launch head, a submitted review's head, the head the workflow
+  core keeps as a review step's reviewed head, a task branch's kept heads, the worker shim's
+  workspace-read frames, the merged heads a
+  workspace read leaves out, `legion tree-waits`, `legion review-read` and the build a NATS
+  connection name carries. Each
+  reads the form from `packages/envoy/commitid`. Migration `20261222193707_commit_id_formats`
+  widens the head checks of `review_assignments` and `submitted_reviews` to either format; its way
+  back deletes its version row alone, since the release before reads and writes 40-digit heads,
+  which the wider checks take. `assign_review` takes a head of either format, and `submit_review`
+  a pull request recorded at one (daemon API entry `commit-id-formats`), and its refusal names a
+  full commit id rather than a count of digits. The reviewer's prompt asks for the full lower-case commit id in a
+  review's footer. The daemon refuses to start with a jj older than 0.44, where it refused one
+  older than 0.38: a jj before 0.44 refuses `jj git init --colocate` in a SHA-256 repository and
+  has no `jj git clone --object-hash`. The worker image's pinned jj meets that floor, so only a
+  tmux host's older jj is refused.
+time: 2026-12-18T22:46:04Z
+custom:
+    Issue: commit-id-formats

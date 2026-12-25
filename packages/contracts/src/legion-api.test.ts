@@ -1706,6 +1706,23 @@ test("a review assignment refuses an empty field, a head that is no full commit 
   expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
 });
 
+test("a review assignment takes a SHA-256 head of 64 digits and refuses 63 or 65", () => {
+  const head = "51de000000000000000000000000000000000000000000000000000000000046";
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pullRequest: 46,
+    head,
+  };
+  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  for (const malformed of [head.slice(0, 63), `${head}6`]) {
+    expect(
+      LegionReviewAssignRequest.safeParse({ ...request, head: malformed }).success
+    ).toBeFalse();
+  }
+});
+
 test("a defect answer is read with every field optional and its state as a word", () => {
   const recorded = { defect: "41", state: "recorded", nextChange: 4 };
   for (const state of ["recorded", "same", "joined", "a_later_word"]) {

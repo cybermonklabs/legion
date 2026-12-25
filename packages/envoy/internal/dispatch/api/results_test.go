@@ -2894,6 +2894,38 @@ func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 	}
 }
 
+func TestAResultAtASHA256CommitIsRecordedAndReadAtIt(t *testing.T) {
+	t.Parallel()
+	const sha256Commit = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
+	handler, database, _, _ := readThroughGitHub(t, "acme/widgets")
+	issue := issueInRepository(t, handler, "RESSHA", "acme/widgets", "A SHA-256 repository's result")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	response := recordResult(t, handler, issue.Key, resultBody("k2", "pass", sha256Commit, nil))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record a result at the 64-digit commit %s: status=%d body=%s", sha256Commit, response.Code, response.Body.String())
+	}
+	recorded := decodeBody[recordedResult](t, response)
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `select commit_sha from check_results where id = $1::uuid`, recorded.Result.ID).Scan(&stored); err != nil {
+		t.Fatalf("read the stored commit of result %s: %v", recorded.Result.ID, err)
+	}
+	if stored != sha256Commit {
+		t.Fatalf("check_results stores the commit %q, want %s", stored, sha256Commit)
+	}
+	read := readResultsAt(t, handler, issue.Key, sha256Commit)
+	for _, blockID := range []string{"k1", "k2"} {
+		if compared := checkOf(t, read, blockID).ComparedWith; len(compared) != 1 || compared[0].Kind != model.CheckBasisNamed || compared[0].Commit != sha256Commit {
+			t.Fatalf("check %s compared with %+v, want the one commit %s the reader named", blockID, compared, sha256Commit)
+		}
+	}
+	standsAt(t, read, "k2", recorded.Result.ID, "the result at the 64-digit commit the reader named", model.CommitAtBasis, false)
+	for _, at := range []string{strings.ToUpper(sha256Commit), sha256Commit[:63]} {
+		refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results?at="+at, nil, "alice")
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Fatalf("a read at %q: status=%d body=%s", at, refused.Code, refused.Body.String())
+		}
+	}
+}
 func readResultsAt(t *testing.T, handler http.Handler, issue, at string) issueResults {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet,

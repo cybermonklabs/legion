@@ -39,6 +39,7 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -98,6 +99,7 @@ go_test(
     embed = [":merge-bot-check_lib"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/runner",

@@ -17,7 +17,7 @@ A current failing completion of a step whose own task has its own pull request m
 For the failed task the issue records a defect of kind `defect` at the completing role, at the head the completion names or, where it names none (the contract lets a tester's completion name none), at the head of the merged pull request, the work on main the record holds.
 The defect's text names the task and the completion's record and summary.
 The tester's phase keeps the failed verdict and report, the architect is told (`defect-reported`), and the task goes on as after a pass.
-Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy))
+Runs on any Linux host with `go`, `git`, `jj` 0.44 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy))
 — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on; the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.

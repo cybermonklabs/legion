@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 type ReviewEvent string
@@ -46,7 +46,7 @@ func (s SubmittedReview) check() error {
 		return errors.New("it names no issue or no claim")
 	case strings.TrimSpace(s.Repo) == "" || s.Number <= 0:
 		return errors.New("it names no pull request of a repository")
-	case !reviewround.IsHead(s.Head):
+	case !commitid.Valid(s.Head):
 		return fmt.Errorf("head %q is no full commit ID", s.Head)
 	case s.Event != ReviewApprove && s.Event != ReviewRequestChanges && s.Event != ReviewComment:
 		return fmt.Errorf("event %q is none of %s, %s and %s", s.Event, ReviewApprove, ReviewRequestChanges, ReviewComment)
