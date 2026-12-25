@@ -124,9 +124,25 @@ type Delivery struct {
 }
 
 type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
+	Bookmark           string `json:"bookmark"`
+	Base               string `json:"base"`
+	MergedHead         string `json:"mergedHead"`
+	ImplementationRole bool   `json:"implementationRole,omitempty"`
+}
+
+// RolePreparesNextChange permits the built-in implementer and a recorded custom implementation
+// role. A saved delivery from before the role mark cannot give a reader the writer's command.
+func RolePreparesNextChange(role claim.Role, implementationRole bool) bool {
+	return role == claim.RoleImplementer || (implementationRole && claim.IsPlanRoleName(role))
+}
+
+// HasBranchStart reports whether this delivery gives its worker the next-change command.
+func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
+	role := d.Role
+	if role == "" {
+		role = claimRole
+	}
+	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
 }
 
 func (s StartAt) Set() bool { return s.Bookmark != "" }
@@ -136,19 +152,26 @@ func workingCopyLine(d Delivery) string {
 		return ""
 	}
 	command := shellprefix.Command([]string{"legion", "working-copy", "--branch", d.StartAt.Bookmark, "--base", d.StartAt.Base, "--merged-head", d.StartAt.MergedHead})
-	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `%s`. With a `legion` that has no working-copy command: `%s`.\n\n",
-		command, startFallback(d.StartAt))
+	const probe = `legion working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null`
+	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `if %s; then %s; else %s; fi`.\n\n",
+		probe, command, startFallback(d.StartAt))
 }
 
 func startFallback(s StartAt) string {
 	one := func(revset string) string { return shellprefix.Word("exactly(" + revset + ", 1)") }
 	leftBehind := shellprefix.Word(`::@ ~ ::(remote_bookmarks() | present(commit_id(` + s.MergedHead + `))) ~ (empty() & description(exact:""))`)
 	apart := shellprefix.Word("The copy did not move. Bookmark " + s.Bookmark + " does not stand where origin's does: push it, or set it to origin's, then run this again.")
-	return `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word(s.Bookmark) + ` --branch ` + shellprefix.Word(s.Base) +
-		` && t=$(jj log --no-graph -r ` + one(s.Bookmark) + ` -T commit_id) && o=$(jj log --no-graph -r ` + one(jjrevset.Origin(s.Bookmark)) + ` -T commit_id)` +
-		` && if [ "$t" != "$o" ]; then echo ` + apart + ` >&2; false` +
+	upgrade := shellprefix.Word("The copy did not move. This fallback could not confirm that origin is ready. Use a newer Legion binary that lists --from in legion working-copy --help. Run this command again.")
+	head := one("present(commit_id(" + s.MergedHead + "))")
+	base := one(jjrevset.Origin(s.Base))
+	bookmark, baseName := jjrevset.String(s.Bookmark), jjrevset.String(s.Base)
+	return `(cd "$LEGION_WORKSPACE" && jj git fetch --ignore-working-copy --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word("exact:"+bookmark) + ` --branch ` + shellprefix.Word("exact:"+baseName) +
+		` && if { o=$(jj log --ignore-working-copy --no-graph -r ` + one(jjrevset.Origin(s.Bookmark)) + ` -T commit_id) && b=$(jj log --ignore-working-copy --no-graph -r ` + base + ` -T commit_id) && ` +
+		`{ [ "$o" = "$b" ] || { h=$(jj log --ignore-working-copy --no-graph -r ` + head + ` -T commit_id) && merged=$(jj log --ignore-working-copy --no-graph -r "commit_id($o) & ::commit_id($h)" -T commit_id) && [ -z "$merged" ]; }; }; }; then ` +
+		`t=$(jj log --no-graph -r ` + one(`bookmarks(exact:`+bookmark+`)`) + ` -T commit_id) && if [ "$t" != "$o" ]; then echo ` + apart + ` >&2; false` +
 		`; else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then w=$(jj log --no-graph -T 'commit_id ++ " "' -r ` + leftBehind + `)` +
-		` && if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)`
+		` && if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi` +
+		`; else echo ` + upgrade + ` >&2; false; fi)`
 }
 
 func (d *Delivery) BranchOf(issue string) string {
@@ -216,7 +239,10 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	return workingCopyLine(d) + prefix + text, carried
+	if d.HasBranchStart(c.Role) {
+		prefix = workingCopyLine(d) + prefix
+	}
+	return prefix + text, carried
 }
 
 func HashBootToken(token string) []byte {
@@ -662,12 +688,14 @@ func (m *Machine) asksRoot(d Delivery) bool {
 
 func unsentNews(d Delivery) bool { return len(d.News) > 0 && len(d.Carried) == 0 }
 
-func unsentStart(d Delivery) bool { return d.StartAt.Set() && d.DeliveredAt.IsZero() }
+func unsentStart(d Delivery, role claim.Role) bool {
+	return d.HasBranchStart(role) && d.DeliveredAt.IsZero()
+}
 
 func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.DeliveredAt.IsZero() }
 
 func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
-	if m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) {
+	if m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) {
 		return true
 	}
 	if d.Phase == "" || !d.DeliveredAt.IsZero() {

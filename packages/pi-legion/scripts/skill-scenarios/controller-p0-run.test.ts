@@ -28,7 +28,6 @@ import {
   EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
-import { rowLimit } from "./test-limit";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
@@ -162,7 +161,6 @@ const rigBuilds: readonly RigBuild[] = [
     18_300
   ),
 ];
-const rigBuildsLimit = rowLimit(...rigBuilds.map(({ wait }) => wait));
 
 beforeAll(async () => {
   if (missing.length > 0 || givenPrebuilt) return;
@@ -175,7 +173,7 @@ beforeAll(async () => {
     prebuilt[name] = program(programs);
   }
   prebuiltTree = key;
-}, rigBuildsLimit);
+}, 4_913_000);
 
 function runShell(
   work: string,

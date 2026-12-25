@@ -46,9 +46,6 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	}
 }
 
-// The fault it catches is a failure or a retry judged by the claim the reviewer's phases row
-// names, which runs whichever task's review entered last and names the reviewer's own claim while
-// no completion wrote one.
 func TestAFailedClaimIsItsOwnTasksAndARetryRestartsItsOwnTasksStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -108,8 +105,6 @@ func TestAFailedClaimIsItsOwnTasksAndARetryRestartsItsOwnTasksStep(t *testing.T)
 	assertRuns(t, tasks, "b", stepPlace(2))
 }
 
-// The fault it catches is the failure of the only task's worker held as a hold of that task, which
-// holds the issue too since no other task runs.
 func TestAFailedClaimOfThePlansOneTaskHoldsNothingAndItsRetryNamesThePullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -123,18 +123,11 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 	return nil
 }
 
-// StepEntryCandidate is an open run admission has selected. CheckLoss asks
-// whether the core already owns restart of a failed run that legacy repair
-// would send because its claim is behind.
 type StepEntryCandidate struct {
 	Run       *record.Run
 	CheckLoss bool
 }
 
-// StepEntryRepair names an undelivered obligation of the exact run, or says
-// that the run's report or the core's loss policy leaves nothing to resend.
-// Whether the run's claim already holds that entry's task is admission's to
-// read from the claim it has (admit's entryCovered).
 type StepEntryRepair struct {
 	Ref          record.ObligationRef
 	Fresh        bool
@@ -147,9 +140,6 @@ type stepEntryKey struct {
 	place, entry             int64
 }
 
-// StepEntryRepairs reads only the selected generations' open-step projection
-// and its kept detail, then checks the matching episodes in the project's
-// canonical table once. It neither opens nor delivers an obligation.
 func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, project string,
 	candidates []StepEntryCandidate,
 ) (map[record.StepRef]StepEntryRepair, error) {

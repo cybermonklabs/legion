@@ -350,7 +350,6 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Logf("booted the daemon of %d rows in %s", len(b.rows), took.Round(time.Millisecond))
 }
 
-// Only startup after a detected GitHub consumer gap recovers a previously current record.
 func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) {
 	t.Parallel()
 	b := newReplayBoot(t)

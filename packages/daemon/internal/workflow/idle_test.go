@@ -538,8 +538,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	})
 }
 
-// entry, since no reminder comes to a claim that owes nothing and such a hold would not end.
-// The same holds of a
 func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 	t.Parallel()
 	decideIdleRows(t, []idleRuleRow{

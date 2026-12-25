@@ -748,9 +748,6 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	}
 }
 
-// At the loss cap the reviewer's claim still owns its open entry. The operator can retry that
-// entry without resetting its loss count. The reviewer's own GitHub review still decides it,
-// with or without a retry, and a later retry of the ended review cannot restart the reviewer.
 func TestAReviewOfTheCurrentEntryStillDecidesAfterTheReviewerStops(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1177,13 +1174,6 @@ func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
 	}
 }
 
-// owner's stop_task of the issue's one task at its review step between X and P: the stop holds the
-// issue from reviewing for the stopped task, so the push P finds no open round to re-ask, and it
-// still applies X, the review of #42's new head that Y's copy held back, as a review delivered
-// during the stop would decide the round (reaskRound where the round is not open). A person's todo
-// then ends the stop, starting the task again at its first step (releaseStoppedRoot), and leaves the
-// reviewer's row as the push wrote it. A push during the stop that applies no held-back review
-// leaves Y's approval of headOne, the head #42 has left, on the reviewer's row.
 func TestAReviewOfTheNewHeadDecidesWhenItsPushArrivesDuringAnOwnersStop(t *testing.T) {
 	t.Parallel()
 	apply, push, base, pool := dismissalFixture(t, false, false)
@@ -1381,8 +1371,6 @@ func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(inta
 	return apply, push, approval, pool
 }
 
-// A technical handoff alone does not decide the round. The delayed decision ends that
-// same round once, without restarting the reviewer, and a late operator retry is refused.
 func TestALateDecisionEndsTheCompletedReviewWithoutRestartingTheReviewer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1423,9 +1411,6 @@ func TestALateDecisionEndsTheCompletedReviewWithoutRestartingTheReviewer(t *test
 	}
 }
 
-// Red checks at the current head do not cause an operator's retry to send work back. The
-// current tester, retro worker or merger gets precisely its own entry again, with no checks-red
-// notice and no other start.
 func TestTheOperatorsRetryOfAWorkerWithASettledRedHeadResendsItsEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1639,6 +1624,9 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				r := engine.pullRound(phase.Reviewing, row, &pr, true)
 				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
+				}
+				if !strings.Contains(r.reason, headOne) || !strings.Contains(r.reason, headTwo) {
+					t.Errorf("the stuck notice does not name both the earlier head and the current head: %q", r.reason)
 				}
 				want := comment && tc.decision.Person
 				if named := strings.HasSuffix(r.reason, "only a REQUEST_CHANGES from an account with write access to the repository ends the round"); named != want {

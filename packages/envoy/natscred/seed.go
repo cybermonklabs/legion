@@ -12,31 +12,6 @@ const pqSeedTextLength = 61
 
 const maxPercentDecodes = 3
 
-// HoldsSeed reports whether text holds an nkey seed of any type nkeys knows, operator, server,
-// cluster, account, user or curve, classical or post-quantum, in any spelling a reader or a decoder
-// takes for it. A reader linking nkeys before v0.5, as nats-server 2.15.3 and earlier do, takes
-// more spellings of one classical seed than nkeys v0.5.1, this module's, which reads only the
-// canonical one, so HoldsSeed decides a classical seed by nkeys v0.4's reading (windowIsSeed); a
-// post-quantum seed, which only nkeys v0.5 and later read, by nkeys v0.5.1's (windowIsPQSeed). It
-// reads text as runs of base32 letters in either case, in which '.', '-', '_' and whitespace
-// continue the run and are dropped from it: so a seed split across DNS labels or grouped by a
-// separator is found, and so is one wrapped across lines, which nkeys v0.4 reads. It slides a
-// window of each seed length across every run, so a seed inside a longer value or a longer run is
-// found, and a padded one too. It reads text again percent-decoded, up to maxPercentDecodes times,
-// stopping at a decoding that changes nothing. A window counts only if it is a seed: a seed's
-// prefix byte, one of the six types and a matching CRC-16 checksum, which random base32 has about
-// one chance in 10^8 of meeting per window, so a value that holds no seed is not taken for one.
-//
-// Its cost is linear in len(text): at most maxPercentDecodes+1 scans and maxPercentDecodes decoded
-// copies, each scan doing constant work per byte and, at most once every three letters (a
-// classical window must start 'S', a type letter, then 'A' to 'D'; a post-quantum one 'S', a type
-// letter, 'P', 'Q'), a checksum over the window's letters. Every scan reads the whole text, so a
-// value whose seed-like windows each decoding rescans costs four scans' worth of checksums.
-//
-// It is a pure function: no state, no logging, and no allocation but one decoded copy per decoding
-// of a text that percent-encodes something, and nkeys' own decode of a post-quantum window whose
-// checksum holds. It answers only true or false and never returns or formats text, so a caller
-// refuses naming where the text came from, never the text.
 func HoldsSeed(text string) bool {
 	var work uint64
 	return holdsSeed(text, &work)
