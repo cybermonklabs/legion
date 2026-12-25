@@ -82,10 +82,10 @@ type RigOptions struct {
 	// Owners are the rig's owners beyond nativeaccounts.RigOwner (fanouttest.RigConfig.Owners), each
 	// in an account of its own with its lane durable, and each in FanoutOptions' owner lanes.
 	Owners []string
-	// MarksMaxBytes and EndsMaxBytes are envoy_session_marks' and envoy_session_ends' byte limits
-	// (fanouttest.Options), which a case of a full mark store sets small; 0 for none, as their
-	// fixed settings declare none.
-	MarksMaxBytes, EndsMaxBytes int64
+	// MarksMaxBytes, EndsMaxBytes and FanoutMaxBytes are envoy_session_marks', envoy_session_ends'
+	// and envoy_fanout's byte limits (fanouttest.Options), which a case of a full mark store or of
+	// the turn-on read's room (turnOnLimits) sets; 0 for none, as their fixed settings declare none.
+	MarksMaxBytes, EndsMaxBytes, FanoutMaxBytes int64
 	// ClientsDirectGet and ClientsLiteral are fanouttest.RigConfig's, which only a case of a forged
 	// direct-get answer sets: every CLIENTS client's direct get of the held stream, and CLIENTS'
 	// imports by name of each mark subject or end key a forged answer is aimed at.
@@ -141,7 +141,7 @@ func StartRig(t *testing.T, o RigOptions) *Rig {
 	ops := rig.ConnectOperators(t, 0)
 	fanouttest.Stores(t, ops, fanouttest.Options{
 		NotificationsAge: settings.NotificationsAge, Partitions: partitions, Marks: true, PresenceAge: settings.PresenceAge, Owners: o.Owners,
-		MarksMaxBytes: o.MarksMaxBytes, EndsMaxBytes: o.EndsMaxBytes,
+		MarksMaxBytes: o.MarksMaxBytes, EndsMaxBytes: o.EndsMaxBytes, FanoutMaxBytes: o.FanoutMaxBytes,
 	})
 	keepPositions(t, ops, settings.PositionKeep)
 	for p := range partitions {
@@ -261,10 +261,15 @@ type Fanout struct {
 }
 
 // StartFanout runs the service of opts on member until the test ends or the case stops it. Each of
-// its owners' turns records that owner's partition (Owner) before opts' own Turn hook runs.
-func (r *Rig) StartFanout(t *testing.T, member int, opts service.Options) *Fanout {
+// its owners' turns records that owner's partition (Owner) before opts' own Turn hook runs. Each of
+// prepare runs on the replica's proxy before the service starts, so a rule it sets meets the
+// replica's first request.
+func (r *Rig) StartFanout(t *testing.T, member int, opts service.Options, prepare ...func(*testnats.Proxy)) *Fanout {
 	t.Helper()
 	conn, proxy := r.DialStorage(t, member)
+	for _, p := range prepare {
+		p(proxy)
+	}
 	opts.Pinned = r.KeepPinned(t, proxy.URL())
 	f := &Fanout{Holder: opts.Settings.Holder, Proxy: proxy, conn: conn, owners: map[uint32]*scan.Partition{}}
 	turn := opts.HoldHooks.Turn

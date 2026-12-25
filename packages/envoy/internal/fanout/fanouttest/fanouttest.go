@@ -86,6 +86,9 @@ type Options struct {
 	// which a test of a full mark store sets small; 0 for none, as their fixed settings declare
 	// none.
 	MarksMaxBytes, EndsMaxBytes int64
+	// FanoutMaxBytes is envoy_fanout's byte limit, which the turn-on read's cases set to the mark
+	// terms' need over its fill; 0 for none, as its fixed settings declare none.
+	FanoutMaxBytes int64
 	// PresenceAge is envoy_presence's age, which a test that lets a presence lapse by stream time
 	// sets, at least 30 seconds in a record run; 0 for its fixed settings' own, none.
 	PresenceAge time.Duration
@@ -115,7 +118,8 @@ func (o Options) LivenessEvery() time.Duration {
 //     duplicate window no longer than an age the options shorten.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
-//     topology.FanoutLivenessFixedSettings declare them, with a liveness age the options shorten.
+//     topology.FanoutLivenessFixedSettings declare them, with a liveness age the options shorten
+//     and envoy_fanout's byte limit the options set.
 //   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
 //     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
 //     its bucket row declares with a stream identity of its own, under which an owner reads it,
@@ -158,6 +162,7 @@ func declared(options Options) []topology.Store {
 	state := topology.FanoutStateFixedSettings()
 	stateConfig := state.Config()
 	stateConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	stateConfig.MaxBytes = options.FanoutMaxBytes
 	state.Stream, state.Bucket = &stateConfig, nil
 	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
 	for _, row := range []*topology.Store{&presence, &positions} {
