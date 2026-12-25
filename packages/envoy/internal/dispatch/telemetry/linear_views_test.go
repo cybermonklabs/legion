@@ -62,6 +62,9 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 		}
 		return rows, missing, extra
 	}
+	if count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'TL'") == 0 {
+		t.Fatal("project TL has no timeline change")
+	}
 	mixIssues := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = 'MIX' ORDER BY issue_key"))
 	if len(mixIssues) == 0 {
 		t.Fatal("project MIX has no issue")
