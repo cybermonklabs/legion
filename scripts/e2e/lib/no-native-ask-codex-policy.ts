@@ -1,37 +1,75 @@
-import { appendFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { type Fields, fields } from "./live-conversation-runtime";
 import { waitFor } from "./no-native-ask-codex-runtime";
 import { requireCase } from "./no-native-ask-common";
 
 export function cloudPolicy(directory: string, managed: string, env: Record<string, string>) {
-  const key = join(directory, "policy-key.pem");
-  const cert = join(directory, "policy-cert.pem");
-  const created = Bun.spawnSync(
-    [
-      "openssl",
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=127.0.0.1",
-      "-addext",
-      "subjectAltName=IP:127.0.0.1",
-      "-keyout",
-      key,
-      "-out",
-      cert,
-    ],
-    { env, timeout: 10_000 }
+  const tls = join(dirname(managed), "policy-tls");
+  mkdirSync(tls, { mode: 0o700 });
+  const ca = join(tls, "ca.pem");
+  const caKey = join(tls, "ca.key");
+  const cert = join(tls, "server.pem");
+  const key = join(tls, "server.key");
+  const request = join(tls, "server.csr");
+  const extensions = join(tls, "server.cnf");
+  function openssl(args: string[]) {
+    const created = Bun.spawnSync(["openssl", ...args], { env, timeout: 10_000 });
+    requireCase(
+      created.exitCode === 0,
+      `Could not create the local policy certificate: ${created.stderr.toString()}`
+    );
+  }
+  openssl([
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-days",
+    "1",
+    "-subj",
+    "/CN=Codex test CA",
+    "-keyout",
+    caKey,
+    "-out",
+    ca,
+  ]);
+  openssl([
+    "req",
+    "-new",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-subj",
+    "/CN=127.0.0.1",
+    "-keyout",
+    key,
+    "-out",
+    request,
+  ]);
+  writeFileSync(
+    extensions,
+    "basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
   );
-  requireCase(
-    created.exitCode === 0,
-    `Could not create the local policy certificate: ${created.stderr.toString()}`
-  );
+  openssl([
+    "x509",
+    "-req",
+    "-in",
+    request,
+    "-CA",
+    ca,
+    "-CAkey",
+    caKey,
+    "-set_serial",
+    "1",
+    "-days",
+    "1",
+    "-extfile",
+    extensions,
+    "-out",
+    cert,
+  ]);
   let active = false;
   let served = 0;
   let refreshed = false;
@@ -64,7 +102,7 @@ export function cloudPolicy(directory: string, managed: string, env: Record<stri
       return Response.json(document);
     },
   });
-  env.CODEX_CA_CERTIFICATE = cert;
+  env.CODEX_CA_CERTIFICATE = ca;
   writeFileSync(
     join(managed, "requirements.toml"),
     `[config_server]\nbase_url = ${JSON.stringify(server.url.origin)}\n`
@@ -94,7 +132,7 @@ export function cloudPolicy(directory: string, managed: string, env: Record<stri
     },
     close: async () => {
       await server.stop(true);
-      await Promise.all([Bun.file(key).delete(), Bun.file(cert).delete()]);
+      rmSync(tls, { recursive: true, force: true });
     },
   };
 }

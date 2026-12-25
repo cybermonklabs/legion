@@ -193,10 +193,12 @@ export function modelFixture(rig: Rig, directory: string) {
         )) ||
       (turn.checks.spawn &&
         next("spawn", () =>
-          execCall(
+          functionCall(
             read.number,
             `proof_${turn.nonce}_spawn`,
-            `text(await tools.collaboration__spawn_agent(${JSON.stringify({ message: turn.checks.spawn, task_name: "worker", fork_turns: "none" })}));`
+            "spawn_agent",
+            { message: turn.checks.spawn, task_name: "worker", fork_turns: "none" },
+            "collaboration"
           )
         )) ||
       message(read.number, turn.finish)
@@ -211,7 +213,11 @@ export function modelFixture(rig: Rig, directory: string) {
     const title = fields(fields(body.text).format).type === "json_schema";
     const read = { ...readOffered(body), input, body, number: ++sequence };
     reads.push(read);
-    const context = render(input.filter(({ role }) => role === "user" || role === "developer"));
+    const context = render(
+      input.filter(
+        ({ role, type }) => role === "user" || role === "developer" || type === "agent_message"
+      )
+    );
     const turn = title ? undefined : turns.findLast((entry) => context.includes(entry.prompt));
     turn?.requests.push(read);
     appendFileSync(

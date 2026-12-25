@@ -7,7 +7,8 @@ import {
   readlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { connect, StringCodec } from "nats";
 import { createCodexDelivery } from "../../../packages/claude-envoy/src/codex/codex-delivery";
 import { legacyAgentSubject } from "../../../packages/contracts/src/subject";
@@ -46,6 +47,21 @@ import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common"
 type Runtime = Awaited<ReturnType<typeof codexRuntime>>;
 type Pane = Awaited<ReturnType<Runtime["pane"]>>;
 
+export function liveQuestionSurface(row: Fields, marker: string): boolean {
+  const data = fields(row.data);
+  const frames = row.event === "frame" ? [data] : row.event === "replay" ? blocks(data.frames) : [];
+  return frames.some((frame) => {
+    if (frame.kind === "question") return JSON.stringify(frame).includes(marker);
+    if (frame.kind !== "message") return false;
+    const message = fields(frame.message);
+    return blocks(message.parts).some((part) =>
+      part.kind === "question" || part.type === "question"
+        ? JSON.stringify(part).includes(marker)
+        : message.role === "assistant" && part.type === "text" && text(part.text).includes(marker)
+    );
+  });
+}
+
 export function observeLive(rig: Rig, thread: string, directory: string) {
   const BunWebSocket = WebSocket as unknown as new (
     url: string,
@@ -78,14 +94,14 @@ export function observeLive(rig: Rig, thread: string, directory: string) {
           ),
         50_000
       ),
-    absent(marker: string) {
+    noQuestion(marker: string) {
       requireCase(
         frames.some(({ event }) => event === "frame" || event === "replay"),
         "No live view data was captured"
       );
       requireCase(
-        !frames.some((row) => JSON.stringify(row.data).includes(marker)),
-        `The live view exposes ${marker}`
+        !frames.some((row) => liveQuestionSurface(row, marker)),
+        `The live view exposed a question or agent message carrying ${marker}`
       );
     },
     close: () => socket.close(),
@@ -296,16 +312,43 @@ async function retainedTurn(runtime: Runtime, tui: Pane, name: string) {
   const turn = runtime.model.turn(name, "", { shell: true });
   await runtime.play(tui, turn, false);
   assertOffer(turn, []);
-  const thread = text(
-    fields(
-      runtime.wire.terminal.findLast(({ packet }) => packet.method === "turn/start")?.packet.params
-    ).threadId
-  );
-  requireCase(
-    thread && runtime.rollout(thread).includes(turn.prompt) && runtime.mark(thread) === "admitted",
-    "The served thread was not saved and admitted"
+  const thread = runtime.turnThread(turn.prompt);
+  requireCase(runtime.mark(thread) === "admitted", `The seeded thread ${thread} was refused`);
+  await waitFor(
+    "the seeded turn in its own rollout",
+    async () => runtime.rollout(thread).includes(turn.prompt) || undefined,
+    10_000
   );
   return thread;
+}
+
+export function assertSharedSqliteRequirement(runtime: Runtime, launch: LaunchRecord) {
+  const path = runtime.home;
+  requireCase(
+    runtime.wire.backend.some(({ direction, packet }) => {
+      const requirement = text(fields(fields(packet.result).requirements).sqliteHome);
+      if (direction !== "server" || !requirement) return false;
+      return (
+        resolve(requirement.startsWith("file:") ? fileURLToPath(requirement) : requirement) ===
+        resolve(path)
+      );
+    }),
+    `The native requirements response did not name ${path} as sqliteHome`
+  );
+  assertOpenQueue(launch, path);
+}
+
+function assertOpenQueue(launch: LaunchRecord, sqlite: string) {
+  requireCase(
+    readdirSync(`/proc/${launch.pid}/fd`).some((fd) => {
+      try {
+        return readlinkSync(`/proc/${launch.pid}/fd/${fd}`) === join(sqlite, "queue_1.sqlite");
+      } catch {
+        return false;
+      }
+    }),
+    `The native app server ${launch.pid} did not open ${join(sqlite, "queue_1.sqlite")}`
+  );
 }
 
 export function deliveryCases(rig: Rig): Case[] {
@@ -374,7 +417,7 @@ export function deliveryCases(rig: Rig): Case[] {
       const tui = await runtime.pane(
         "plain",
         [runtime.codex, ...(name === "nested-no-daemon" ? ["--no-daemon"] : [])],
-        nested
+        { nested }
       );
       const receipt = await plainTurn(rig, runtime, tui, turn);
       requireCase(
@@ -618,21 +661,28 @@ export function deliveryCases(rig: Rig): Case[] {
         const authored = runtime.model.turn("seed an open ask", "", { shell: true });
         await runtime.play(served, authored);
         const receipt = await inbox(rig, authored.ask, true);
-        const unsubscribed = await runtime.rpc("thread/unsubscribe", { threadId: id });
-        requireCase(unsubscribed.error === undefined, "Could not release the seeded thread");
+        requireCase(
+          runtime.turnThread(authored.prompt) === id,
+          "The open ask was seeded on a different thread"
+        );
+        await served.send("/exit");
         await waitFor(
           "release of the seeded thread's writer lock",
-          async () =>
-            runtime.run(
-              [
-                "flock",
-                "--nonblock",
-                join(runtime.home, "thread-writer-locks", `${id}.lock`),
-                "/bin/true",
-              ],
-              {},
-              true
-            ).status === 0 || undefined,
+          async () => {
+            served.retryBusyCommand();
+            return (
+              runtime.run(
+                [
+                  "flock",
+                  "--nonblock",
+                  join(runtime.home, "thread-writer-locks", `${id}.lock`),
+                  "/bin/true",
+                ],
+                {},
+                true
+              ).status === 0 || undefined
+            );
+          },
           25_000
         );
         const log = join(runtime.evidence, "hook-runs.jsonl");
@@ -740,7 +790,9 @@ export function deliveryCases(rig: Rig): Case[] {
       true
     );
     requireCase(probe.status === 42, "The served app server does not hold the writer lock");
-    const plain = await runtime.pane("plain", [runtime.codex, "--no-daemon", "resume", thread]);
+    const plain = await runtime.pane("plain", [runtime.codex, "--no-daemon", "resume", thread], {
+      expectExit: true,
+    });
     await waitFor(
       "Codex's writer-lock refusal",
       async () =>
@@ -1109,26 +1161,8 @@ export function deliveryCases(rig: Rig): Case[] {
                 "The refused cold resume took the Send"
               );
           } else {
-            if (sharedRequirement) {
-              requireCase(
-                runtime.wire.backend.some(
-                  ({ packet }) => fields(fields(packet.result).requirements).sqliteHome === sqlite
-                ),
-                "The shared sqliteHome requirement was not visible at admission"
-              );
-            }
-            requireCase(
-              readdirSync(`/proc/${launch.pid}/fd`).some((fd) => {
-                try {
-                  return (
-                    readlinkSync(`/proc/${launch.pid}/fd/${fd}`) === join(sqlite, "queue_1.sqlite")
-                  );
-                } catch {
-                  return false;
-                }
-              }),
-              "The native app server did not open the shared queue database"
-            );
+            if (sharedRequirement) assertSharedSqliteRequirement(runtime, launch);
+            else assertOpenQueue(launch, sqlite);
             process.kill(launch.pid, "SIGKILL");
             const plain = await runtime.pane("plain", [
               runtime.codex,
@@ -1151,6 +1185,7 @@ export function deliveryCases(rig: Rig): Case[] {
       },
       {
         overlay: true,
+        shareDefaultSqlite: mode === "control-private-sqlite",
         ...(mode === "control-cold-resume-keeps-queue"
           ? {
               control: {
@@ -1166,20 +1201,7 @@ export function deliveryCases(rig: Rig): Case[] {
             }
           : sharedRequirement
             ? { control: checkConfig }
-            : !takeBack
-              ? {
-                  control: {
-                    ...checkConfig,
-                    changes: [
-                      {
-                        source: "packages/envoy-client/src/dispatch-commands/codex.ts",
-                        find: `\`\${CODEX_SQLITE_HOME}=\${JSON.stringify(sqlite)}\``,
-                        replace: `\`\${CODEX_SQLITE_HOME}=\${JSON.stringify(env.CODEX_HOME)}\``,
-                      },
-                    ],
-                  },
-                }
-              : {}),
+            : {}),
         pause: ({ route, direction, packet }) => {
           if (route !== "backend" || direction !== "client") return undefined;
           if (packet.method === "thread/resume") atResume?.();

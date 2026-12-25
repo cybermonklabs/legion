@@ -1,9 +1,10 @@
 import { deepStrictEqual } from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { blocks, type Fields, fields, text } from "./live-conversation-runtime";
 import { checkConfig, relaySource } from "./no-native-ask-codex-control";
 import {
+  assertSharedSqliteRequirement,
   deliveryCases,
   observeLive,
   sendAndTake,
@@ -151,7 +152,6 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
         }
       }
       const turn = runtime.model.turn(name, native);
-      const before = runtime.wire.terminal.length;
       const stream = untrusted ? undefined : observeLive(rig, target, runtime.evidence);
       try {
         await runtime.play(tui, turn, native === planQuestion);
@@ -163,8 +163,8 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
           `No witnessed Responses tool declaration for ${model}`
         );
         requireCase(
-          result(turn, "native") && !result(turn, "native").includes(turn.question),
-          "No native refusal was returned to the model"
+          result(turn, "native").trim() === `unsupported call: ${native}`,
+          `Codex did not return an unsupported-call refusal for ${native}`
         );
         requireCase(
           result(turn, "dispatch").includes("[exit 0]"),
@@ -174,17 +174,22 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
           result(turn, "shell").includes(target),
           "The model's shell was not bound to the terminal's thread"
         );
-        const turnStart = runtime.wire.terminal
-          .slice(before)
-          .find(
-            ({ direction, packet }) =>
-              direction === "client" &&
-              packet.method === "turn/start" &&
-              JSON.stringify(packet.params).includes(turn.prompt)
-          );
         requireCase(
-          fields(turnStart?.packet.params).threadId === target,
+          runtime.turnThread(turn.prompt) === target,
           "The captured turn used another thread"
+        );
+        requireCase(
+          !runtime.wire.terminal.some(({ direction, packet }) => {
+            if (direction !== "server") return false;
+            const params = fields(packet.params);
+            const item = fields(params.item);
+            return (
+              (packet.method === "item/tool/requestUserInput" &&
+                JSON.stringify(params).includes(turn.question)) ||
+              (item.type === "agentMessage" && text(item.text).includes(turn.question))
+            );
+          }),
+          "Codex emitted the native marker as a question request or agent message"
         );
         requireCase(runtime.mark(target) === "admitted", `${target} did not have an admitted mark`);
         const receipt = await inbox(rig, turn.ask, true);
@@ -195,10 +200,10 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
           );
         } else if (stream) {
           await stream.see(turn.finish);
-          stream.absent(turn.question);
+          stream.noQuestion(turn.question);
           await sendAndTake(rig, runtime, target, tui, stream);
         }
-        return `thread=${target} requests=${turn.requests.length} ${receipt}`;
+        return `thread=${target} requests=${turn.requests.length} ${receipt} question-surfaces=absent (denied call arguments are tool evidence)`;
       } finally {
         stream?.close();
       }
@@ -219,22 +224,30 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
     const child = runtime.model.turn("child", asyncQuestion, { dispatch: true, shell: true });
     const root = runtime.model.turn("spawn child", "", { spawn: child.prompt });
     await runtime.play(tui, root, false);
-    const started = await waitFor(
-      "a distinct subagent thread",
+    const activity = await waitFor(
+      "the spawn call to start its subagent",
       async () =>
-        runtime.wire.backend.find(({ packet }) => {
-          const detail = fields(fields(packet.params).thread);
-          return packet.method === "thread/started" && detail.parentThreadId === parent;
+        runtime.wire.backend.find(({ direction, packet }) => {
+          const params = fields(packet.params);
+          const item = fields(params.item);
+          return (
+            direction === "server" &&
+            packet.method === "item/started" &&
+            params.threadId === parent &&
+            item.type === "subAgentActivity" &&
+            item.kind === "started" &&
+            item.id === `proof_${root.nonce}_spawn`
+          );
         }),
       30_000
     );
-    const id = text(fields(fields(started.packet.params).thread).id);
+    const id = text(fields(fields(activity.packet.params).item).agentThreadId);
     requireCase(id && id !== parent, "Missing distinct child thread identity");
     await waitFor("subagent model result", async () => result(child, "shell") || undefined, 40_000);
     assertOffer(child, []);
     requireCase(
       result(child, "shell").includes(id) && result(child, "dispatch").includes("[exit 0]"),
-      "Dispatch did not work on the child's own turn"
+      `Dispatch did not work on child ${id}: ${result(child, "dispatch") || "no MCP result"}`
     );
     return `parent=${parent} child=${id} ${await inbox(rig, child.ask, true)}`;
   });
@@ -610,15 +623,7 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
       runtime.mark(thread) === "refused",
       "The host admitted a shared SQLite requirement"
     );
-    const requirements = runtime.wire.backend.some(
-      ({ direction, packet }) =>
-        direction === "server" &&
-        fields(fields(packet.result).requirements).sqliteHome === runtime.home
-    );
-    requireCase(
-      requirements && readdirSync(runtime.home).includes("queue_1.sqlite"),
-      "The requirement did not reach the native app server and open the shared queue"
-    );
+    assertSharedSqliteRequirement(runtime, runtime.record());
     return `thread=${thread} shared sqlite_home refused`;
   });
 
@@ -659,7 +664,17 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
           turn.requests[0]?.leaf.includes(tool) && result(turn, "native"),
           `${tool} was absent at the changed gate`
         );
-        return `thread=${id} native=${tool} ${await inbox(rig, turn.ask, true)}`;
+        const admitted = gate === "catalog";
+        requireCase(
+          runtime.mark(id) === (admitted ? "admitted" : "refused"),
+          "The unchanged host made the wrong admission decision for the control"
+        );
+        if (!admitted)
+          requireCase(
+            result(turn, "shell").includes(refusal),
+            "The forced flag control did not reach the unchanged Dispatch admission gate"
+          );
+        return `thread=${id} native=${tool} admission=${admitted ? "admitted" : "refused"} ${await inbox(rig, turn.ask, admitted)}`;
       }
     );
   }

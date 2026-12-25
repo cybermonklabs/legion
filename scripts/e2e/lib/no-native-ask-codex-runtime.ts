@@ -6,6 +6,8 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -51,6 +53,7 @@ export type CodexOptions = {
   model?: string;
   overlay?: boolean;
   trustHooks?: boolean;
+  shareDefaultSqlite?: boolean;
   control?: Control;
   config?: string[];
   modify?: (row: WireRow) => Fields;
@@ -133,8 +136,8 @@ type WireTap = Awaited<ReturnType<typeof tap>>;
 
 type Pane = {
   requireAlive(): void;
-  reviewHooks(rows?: string): boolean;
-  retryRejectedPlan(): void;
+  reviewStartup(rows?: string): boolean;
+  retryBusyCommand(): void;
   screen(): string;
   send(input: string): Promise<void>;
   key(key: string): void;
@@ -177,6 +180,18 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       );
       requireCase(route === "backend" || route === "terminal", "Unknown Codex wire");
       if (!taps.has(socket)) {
+        if (route === "backend" && options.shareDefaultSqlite) {
+          const launch = dirname(socket);
+          requireCase(
+            dirname(launch) === directory &&
+              basename(launch).startsWith("dispatch-codex-") &&
+              basename(socket) === "sock",
+            "The queue control must target its own launch directory"
+          );
+          const sqlite = join(launch, "sqlite");
+          rmdirSync(sqlite);
+          symlinkSync(home, sqlite, "dir");
+        }
         const observe = (direction: WireRow["direction"], connection: number, packet: Fields) => {
           const row: WireRow = {
             route,
@@ -232,10 +247,15 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     run([codex, "plugin", "add", `codex-envoy@${text(listing.name)}`]);
     return join(home, "plugins/data", `codex-envoy-${text(listing.name)}`);
   }
-  function pane(name: string, argv: string[], nested?: Pane) {
+  function pane(
+    name: string,
+    argv: string[],
+    paneOptions: { nested?: Pane; expectExit?: boolean } = {}
+  ) {
     const socket = join(directory, `${name}.s`);
     const terminalLog = join(evidence, `${name}.tty`);
-    let plan: { input: string; offset: number; retried: boolean } | undefined;
+    const started = join(directory, `${name}.start`);
+    let pending: { input: string; command: string; offset: number; retried: boolean } | undefined;
     const tmux = ["tmux", "-S", socket, "-f", join(directory, "tmux.conf")];
     const command = [
       ...tmux,
@@ -249,7 +269,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       "50",
       "-c",
       cwd,
-      shellLine(overlay(argv)),
+      `while [ ! -e ${shellLine([started])} ]; do sleep 0.02; done; exec ${shellLine(overlay(argv))}`,
     ];
     const execute = (args: string[], allowance = false) => run([...tmux, ...args], {}, allowance);
     const screen = () => execute(["capture-pane", "-p", "-t", "codex", "-S", "-100"], true).stdout;
@@ -261,21 +281,26 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       );
       if (state.status !== 0 || !state.stdout.startsWith("0:")) {
         throw new Error(
-          `${name} Codex pane exited (${state.stdout.trim() || state.stderr.trim()}). ${visible().trim()} Terminal log: ${join(evidence, `${name}.tty`)}`
+          `${name} Codex pane exited (${state.stdout.trim() || state.stderr.trim()}). ${screen().trim()} Terminal log: ${join(evidence, `${name}.tty`)}`
         );
       }
     };
     const key = (value: string) => {
       execute(["send-keys", "-t", "codex", value]);
     };
-    const reviewHooks = (rows = visible()) => {
-      if (!rows.includes("Hooks need review") || !rows.includes("Continue without trusting"))
-        return false;
+    const reviewStartup = (rows = visible()) => {
+      const migration = rows.includes("Try new model") && rows.includes("Use existing model");
+      const hooks =
+        rows.includes("Hooks need review") && rows.includes("Continue without trusting");
+      if (!migration && !hooks) return false;
       const selected = /^ *›\s*([123])\./mu.exec(rows)?.[1];
       if (selected && !rows.includes("Trusting hooks...")) {
-        const choice = options.trustHooks === false ? "3" : "2";
+        const choice = hooks && options.trustHooks === false ? "3" : "2";
         if (selected === choice) {
-          writeFileSync(join(evidence, `${name}.hook-review.txt`), rows);
+          writeFileSync(
+            join(evidence, `${name}.${migration ? "model-migration" : "hook-review"}.txt`),
+            rows
+          );
           key("Enter");
         } else {
           key(Number(selected) < Number(choice) ? "Down" : "Up");
@@ -283,63 +308,71 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       }
       return true;
     };
+    const terminalOutput = () =>
+      existsSync(terminalLog) ? readFileSync(terminalLog) : Buffer.alloc(0);
+    const idle = (output: string) => {
+      const state = output.split("\x1b]7501;state=").at(-1);
+      return state?.startsWith("idle:app=codex") || state?.startsWith("done:app=codex");
+    };
+    const emptyComposer = (row: string | undefined) =>
+      /^›(?:\s+Ask Codex.*)?\s*$/u.test(row?.trim() ?? "");
     const ready = () =>
       waitFor<true>(
         `${name} Codex composer`,
         async () => {
           requireAlive();
           const rows = visible();
-          if (reviewHooks(rows)) return undefined;
-          if (/›\s*(Ask Codex.*?)?\s*(?:\n|$)/u.test(rows) && !/model:\s*loading/u.test(rows))
+          if (reviewStartup(rows)) return undefined;
+          if (rows.split("\n").some(emptyComposer) && idle(terminalOutput().toString("utf8")))
             return true;
           return undefined;
         },
         30_000
       );
+    const paste = (input: string) => {
+      execute(["set-buffer", "-b", "codex-proof", "--", input]);
+      execute(["paste-buffer", "-d", "-p", "-b", "codex-proof", "-t", "codex"]);
+    };
     const send = async (input: string) => {
       await ready();
       if (input.startsWith("!")) {
         key("!");
         input = input.slice(1);
       }
-      execute(["set-buffer", "-b", "codex-proof", "--", input]);
-      execute(["paste-buffer", "-d", "-p", "-b", "codex-proof", "-t", "codex"]);
-      plan = input.startsWith("/plan ")
-        ? {
-            input,
-            offset: existsSync(terminalLog) ? readFileSync(terminalLog).length : 0,
-            retried: false,
-          }
+      paste(input);
+      const slash = /^\/(plan|new|resume|fork|exit)(?:\s|$)/u.exec(input)?.[1];
+      pending = slash
+        ? { input, command: slash, offset: terminalOutput().length, retried: false }
         : undefined;
       key("Enter");
     };
-    const retryRejectedPlan = () => {
-      const draft = plan;
-      if (!draft || !existsSync(terminalLog)) return;
-      const output = readFileSync(terminalLog);
+    const retryBusyCommand = () => {
+      const draft = pending;
+      if (!draft) return;
+      const output = terminalOutput();
       const sinceSubmit = output.subarray(draft.offset).toString("utf8");
-      const busy = "'/plan' is disabled while a task is in progress.";
+      const busy = `'/${draft.command}' is disabled while a task is in progress.`;
       const rejectedAt = sinceSubmit.indexOf(busy);
-      if (rejectedAt === -1) return;
-      const activity = sinceSubmit
-        .slice(rejectedAt + busy.length)
-        .split("\x1b]7501;state=")
-        .at(-1);
-      if (!activity?.startsWith("idle:app=codex") && !activity?.startsWith("done:app=codex"))
-        return;
+      if (rejectedAt === -1 || !idle(sinceSubmit.slice(rejectedAt + busy.length))) return;
       const rows = visible().split("\n");
-      const composer = rows.findLastIndex((line) => line.trimStart().startsWith("› "));
-      if (rows[composer]?.trim() !== `› ${draft.input}` || rows[composer + 1]?.trim() !== "")
-        return;
-      requireCase(!draft.retried, `${name} Codex rejected the same Plan draft after one retry`);
+      const composer = rows.findLastIndex((line) => line.trimStart().startsWith("›"));
+      const retained =
+        rows[composer]?.trim() === `› ${draft.input}` && rows[composer + 1]?.trim() === "";
+      const discarded = draft.command !== "plan" && emptyComposer(rows[composer]);
+      if (!retained && !discarded) return;
+      requireCase(
+        !draft.retried,
+        `${name} Codex rejected /${draft.command} after one retry.\n${rows.join("\n")}`
+      );
       draft.retried = true;
-      draft.offset = output.length;
+      if (discarded) paste(draft.input);
+      draft.offset = terminalOutput().length;
       key("Enter");
     };
     const pane: Pane = {
       requireAlive,
-      reviewHooks,
-      retryRejectedPlan,
+      reviewStartup,
+      retryBusyCommand,
       screen,
       send,
       key,
@@ -350,14 +383,13 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     };
     panes.push(pane);
     const start = async () => {
-      if (nested) await nested.send(`!${shellLine(command)}`);
+      if (paneOptions.nested) await paneOptions.nested.send(`!${shellLine(command)}`);
       else run(command);
       await waitFor(`${name} tmux socket`, async () => existsSync(socket) || undefined, 25_000);
-      execute(["pipe-pane", "-o", "-t", "codex", `cat >> ${shellLine([terminalLog])}`], true);
-      if (argv[0] === dispatch && argv[1] === "codex") {
-        servedPane = pane;
-        await ready();
-      }
+      execute(["pipe-pane", "-o", "-t", "codex", `cat >> ${shellLine([terminalLog])}`]);
+      writeFileSync(started, "");
+      if (argv[0] === dispatch && argv[1] === "codex") servedPane = pane;
+      if (!paneOptions.expectExit) await ready();
       return pane;
     };
     return start();
@@ -387,7 +419,8 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
         const pair = findReply(method, start);
         if (!pair) {
           servedPane?.requireAlive();
-          servedPane?.reviewHooks();
+          servedPane?.reviewStartup();
+          servedPane?.retryBusyCommand();
         }
         return pair;
       },
@@ -399,6 +432,22 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       `${method} did not return a thread: ${JSON.stringify(pair.reply.packet.error)}`
     );
     return id;
+  }
+  function turnThread(prompt: string) {
+    const turns = wire.terminal.filter(
+      ({ direction, packet }) =>
+        direction === "client" &&
+        packet.method === "turn/start" &&
+        blocks(fields(packet.params).input).some(
+          (item) => item.type === "text" && item.text === prompt
+        )
+    );
+    const thread = text(fields(turns[0]?.packet.params).threadId);
+    requireCase(
+      turns.length === 1 && thread,
+      `Expected one terminal turn/start for ${prompt}, got ${turns.length}`
+    );
+    return thread;
   }
   async function rpc(method: string, params: Fields = {}) {
     const id = `proof:${crypto.randomUUID()}`;
@@ -455,7 +504,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
               `${turn.prompt} finished before the native question appeared`
             );
             if (rows.includes(turn.question)) return true;
-            pane.retryRejectedPlan();
+            pane.retryBusyCommand();
           },
           25_000
         );
@@ -467,7 +516,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
         async () => {
           pane.requireAlive();
           if (pane.screen().includes(turn.finish)) return true;
-          pane.retryRejectedPlan();
+          pane.retryBusyCommand();
         },
         40_000
       );
@@ -527,6 +576,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     env.XDG_RUNTIME_DIR = directory;
     env.CODEX_PROOF_CAPTURE = `${server.url.origin}/tap`;
     env.CODEX_PROOF_TERMINAL_SOCKET = join(directory, "terminal.sock");
+    env.CODEX_PROOF_BACKEND_LOG = join(evidence, "backend.stderr");
     writeFileSync(
       wrapper,
       `#!/bin/bash
@@ -546,7 +596,7 @@ if (( $# >= 3 )) && [[ \${*: -3: 2} == 'app-server --listen' && \${!#} == unix:/
   target=\${endpoint#unix://}
   capture backend "$target" "$target.native"
   set -- "\${@:1:$#-1}" "unix://$target.native"
-  exec "$codex" "$@"
+  exec "$codex" "$@" 2>>"$CODEX_PROOF_BACKEND_LOG"
 fi
 exec "$codex" "$@"
 `,
@@ -628,6 +678,7 @@ exec "$codex" "$@"
       mark,
       rollout,
       shared,
+      turnThread,
       close,
       run,
     };
