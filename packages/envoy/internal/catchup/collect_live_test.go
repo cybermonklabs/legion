@@ -3716,7 +3716,8 @@ func case26e(t *testing.T, scale time.Duration) {
 // for textRestoreAge's rule. landingWait, requestTimeout, attemptLimit and skew, the replicas'
 // landing_wait, Hooks.RequestTimeout, T_a and S, keep real time. shortest is the shortest interval
 // between two events the case names, in the run's time: one pass, its landing waits included, must
-// take at most that interval less its margin (passLimit).
+// take at most that interval less its margin (passLimit). order, where set, refuses the case's own
+// schedule of events at the case's ages and scale where it breaks R7's order (scaledOrderBreak).
 type scaledCase struct {
 	hour                        time.Duration
 	landingWait, requestTimeout time.Duration
@@ -3724,6 +3725,7 @@ type scaledCase struct {
 	shortest                    time.Duration
 	refresh, delete             time.Duration
 	textRestore                 time.Duration
+	order                       func(scaledCase) error
 }
 
 // of is d, a duration of the program or of the case, in the run's real time.
@@ -3778,6 +3780,85 @@ func scaledOrderBreak(c scaledCase) error {
 	for n := 1; n < len(order); n++ {
 		if order[n-1].d >= order[n].d {
 			return fmt.Errorf("%s, %s, is not below %s, %s, as in production", order[n-1].name, order[n-1].d, order[n].name, order[n].d)
+		}
+	}
+	if c.order != nil {
+		return c.order(c)
+	}
+	return nil
+}
+
+// restoreSchedule is the schedule of (26n) in its case hours: firstRestore, how long before the
+// retirement the stream is restored once; after the retirement, the passes at which the two parts
+// are stored (parts), the pass before which the archive is taken (archive) and the second restore
+// (restore); and firstPass, how long after the second restore's first sourced record the first
+// pass after it comes, with one each case hour after that.
+type restoreSchedule struct {
+	firstRestore     float64
+	parts            [2]float64
+	archive, restore float64
+	firstPass        float64
+}
+
+// case26nSchedule keeps (26n)'s events in R7's order at a refresh age of 2.5 hours and a delete age
+// of 4, each edge half an hour or more from the passes on both sides: the refresh age between the
+// parts' passes at 2 and 3 hours; the retirement's record leaving at 4, an hour after the second
+// part's pass and half an hour before the archive's; the first part leaving at 6, a quarter of an
+// hour before the second restore, and the second at 7, both before the first pass after it; and
+// the restore's first sourced record leaving half an hour from the passes 3.5 and 4.5 hours after
+// it. The first pass after the restore deletes both parts, which writes the head key 2.5 hours
+// after that record, so that write is the delete age old only past the delete age and two hours:
+// until then the head's going rests on that record alone.
+var case26nSchedule = restoreSchedule{firstRestore: 1.5, parts: [2]float64{2, 3}, archive: 4.5, restore: 6.25, firstPass: 2.5}
+
+// orderBreak refuses h at c's ages and scale unless its events come in R7's order, at R7's 10
+// hours before the retirement and 24, 48, 71, 72, 96, 100 and 143 hours after it: the first restore
+// and the first part each more than the skip window with S from the retirement, the archive between
+// the retirement's record leaving and the first part leaving, so that its pass deletes no part, and
+// both parts leaving before the first pass after the second restore; and unless every edge lies
+// more than S from each pass. The passes after the second restore count from its first sourced
+// record, which lands at the restore or later, so each comes at its hour here or later.
+func (h restoreSchedule) orderBreak(c scaledCase) error {
+	skew, refresh, deleteAge := float64(c.skew)/float64(c.hour), c.refresh.Hours(), c.delete.Hours()
+	type event struct {
+		name string
+		at   float64
+	}
+	order := []event{
+		{"first restore", -h.firstRestore},
+		{"skip window with S before the retirement", -1 - skew},
+		{"skip window with S after the retirement", 1 + skew},
+		{"first part", h.parts[0]},
+		{"refresh age", refresh},
+		{"second part", h.parts[1]},
+		{"retirement's record leaving", deleteAge},
+		{"archive", h.archive},
+		{"first part leaving", h.parts[0] + deleteAge},
+		{"second restore", h.restore},
+		{"second part leaving", h.parts[1] + deleteAge},
+		{"first pass after the second restore", h.restore + h.firstPass},
+	}
+	for n := 1; n < len(order); n++ {
+		if order[n-1].at >= order[n].at {
+			return fmt.Errorf("(26n)'s %s, %.4g hours from the retirement, does not come before its %s, %.4g hours", order[n-1].name, order[n-1].at, order[n].name, order[n].at)
+		}
+	}
+	passes := []float64{h.parts[0], h.parts[1], h.archive}
+	for at := h.restore + h.firstPass; at <= h.restore+deleteAge+2; at++ {
+		passes = append(passes, at)
+	}
+	edges := []event{
+		{"refresh age", refresh},
+		{"retirement's record leaving", deleteAge},
+		{"first part leaving", h.parts[0] + deleteAge},
+		{"second part leaving", h.parts[1] + deleteAge},
+		{"second restore's first sourced record leaving", h.restore + deleteAge},
+	}
+	for _, edge := range edges {
+		for _, pass := range passes {
+			if d := pass - edge.at; d >= -skew && d <= skew {
+				return fmt.Errorf("(26n)'s %s, %.4g hours from the retirement, lies within S, %.4g hours, of its pass at %.4g hours", edge.name, edge.at, skew, pass)
+			}
 		}
 	}
 	return nil
@@ -3861,12 +3942,13 @@ var scaledCases = map[string]scaledCase{
 	}(),
 	"TestAKeyStoredYoungAtAReusedRevisionAfterARestoreIsNotDeleted":        heldClockCase(2*time.Hour, 4*time.Hour),
 	"TestAKeyStoredYoungAtAReusedRevisionUnderTheSameIdentityIsNotDeleted": heldClockCase(2*time.Hour, 4*time.Hour),
-	// (26n): the restore once an hour and a half before the retirement and the first part 2 hours
-	// after it come past the skip window with S, as R7's 10 and 24 hours do; the first part comes
-	// short of the refresh age of 2.5 hours and the second an hour short of the delete age of 4
-	// hours, as at R7's 24 and 71 hours, and the archive at the pass 4.5 hours after the
-	// retirement, half an hour past the delete age, more than S from it.
-	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": hourCase(150*time.Minute, 4*time.Hour),
+	// (26n): the refresh age of 2.5 hours and the delete age of 4 keep its schedule (case26nSchedule)
+	// in R7's order, which its own order check refuses to run without.
+	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": func() scaledCase {
+		c := hourCase(150*time.Minute, 4*time.Hour)
+		c.order = case26nSchedule.orderBreak
+		return c
+	}(),
 	// (26o): rounds 29.4 minutes apart, 0.49 hours, so 1.05 * (330 ms + 2 * 1 s) = 2,446.5 ms fits
 	// one of them at a 5 s hour, and the skip window with S, 1.225 hours, falls 0.245 hours, more
 	// than S, from the second and third rounds after a sync; the refresh age of 3.5 hours outlasts
@@ -4949,18 +5031,19 @@ func syncNow(t *testing.T, r *rig) {
 	r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), revision)
 }
 
-// ENVOY_NOTIFICATIONS, keeping records for the case's delete age, is restored once an hour and a half
-// before a retirement; parts of a registration attempt that never sends its manifest are stored
-// under the retired head at the pass two hours after the retirement and at the pass an hour short
-// of the delete age after it; and the stream is restored again once the first pass half an hour
-// past the retirement's own record's expiry ends, from an archive taken at that pass (case 26n).
-// The archive holds no record of the head, whose own record has left by then, so the restore
-// sources again the head the retirement wrote, and that record is the second restore's first
-// sourced record. A test writer's sync before each pass keeps the heads provable once their records
-// leave by age. The head stays until that record has left by age, about the delete age after the
-// restore, and goes within the delete age and two hours of the restore. The passes after the restore
-// start an hour and a half after that record, past the restore and the two replicas' starts, and
-// come half an hour before and after the delete age.
+// ENVOY_NOTIFICATIONS, keeping records for the case's delete age, is restored once before a
+// retirement; parts of a registration attempt that never sends its manifest are stored under the
+// retired head at two passes after the retirement, the second an hour short of the delete age; an
+// archive is taken before the pass half an hour past the retirement's own record's expiry; and the
+// stream is restored again from that archive once the first part is older than the delete age,
+// before the second is (case 26n, at case26nSchedule's hours). The archive holds no record of the
+// head, whose own record has left by then, so the restore sources again the head the retirement
+// wrote, and that record is the second restore's first sourced record. A test writer's sync before
+// each pass keeps the heads provable once their records leave by age. The head stays until that
+// record has left by age, about the delete age after the restore, and goes within the delete age
+// and two hours of the restore. The passes after the restore start past the restore, the two
+// replicas' starts and both parts' delete ages, and come half an hour before and after the delete
+// age of that record.
 func TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave(t *testing.T) {
 	runScaledCase(t, case26n)
 }
@@ -4976,13 +5059,14 @@ func case26n(t *testing.T, scale time.Duration) {
 		RecoveryID: "test-written-notifications-restore-once", PreviousStreamID: r.writer.NotificationsIdentity(),
 		StreamID: "notifications-restored-once", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
 	})
-	s.at(time.Now(), 1.5)
+	when := case26nSchedule
+	s.at(time.Now(), when.firstRestore)
 	c.retired()
 	retiredAt := recordStoredAt(t, r, c)
 	var archive testnats.StreamSnapshot
-	for _, hours := range []float64{2, s.deleteHours() - 1, s.deleteHours() + 0.5} {
+	for _, hours := range []float64{when.parts[0], when.parts[1], when.archive} {
 		s.at(retiredAt, hours)
-		if hours < s.deleteHours() {
+		if hours < when.archive {
 			stagedPart(t, r, c)
 		} else {
 			archive = notificationsArchive(t, r)
@@ -4993,10 +5077,11 @@ func case26n(t *testing.T, scale time.Duration) {
 		}
 	}
 	s.stop()
+	s.at(retiredAt, when.restore)
 	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
 	relandedAt := recordStoredAt(t, r, c)
 	s.startPair("b", 2)
-	s.headGoesWithin(c, relandedAt, 1.5, s.deleteHours(), s.deleteHours()+2)
+	s.headGoesWithin(c, relandedAt, when.firstPass, s.deleteHours(), s.deleteHours()+2)
 }
 
 // passTimer is a timer that a replica's collection run asked for through Hooks.PassTimer: its
