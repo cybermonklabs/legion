@@ -162,7 +162,8 @@
       "layout": "router",
       "artifact": "fanout-table-trace-router-margin.jsonl.gz",
       "requests": 434,
-      "admission_requests": 0
+      "admission_requests": 0,
+      "room_refusals": 0
     },
     "native_setup": {
       "changes": [],

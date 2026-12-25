@@ -1,0 +1,123 @@
+schema: 1
+# rules: profiles.yaml's rules, under which provisional-measure-2026-12-01, the committed profile
+# of INFRA-8500's harness, scales, copied with that version's axes (INFRA-8633's architect, Envoy
+# 2026-12-24T21:26Z): ten times multiplies by 10, and each stress profile multiplies its axis again
+# by 5. The fanout stress multiplies recipients_per_message_by_family, the native run's histogram.
+# ten_times keeps that histogram and contexts_per_session as they are, since ten times scales the
+# load, not each session's contexts, and c = 3 is per session (dispatch://INFRA-8633/spec@v100,
+# "Contexts per session").
+rules:
+  ten_times:
+    multiplier: 10
+    keep: [recipients_per_message_by_kind, topics_per_session, recipients_per_message_by_family, contexts_per_session]
+  stress:
+    fanout:
+      axis: recipients_per_message_by_family
+      multiplier: 5
+    topics:
+      axis: topics_per_session
+      multiplier: 5
+versions:
+  - name: measured-2026-12-24
+    provisional: false
+    built_from: "the inputs of the deciding run in dispatch://INFRA-8633/spec@v100, R2, from the measured day 2026-12-23 UTC, read 2026-12-24, and that day's session starts and ends (dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v3); live_sessions, registrations_per_s, topics_per_session, burst and the five axes a native run does not offer from loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01, by INFRA-8633's architect (Envoy 2026-12-24T21:18Z and 23:02Z)"
+    # v100's inputs that the harness applies outside this file, as the code holds them: nats-server
+    # 2.15.4 on each of three NATS servers, read on 2026-12-20 (dispatch://INFRA-8633/comment/1418e289-26f1-4f7e-98ed-f935def6bd29,
+    # inputs 4 and 6; cluster.go benchmarkNATSVersion, the render's -nats-version); each NATS server
+    # container 5 CPU and 34,359,738,368 B, read on 2026-12-20 (the same comment, input 5; job.go
+    # nativeNATSCPU and nativeNATSMemory, 32Gi); each fan-out replica 2 CPU and 8 GiB, declared
+    # (v100's Decisions; dispatch://INFRA-8633/comment/d7021aa4-d00b-40e5-868c-42a09e9a0293;
+    # dispatch://INFRA-8633/comment/d2c39d29-2865-4f38-bb5e-81b287c0a6b2; job.go jobReplicaCPU and jobReplicaMemory).
+    axes:
+      live_sessions: {value: 2169, source: "measure-md 3.1 (now)", capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"}
+      session_starts_and_ends_per_min: {value: 5.4, source: "dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v3, \"Session starts and ends per minute\": starts in the busiest clock hour of 2026-12-23, 21:00Z to 21:59Z, 324, 5.4 a minute; ends in the busiest clock hour, 20:00Z to 20:59Z, 69, 1.15 a minute; no masked minute in either. The value takes the starts, the larger and so the stricter load (INFRA-8633's architect, Envoy 2026-12-24T23:02Z). Starts may count a session that registers again after a heartbeat gap the log does not keep (DEBUG only) as a new start, so 5.4 is an upper bound; ends miss a session that ends with no reaper line", capture: "parts session_starts and session_ends of docs/queries/pastday_absent.sql at be901d861f on legion/INFRA-8286-pastday, run by fanout-pastday query in INFRA-8286's issue pod on 2026-12-24; dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v3 (content sha256:2566772d635c235ebbb9ced9ace527acbd33236aba74ca30e0c77be4dcb2f934)"}
+      stored_per_s_by_family:
+        value: {agent: 1.6611921296296297, dispatch: 5.6168402777777775, github: 8.655069444444445, slack: 0.04193287037037037, legion: 6.066643518518519, envoy_takeover: 1.8325347222222221, envoy_resume: 0.0500462962962963, envoy_kept: 0.0493287037037037, ghostwispr: 0.0005787037037037037, team: 1.1574074074074073e-05}
+        source: "dispatch://INFRA-8633/spec@v100, R2, \"The subject-family recipient histogram, κ_f\": each family's messages of the measured day, 2026-12-23 UTC, over its 86,400 s (agent 143,527, dispatch 485,295, github 747,798, slack 3,623, legion 524,158, envoy_takeover 158,331, envoy_resume 4,324, envoy_kept 4,262, ghostwispr 50, team 1), read on 2026-12-24 by INFRA-8286's implementer, the 281 sender notices taken out"
+        capture: "run pastday-query-20261224T165631Z at code fb8075d211 on legion/INFRA-8286-pastday, and 487a64ff55 there for the excess parts; dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v2"
+      registrations_per_s: {value: 21.9, source: "measure-md 6.4 (W24)", capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"}
+      topics_per_session:
+        value: [{topics: 1, share: 0.20}, {topics: 2, share: 0.55}, {topics: 3, share: 0.20}, {topics: 21, share: 0.045}, {topics: 141, share: 0.005}]
+        source: "measure-md 3.6 (now)"
+        capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"
+      burst: {value: 1798, source: "measure-md 1.5 (busiest minute)", capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"}
+      # Not offered on a native run (nativeNotOffered, profiles_native.go): the run starts no
+      # listener, role service or Dispatch, and its record writes each of these five as null. Each
+      # holds provisional-measure-2026-12-01's value and source.
+      recipients_per_message_by_kind:
+        value:
+          session: [{recipients: 0, share: 0.85}, {recipients: 1, share: 0.12}, {recipients: 2, share: 0.03}]
+          role: [{recipients: 1, share: 1.0}]
+          service_durable: [{recipients: 4, share: 0.5}, {recipients: 5, share: 0.5}]
+        source: "measure-md 2.2, 2.3, 2.5"
+        capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"
+      roles_held: {value: 2008, source: "measure-md 3.5 (now)", capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"}
+      role_sends_per_s: {value: 1.06, source: "measure-md 6.6 (W24)", capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"}
+      webhook_deliveries_per_s:
+        value:
+          github: {workflow_run: 9.19, check_run: 8.57, pull_request: 3.98, push: 3.06, pull_request_review_comment: 2.45, pull_request_review: 1.84, issue_comment: 1.53}
+          slack: {event_callback: 0.0042}
+        source: "measure-md 7.1, 7.2, 7.5 (peak hour)"
+        capture: "dispatch://INFRA-6725/artifact/measure-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"
+      question_map_per_s: {value: 85, source: "register-md F-envoy-132 (cross-check loadtest/routes-polls.txt 64.2/s)", capture: "dispatch://INFRA-7049/artifact/register-md, as loadtest/envoyload/profiles.yaml's provisional-measure-2026-12-01 cites it"}
+      recipients_per_message_by_family:
+        value:
+          agent: [{recipients: 0, share: 0.005887394009489504}, {recipients: 1, share: 0.9941126059905105}]
+          dispatch: [{recipients: 0, share: 0.4607630410368951}, {recipients: 1, share: 0.35295026736315027}, {recipients: 2, share: 0.09279922521352992}, {recipients: 3, share: 0.016894878372948414}, {recipients: 4, share: 0.000366787211902039}, {recipients: 5, share: 0.00018545420826507588}, {recipients: 6, share: 0.00014424216198394792}, {recipients: 7, share: 0.07257029229643824}, {recipients: 17, share: 0.0003379387795052494}, {recipients: 19, share: 8.654529719036874e-05}, {recipients: 26, share: 0.0023532078426524074}, {recipients: 28, share: 0.000548120215539002}]
+          github: [{recipients: 0, share: 0.6147422164809213}, {recipients: 1, share: 0.2592585163372996}, {recipients: 2, share: 0.06700338861564219}, {recipients: 3, share: 0.015219350680263921}, {recipients: 4, share: 0.005464042428570282}, {recipients: 5, share: 0.007243934859413906}, {recipients: 6, share: 0.0022800274940558813}, {recipients: 7, share: 0.0056846902505756905}, {recipients: 8, share: 0.004360803318543243}, {recipients: 9, share: 0.0009334071500592406}, {recipients: 10, share: 0.0026023070401365073}, {recipients: 11, share: 0.0018387318500450657}, {recipients: 12, share: 0.0007863086020556354}, {recipients: 13, share: 0.002267992158310132}, {recipients: 14, share: 0.002608993337773035}, {recipients: 15, share: 0.003525016113977304}, {recipients: 16, share: 0.0014255186561076653}, {recipients: 17, share: 5.6164900146831096e-05}, {recipients: 18, share: 0.0005897314515417266}, {recipients: 21, share: 5.349038109222009e-06}, {recipients: 25, share: 4.279230487377607e-05}, {recipients: 26, share: 1.738437385497153e-05}, {recipients: 27, share: 6.418845731066411e-05}, {recipients: 29, share: 0.0001216906169848007}, {recipients: 31, share: 0.0002447184934969069}, {recipients: 32, share: 0.0006606062064889181}, {recipients: 33, share: 0.0006993867327807777}, {recipients: 34, share: 0.00020058892909582534}, {recipients: 35, share: 2.6745190546110045e-06}, {recipients: 36, share: 4.947860251030359e-05}]
+          slack: [{recipients: 0, share: 0.3828319072591775}, {recipients: 1, share: 0.06182721501518079}, {recipients: 2, share: 0.0038642009384487995}, {recipients: 8, share: 0.5514766767871929}]
+          legion: [{recipients: 0, share: 1.0}]
+          envoy_takeover: [{recipients: 0, share: 1.0}]
+          envoy_resume: [{recipients: 0, share: 1.0}]
+          envoy_kept: [{recipients: 0, share: 1.0}]
+          ghostwispr: [{recipients: 0, share: 1.0}]
+          team: [{recipients: 0, share: 1.0}]
+        source: "dispatch://INFRA-8633/spec@v100, R2, \"The subject-family recipient histogram, κ_f\": each family's messages at each count of session recipients over its messages of the measured day, 2026-12-23 UTC, read on 2026-12-24 by INFRA-8286's implementer, the 281 sender notices taken out"
+        capture: "run pastday-query-20261224T165631Z at code fb8075d211 on legion/INFRA-8286-pastday, and 487a64ff55 there for the excess parts; dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v2"
+      absent_sessions:
+        value: 7939
+        source: "dispatch://INFRA-8633/spec@v100, R2, \"The absent population, A\": 7,939 sessions at 2026-12-23 23:55Z, read on 2026-12-24 by INFRA-8286's implementer"
+        capture: "run pastday-query-20261224T165631Z at code fb8075d211 on legion/INFRA-8286-pastday, and 487a64ff55 there for the excess parts; dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v2"
+      contexts_per_session:
+        value: [{contexts: 3, share: 1.0}]
+        source: "dispatch://INFRA-8633/spec@v100, R2, \"Contexts per session, c\": 3, so the run holds c × A absent contexts"
+        capture: "dispatch://INFRA-8632/artifact/context-cap-reading-md (168 hourly runs, 2026-12-13T10:00Z to 2026-12-20T10:00Z); dispatch://INFRA-8633/comment/8e119453-77d4-483b-a1c9-df9b8caa5332"
+      copied_body_bytes_per_s_by_family:
+        value: {agent: 3129.0447106481483, dispatch: 14492.549456018518, github: 29491.848773148147, slack: 198.89699074074073, legion: 0, envoy_takeover: 0, envoy_resume: 0, envoy_kept: 0, ghostwispr: 0, team: 0}
+        source: "dispatch://INFRA-8633/spec@v100, R2, \"β_f, each family's copied body bytes per second\": each family's data bytes × session recipients of the measured day, 2026-12-23 UTC, over its 86,400 s (agent 270,349,463, dispatch 1,252,156,273, github 2,548,095,734, slack 17,184,700, every other family 0), read on 2026-12-24 by INFRA-8286's implementer"
+        capture: "run pastday-query-20261224T165631Z at code fb8075d211 on legion/INFRA-8286-pastday, and 487a64ff55 there for the excess parts; dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v2"
+    native_inputs:
+      context_cap: {value: "8", source: "dispatch://INFRA-8633/spec@v100, R2, \"The context cap\": 8, which dispatch://INFRA-8632/spec@v46 sets", capture: "dispatch://INFRA-8632/comment/ff4d780d-48de-4c81-bc68-4781875f506f; dispatch://INFRA-8632/artifact/context-cap-reading-md"}
+      replicas: {value: "2", source: "dispatch://INFRA-8633/spec@v100, R2, \"The replica count\": two fan-out replicas, a declared value that binds production (Decisions)", capture: "dispatch://INFRA-8633/comment/d7021aa4-d00b-40e5-868c-42a09e9a0293; dispatch://INFRA-8633/comment/d2c39d29-2865-4f38-bb5e-81b287c0a6b2"}
+      # stream_limits are rig settings, not inputs (INFRA-8633's architect, Envoy 2026-12-24T21:26Z):
+      # dispatch://INFRA-8633/spec@v100, line 284 ("What the deciding run uses", part (a)), says the
+      # run uses none of the provisioning table's rows or values and the rig makes its own stores
+      # from topology's fixed settings, which at 1c65ef184c05e63a325161820d31fe97ef47e8ae declare no
+      # byte limit for any of the three streams; v63's retained-bytes mark is applied after the run.
+      # So each stream is sized from the run node's file store, so that none refuses a write outside
+      # the full-store phase, which the run's report checks (cluster.fanout_requests.room_refusals).
+      # A node of build-nosandbox-c4d, on which the short runs ran (c4d-highmem-32, Workload cluster
+      # dispatch), has a 256 GB hyperdisk-balanced boot disk and allocatable ephemeral storage of
+      # 137,475,843,700 B (128.03 GiB). The pod requests the driver's 16 GiB and, for each of three
+      # NATS containers, 4 GiB beside its store of ⌈1.1 × the three limits + 1 GiB⌉ (nativeStorage):
+      # limits of 28 GiB give a store of 32 GiB and 124 GiB in all, the most that fits with room to
+      # spare. The 28 GiB are shared as the short runs' streams held their bytes at the end of their
+      # one-times phase (phases[0].fanout_streams of testdata/fanout-table/envoy-harness-short-p2-s20903-261224-080754-59e5-s94k7/results.json.gz,
+      # the scan arm): ENVOY_MAILBOXES 17,894,500 B, ENVOY_NOTIFICATIONS 8,825,095 B and ENVOY_CONTROL
+      # 13,300 B, 66.94%, 33.01% and 0.05%, each rounded down to the MiB: 19,192 MiB, 9,465 MiB and
+      # 14 MiB. The ten-times phase's schedule at 32 partitions writes about 2.95 GiB to
+      # ENVOY_MAILBOXES and 0.50 GiB to ENVOY_NOTIFICATIONS, and ENVOY_CONTROL holds one pass copy of
+      # at most 53,620 B each 30 s, about 11.3 MiB over the longest run.
+      # A margin run fits on this assumption (INFRA-8633's architect, Envoy 2026-12-25T04:08Z): its
+      # ladder stops by its own rules, at the first rung behind, a driver limit or the ceiling, and
+      # fan-out stores at most 938 copies a second on each partition, twice the 469 the short runs'
+      # full-store drain gives (3,958 burst copies in 5.02 s on 2 partitions, plus about 750 copies
+      # of the hold's own load). The ladder is then expected to stop at rung 4 at 1 partition and at
+      # rung 20 at 32, where ENVOY_MAILBOXES peaks at about 17.3 GiB and ENVOY_NOTIFICATIONS at about
+      # 2.7 GiB, by the run files' schedules at this version (BuildSchedule and planNative, seed 20903).
+      # Where fan-out's real rate passes twice the measured one, the room check fails that run and
+      # names the stream: a reported rig limit, on which the architect decides a larger node class.
+      stream_limits:
+        ENVOY_MAILBOXES: {value: "20124270592", source: "rig setting, not an input (dispatch://INFRA-8633/spec@v100, line 284): 19,192 MiB, the share of the 28 GiB the run node's file store holds for the three streams that ENVOY_MAILBOXES held of the short run's streams, sized as the comment above says", capture: "kubectl get nodes -l cloud.google.com/compute-class=build-nosandbox-c4d on the Workload cluster dispatch, 2026-12-24T21:46:52Z: each C4D node's boot disk hyperdisk-balanced 256 GB, ephemeral storage 259853860Ki, allocatable 137475843700 B; phases[0].fanout_streams of testdata/fanout-table/envoy-harness-short-p2-s20903-261224-080754-59e5-s94k7/results.json.gz"}
+        ENVOY_NOTIFICATIONS: {value: "9924771840", source: "rig setting, not an input (dispatch://INFRA-8633/spec@v100, line 284): 9,465 MiB, the share of the 28 GiB the run node's file store holds for the three streams that ENVOY_NOTIFICATIONS held of the short run's streams, sized as the comment above says", capture: "kubectl get nodes -l cloud.google.com/compute-class=build-nosandbox-c4d on the Workload cluster dispatch, 2026-12-24T21:46:52Z: each C4D node's boot disk hyperdisk-balanced 256 GB, ephemeral storage 259853860Ki, allocatable 137475843700 B; phases[0].fanout_streams of testdata/fanout-table/envoy-harness-short-p2-s20903-261224-080754-59e5-s94k7/results.json.gz"}
+        ENVOY_CONTROL: {value: "14680064", source: "rig setting, not an input (dispatch://INFRA-8633/spec@v100, line 284): 14 MiB, the share of the 28 GiB the run node's file store holds for the three streams that ENVOY_CONTROL held of the short run's streams, sized as the comment above says", capture: "kubectl get nodes -l cloud.google.com/compute-class=build-nosandbox-c4d on the Workload cluster dispatch, 2026-12-24T21:46:52Z: each C4D node's boot disk hyperdisk-balanced 256 GB, ephemeral storage 259853860Ki, allocatable 137475843700 B; phases[0].fanout_streams of testdata/fanout-table/envoy-harness-short-p2-s20903-261224-080754-59e5-s94k7/results.json.gz"}

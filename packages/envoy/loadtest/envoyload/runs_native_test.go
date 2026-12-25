@@ -165,10 +165,11 @@ var (
 )
 
 // nativeRunFiles is every native run file by its path under the package: for each layout and
-// seed, the one-times and ten-times loads at every partition count from 1 to 32, and each kind
-// at each bracket count, the read-once arm's own kinds among them on that arm; for each layout
-// at each bracket count, the margin file of seed 20903, which stops one replica as a load file does;
-// and for each layout the short file, which stops one replica too.
+// seed, the one-times and ten-times loads at every partition count from 1 to 32, with seed 20903's
+// repeat file at each count, its load without the full-store phase, and each kind at each bracket
+// count, the read-once arm's own kinds among them on that arm; for each layout at each bracket
+// count, the margin file of seed 20903, which stops one replica as a load file does; and for each
+// layout the short file, which stops one replica too.
 func nativeRunFiles() map[string]string {
 	files := map[string]string{}
 	for _, layout := range nativeRunLayouts {
@@ -180,11 +181,13 @@ func nativeRunFiles() map[string]string {
 		}
 		for _, seed := range nativeRunSeeds {
 			for partitions := 1; partitions <= nativeMostPartitions; partitions++ {
+				head := nativeRunHead(layout, partitions, seed, 1)
 				phases := nativeRunPhase("one-times", "1", "") + nativeRunPhase("ten-times", "10", "")
 				if seed == nativeFullStoreSeed {
+					files[fmt.Sprintf("runs/native/%s/load-p%d-s%d-repeat.yaml", layout, partitions, seed)] = head + phases + nativeRunSettle
 					phases += nativeFullStorePhase
 				}
-				files[fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, seed)] = nativeRunHead(layout, partitions, seed, 1) + phases + nativeRunSettle
+				files[fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, seed)] = head + phases + nativeRunSettle
 			}
 			for _, partitions := range nativeBracketCounts {
 				for _, kind := range kinds {
@@ -225,7 +228,8 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // full-store phase: one-times load with no ramp for 11 minutes, its fill_mailboxes event at its
 // start holding the store full for a minute with a drain
 // bound of 10, and no fault; so does each arm's short file, of seed 20903 at 2 partitions, after a
-// one-times phase of 5 minutes, its trace off; no other file holds one. The margin file of each
+// one-times phase of 5 minutes, its trace off; the count's repeat file, of seed 20903 too, is that
+// load file without it, and no other file holds one. The margin file of each
 // arm at each bracket count, of seed 20903 alone, holds one phase, margin, at ten times after a
 // ramp of 2 minutes, its raise_partition event at its start climbing rungs of 3 minutes measured
 // over their last 2, to rung 29, with a drain bound of 10: one step, 90 minutes of rungs at the
@@ -253,6 +257,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		{"runs/native/scan/load-p3-s20903.yaml", NativeLayoutScan, 3, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes", trace: true}}},
 		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, 1, []phase{{scale: "1"}, {scale: "10"}}},
 		{"runs/native/router/load-p32-s20903.yaml", NativeLayoutRouter, 32, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes", trace: true}}},
+		{"runs/native/scan/load-p3-s20903-repeat.yaml", NativeLayoutScan, 3, 20903, 1, []phase{{scale: "1"}, {scale: "10"}}},
+		{"runs/native/router/load-p32-s20903-repeat.yaml", NativeLayoutRouter, 32, 20903, 1, []phase{{scale: "1"}, {scale: "10"}}},
 		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}}},
 		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, 1, []phase{{scale: "fanout"}}},
 		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, 1, []phase{{scale: "1", event: "reconnect_all"}}},
@@ -351,7 +357,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 			}
 		})
 	}
-	for name, content := range nativeRunFiles() {
+	files := nativeRunFiles()
+	for name, content := range files {
 		if committed, err := os.ReadFile(name); err != nil || string(committed) != content {
 			t.Errorf("%s is not the generator's file (%v); write runs/native/ again", name, err)
 		}
@@ -365,6 +372,15 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		margin := err == nil && seed == nativeMarginSeed && slices.Contains(nativeBracketCounts, partitions)
 		if holds := strings.Contains(content, raisePartition); holds != margin {
 			t.Errorf("%s holds the margin phase %t, want %t: only each margin-p<n>-s20903.yaml of a bracket count does", name, holds, margin)
+		}
+	}
+	for _, layout := range nativeRunLayouts {
+		for partitions := 1; partitions <= nativeMostPartitions; partitions++ {
+			first := fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, nativeFullStoreSeed)
+			repeat := strings.TrimSuffix(first, ".yaml") + "-repeat.yaml"
+			if want := strings.Replace(files[first], nativeFullStorePhase, "", 1); want == files[first] || files[repeat] != want {
+				t.Errorf("%s is %q, want %s without its full-store phase", repeat, files[repeat], first)
+			}
 		}
 	}
 	// Each kill file, of either kind, runs its kill at ten times, where R2 and R5 time a takeover.

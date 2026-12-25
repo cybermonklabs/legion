@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,13 +36,16 @@ type TracedRequest struct {
 }
 
 // FanoutRequestTrace is the record's account of the trace (cluster.fanout_requests): the arm, the
-// artifact that holds the trace, how many requests it holds, and the check that none of them names
-// envoy_admission, which must count 0.
+// artifact that holds the trace, how many requests it holds, the check that none of them names
+// envoy_admission, which must count 0, and the check that ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and
+// ENVOY_CONTROL refused none of them for room (ProxyRequest.RefusedForRoom) outside the full-store
+// phase, from its step's preparation to its settle's end, which must count 0 too.
 type FanoutRequestTrace struct {
 	Layout            string `json:"layout"`
 	Artifact          string `json:"artifact"`
 	Requests          int    `json:"requests"`
 	AdmissionRequests int    `json:"admission_requests"`
+	RoomRefusals      int    `json:"room_refusals"`
 }
 
 // requestTrace writes the trace to its file as the driver takes the replicas' requests, and hands
@@ -58,6 +62,8 @@ type requestTrace struct {
 	enc       *json.Encoder
 	requests  int
 	admission int
+	refused   []TracedRequest
+	fullStore [][2]time.Time
 	windows   map[*traceWindow]struct{}
 	tallies   map[*traceTally]struct{}
 	err       error
@@ -165,6 +171,9 @@ func (t *requestTrace) add(replica string, requests []ProxyRequest) error {
 		if strings.Contains(r.Subject, admissionName) {
 			t.admission++
 		}
+		if slices.Contains(fanoutStreams, r.RefusedForRoom) {
+			t.refused = append(t.refused, TracedRequest{Replica: replica, ProxyRequest: r})
+		}
 		for window := range t.windows {
 			if !r.ReadAt.Before(window.since) {
 				window.requests[replica] = append(window.requests[replica], r)
@@ -210,6 +219,28 @@ func (t *requestTrace) fail(err error) {
 	if t.err == nil {
 		t.err = err
 	}
+}
+
+func (t *requestTrace) excuseRoomRefusals(from, to time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fullStore = append(t.fullStore, [2]time.Time{from, to})
+}
+
+func (t *requestTrace) roomRefusals() (int, string) {
+	byStream := map[string]int{}
+	outside := 0
+	for _, r := range t.refused {
+		if !slices.ContainsFunc(t.fullStore, func(span [2]time.Time) bool { return !r.ReadAt.Before(span[0]) && !r.ReadAt.After(span[1]) }) {
+			byStream[r.RefusedForRoom]++
+			outside++
+		}
+	}
+	var parts []string
+	for _, stream := range slices.Sorted(maps.Keys(byStream)) {
+		parts = append(parts, fmt.Sprintf("%s %d", stream, byStream[stream]))
+	}
+	return outside, strings.Join(parts, ", ")
 }
 
 // startRequestTrace creates the run's trace file under the work directory and takes the started
@@ -296,8 +327,12 @@ func (w *loadWorkload) finishRequestTrace(ctx context.Context) []FailureRecord {
 	if trace.admission > 0 {
 		failures = append(failures, FailureRecord{Kind: "workload", Detail: fmt.Sprintf("fan-out sent %d requests naming %s (%s)", trace.admission, admissionName, fanoutTraceFile), At: at})
 	}
+	refused, byStream := trace.roomRefusals()
+	if refused > 0 {
+		failures = append(failures, FailureRecord{Kind: "workload", Detail: fmt.Sprintf("fan-out's streams refused %d of its writes for room outside the full-store phase: %s (%s)", refused, byStream, fanoutTraceFile), At: at})
+	}
 	w.recordMu.Lock()
-	w.cluster["fanout_requests"] = FanoutRequestTrace{Layout: w.native.run.Setup.Layout, Artifact: fanoutTraceFile, Requests: trace.requests, AdmissionRequests: trace.admission}
+	w.cluster["fanout_requests"] = FanoutRequestTrace{Layout: w.native.run.Setup.Layout, Artifact: fanoutTraceFile, Requests: trace.requests, AdmissionRequests: trace.admission, RoomRefusals: refused}
 	w.recordMu.Unlock()
 	return failures
 }
