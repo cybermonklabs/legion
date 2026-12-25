@@ -138,7 +138,7 @@ go_tagged_test(
         ]),
         "TESTNATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
     },
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tag = "natslive",
     tags = ["resources:memory:2100"],
 )
