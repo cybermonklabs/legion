@@ -10,13 +10,17 @@ export interface PagingState {
   readonly pressed: number | undefined;
 }
 
+export interface ListSnapshot {
+  readonly status: ListQueryStatus;
+  readonly endDrawn: boolean;
+  readonly nextOffset: number | undefined;
+}
+
 export type PagingEvent =
-  | { readonly type: "end drawn"; readonly drawn: boolean }
+  | ({ readonly type: "observed" } & ListSnapshot)
   | { readonly type: "show more" }
   | { readonly type: "retry" }
-  | { readonly type: "settled"; readonly offset: number; readonly ok: boolean }
-  | { readonly type: "query"; readonly status: ListQueryStatus }
-  | { readonly type: "next offset"; readonly offset: number | undefined };
+  | { readonly type: "settled"; readonly offset: number; readonly ok: boolean };
 
 export interface PagingStep {
   readonly state: PagingState;
@@ -35,8 +39,17 @@ export const INITIAL_PAGING: PagingState = {
 
 function applyEvent(state: PagingState, event: PagingEvent): PagingState {
   switch (event.type) {
-    case "end drawn":
-      return { ...state, endDrawn: event.drawn };
+    case "observed": {
+      const moved = state.nextOffset !== event.nextOffset;
+      return {
+        ...state,
+        endDrawn: event.endDrawn,
+        query: event.status,
+        nextOffset: event.nextOffset,
+        requested: moved ? undefined : state.requested,
+        pressed: moved ? undefined : state.pressed,
+      };
+    }
     case "show more":
       return state.nextOffset === undefined || state.failed.includes(state.nextOffset)
         ? state
@@ -61,17 +74,10 @@ function applyEvent(state: PagingState, event: PagingEvent): PagingState {
             : [...state.failed, event.offset],
         pressed: undefined,
       };
-    case "query":
-      return { ...state, query: event.status };
-    case "next offset":
-      return state.nextOffset === event.offset
-        ? state
-        : { ...state, nextOffset: event.offset, requested: undefined, pressed: undefined };
   }
 }
 
-export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
-  const next = applyEvent(state, event);
+function decide(next: PagingState): PagingStep {
   const offset = next.nextOffset;
   const wanted =
     offset !== undefined &&
@@ -81,13 +87,21 @@ export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
     (next.pressed === offset || (next.endDrawn && next.requested !== offset));
   if (!wanted) return { state: next, request: undefined };
   return {
-    state: {
-      ...next,
-      inFlight: offset,
-      pressed: undefined,
-      query: "fetching",
-      requested: offset,
-    },
+    state: { ...next, inFlight: offset, pressed: undefined, query: "fetching", requested: offset },
     request: offset,
   };
+}
+
+export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
+  return decide(applyEvent(state, event));
+}
+
+/** Applies a fresh snapshot of the list and then the event before deciding, so a decision never uses a stale draw or offset. */
+export function pagingStepNow(
+  state: PagingState,
+  snapshot: ListSnapshot,
+  event?: PagingEvent
+): PagingStep {
+  const observed = applyEvent(state, { type: "observed", ...snapshot });
+  return decide(event === undefined ? observed : applyEvent(observed, event));
 }

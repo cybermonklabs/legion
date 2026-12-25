@@ -1,5 +1,10 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -503,6 +508,87 @@ test("the end drawn while a reread waits offline reads the next page once back o
   } finally {
     onlineManager.setOnline(true);
   }
+});
+
+function holdQueryNotifications(): { release: () => void } {
+  const held: (() => void)[] = [];
+  notifyManager.setScheduler((callback) => {
+    held.push(callback);
+  });
+  return {
+    release: () => {
+      notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+      act(() => {
+        for (const callback of held.splice(0)) callback();
+      });
+    },
+  };
+}
+
+test("a reread that settles while the reader scrolls away from the end reads no next page", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const reread = Promise.withResolvers<void>();
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(items, undefined, reread.promise);
+  expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const scroller = screen.getByTestId("issues-across-scroll");
+  await createIssueLive(client, items, "AA-102");
+  await scrollTo(scroller, 48 * 100, true);
+  expect(screen.getByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
+  const lag = holdQueryNotifications();
+  try {
+    reread.resolve();
+    await waitFor(() =>
+      expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("idle")
+    );
+    await scrollTo(scroller, 0, true);
+  } finally {
+    lag.release();
+  }
+  await act(async () => {
+    await Bun.sleep(300);
+  });
+  expect(scroller.scrollTop).toBe(0);
+  expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+});
+
+test("a page that lands before it renders binds the next press and its failure to the offset fetched", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const items = Array.from({ length: 301 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(items, undefined, undefined, (offset) => offset === 200);
+  expect(await screen.findByText("Showing 100 of 301 open issues in board order.")).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const showMore = screen.getByRole("button", { name: "Show more" });
+  const lag = holdQueryNotifications();
+  try {
+    act(() => showMore.click());
+    await waitFor(() =>
+      expect(
+        client.getQueryData<{ pages: unknown[] }>(["issues-across", "open-rank"])?.pages
+      ).toHaveLength(2)
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("idle")
+    );
+    act(() => showMore.click());
+    await waitFor(() => expect(reads.at(-1)).toBe("?limit=100&offset=200&open=true&sort=rank"));
+    await waitFor(() =>
+      expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("idle")
+    );
+  } finally {
+    lag.release();
+  }
+  expect(await screen.findByText("Could not load more issues.")).toBeVisible();
+  await scrollTo(screen.getByTestId("issues-across-scroll"), 48 * 200, true);
+  await act(async () => {
+    await Bun.sleep(300);
+  });
+  expect(reads).toEqual([
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=100&open=true&sort=rank",
+    "?limit=100&offset=200&open=true&sort=rank",
+  ]);
 });
 
 test("a failed next page is read again only on Retry, even after a reread", async () => {

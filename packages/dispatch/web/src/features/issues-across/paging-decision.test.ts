@@ -3,72 +3,67 @@ import { expect, test } from "bun:test";
 import {
   INITIAL_PAGING,
   type ListQueryStatus,
+  type ListSnapshot,
   type PagingEvent,
   type PagingState,
-  pagingStep,
+  pagingStepNow,
 } from "./paging-decision";
 
 type Offset = number | undefined;
 
 type Action =
-  | { kind: "end drawn"; drawn: boolean }
+  | { kind: "end drawn"; drawn: boolean; notified: boolean }
   | { kind: "show more" }
   | { kind: "retry" }
-  | { kind: "reread starts" }
-  | { kind: "reread settles"; next: Offset }
+  | { kind: "reread starts"; notified: boolean }
+  | { kind: "reread settles"; next: Offset; notified: boolean }
   | { kind: "page settles"; ok: boolean; next: Offset }
-  | { kind: "offline" }
-  | { kind: "online" }
-  | { kind: "live edit"; next: Offset };
+  | { kind: "offline"; notified: boolean }
+  | { kind: "online"; notified: boolean }
+  | { kind: "live edit"; next: Offset; notified: boolean };
 
 interface Machine<S> {
   readonly initial: S;
-  step(state: S, event: PagingEvent): { state: S; request: Offset; pressed: Offset };
+  step(
+    state: S,
+    snapshot: ListSnapshot,
+    event: PagingEvent | undefined
+  ): { state: S; request: Offset; pressed: Offset };
 }
 
 const reducer: Machine<PagingState> = {
   initial: INITIAL_PAGING,
-  step(state, event) {
-    const { state: next, request } = pagingStep(state, event);
+  step(state, snapshot, event) {
+    const { state: next, request } = pagingStepNow(state, snapshot, event);
     return { state: next, request, pressed: next.pressed };
   },
 };
 
 interface OldState {
   nextOffset: Offset;
-  endDrawn: boolean;
-  query: ListQueryStatus;
   requested: Offset;
   pressedFor: Offset;
 }
 
 // The paging rule of 8db55e2a, written out as a step function so the same generator can run it.
 const rule8db55e2a: Machine<OldState> = {
-  initial: {
-    nextOffset: undefined,
-    endDrawn: false,
-    query: "idle",
-    requested: undefined,
-    pressedFor: undefined,
-  },
-  step(state, event) {
-    const s = { ...state };
+  initial: { nextOffset: undefined, requested: undefined, pressedFor: undefined },
+  step(state, snapshot, event) {
+    const s = { ...state, nextOffset: snapshot.nextOffset };
     let request: Offset;
+    const idle = snapshot.status === "idle";
     const send = () => {
       s.requested = s.nextOffset;
       s.pressedFor = undefined;
       request = s.nextOffset;
-      s.query = "fetching";
     };
-    if (event.type === "show more" || event.type === "retry") {
-      if (s.query !== "idle") s.pressedFor = s.nextOffset;
+    if (event?.type === "show more" || event?.type === "retry") {
+      if (!idle) s.pressedFor = s.nextOffset;
       else if (s.nextOffset !== undefined) send();
-    } else if (event.type === "end drawn") s.endDrawn = event.drawn;
-    else if (event.type === "query") s.query = event.status;
-    else if (event.type === "next offset") s.nextOffset = event.offset;
-    if (request === undefined && s.nextOffset !== undefined && s.query === "idle") {
+    }
+    if (request === undefined && s.nextOffset !== undefined && idle) {
       if (s.pressedFor === s.nextOffset) send();
-      else if (s.endDrawn && s.requested !== s.nextOffset) send();
+      else if (snapshot.endDrawn && s.requested !== s.nextOffset) send();
     }
     return { state: s, request, pressed: s.pressedFor };
   },
@@ -86,7 +81,7 @@ function random(seed: number) {
 
 const WEIGHTS: readonly [Action["kind"], number][] = [
   ["end drawn", 4],
-  ["show more", 2],
+  ["show more", 3],
   ["retry", 2],
   ["reread starts", 1],
   ["reread settles", 2],
@@ -100,19 +95,28 @@ const TOTAL_WEIGHT = WEIGHTS.reduce((sum, [, weight]) => sum + weight, 0);
 function generate(seed: number, length: number): Action[] {
   const next = random(seed);
   const offset = () => OFFSETS[next(OFFSETS.length)];
+  const notified = () => next(4) !== 0;
   return Array.from({ length }, (): Action => {
-    let roll = next(TOTAL_WEIGHT);
-    const kind = WEIGHTS.find(([, weight]) => (roll -= weight) < 0)?.[0] ?? "end drawn";
+    const roll = next(TOTAL_WEIGHT);
+    let reach = 0;
+    const kind =
+      WEIGHTS.find(([, weight]) => {
+        reach += weight;
+        return roll < reach;
+      })?.[0] ?? "end drawn";
     switch (kind) {
       case "end drawn":
-        return { kind, drawn: next(3) !== 0 };
+        return { kind, drawn: next(3) !== 0, notified: notified() };
       case "reread settles":
       case "live edit":
-        return { kind, next: offset() };
+        return { kind, next: offset(), notified: notified() };
       case "page settles":
         return { kind, ok: next(3) !== 0, next: offset() };
-      default:
+      case "show more":
+      case "retry":
         return { kind };
+      default:
+        return { kind, notified: notified() };
     }
   });
 }
@@ -142,7 +146,9 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
     env.reread || env.inFlight !== undefined ? (env.online ? "fetching" : "paused") : "idle";
   const requestedSinceChange = new Set<number>();
   const failed = new Set<number>();
+  let observedNext: Offset;
   let pressed: Offset;
+  let view = { nextOffset: undefined as Offset, loadingMore: false };
   let violation: Violation | undefined;
   let step = 0;
   let requests = 0;
@@ -151,13 +157,40 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
   const fail = (invariant: string, detail: string) => {
     violation ??= { step, invariant, detail };
   };
-  const feed = (event: PagingEvent) => {
+  const dispatch = (event?: PagingEvent) => {
     const before = status();
-    const result = machine.step(state, event);
+    const snapshot: ListSnapshot = {
+      endDrawn: env.endDrawn,
+      nextOffset: env.nextOffset,
+      status: before,
+    };
+    if (snapshot.nextOffset !== observedNext) {
+      observedNext = snapshot.nextOffset;
+      requestedSinceChange.clear();
+      pressed = undefined;
+    }
+    if (event?.type === "settled") pressed = undefined;
+    if (
+      event?.type === "show more" &&
+      env.nextOffset !== undefined &&
+      !failed.has(env.nextOffset)
+    ) {
+      pressed = env.nextOffset;
+    }
+    if (event?.type === "retry") {
+      const offset = env.nextOffset;
+      if (offset !== undefined && failed.has(offset)) {
+        requestedSinceChange.delete(offset);
+        pressed = offset;
+      }
+      failed.clear();
+    }
+    const result = machine.step(state, snapshot, event);
     state = result.state;
-    if (event.type === "settled" || event.type === "next offset") pressed = undefined;
     const offset = result.request;
     if (offset !== undefined) {
+      if (offset !== env.nextOffset)
+        fail("I6", `request ${offset} while the list would fetch ${String(env.nextOffset)}`);
       if (env.inFlight !== undefined)
         fail("I1", `request ${offset} while ${env.inFlight} is in flight`);
       if (requestedSinceChange.has(offset))
@@ -168,87 +201,14 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
         fail("I3", `request ${offset} with the end not drawn and no press for it`);
       requests++;
       requestedSinceChange.add(offset);
-      env.inFlight = offset;
+      env.inFlight = env.nextOffset;
       pressed = undefined;
-      const now = status();
-      if (now !== "fetching") state = machine.step(state, { type: "query", status: now }).state;
     }
     if (checkPress && result.pressed !== pressed) {
       fail(
         "I4",
         `the machine holds a press for ${String(result.pressed)}, the model ${String(pressed)}`
       );
-    }
-  };
-  for (const action of actions) {
-    switch (action.kind) {
-      case "end drawn":
-        took(action.kind);
-        env.endDrawn = action.drawn;
-        feed({ type: "end drawn", drawn: action.drawn });
-        break;
-      case "show more":
-        if (env.nextOffset === undefined || failed.has(env.nextOffset)) break;
-        took(action.kind);
-        pressed = env.nextOffset;
-        feed({ type: "show more" });
-        break;
-      case "retry": {
-        const offset = env.nextOffset;
-        if (offset === undefined || !failed.has(offset)) break;
-        took(action.kind);
-        requestedSinceChange.delete(offset);
-        pressed = offset;
-        failed.clear();
-        feed({ type: "retry" });
-        break;
-      }
-      case "reread starts":
-        took(action.kind);
-        env.reread = true;
-        feed({ type: "query", status: status() });
-        break;
-      case "reread settles":
-        if (!env.reread || !env.online) break;
-        took(action.kind);
-        env.reread = false;
-        if (action.next !== env.nextOffset) {
-          env.nextOffset = action.next;
-          requestedSinceChange.clear();
-          feed({ type: "next offset", offset: action.next });
-        }
-        feed({ type: "query", status: status() });
-        break;
-      case "page settles": {
-        const offset = env.inFlight;
-        if (offset === undefined || !env.online) break;
-        took(action.ok ? "page lands" : "page fails");
-        env.inFlight = undefined;
-        if (!action.ok) failed.add(offset);
-        feed({ type: "settled", offset, ok: action.ok });
-        const landed = action.next === offset ? undefined : action.next;
-        if (action.ok && landed !== env.nextOffset) {
-          env.nextOffset = landed;
-          requestedSinceChange.clear();
-          feed({ type: "next offset", offset: landed });
-        }
-        feed({ type: "query", status: status() });
-        break;
-      }
-      case "offline":
-      case "online":
-        took(action.kind);
-        env.online = action.kind === "online";
-        feed({ type: "query", status: status() });
-        break;
-      case "live edit":
-        if (action.next !== env.nextOffset) {
-          took(action.kind);
-          env.nextOffset = action.next;
-          requestedSinceChange.clear();
-          feed({ type: "next offset", offset: action.next });
-        }
-        break;
     }
     if (
       status() === "idle" &&
@@ -258,6 +218,64 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
       !requestedSinceChange.has(env.nextOffset)
     ) {
       fail("I5", `idle with the end drawn and offset ${env.nextOffset} never requested`);
+    }
+    view = { nextOffset: env.nextOffset, loadingMore: env.inFlight !== undefined };
+  };
+  const retryShown = () => view.nextOffset !== undefined && failed.has(view.nextOffset);
+  const changeNext = (next: Offset) => {
+    env.nextOffset = next;
+  };
+  for (const action of actions) {
+    switch (action.kind) {
+      case "end drawn":
+        took(action.notified ? action.kind : "end drawn, render late");
+        env.endDrawn = action.drawn;
+        if (action.notified) dispatch();
+        break;
+      case "show more":
+        if (view.nextOffset === undefined || retryShown() || view.loadingMore) break;
+        took(action.kind);
+        dispatch({ type: "show more" });
+        break;
+      case "retry":
+        if (!retryShown() || view.loadingMore) break;
+        took(action.kind);
+        dispatch({ type: "retry" });
+        break;
+      case "reread starts":
+        took(action.notified ? action.kind : "reread starts, render late");
+        env.reread = true;
+        if (action.notified) dispatch();
+        break;
+      case "reread settles":
+        if (!env.reread || !env.online) break;
+        took(action.notified ? action.kind : "reread settles, render late");
+        env.reread = false;
+        changeNext(action.next);
+        if (action.notified) dispatch();
+        break;
+      case "page settles": {
+        const offset = env.inFlight;
+        if (offset === undefined || !env.online) break;
+        took(action.ok ? "page lands" : "page fails");
+        env.inFlight = undefined;
+        if (action.ok) changeNext(action.next === offset ? undefined : action.next);
+        else failed.add(offset);
+        dispatch({ type: "settled", offset, ok: action.ok });
+        break;
+      }
+      case "offline":
+      case "online":
+        took(action.notified ? action.kind : `${action.kind}, render late`);
+        env.online = action.kind === "online";
+        if (action.notified) dispatch();
+        break;
+      case "live edit":
+        if (action.next === env.nextOffset) break;
+        took(action.notified ? action.kind : "live edit, render late");
+        changeNext(action.next);
+        if (action.notified) dispatch();
+        break;
     }
     if (violation !== undefined) return { violation, applied, requests };
     step++;
@@ -287,7 +305,7 @@ function shrink<S>(machine: Machine<S>, actions: Action[], checkPress = true): A
 const SEEDS = Array.from({ length: 12 }, (_, index) => index * 7919 + 13);
 const STEPS = 400;
 
-test("the paging reducer keeps I1 to I5 over seeded random event sequences", () => {
+test("the paging reducer keeps I1 to I6 over seeded random event sequences", () => {
   const applied = new Map<string, number>();
   let requests = 0;
   for (const seed of SEEDS) {
