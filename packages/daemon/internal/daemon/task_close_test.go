@@ -88,6 +88,7 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			queue.prepare = w.prepareTaskWorkflow
 			for at, edit := range tc.snapshots {
 				mu.Lock()
 				current = deliveredSnapshot(issue, edit)
