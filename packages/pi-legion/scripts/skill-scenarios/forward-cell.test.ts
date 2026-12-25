@@ -11,7 +11,6 @@ afterAll(() => {
 
 const COMMIT = "a".repeat(40);
 
-/** One case's passing runs, one per model, as the scorer leaves them. */
 function runsOn(...models: string[]): string {
   const root = mkdtempSync(path.join(tmpdir(), "forward-cell-"));
   roots.push(root);

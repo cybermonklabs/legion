@@ -3963,7 +3963,6 @@ function scoreForwardRun(
   console.log(JSON.stringify(writeRunRow(dir, row)));
 }
 
-// A case is complete with one run of each family, so two Claude models never fill it.
 const FORWARD_CELL_FAMILIES: Readonly<Record<string, "claude" | "gpt">> = {
   "claude-opus-5-5": "claude",
   "claude-opus-5-6": "claude",
