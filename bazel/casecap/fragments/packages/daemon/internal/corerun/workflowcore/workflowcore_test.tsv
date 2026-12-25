@@ -21,8 +21,6 @@
 ["TestAPointRowDueInThePastTellsTheOwnerOnce"]	300
 ["TestAPostARoleMessageAndATellReachTheirRows"]	300
 ["TestAProjectStateOfAnotherShapeIsRefused"]	300
-["TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn"]	300
-["TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord"]	300
 ["TestAReloadsMintedIsNeverBelowTheHighestCommittedId"]	300
 ["TestAReportIsReadOnItsClaimsRunWhatEverItsEntry"]	300
 ["TestAReportOfNoCommitAndNoRecordStartsTheNextStep"]	300
@@ -45,14 +43,12 @@
 ["TestAWorkPointFiresAfterTheObligationTablesWayBackAndASecondUpgrade"]	300
 ["TestAlertPointQueuesTheIssueMessageAndOneAlert"]	300
 ["TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler"]	300
-["TestAnAttestationReadIsQueuedOnce"]	300
 ["TestAnAwaitAgentStartsOnceFromTheCoresWait"]	300
 ["TestAnEffectKindWithNoRuleFailsItsCarry"]	300
 ["TestAnEntryGoesOnFromAnEarlierReleasesRow"]	300
 ["TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft"]	300
 ["TestAnEntryZeroRunAloneAtItsPlaceIsItsCurrentRun"]	300
 ["TestAnEntryZeroRunGivesWayToALaterRunOfItsPlace"]	300
-["TestAnIssueWithNoPlanRowsIsItsOneTask"]	300
 ["TestAnOwedTaskCarriesTheMovesReason"]	300
 ["TestApplyReturnsTheActualComposedEffects"]	300
 ["TestCompletionGivesItsReceiptAsTheReportsSourceTime"]	300
@@ -63,7 +59,6 @@
 ["TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry"]	300
 ["TestDeliveryBeforeTheWorkPointCancelsEveryPoint"]	300
 ["TestEndingAnObligationClearsOnlyItsOwnStartFailure"]	300
-["TestEveryFieldOfTheCompletionReachesTheReport"]	300
 ["TestEveryFieldTheStepReadsIsTheRecords"]	300
 ["TestEveryFieldTheStepWritesLoadsBackAsItLeftIt"]	300
 ["TestEveryKindTheCoreOpensHasAProductionCloser"]	300
@@ -72,7 +67,6 @@
 ["TestLoadReadsBothRunningAgentIdentities"]	300
 ["TestLoadedMergingStepsNeverImplement"]	300
 ["TestNoRecordedStartFailureStillJoinsTheOutage"]	300
-["TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands"]	300
 ["TestOneSettleMovesOnWhatItsOwnMoveMadeMovable"]	300
 ["TestOneSettleRunsAChainOfThreeToItsEnd"]	300
 ["TestReloadOwesOnlyWhatTheObligationTableHolds"]	300
@@ -88,12 +82,10 @@
 ["TestTheBackfillsWayBackFindsARowTheCoreWroteAgain"]	300
 ["TestTheCompletionsResultIsTheRunnersAnswer"]	300
 ["TestTheLineStepCarriesThePlanKeyOfItsStep"]	300
-["TestTheLoaderGivesTheForwardAnswerOnlyWhereItDecides"]	300
 ["TestTheLoaderGivesTheProjectsCommentReviews"]	300
 ["TestTheLoaderGivesThePullRequestsDraftFlag"]	300
 ["TestTheLoaderKeepsTheMergeContract"]	300
 ["TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded"]	300
-["TestTheLoaderReadsTheInputsAReadCompared"]	300
 ["TestTheLoaderRefusesAStateThatBreaksTheMergeContract"]	300
 ["TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded"]	300
 ["TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport"]	300

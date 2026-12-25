@@ -105,7 +105,6 @@
 ["TestAPullRequestOfTheSetHoldsTheClose"]	300
 ["TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff"]	300
 ["TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut"]	300
-["TestAReadNamesTheInputsItComparedBesideTheirDigest"]	300
 ["TestAReadingThatCarriesNoValueIsRefused"]	300
 ["TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave"]	300
 ["TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered"]	300
@@ -492,7 +491,6 @@
 ["TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce"]	300
 ["TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef"]	300
 ["TestTaskReferencesKeepIssueAndGeneration"]	300
-["TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask"]	300
 ["TestTheArchitectEntryWaitRoundTrips"]	300
 ["TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds"]	300
 ["TestTheArchitectWakeMarkTellsOncePerArmAndRun"]	300
@@ -552,8 +550,6 @@
 ["TestTheOwnersEarlierRowsNameNoAgent"]	300
 ["TestThePhasesOfAProjectLeaveEveryOtherProjectsOut"]	300
 ["TestTheProjectKindDueIndexMatchesTheCodeDefinition"]	300
-["TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo"]	300
-["TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames"]	300
 ["TestThePullRequestOfABranchIsTheTaskThatHoldsIt"]	300
 ["TestThePullRequestReadsFindTheRowInAnySpelling"]	300
 ["TestTheRecordClosesAChildOutsideTheWorkflowUnlessTheMirrorIsAheadWithAnotherStatus"]	300

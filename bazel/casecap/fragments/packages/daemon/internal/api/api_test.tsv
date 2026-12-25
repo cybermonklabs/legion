@@ -117,8 +117,6 @@
 ["TestAFailedStepNamesTheStepItReturnsTo"]	300
 ["TestAFailedStoreReadAnswersEachSecretlessRoute500Once"]	300
 ["TestAFailedWorkersRestartKeepsTheEntryItStillServes"]	300
-["TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands"]	300
-["TestAFooterWithNoRecordDecidesNothing"]	300
 ["TestAFreshSessionAnswersAPodBelow104ByItsLowestContract"]	300
 ["TestAFreshSessionIsRefusedForAClaimInATurn"]	300
 ["TestAFreshSessionIsRefusedForAClaimWhoseLaunchIsInFlight"]	300
@@ -153,9 +151,7 @@
 ["TestAHandlerAheadLeavesTheServersHandlersEveryHook"]	300
 ["TestAHeadlessCallerGetsItsRecordShapedAsItsWholeState"]	300
 ["TestAHeadlessCallerIsPlacedByItsPodsIssue"]	300
-["TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead"]	300
 ["TestAHeldStepTaskBacksOnlyTheRunningStepsRole"]	300
-["TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded"]	300
 ["TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack"]	300
 ["TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole"]	300
 ["TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType"]	300
@@ -173,22 +169,14 @@
 ["TestALiveClaimWithNoMachineKeepsItsRefusals"]	300
 ["TestALookOfADoneIssueIsReportedByNamingItsCheck"]	300
 ["TestALookOfAnIssueThatIsNotDoneIsReportedByNamingItsCheck"]	300
-["TestALostReviewCreateExcludesAnotherAuthorOrHead"]	300
-["TestALostReviewCreateRecoversItsExactInlineFindings"]	300
-["TestALostReviewCreateRefusesAmbiguousRecovery"]	300
 ["TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal"]	300
 ["TestAMegabyteStartRefusalWithNULIsStoredBoundedTo2048Runes"]	300
 ["TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying"]	300
 ["TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying"]	300
 ["TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldingNoTask"]	300
 ["TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer"]	300
-["TestAMergersMergeReportAfterItsUnreadMergeTaskWasDroppedBeforeItReportedIsRefused"]	300
-["TestAMergersMergeReportOfAnAlreadyClosedIssueReadsNothingFromGitHub"]	300
-["TestAMergersMergeReportSentAgainAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsReceived"]	300
-["TestAMergersMergeReportSentAgainAfterTheNextChangeStartedIsRefused"]	300
 ["TestAMergersPhaseCompletionRequiresACommit"]	300
 ["TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecorded"]	300
-["TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations"]	300
 ["TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal"]	300
 ["TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskRefusal"]	300
 ["TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles"]	300
@@ -222,7 +210,6 @@
 ["TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask"]	300
 ["TestAReadyWithACapabilityReportQueuesNothing"]	300
 ["TestAReclaimRegistersANewIdNoOtherClaimHolds"]	300
-["TestARecordedSubmissionRetriesWithoutGitHub"]	300
 ["TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimMoved"]	300
 ["TestARecoveryRefusedOverALiveProcessNamesTheTurn"]	300
 ["TestARecoveryRefusedUnderAHeldSuspensionSaysTheClaimStopsWorking"]	300
@@ -230,7 +217,6 @@
 ["TestARecoveryRefusedWhileTheStalePluginRefreshWaitsItsTurnNamesTheLaunchInFlight"]	300
 ["TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight"]	300
 ["TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy"]	300
-["TestARefusedOwnStatusWriteLeavesNoAsker"]	300
 ["TestARefusedRouteLeavesAnInFlightWriteUnfenced"]	300
 ["TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker"]	300
 ["TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch"]	300
@@ -270,13 +256,6 @@
 ["TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry"]	300
 ["TestARetroReportWithNoRatingIsTaken"]	300
 ["TestARetryOfAFailedArchitectAnswersWhileItsStartRuns"]	300
-["TestARetryOfASubmissionPostsOnce"]	300
-["TestAReviewRetryAfterADefiniteRefusalPostsAgain"]	300
-["TestAReviewSubmissionHoldsTheHeadTheReviewerRead"]	300
-["TestAReviewSubmissionNeverAdoptsAPreexistingReview"]	300
-["TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes"]	300
-["TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing"]	300
-["TestAReviewVisiblePastTheRetryBoundIsRecoveredBeforePosting"]	300
 ["TestARoleOfThePlanReportsItsStepWithAVerdict"]	300
 ["TestARoutesOwnStatusWriteRecordsWhoAskedBeforeItsWrite"]	300
 ["TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey"]	300
@@ -313,14 +292,9 @@
 ["TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls"]	300
 ["TestAStepsCompletionWithNoCheckCompletesTheStep"]	300
 ["TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused"]	300
-["TestAStoppingDaemonRefusesTheAssignmentsRetry"]	300
 ["TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID"]	300
 ["TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn"]	300
 ["TestASubArchitectsStalledReleaseIsToldOnItsOwnIssue"]	300
-["TestASubmittedApprovalDecidesItsRoundWithNoFooter"]	300
-["TestASubmittedRequestForChangesEndsItsRound"]	300
-["TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead"]	300
-["TestASubmittedReviewsDuplicateWebhookDoesNothing"]	300
 ["TestASupersededControllerLaunchNeverRegistersAfterARestart"]	300
 ["TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing"]	300
 ["TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent"]	300
@@ -342,7 +316,6 @@
 ["TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText"]	300
 ["TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken"]	300
 ["TestAWaitingIssueIsReportedWaitingAndBlocked"]	300
-["TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt"]	300
 ["TestAWorkerExitReleasesAndRetiresTheClaim"]	300
 ["TestAWorkerLookupReadsTheSelectedStepsOwnRow"]	300
 ["TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"]	300
@@ -362,20 +335,12 @@
 ["TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead"]	300
 ["TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken"]	300
 ["TestAnArchitectClosesItsAdmittedRoot"]	300
-["TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest"]	300
 ["TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt"]	300
 ["TestAnArchitectsCloseIsRefusedForWhatItsPostHolds"]	300
 ["TestAnArchitectsCompletionInTheRetroIsNotTheRetros"]	300
 ["TestAnArchitectsGrantIsRefusedAtEveryAgentDoor"]	300
 ["TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp"]	300
 ["TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite"]	300
-["TestAnAssignmentAnswersWhileTheReviewersStartRuns"]	300
-["TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause"]	300
-["TestAnAssignmentLeavesAReviewerTheOperatorStopped"]	300
-["TestAnAssignmentRacingANextChangeIsRefused"]	300
-["TestAnAssignmentRacingATreeReadmissionIsRefused"]	300
-["TestAnAssignmentRetriesAReviewerWhoseRelaunchAfterADeathMetAMovedHead"]	300
-["TestAnAssignmentRetriesTheIssuesFailedReviewer"]	300
 ["TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent"]	300
 ["TestAnEmptyPlanReasonIsAReasonNamed"]	300
 ["TestAnEmptyStampIsStamped"]	300
@@ -383,7 +348,6 @@
 ["TestAnEntrysNumberIsLPlusItsRank"]	300
 ["TestAnErrorAnswerHoldsNoURLCredentialOfItsMessage"]	300
 ["TestAnOhMyPiSessionFileIsHeldToItsClaim"]	300
-["TestAnOlderCallerIsServedLaunchRefusedForTheMovedHead"]	300
 ["TestAnOlderCallerIsServedNoNewHoldReason"]	300
 ["TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified"]	300
 ["TestAnOlderCallerSeesAStepIssueAsAtWork"]	300
@@ -402,7 +366,6 @@
 ["TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns"]	300
 ["TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore"]	300
 ["TestAnUnechoedRefusalIsNoVerdictOnTheRequest"]	300
-["TestAnUnknownReviewCreateWaitsBeforePostingAgain"]	300
 ["TestAnUnknownTokenIsRefusedWithOrWithoutAController"]	300
 ["TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus"]	300
 ["TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim"]	300
@@ -411,7 +374,6 @@
 ["TestAnUnratedLateReportOfARetroTheMergersReturnStoppedIsRefusedNotOpen"]	300
 ["TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute"]	300
 ["TestAnUnratedRetroIsTakenAtThisDaemonsContract"]	300
-["TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit"]	300
 ["TestAnUnsettledWriteIsSentAgainUnderItsOwnKey"]	300
 ["TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored"]	300
 ["TestAnotherPlacesCompletionIsRefusedUnspent"]	300
@@ -421,11 +383,7 @@
 ["TestArchitectRoutesRefuseWrongRoleAndForeignTree"]	300
 ["TestArchitectUnchangedByItsCompletionAtAdmitted"]	300
 ["TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState"]	300
-["TestAttestationCompletionRechecksTheSharedRead"]	300
 ["TestAttestationCompletionSharesReworkAtTheJoinedHead"]	300
-["TestAttestationFormAndReplayAreDecidedBeforeGitHub"]	300
-["TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore"]	300
-["TestAttestationReadsGitHubUnderItsOwnKind"]	300
 ["TestAwaitingChildrenNarrowsToAdmittedAndChildrenFirstBelowItsContract"]	300
 ["TestBasisGateOpenings"]	300
 ["TestBasisGateRefusals"]	300
@@ -443,7 +401,6 @@
 ["TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks"]	300
 ["TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim"]	300
 ["TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry"]	300
-["TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion"]	300
 ["TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged"]	300
 ["TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone"]	300
 ["TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"]	300
@@ -476,7 +433,6 @@
 ["TestControllerSecretAnswersTheConfiguredSteps"]	300
 ["TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt"]	300
 ["TestControllerSecretRefusesWithoutTheOperatorBearer"]	300
-["TestControllerSecretResponseGolden"]	300
 ["TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList"]	300
 ["TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent"]	300
 ["TestControllerStopNamesTheStoppedClaim"]	300
@@ -485,7 +441,6 @@
 ["TestDeliveryRankContractServesNoBelowFirstWaitingWithoutACurrentDecision"]	300
 ["TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep"]	300
 ["TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused"]	300
-["TestEachReadByBranchTakesEveryOpenPullRequestOnIt"]	300
 ["TestEachRegistrationCarriesItsRolesThumbprint"]	300
 ["TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine"]	300
 ["TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine"]	300
@@ -493,7 +448,6 @@
 ["TestEntryFixtures"]	300
 ["TestEnumeratedFieldsGolden"]	300
 ["TestErrorResponseGolden"]	300
-["TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun"]	300
 ["TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes"]	300
 ["TestEveryAnswerStatesTheDaemonsContract"]	300
 ["TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture"]	300
@@ -539,9 +493,7 @@
 ["TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry"]	300
 ["TestHandoffCompleteHoldsTheReportToItsRule"]	300
 ["TestHandoffCompleteJudgesNoPullRequestOfTheRepositoryItsIssueLeft"]	300
-["TestHandoffCompleteNamesAKeptReviewThatHeldBackItsPullRequest"]	300
 ["TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds"]	300
-["TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfTheOwnerGitHubServes"]	300
 ["TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting"]	300
 ["TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant"]	300
 ["TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit"]	300
@@ -586,7 +538,6 @@
 ["TestOneCallFinishesAStepWithTheReportTheDaemonWrites"]	300
 ["TestOneClaimsStepAndLookAreEachTheCallThatSaysSo"]	300
 ["TestOnlyARefusalThatSettlesTheWriteDropsItsRow"]	300
-["TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod"]	300
 ["TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding"]	300
 ["TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract"]	300
 ["TestOperatorClaimGolden"]	300
@@ -682,7 +633,6 @@
 ["TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed"]	300
 ["TestReleaseOfAChildOfAnotherProjectNamesItsProject"]	300
 ["TestReleaseOfAClosedTreesMemberIsAcceptedWhole"]	300
-["TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge"]	300
 ["TestReleaseRecordsResponseGolden"]	300
 ["TestReleaseRefusesAChildItCannotAdopt"]	300
 ["TestReleasedContractsGolden"]	300
@@ -713,7 +663,6 @@
 ["TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret"]	300
 ["TestSettingsOfAMinimalConfigurationResolvesTheDefaults"]	300
 ["TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories"]	300
-["TestSettingsOfLeavesOutTheWatchedWorkflows"]	300
 ["TestSettingsOfNamesAProjectsExperiments"]	300
 ["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet"]	300
@@ -750,7 +699,6 @@
 ["TestSuspendResumeAndStopDriveTheClaimsMachine"]	300
 ["TestTask310RouteGoldens"]	300
 ["TestTheArchitectsBackwardMoveNamesItsIssue"]	300
-["TestTheAttestationWaitingRefusalNamesTheVerifying"]	300
 ["TestTheBodyDecoderRefusesAStringHoldingANul"]	300
 ["TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue"]	300
 ["TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState"]	300
@@ -905,7 +853,6 @@
 ["TestTurnOutcomeResponseGolden"]	300
 ["TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim"]	300
 ["TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn"]	300
-["TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions"]	300
 ["TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
 ["TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
 ["TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300

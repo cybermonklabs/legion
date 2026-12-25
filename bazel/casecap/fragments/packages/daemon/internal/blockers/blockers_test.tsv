@@ -10,7 +10,6 @@
 ["TestMirrorWritesTheClaimOfAClaimEvent"]	300
 ["TestMirrorWritesTheParentAnAdoptionRead"]	300
 ["TestMirrorWritesTheRowOfADispatchIssueFact"]	300
-["TestOnlyAReadingOfDispatchWritesTheCopy"]	300
 ["TestReconcileMirrorsEverySummaryUnderTheFence"]	300
 ["TestRowsIndexesTheProjectByKey"]	300
 ["TestSlotWaitersIsTheLinesMembersThatWaitForASlotAlone"]	300

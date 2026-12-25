@@ -1,7 +1,6 @@
 ["TestABlockedByCycleIsNamedAsACycleInAdmissionBlocked"]	300
 ["TestABlockedChildInACycleReadsTheCycleWhateverItsHeldWord"]	300
 ["TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks"]	300
-["TestACloseWaitWithNilChecksMarshalsNoNull"]	300
 ["TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt"]	300
 ["TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision"]	300
 ["TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase"]	300
@@ -14,11 +13,7 @@
 ["TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord"]	300
 ["TestAWaitingParentStandsInBlockedWithItsOpenChildrenAlone"]	300
 ["TestAdmissionActiveNamesTheIssuesHoldingARow"]	300
-["TestAnIssueOfOneTaskServesItsTasksMergeWait"]	300
-["TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait"]	300
 ["TestAnIssueShowsTheEntryItsStepsWorkerWasGiven"]	300
-["TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn"]	300
-["TestCloseWaitReasonReadsWholeWithEmptyFields"]	300
 ["TestEachTaskCarriesItsOwnPhaseEntry"]	300
 ["TestEachTaskNamesTheClaimThatWorksItsStep"]	300
 ["TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass"]	300
@@ -26,7 +21,6 @@
 ["TestEveryRecordFieldIsServedOrExcluded"]	300
 ["TestHolderStatesInTheState"]	300
 ["TestHoldersBelowTheFirstWaitingIssue"]	300
-["TestMergeWaitForJoinedReviewAtTesting"]	300
 ["TestOnlyFullStateProjectsClaimsByToken"]	300
 ["TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues"]	300
 ["TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn"]	300
@@ -55,12 +49,9 @@
 ["TestProjectShowsTheHeldLifecycleRowsWithTheirWaits"]	300
 ["TestProjectShowsTheOpenProductionCheckOnItsIssue"]	300
 ["TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"]	300
-["TestProjectShowsTheReviewRoundsDecisionOnThePullRequest"]	300
 ["TestProjectShowsTheWaitingLineInTheLinesOwnOrder"]	300
-["TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub"]	300
 ["TestProjectShowsWhatAnAwaitingRootWaitsOn"]	300
 ["TestReadingsOfStartedWorkWithoutASlot"]	300
-["TestTaskMergeWaitUsesOnlyItsOwnJoinedReview"]	300
 ["TestTaskViewsDistinguishOwnStepPassAndAttestationWait"]	300
 ["TestTheClaimStoppedAnswerNamesTheStrandedClaimByItsClaim"]	300
 ["TestTheControllersClaimIsOnNoIssue"]	300
@@ -74,14 +65,10 @@
 ["TestTheProjectedCheckHoldsNoLookID"]	300
 ["TestTheServedIssueNamesTheStartThatWaitsForItsPod"]	300
 ["TestTheStateCountsAndListsTheProjectsOpenGiveUps"]	300
-["TestTheStateNamesAnApprovedCheckMissingFromTheRead"]	300
-["TestTheStateNamesEachPullRequestThatHoldsTheClose"]	300
 ["TestTheStateNamesTheVerifyingAPassedTaskWaitsFor"]	300
-["TestTheStateNamesWhatTheCloseWaitsFor"]	300
 ["TestTheStateReportsEachTreesQuietTime"]	300
 ["TestTheStateServesARolesRowNow"]	300
 ["TestTheStateServesEachOpenCheckOfAnIssue"]	300
-["TestTheStateServesEachPullRequestOfTheSetWithItsOwnDecision"]	300
 ["TestTheStateServesEachTaskOfAnIssue"]	300
 ["TestTheViewReadsTheEntryOfTheStepsRole"]	300
 ["TestTheWaitingLinePlaceIsOnEachListedIssue"]	300

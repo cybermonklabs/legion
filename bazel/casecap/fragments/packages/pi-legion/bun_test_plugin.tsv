@@ -1210,7 +1210,6 @@
 ["packages/pi-legion/src/tools.test.ts","every phase worker is given the same description of the legion tool"]	300
 ["packages/pi-legion/src/tools.test.ts","handoff_complete posts the report it is given and the head it names, with a fresh grant"]	300
 ["packages/pi-legion/src/tools.test.ts","pause and resume are offered to no architect and no phase worker"]	300
-["packages/pi-legion/src/tools.test.ts","pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form"]	300
 ["packages/pi-legion/src/tools.test.ts","read_build answers the package and version this process loaded, both contract numbers, and reads no state"]	300
 ["packages/pi-legion/src/tools.test.ts","read_build says the daemon stated no contract, and belongs to the controller session too"]	300
 ["packages/pi-legion/src/tools.test.ts","read_release_records reads the window with this session's claim, and reports a refusal as read_record does"]	300
@@ -1244,7 +1243,6 @@
 ["packages/pi-legion/src/tools.test.ts","retry_or_escalate takes a reason"]	300
 ["packages/pi-legion/src/tools.test.ts","sign_off, retry_or_escalate and request_backward_move send the task they name"]	300
 ["packages/pi-legion/src/tools.test.ts","stop_task stops the task its block names, and is the architect's alone"]	300
-["packages/pi-legion/src/tools.test.ts","submit_review posts the review through the daemon and answers its id and head"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller asks for the replacement of an issue's pod with its own grant"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller can stop the claim named in read_state"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller pauses the project with its reason and resumes it, and each answer is the daemon's golden"]	300
