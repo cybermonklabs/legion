@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -711,6 +712,40 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		return owns
 	}
 	statements := presentMeaningStatements(t)
+	settings := strings.Join(searchPlanSettings, "; ")
+	plansFor := func(t *testing.T, name, statement string, arguments []any, compare bool) []searchStatementPlan {
+		t.Helper()
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the generic plan of %s: %v", name, err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, settings); err != nil {
+			t.Fatalf("set the generic planner's settings: %v", err)
+		}
+		// EXPLAIN GENERIC_PLAN takes the SQL's placeholders as part of the command.
+		// Use the PostgreSQL protocol directly so pgx does not interpolate them.
+		rows, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+statement).ReadAll()
+		if err != nil {
+			t.Fatalf("explain the generic plan of %s: %v", name, err)
+		}
+		if len(rows) != 1 || len(rows[0].Rows) != 1 || len(rows[0].Rows[0]) != 1 {
+			t.Fatalf("explain the generic plan of %s: want exactly one row and column", name)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("end the generic planner's transaction: %v", err)
+		}
+		generic := explaintest.OnePlan(t, rows[0].Rows[0][0])
+		if compare {
+			types, literals := statementLiterals(t, connection, statement, arguments)
+			prepared := explaintest.GenericPlan(t, ctx, connection, name, statement, types, literals, searchPlanSettings...)
+			if !bytes.Equal(generic, prepared) {
+				t.Fatalf("%s produced a different generic plan through EXPLAIN GENERIC_PLAN", name)
+			}
+			t.Logf("%s produced identical direct and prepared generic plans", name)
+		}
+		return []searchStatementPlan{{"generic", generic}, {"with values", searchStatementPlanWithValues(t, connection, statement, arguments)}}
+	}
 
 	for index, statement := range statements {
 		owns := ownsOf(statement.kinds)
@@ -720,7 +755,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
 					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
+			for _, plan := range plansFor(t, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set), index == 0 || index == len(statements)-1) {
 				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 				for _, problem := range problems {
 					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
@@ -743,7 +778,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), boundFor(presentMeaningEvery, 0)},
 	}
 	for index, control := range controls {
-		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args) {
+		for _, plan := range plansFor(t, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args, true) {
 			problems, tested, _ := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 			explaintest.RequireControlFails(t, control.name+", "+plan.mode+" plan", "the control",
 				"a statement that reads every comment or document window from one that reads its candidates' own", plan.plan, func(tb testing.TB) {
