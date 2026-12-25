@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -689,7 +690,15 @@ func TestADrainThatLeavesNoChildReportsNoFailure(t *testing.T) {
 }
 
 func TestTheDrainFindsTheChildrenOfAThreadWithNoChildrenFile(t *testing.T) {
-	nonChild := exec.Command("/bin/sleep", "60")
+	nonChild := exec.Command("/bin/sh", "-c", `read -r question && echo "$question"`)
+	ask, err := nonChild.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := nonChild.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := nonChild.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -702,8 +711,15 @@ func TestTheDrainFindsTheChildrenOfAThreadWithNoChildrenFile(t *testing.T) {
 		t.Errorf("with no children file for a live thread the writer is %q and the drain failed %q, want the writer killed and reaped and no failure\n%s",
 			report["unlisted-writer"], report["unlisted-failed"], out)
 	}
-	if state := awaitGone(nonChild.Process.Pid, 0); state != "running" {
-		t.Errorf("the test's own sleep, listed in the fake /proc but not the helper's child, is %q after the drain, want running\n%s", state, out)
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(answers).ReadString('\n')
+		answer <- line
+	}()
+	_, asked := io.WriteString(ask, "after-the-drain\n")
+	if got := testwait.Receive(t, "the non-child's answer after the drain", answer); asked != nil || got != "after-the-drain\n" {
+		t.Errorf("the test's own shell, listed in the fake /proc but not the helper's child, answered %q after the drain (asking it: %v), want %q: the drain killed it\n%s",
+			got, asked, "after-the-drain\n", out)
 	}
 }
 
