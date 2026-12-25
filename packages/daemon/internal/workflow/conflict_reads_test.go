@@ -435,6 +435,7 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	}
 
 	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), 1, conflictHead, firstConflictRead.Add(-time.Minute))
+	apply(-time.Minute, reviewerCompletesAt(conflictHead))
 	staysIn(phase.Reviewing)
 	apply(0, conflictingRead())
 	staysIn(phase.Reviewing)

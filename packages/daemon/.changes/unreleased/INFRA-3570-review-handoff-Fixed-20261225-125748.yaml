@@ -1,5 +1,5 @@
 kind: Fixed
-body: The daemon records the reviewer's handoff before an approval ends the review step.
+body: Reviewers can submit a GitHub approval and then record their report in Dispatch. The review step waits for that report.
 time: 2026-12-25T12:57:48Z
 custom:
     Issue: INFRA-3570

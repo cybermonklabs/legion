@@ -378,8 +378,9 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	t.Run("the architect's move back after an approval", func(t *testing.T) {
 		pool, engine, apply := reviewRoundOne(t)
 		apply("approve", reviewAt(t, pool, 1, "approved", headOne, reviewTestedAt))
+		mustTake(t, "the reviewer's report", complete(t, pool, engine, "handoff", reviewerCompletesAt(headOne)))
 		if got := issuePhase(t, pool); got != phase.Accepting {
-			t.Fatalf("after the approval the issue is in %s, want accepting", got)
+			t.Fatalf("after the approval and handoff the issue is in %s, want accepting", got)
 		}
 		if result := apply("move-back", rootsMoveBack(t, pool, engine, "LEGION-208", phase.Implementing, "the API needs another shape")); result.Refusal != nil {
 			t.Fatalf("the architect's move back was refused: %+v", result.Refusal)

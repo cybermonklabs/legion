@@ -182,6 +182,7 @@ func TestAnApprovalOnADraftHeadNamesTheStateAndEveryCheckGitHubReported(t *testi
 		{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer), Body: "The round you approved is stuck: " + want + "."},
 	})
 
+	mustTake(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 	apply("merge-state", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	if got := issuePhase(t, pool); got != phase.Accepting {
@@ -294,6 +295,7 @@ func TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn(t *testing.T
 		t.Fatalf("the architect was told the round was stuck %+v, want nothing: GitHub has answered nothing for this head", told)
 	}
 
+	mustTake(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headTwo)))
 	apply("read", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	if got := issuePhase(t, pool); got != phase.Accepting {
@@ -570,26 +572,26 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 	}{
 		{name: "a new head whose push never arrives", steps: []string{"sync", "approve head", "green", "complete"}, want: phase.Reviewing},
 		{name: "a push, then the approval of the head before it", steps: []string{"sync", "push", "green", "approve head", "complete"}, want: phase.Reviewing},
-		{name: "the approval of the head, then a push: the round had already ended", steps: []string{"approve head", "sync", "push", "green", "complete"}, want: phase.Accepting},
+		{name: "the approval and handoff, then a push: the round had already ended", steps: []string{"approve head", "complete", "sync", "push", "green"}, want: phase.Accepting},
 		{name: "a comment between a push and its new head", steps: []string{"push", "approve head", "comment", "sync", "green", "complete"}, want: phase.Reviewing},
 		{name: "a push whose new head has not arrived", steps: []string{"push", "approve head", "complete"}, want: phase.Reviewing},
 		{name: "the round ends on its approval of the head before a push arrives", steps: []string{"approve head", "complete", "push", "green head"}, want: phase.Accepting, unsettled: true},
 		{name: "a push that does not say which head it replaced", steps: []string{"push unplaced", "approve head", "complete"}, want: phase.Reviewing},
 		{name: "a request for changes written after the approval, delivered first", steps: []string{"cr head id=12", "approve head id=11", "complete"}, want: phase.Implementing},
-		{name: "a request for changes written after the approval, delivered after it moved the issue", steps: []string{"approve head id=11", "cr head id=12", "complete"}, want: phase.Accepting},
+		{name: "a request for changes written after the approval, delivered after the round ended", steps: []string{"approve head id=11", "complete", "cr head id=12"}, want: phase.Accepting},
 		{name: "a comment written after a request for changes, delivered first", steps: []string{"comment id=12", "cr head id=11", "complete"}, want: phase.Implementing},
 		{name: "a comment written after an approval, delivered first", steps: []string{"comment id=12", "approve head id=11", "complete"}, want: phase.Accepting},
 		{name: "the reviewer's approval written after its request for changes, which moved the issue first", steps: []string{"cr head id=11", "approve head id=12", "complete"}, want: phase.Implementing},
 		{name: "an outsider's approval written after the reviewer's request for changes", steps: []string{"cr head id=11", "approve head id=12 by=outsider", "complete"}, want: phase.Implementing},
 		{name: "an outsider's approval written after the reviewer's request for changes, delivered first", steps: []string{"approve head id=12 by=outsider", "cr head id=11", "complete"}, want: phase.Implementing},
 		{name: "an outsider's approval the only review of the round", steps: []string{"approve head id=12 by=outsider", "complete"}, want: phase.Reviewing, told: "no review that decides it"},
-		{name: "a request for changes by an account with write access, delivered after the approval moved the issue", steps: []string{"approve head id=11", "cr head id=12 by=writer", "complete"}, want: phase.Accepting},
+		{name: "a request for changes by an account with write access, delivered after the round ended", steps: []string{"approve head id=11", "complete", "cr head id=12 by=writer"}, want: phase.Accepting},
 		{name: "an approval by an account with write access, delivered after the request for changes moved the issue", steps: []string{"cr head id=11", "approve head id=12 by=writer", "complete"}, want: phase.Implementing},
-		{name: "a draft's request for changes submitted after a one-step approval that moved the issue", steps: []string{"approve head id=101 at=2", "cr head id=100 at=3", "complete"}, want: phase.Accepting},
+		{name: "a draft's request for changes submitted after the approval and handoff", steps: []string{"approve head id=101 at=2", "complete", "cr head id=100 at=3"}, want: phase.Accepting},
 		{name: "a draft's request for changes submitted after a one-step approval, delivered first", steps: []string{"cr head id=100 at=3", "approve head id=101 at=2", "complete"}, want: phase.Implementing},
 		{name: "a draft's approval submitted after a request for changes that moved the issue", steps: []string{"cr head id=101 at=2", "approve head id=100 at=3", "complete"}, want: phase.Implementing},
 		{name: "an untimed request for changes, then an older approval redelivered with a time", steps: []string{"cr head id=12", "approve head id=11 at=2", "complete"}, want: phase.Implementing},
-		{name: "a timed approval, then a newer untimed request for changes", steps: []string{"approve head id=11 at=2", "cr head id=12", "complete"}, want: phase.Accepting},
+		{name: "a timed approval and handoff, then a newer untimed request for changes", steps: []string{"approve head id=11 at=2", "complete", "cr head id=12"}, want: phase.Accepting},
 		{name: "an approval, a push, then the new head's own pending settlement and its green", steps: []string{"sync", "push", "approve head", "cancelled", "complete", "rerun green"}, want: phase.Reviewing, unsettled: true, told: "no review that decides it"},
 		{name: "the checks of a head a push replaced", steps: []string{"sync", "push", "approve head", "green head", "complete"}, want: phase.Reviewing, unsettled: true},
 		{name: "a late settlement of a head a push replaced leaves the head's own", steps: []string{"sync", "push", "green", "red head", "read head-2", "approve", "complete"}, want: phase.Accepting, unsettled: true},
@@ -818,6 +820,17 @@ func TestAReviewOfTheCurrentEntryStillDecidesAfterTheReviewerStops(t *testing.T)
 				}
 			}
 			mustTake(t, "the current entry's review", apply("review", review))
+			if tc.state == "approved" {
+				decidedAtHeadOne(t, pool, engine, tc.state)
+				assertPhase(t, pool, phase.Reviewing)
+				mustTake(t, "retry the reviewer to collect its report", apply("retry-for-handoff", retry))
+				if got := onlyReviewerStart(t, pool); got.Entry != run.Entry.Entry || !got.ResendEntry {
+					t.Fatalf("the retry queued %+v, want a resend of the approved entry %d", got, run.Entry.Entry)
+				}
+				deliveredToCore(t, pool, engine, key)
+				outboxRan(t, pool)
+				mustTake(t, "the reviewer's report", complete(t, pool, engine, "reviewer-handoff", reviewerCompletesAt(headOne)))
+			}
 			if result := apply("retry-ended-review", retry); result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
 				t.Fatalf("retry of the ended review = %+v, want PHASE_NOT_RESTARTED", result)
 			}
@@ -1917,7 +1930,7 @@ func TestInTheReviewersFirstRoundOnlyItsOwnClaimDecides(t *testing.T) {
 	}{
 		{name: "another claim's approval", state: "approved", other: true, want: phase.Reviewing},
 		{name: "another claim's request for changes", state: "changes_requested", other: true, want: phase.Reviewing},
-		{name: "the reviewer's own approval", state: "approved", want: phase.Accepting, reviewed: headOne},
+		{name: "the reviewer's own approval", state: "approved", want: phase.Reviewing, reviewed: headOne},
 		{name: "the reviewer's own request for changes", state: "changes_requested", want: phase.Implementing, reviewed: headOne},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1953,6 +1966,10 @@ func TestInTheReviewersFirstRoundOnlyItsOwnClaimDecides(t *testing.T) {
 			}
 			if tc.other && (!strings.Contains(logs.String(), "submitted_claim="+string(by)) || !strings.Contains(logs.String(), "reviewer_claim="+string(reviewClaim))) {
 				t.Fatalf("logs = %s, want the set-aside line naming both claims", logs.String())
+			}
+			if !tc.other && tc.state == "approved" {
+				mustTake(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
+				assertPhase(t, pool, phase.Accepting)
 			}
 		})
 	}

@@ -225,6 +225,7 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 				}
 			}
 			mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 2)))
+			mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 			mustSpend(t, "read linked head", apply("read-linked-head", intake.PullRequestMergeability{
 				Repo: repo, Number: number, HeadSHA: reviewLinkedHeadNext, Base: "main",
 				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
@@ -278,6 +279,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 				decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the approval of "+ownPR)
 			}
 			mustSpend(t, "the second approval", apply("second", second))
+			mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 			stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
 			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "both approvals")
 			if d := reviewerRow(t, pool).Decision; d == nil || d.State != "approved" || d.Head != headOne {
@@ -326,6 +328,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 		mustSpend(t, "the approval of head on "+ownPR, apply("approve-own", approveOwn))
 		decisionOf(t, pool, shared.Repo, shared.Number, "approved", headOne, "the approval of head on "+ownPR)
+		mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals with shared head")
 	})
 
@@ -334,6 +337,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		pool, engine, apply, root := reviewingWithLink(t)
 		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+		mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,

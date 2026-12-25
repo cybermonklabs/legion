@@ -100,7 +100,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		head, stuckBy string
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
+			reviewer: reviewer, facts: []intake.Fact{deletion, approval, completion},
 			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}},
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion, merge},
@@ -112,19 +112,19 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			reviewer: approvedAndCompleted, facts: []intake.Fact{sha256Deletion},
 			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
 		{name: "the approval, the branch's deletion, then the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{approval, deletion, merge},
+			reviewer: reviewer, facts: []intake.Fact{approval, completion, deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
 		{name: "a merge at a head the record does not hold", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{mergeOfAnotherHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
 		{name: "a merged record holding the deletion push stored before the guard", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval},
+			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval, completion},
 			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, held: storedDeletion(headOne), head: headOne},
 		{name: "a push from the merged head delivered before the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, merge},
+			reviewer: reviewer, facts: []intake.Fact{approval, completion, pushFromHead, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}, head: headOne},
 		{name: "a push to the branch after the merge, then the approval", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{pushFromHead, approval},
+			reviewer: reviewer, facts: []intake.Fact{pushFromHead, approval, completion},
 			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, head: headOne},
 		{name: "an approval of another head on a merged record that holds a push", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			at: headTwo, pushes: storedDeletion(headTwo), reviewer: approved, facts: []intake.Fact{completion},
@@ -219,8 +219,9 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	if result := apply("approval", approval); result.Refusal != nil {
 		t.Fatalf("the approval was refused: %+v", result.Refusal)
 	}
+	mustTake(t, "the reviewer's report", complete(t, pool, engine, "handoff", reviewerCompletesAt(headOne)))
 	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the approval the issue is in %s, want accepting", got)
+		t.Fatalf("after the approval and handoff the issue is in %s, want accepting", got)
 	}
 	back("architect-back", claim.RoleArchitect, phase.Accepting)
 	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {

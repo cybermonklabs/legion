@@ -112,6 +112,10 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 		applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved",
 			CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne)})
+		if _, end := runRecords(t, pool, 3, 1); end != nil {
+			t.Fatalf("approval ended the review before its handoff: %+v", end)
+		}
+		mustTake(t, "the reviewer's report", complete(t, pool, engine, "reviewer-handoff", reviewerCompletesAt("")))
 		if got := reviewEndCommit(t, pool); got != headOne {
 			t.Fatalf("the review step ends at %q, want %s, its own head", got, headOne)
 		}

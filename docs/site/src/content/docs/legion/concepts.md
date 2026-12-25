@@ -753,6 +753,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   head, so the record is the word for the code the review read. A review-App review that no record
   names is nobody's and decides nothing, and a person's review decides by its webhook alone.
   An approval can end the round once the reviewer records its handoff.
+  If the reviewer stops before sending the handoff, an operator can retry the review step so the reviewer can send it.
   The reviewer's own decision can supersede a person's approval before the handoff.
   An approval counts for the head it names. If the head moves,
   it also counts when Dispatch confirms that only a clean base merge changed the head. A pending
@@ -760,8 +761,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   An approved head can advance when GitHub reports that it is behind. The merger updates it only
   if the repository requires it. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
-  open. When the reviewer has recorded its handoff and the head is ready, the approval can end the
-  round and the merger's merge answers the blocked state.
+  open. After the handoff, approval can end the round once the head is mergeable, its checks have
+  concluded and no review request is open.
+  The merger's merge answers the blocked state.
   A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
   takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
   a `COMMENT`, and a person's review decides as above.

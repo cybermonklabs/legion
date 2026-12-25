@@ -405,6 +405,16 @@ func (r *mergeWaitReadableLive) theNegativeControl() {
 func (r *mergeWaitReadableLive) theWaitEnds() {
 	t := r.t
 	before := r.mergeWaitOf(r.stuck)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
+		GrantID: r.reviewerGrant(r.stuck), Commit: before.WaitsOn, Summary: "Reviewed the approved head",
+		Report: `{"summary":"Reviewed the approved head"}`,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the reviewer's handoff = %d %s, want 200", status, body)
+	}
+	if got := r.issue(r.stuck); got.Phase != phase.Reviewing {
+		t.Fatalf("%s is in %s after the handoff, want reviewing while GitHub reports a draft", r.stuck, got.Phase)
+	}
 	r.github.answers(r.stuckNumber, true, "behind")
 	r.publishBasePush()
 	r.note("drove one more push onto %s, GitHub now answering %s %q, a state record.MergeState.Mergeable holds true of",
