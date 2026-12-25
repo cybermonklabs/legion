@@ -123,10 +123,7 @@ func (p *Partition) absenceDue(key ContextKey, st ContextState, now time.Time) a
 	case Standing:
 		from, released := p.released[key]
 		if !released {
-			if absence >= p.absenceBound() {
-				return absenceReadsRelease
-			}
-			return absenceOwesNothing
+			break
 		}
 		absence = p.absenceSince(key.Session, absence, from, now)
 	}
