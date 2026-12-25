@@ -11,8 +11,8 @@ bun scripts/e2e/daemon-inputs.ts count --record FILE --out DIR [--control-docume
 
 The recorder is `tools/egress-recorder`, one Go program on one loopback port, built from this checkout.
 It is in the `tools` module because the build Job resolves a Go test's module through `go.work`.
-It writes one JSON line per request to `--record`: `at`, `side` (`dispatch`, `github` or `other`), `client` (`daemon`, `other` or `unknown`), `method`, `host`, `path` and `status`.
-It records no header, no query, no body and no token.
+It writes one JSON line per request to `--record`: `at`, `side` (`dispatch`, `github` or `other`), `client` (`daemon`, `other` or `unknown`), `method`, `host`, `path`, `status`, and `omit_diffs` on a request that asked `omit_diffs=true`.
+It records no header, no body and no token, and of the query string it keeps only that one word: an event feed read without it carries the markdown of each document a version event names, so the counter reads it as a document read, while the rest of a query can hold an agent's own search words.
 
 The daemon reaches it in two ways, because Go's `http.ProxyFromEnvironment` never proxies a loopback host and the rig's Dispatch is on loopback:
 

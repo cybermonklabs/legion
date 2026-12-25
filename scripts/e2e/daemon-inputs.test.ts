@@ -334,24 +334,23 @@ const watchedWords =
   /artifact|document|version|block|review|approv|text|plan|spec|check|result|decision|gate/;
 
 test("an event feed read without omit_diffs is a document read, and with it is not", () => {
-  const feedLine = (path: string, query: string): RecordLine => ({
+  const feedLine = (path: string, omitDiffs?: boolean): RecordLine => ({
     at: "2026-12-25T17:00:00Z",
     side: "dispatch",
     client: "daemon",
     method: "GET",
     host: "dispatch.example",
     path,
-    query,
+    omitDiffs,
     status: 200,
   });
   expect(omitDiffsFeeds.length).toBeGreaterThan(0);
   for (const feed of omitDiffsFeeds) {
     const path = feed.replace("{key}", "LEGION-208");
-    expect(documentRoute(feedLine(path, "after=1&omit_diffs=true"))).toBeUndefined();
-    expect(documentRoute(feedLine(path, "after=1"))).toBe(feed);
-    expect(documentRoute(feedLine(path, "after=1&omit_diffs=false"))).toBe(feed);
-    // A record the recorder wrote before it kept the query holds no query at all.
-    expect(documentRoute({ ...feedLine(path, ""), query: undefined })).toBe(feed);
+    expect(documentRoute(feedLine(path, true))).toBeUndefined();
+    expect(documentRoute(feedLine(path, false))).toBe(feed);
+    // A line that names no omitDiffs is a read that did not ask for it.
+    expect(documentRoute(feedLine(path))).toBe(feed);
   }
 });
 

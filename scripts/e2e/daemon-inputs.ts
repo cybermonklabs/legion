@@ -9,9 +9,8 @@ export type RecordLine = {
   method: string;
   host: string;
   path: string;
-  // query is the request's raw query string, which a record the recorder wrote before this release
-  // leaves out: an event feed read with no query reads as a feed asked without omit_diffs.
-  query?: string;
+  // A line that names no omitDiffs is a read that did not ask for it.
+  omitDiffs?: boolean;
   status: number;
 };
 
@@ -20,9 +19,8 @@ export type RecordLine = {
 export const omitDiffsFeeds: readonly string[] = ["/api/v1/events/log", "/api/v1/issues/{key}/events"];
 
 export function omitsDiffs(line: RecordLine): boolean {
-  return new URLSearchParams(line.query ?? "").get("omit_diffs") === "true";
+  return line.omitDiffs === true;
 }
-
 
 export const documentReadRoutes: readonly string[] = [
   "/api/v1/agents/{session_id}/artifacts",

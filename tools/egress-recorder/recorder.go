@@ -31,8 +31,10 @@ type line struct {
 	Method string    `json:"method"`
 	Host   string    `json:"host"`
 	Path   string    `json:"path"`
-	Query  string    `json:"query"`
-	Status int       `json:"status"`
+	// OmitDiffs is the one word of a query the record keeps: an event feed read without it carries a
+	// document's markdown, and the rest of a query can hold an agent's own words.
+	OmitDiffs bool `json:"omit_diffs,omitempty"`
+	Status    int  `json:"status"`
 }
 
 type lineLog struct {
@@ -141,10 +143,10 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.connect(w, req, client)
 	case req.URL.IsAbs():
 		host := hostOf(req.URL.Scheme, req.URL.Host)
-		entry := line{Side: sideOf(req.URL.Hostname()), Client: client, Method: req.Method, Host: host, Path: req.URL.EscapedPath(), Query: req.URL.RawQuery}
+		entry := line{Side: sideOf(req.URL.Hostname()), Client: client, Method: req.Method, Host: host, Path: req.URL.EscapedPath(), OmitDiffs: omitsDiffs(req.URL)}
 		r.forward(w, req, entry, &url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}, r.direct)
 	default:
-		entry := line{Side: sideDispatch, Client: client, Method: req.Method, Host: req.Host, Path: req.URL.EscapedPath(), Query: req.URL.RawQuery}
+		entry := line{Side: sideDispatch, Client: client, Method: req.Method, Host: req.Host, Path: req.URL.EscapedPath(), OmitDiffs: omitsDiffs(req.URL)}
 		r.forward(w, req, entry, r.dispatch, r.direct)
 	}
 }
@@ -242,9 +244,13 @@ func (r *recorder) open(conn net.Conn, buffered *bufio.Reader, host string, entr
 	_ = conn.SetDeadline(time.Time{})
 	target := &url.URL{Scheme: "https", Host: entry.Host}
 	serveOne(session, r.logs, http.HandlerFunc(func(w http.ResponseWriter, in *http.Request) {
-		inner := line{Side: entry.Side, Client: entry.Client, Method: in.Method, Host: entry.Host, Path: in.URL.EscapedPath(), Query: in.URL.RawQuery}
+		inner := line{Side: entry.Side, Client: entry.Client, Method: in.Method, Host: entry.Host, Path: in.URL.EscapedPath(), OmitDiffs: omitsDiffs(in.URL)}
 		r.forward(w, in, inner, target, r.upstream)
 	}))
+}
+
+func omitsDiffs(u *url.URL) bool {
+	return u.Query().Get("omit_diffs") == "true"
 }
 
 func sideOf(host string) string {

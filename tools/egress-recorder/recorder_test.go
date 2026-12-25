@@ -162,13 +162,17 @@ func TestTheRecorderReadsInsideTheDaemonsGitHubConnectionsAndRecordsEachRequestB
 	if status, _ := send(t, direct(), http.MethodPost, rig.url.String()+"/api/v1/issues/K-1/messages", "planted-body"); status != http.StatusNotFound {
 		t.Fatalf("Dispatch through the recorder answered %d, not its 404", status)
 	}
+	if status, _ := send(t, direct(), http.MethodGet, rig.url.String()+"/api/v1/issues/K-1/events?after=1&omit_diffs=true&q=planted-search", ""); status != http.StatusNotFound {
+		t.Fatalf("Dispatch through the recorder answered %d, not its 404", status)
+	}
 	lines, raw := recorded(t, rig.record)
 	expectLines(t, lines, []line{
 		{Side: sideGitHub, Client: clientDaemon, Method: http.MethodGet, Host: "api.github.com", Path: "/repos/o/r/pulls/7", Status: http.StatusOK},
 		{Side: sideDispatch, Client: clientDaemon, Method: http.MethodGet, Host: rig.url.Host, Path: "/api/v1/artifacts/plan-1/versions/2", Status: http.StatusNotFound},
 		{Side: sideDispatch, Client: clientDaemon, Method: http.MethodPost, Host: rig.url.Host, Path: "/api/v1/issues/K-1/messages", Status: http.StatusNotFound},
+		{Side: sideDispatch, Client: clientDaemon, Method: http.MethodGet, Host: rig.url.Host, Path: "/api/v1/issues/K-1/events", OmitDiffs: true, Status: http.StatusNotFound},
 	})
-	for _, secret := range []string{"planted-token", "planted-body", "blocks=true", "ARTIFACT_NOT_FOUND", "number"} {
+	for _, secret := range []string{"planted-token", "planted-body", "planted-search", "blocks=true", "after=1", "ARTIFACT_NOT_FOUND", "number"} {
 		if strings.Contains(raw, secret) {
 			t.Errorf("the record holds %q, a header, a query or a body: %s", secret, raw)
 		}
