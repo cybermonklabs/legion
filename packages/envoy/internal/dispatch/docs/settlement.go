@@ -281,11 +281,6 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	s, room, state := st.service, st.room, st.state
 	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
-		// The stamp's read, as each read of the settlement, loads the credit sequence before it
-		// reads, and takes the room's commit position in the same transaction as the tree: the
-		// callback runs under the document's write lock, which the room's commit note, the one
-		// writer of rendering.seq, runs under too. A room that lists no rendering state gives the
-		// stamp's read no position, and the settlement then keeps its first read and its credit.
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false

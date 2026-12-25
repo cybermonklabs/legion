@@ -484,9 +484,6 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	write.creditedBy[key] = write.versions[len(write.versions)-1]
 	write.actor = new(actor)
 	if write.state != nil {
-		// The operation moves the room's credit sequence, the change token a close compares
-		// (recordClosedAt), though the write keeps no number of it; creditSeq is atomic, so that
-		// needs no room lock.
 		write.state.creditSeq.Add(1)
 		write.edited = true
 	}
