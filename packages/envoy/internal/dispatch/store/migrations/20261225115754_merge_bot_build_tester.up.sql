@@ -24,10 +24,16 @@ create table merge_bot_build_journal (
 
 create index merge_bot_build_journal_run on merge_bot_build_journal (repo, staging, push, id);
 create index merge_bot_build_journal_job on merge_bot_build_journal (repo, job, id);
+-- A staging claim can expire during a worker or manager call. Only the writer of
+-- the first intent for a planned Job can submit that Job, even across replicas.
+create unique index merge_bot_build_journal_launch_slot on merge_bot_build_journal (
+    repo, staging, push, (payload->>'Role'), (coalesce(payload->>'Part', '0'))
+) where kind = 'job_intent';
+
 -- A replay may repeat an insert whose commit reached PostgreSQL before its reply was lost.
 -- A list and a streamed event can share a resourceVersion and carry different observations.
 create unique index merge_bot_build_journal_watch_cursor on merge_bot_build_journal (
-    repo, staging, push, job, (payload->>'Worker'), (payload->>'WatchResource'),
+    repo, staging, push, job, (coalesce(payload->>'Token', '')), (payload->>'Worker'), (payload->>'WatchResource'),
     (payload#>>'{Watch,version}'), (coalesce(payload#>>'{Watch,snapshot}', 'false')), (coalesce(payload->>'UID', ''))
 ) where kind = 'worker_watch';
 

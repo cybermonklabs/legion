@@ -28,6 +28,7 @@ type fakeManager struct {
 	creates          []string
 	deletes          []string
 	noAnswer, refuse bool
+	afterGet         func(string)
 	beforeDelete     func()
 }
 
@@ -93,12 +94,17 @@ func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string,
 
 func (m *fakeManager) GetJob(_ context.Context, name string) (BuildJob, bool, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	j, ok := m.jobs[name]
-	if !ok {
-		return BuildJob{}, false, nil
+	var job BuildJob
+	if ok {
+		job = j.job
 	}
-	return j.job, true, nil
+	afterGet := m.afterGet
+	m.mu.Unlock()
+	if afterGet != nil {
+		afterGet(name)
+	}
+	return job, ok, nil
 }
 
 func (m *fakeManager) ListJobs(_ context.Context, key, value string) ([]BuildJob, error) {
@@ -157,10 +163,9 @@ func (m *fakeManager) edit(name string, f func(*fakeBuildJob)) {
 }
 
 type fakeWorker struct {
-	mu        sync.Mutex
-	copies    map[string]BuildJob
-	pods      map[string][]BuildPod
-	afterPods func()
+	mu     sync.Mutex
+	copies map[string]BuildJob
+	pods   map[string][]BuildPod
 }
 
 func newFakeWorker() *fakeWorker {
@@ -177,14 +182,8 @@ func (w *fakeWorker) GetJob(_ context.Context, cluster, name string) (BuildJob, 
 	return j, ok, nil
 }
 
-func (w *fakeWorker) Pods(_ context.Context, _ string, jobUID string) ([]BuildPod, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	pods := slices.Clone(w.pods[jobUID])
-	if w.afterPods != nil {
-		w.afterPods()
-	}
-	return pods, nil
+func (w *fakeWorker) Pods(context.Context, string, string) ([]BuildPod, error) {
+	return nil, errors.New("build fixtures observe worker pods through the watch")
 }
 
 type fakeBucket struct {
@@ -308,26 +307,32 @@ var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metad
 "containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
 
 type buildRig struct {
-	t          *testing.T
-	tester     *BuildTester
-	mgr        *fakeManager
-	wk         *fakeWorker
-	bkt        *fakeBucket
-	jr         *memJournal
-	s          Staging
-	push       StagingPush
-	now        time.Time
-	targets    []buildTarget
-	armTargets []string
-	lastArch   string
-	podN       int
+	t            *testing.T
+	ctx          context.Context
+	tester       *BuildTester
+	mgr          *fakeManager
+	wk           *fakeWorker
+	watch        *fakeBuildWatchSource
+	watchStreams map[BuildWatchQuery]*buildWatchStream
+	watchVersion int
+	bkt          *fakeBucket
+	jr           *memJournal
+	s            Staging
+	push         StagingPush
+	now          time.Time
+	targets      []buildTarget
+	armTargets   []string
+	lastArch     string
+	podN         int
 }
 
 func newBuildRig(t *testing.T) *buildRig {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), buildWatchTestTimeout)
+	t.Cleanup(cancel)
 	id := uuid.MustParse("01940000-0000-7000-8000-000000000001")
 	r := &buildRig{
-		t: t, mgr: newFakeManager(), wk: newFakeWorker(), bkt: newFakeBucket(), jr: &memJournal{},
+		t: t, ctx: ctx, wk: newFakeWorker(), bkt: newFakeBucket(), jr: &memJournal{},
 		s: Staging{Repo: "acme/widgets", ID: id, BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40), Tester: TesterBuild,
 			Members: []Member{{Number: 1, Head: strings.Repeat("1", 40)}, {Number: 2, Head: strings.Repeat("2", 40)}}},
 		push:     StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
@@ -335,18 +340,68 @@ func newBuildRig(t *testing.T) *buildRig {
 		targets:  []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
 		lastArch: BuildArchArm,
 	}
-	r.tester = &BuildTester{
-		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigNativeJob, KataJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults(),
-		Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr,
-	}
+	settings := BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
+		NativeJob: rigNativeJob, ArmJob: rigNativeJob, KataJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults()
+	r.setTester(settings, newFakeManager())
+	t.Cleanup(func() { r.tester.stopWorkerWatches(r.s, r.push.N) })
 	return r
+}
+
+func (r *buildRig) setTester(settings BuildSettings, manager *fakeManager) {
+	r.mgr = manager
+	r.watch = &fakeBuildWatchSource{
+		ctx: r.ctx, manager: manager,
+		lists:  make(map[BuildWatchQuery][]int),
+		starts: make(map[BuildWatchQuery]chan *buildWatchStream),
+	}
+	r.watchStreams = make(map[BuildWatchQuery]*buildWatchStream)
+	r.tester = &BuildTester{
+		Settings: settings, Manager: manager, Worker: r.wk, Watcher: r.watch, Bucket: r.bkt, Journal: r.jr,
+	}
+}
+
+func (r *buildRig) restart(manager *fakeManager) {
+	r.tester.stopWorkerWatches(r.s, r.push.N)
+	r.setTester(r.tester.Settings, manager)
+}
+
+func (r *buildRig) observe(name, cluster, resource string, object BuildWatchObject) {
+	r.t.Helper()
+	if !slices.Contains(r.watch.Clusters(), cluster) {
+		return
+	}
+	query := BuildWatchQuery{Cluster: cluster, Resource: resource, Label: rigLabel, Token: r.token(name)}
+	stream := r.watchStreams[query]
+	if stream == nil {
+		select {
+		case stream = <-r.watch.watchStarts(query):
+			r.watchStreams[query] = stream
+		case <-r.ctx.Done():
+			r.t.Fatalf("waiting for WATCH %+v: %v", query, r.ctx.Err())
+		}
+	}
+	r.watchVersion++
+	object.Version = fmt.Sprintf("event-%d", r.watchVersion)
+	stream.deliver(r.t, BuildWatchBatch{Version: object.Version, Objects: []BuildWatchObject{object}})
+}
+
+func (r *buildRig) observePod(name, cluster string, pod BuildPod) {
+	r.t.Helper()
+	r.observe(name, cluster, BuildWatchPods, BuildWatchObject{Token: r.token(name), Pod: &pod})
+}
+
+func (r *buildRig) setWorkerJob(name, cluster string, job BuildJob) {
+	r.t.Helper()
+	r.wk.mu.Lock()
+	r.wk.copies[cluster+"/"+job.Name] = job
+	r.wk.mu.Unlock()
+	r.observe(name, cluster, BuildWatchJobs, BuildWatchObject{Token: job.Labels[rigLabel], Job: &job})
 }
 
 func (r *buildRig) read() BuildRead {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
-	read, err := r.tester.Read(context.Background(), r.s, r.push, r.now)
+	read, err := r.tester.Read(r.ctx, r.s, r.push, r.now)
 	if err != nil {
 		r.t.Fatalf("read: %v", err)
 	}
@@ -467,32 +522,31 @@ type runPod struct {
 	endsRunning bool
 }
 
-func (r *buildRig) admit(name, worker string) (workerUID string) {
+func (r *buildRig) admit(name, worker string) BuildJob {
+	r.t.Helper()
 	jn := r.jobName(name)
+	if jn == "" {
+		r.t.Fatalf("cannot admit %q without a created manager Job", name)
+	}
 	r.mgr.edit(jn, func(j *fakeBuildJob) {
 		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: worker}
 	})
-	workerUID = "uid-worker-" + name
-	r.wk.mu.Lock()
-	r.wk.copies[worker+"/"+jn] = BuildJob{Name: jn, UID: workerUID, Labels: map[string]string{rigLabel: r.token(name)}}
-	r.wk.mu.Unlock()
-	return workerUID
+	job := BuildJob{Name: jn, UID: "uid-worker-" + name, Labels: map[string]string{rigLabel: r.token(name)}, CreatedAt: r.now}
+	r.setWorkerJob(name, worker, job)
+	return job
 }
 
-func (r *buildRig) run(name string, run jobRun) {
+func (r *buildRig) run(name string, run jobRun) BuildRead {
 	r.t.Helper()
 	worker := run.worker
 	if worker == "" {
 		worker = rigWorker
 	}
-	workerUID := r.admit(name, worker)
-	jn := r.jobName(name)
+	job := r.admit(name, worker)
+	workerUID := job.UID
 	if run.workerToken != "" {
-		r.wk.mu.Lock()
-		c := r.wk.copies[worker+"/"+jn]
-		c.Labels = map[string]string{rigLabel: run.workerToken}
-		r.wk.copies[worker+"/"+jn] = c
-		r.wk.mu.Unlock()
+		job.Labels = map[string]string{rigLabel: run.workerToken}
+		r.setWorkerJob(name, worker, job)
 	}
 	if len(run.pods) == 0 {
 		run.pods = []runPod{{publishes: true}}
@@ -509,12 +563,12 @@ func (r *buildRig) run(name string, run jobRun) {
 			owner = p.owner
 		}
 		pod := BuildPod{Name: p.name, UID: "uid-" + p.name, OwnerUID: owner, Phase: "Running"}
-		r.wk.mu.Lock()
 		if !p.hidden {
-			r.wk.pods[workerUID] = append(r.wk.pods[workerUID], pod)
+			r.observePod(name, worker, pod)
 		}
-		r.wk.mu.Unlock()
-		r.read()
+		if read := r.read(); read.State != BuildPending {
+			return read
+		}
 		if p.publishes {
 			publisher = pod
 		}
@@ -522,8 +576,12 @@ func (r *buildRig) run(name string, run jobRun) {
 		if p.fails {
 			ended.Phase = "Failed"
 			ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, ExitCode: 137}}
-			r.setPod(workerUID, ended, p.hidden || p.endHidden)
-			r.read()
+			if !p.hidden && !p.endHidden {
+				r.observePod(name, worker, ended)
+			}
+			if read := r.read(); read.State != BuildPending {
+				return read
+			}
 		}
 	}
 	m := buildManifest{Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
@@ -567,42 +625,33 @@ func (r *buildRig) run(name string, run jobRun) {
 	if endsRunning && !hidden {
 		running := ended
 		running.Phase = "Running"
-		r.setPod(workerUID, running, false)
-		r.read()
+		r.observePod(name, worker, running)
+		if read := r.read(); read.State != BuildPending {
+			return read
+		}
 	}
-	r.setPod(workerUID, ended, hidden)
+	if !hidden {
+		r.observePod(name, worker, ended)
+	}
 	if run.afterPublish != nil {
 		run.afterPublish(r, name, m)
 	}
-	r.read()
-	r.mgr.edit(jn, func(j *fakeBuildJob) {
+	read := r.read()
+	if read.State != BuildPending {
+		return read
+	}
+	r.mgr.edit(job.Name, func(j *fakeBuildJob) {
 		switch {
 		case run.end == "" || run.end == "complete":
-			j.job.Complete = true
+			j.job.Complete, j.job.CompletedAt = true, r.now
 		case strings.HasPrefix(run.end, "failed:"):
 			j.job.Failed, j.job.FailedReason = true, strings.TrimPrefix(run.end, "failed:")
 		}
 	})
 	r.wk.mu.Lock()
-	delete(r.wk.pods, workerUID)
-	delete(r.wk.copies, worker+"/"+jn)
+	delete(r.wk.copies, worker+"/"+job.Name)
 	r.wk.mu.Unlock()
-}
-
-func (r *buildRig) setPod(owner string, pod BuildPod, hidden bool) {
-	r.wk.mu.Lock()
-	defer r.wk.mu.Unlock()
-	pods := r.wk.pods[owner]
-	i := slices.IndexFunc(pods, func(p BuildPod) bool { return p.UID == pod.UID })
-	switch {
-	case hidden && i >= 0:
-		r.wk.pods[owner] = slices.Delete(pods, i, i+1)
-	case hidden:
-	case i >= 0:
-		pods[i] = pod
-	default:
-		r.wk.pods[owner] = append(pods, pod)
-	}
+	return read
 }
 
 func (r *buildRig) planObjects() map[string][]byte {
@@ -670,7 +719,9 @@ func (r *buildRig) partsRun(runs map[int]jobRun) BuildRead {
 		if run.objects == nil {
 			run.objects = r.partObjects(i+1, 0, nil)
 		}
-		r.run(name, run)
+		if read := r.run(name, run); read.State != BuildPending {
+			return read
+		}
 	}
 	return r.read()
 }

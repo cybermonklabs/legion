@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -130,5 +131,33 @@ func TestBuildJournalWritesAWatchVersionOncePerStream(t *testing.T) {
 	if len(got) != 5 || got[0].Worker != "west" || got[1].Worker != "central" || got[2].Watch.Version != "version-8" ||
 		!got[3].Watch.Snapshot || got[4].UID != "pod-1" {
 		t.Fatalf("watch journal has %+v, want one observation for each worker and cursor", got)
+	}
+}
+
+func TestBuildJournalReservesEachPartForOneSubmitter(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	part := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildJobIntent,
+		Job: "mbb-1-p1", Role: mergebot.BuildRolePart, Part: 1, Token: "first"}
+	if err := s.AppendBuildEvent(ctx, part); err != nil {
+		t.Fatal(err)
+	}
+	rival := part
+	rival.Job, rival.Token = "mbb-rival-p1", "rival"
+	if err := s.AppendBuildEvent(ctx, rival); !errors.Is(err, mergebot.ErrBuildJobIntentExists) {
+		t.Fatalf("a second submitter got %v, want the existing launch intent error", err)
+	}
+	rival.Part = 2
+	if err := s.AppendBuildEvent(ctx, rival); err != nil {
+		t.Fatalf("another part still needs its own slot: %v", err)
+	}
+	rival.Part, rival.Push = 1, 2
+	if err := s.AppendBuildEvent(ctx, rival); err != nil {
+		t.Fatalf("a new push must be able to reserve the part: %v", err)
+	}
+	got, err := s.BuildEvents(ctx, part.Repo, part.Staging, part.Push)
+	if err != nil || len(got) != 2 || got[0].Token != "first" || got[1].Part != 2 {
+		t.Fatalf("claimed part slots = %+v, %v", got, err)
 	}
 }

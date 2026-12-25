@@ -177,7 +177,7 @@ func (t *BuildTester) watchWorkerStream(ctx context.Context, s Staging, push int
 		}
 		batch.Objects = objects
 		batch.Snapshot = snapshot
-		event := BuildEvent{Kind: BuildWorkerWatch, Job: job, Worker: query.Cluster, WatchResource: query.Resource, Watch: &batch}
+		event := BuildEvent{Kind: BuildWorkerWatch, Job: job, Token: query.Token, Worker: query.Cluster, WatchResource: query.Resource, Watch: &batch}
 		if !snapshot && len(objects) == 1 {
 			event.UID = objects[0].uid(query.Resource)
 		}
@@ -206,7 +206,7 @@ func (t *BuildTester) watchWorkerStream(ctx context.Context, s Staging, push int
 			}
 			state = buildWatchState{}
 			for _, e := range events {
-				if e.Kind == BuildWorkerWatch && e.Watch != nil && e.Job == job &&
+				if e.Kind == BuildWorkerWatch && e.Watch != nil && e.Job == job && e.Token == query.Token &&
 					e.Worker == query.Cluster && e.WatchResource == query.Resource {
 					state.record(query.Resource, *e.Watch)
 				}

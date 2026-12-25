@@ -2,11 +2,15 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrBuildJobIntentExists means another reconciliation owns the launch slot.
+var ErrBuildJobIntentExists = errors.New("build service: a Job intent already reserves this launch")
 
 // The kinds of the build-service tester's journal events. The journal is append-only: each event
 // is written once and never changes.
@@ -126,9 +130,10 @@ type buildJobState struct {
 }
 
 type buildRunState struct {
-	jobs  map[string]*buildJobState
-	order []string
-	lost  string
+	jobs   map[string]*buildJobState
+	order  []string
+	lost   string
+	lostAt time.Time
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -177,7 +182,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		case BuildJobWorker:
 			j.workerUID = e.UID
 		case BuildWorkerWatch:
-			if e.Watch == nil || (e.WatchResource != BuildWatchJobs && e.WatchResource != BuildWatchPods) {
+			if e.Token != j.token || e.Watch == nil || (e.WatchResource != BuildWatchJobs && e.WatchResource != BuildWatchPods) {
 				continue
 			}
 			if j.watches == nil {
@@ -204,6 +209,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			}
 			if r.lost == "" {
 				r.lost = fmt.Sprintf("job %s is lost: %s", e.Job, e.Reason)
+				r.lostAt = e.At
 			}
 		case BuildJobDeleted:
 			j.deleted = true

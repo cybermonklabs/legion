@@ -66,10 +66,9 @@ type BuildManager interface {
 	Workload(ctx context.Context, jobUID string) (BuildWorkload, bool, error)
 }
 
-// BuildWorker is a worker cluster's copies of the manager's Jobs and their pods.
+// BuildWorker checks the live copy of a manager Job on a worker cluster.
 type BuildWorker interface {
 	GetJob(ctx context.Context, cluster, name string) (BuildJob, bool, error)
-	Pods(ctx context.Context, cluster, jobUID string) ([]BuildPod, error)
 }
 
 // ErrBuildWorkerUnavailable means no client is configured for the admitted worker.

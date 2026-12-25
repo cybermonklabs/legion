@@ -40,12 +40,51 @@ func TestMergeBotBuildWatchRefusesChangedAdmission(t *testing.T) {
 				t.Fatalf("before re-admission: %+v, want pending", got)
 			}
 			r.mgr.edit(part.job.Name, func(j *fakeBuildJob) {
-				j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now.Add(time.Second), Cluster: worker}
+				j.workload.Cluster = worker
+				if worker == rigWorker {
+					j.workload.AdmittedAt = j.workload.AdmittedAt.Add(time.Second)
+				}
 				j.job.Complete = true
 			})
 			wantNoResult(t, r.read(), "admission changed")
 		})
 	}
+}
+
+func TestMergeBotBuildWatchRejectsUnknownAdmittedWorker(t *testing.T) {
+	r := newBuildWatchRig(t)
+	r.toWatchedPart("unconfigured-worker")
+
+	wantNoResult(t, r.read(), `no endpoint for worker "unconfigured-worker"`)
+}
+
+func TestMergeBotBuildWatchRejectsAnotherJobNameForRunToken(t *testing.T) {
+	r := newBuildWatchRig(t)
+	part := r.toWatchedPart(rigWorker)
+	other := part
+	other.job.Name = "another-worker-job"
+	other.job.UID = "another-worker-job-uid"
+	pod := r.publish(other, r.partObjects(1, 0, nil))
+	r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, other.terminalJobBatch("other/job"))
+	r.stream(part, BuildWatchPods, "list-pods-1").deliver(t, part.podBatch("other/pod", pod))
+	r.completeManagerJob(part)
+
+	wantNoResult(t, r.read(), "a worker Job with the run token has another name")
+}
+
+func TestMergeBotBuildWatchRejectsMultipleUIDsForSameJobName(t *testing.T) {
+	r := newBuildWatchRig(t)
+	part := r.toWatchedPart(rigWorker)
+	pod := r.publish(part, r.partObjects(1, 0, nil))
+	jobs := r.stream(part, BuildWatchJobs, "list-jobs-1")
+	jobs.deliver(t, part.terminalJobBatch("first/job"))
+	other := part
+	other.job.UID = "another-worker-job-uid"
+	jobs.deliver(t, other.terminalJobBatch("second/job"))
+	r.stream(part, BuildWatchPods, "list-pods-1").deliver(t, part.podBatch("first/pod", pod))
+	r.completeManagerJob(part)
+
+	wantNoResult(t, r.read(), "more than one worker Job UID carried the run token")
 }
 
 type watchFaultJournal struct {
@@ -104,15 +143,8 @@ func TestMergeBotBuildWatchRecoversCommittedCursorAfterLostReply(t *testing.T) {
 		}
 		return err
 	}}
-	ack := make(chan error, 1)
-	first.send(t, buildWatchInput{batch: terminal, ack: ack})
-	select {
-	case err := <-ack:
-		if !errors.Is(err, lostReply) {
-			t.Fatalf("terminal insert returned %v, want the lost reply", err)
-		}
-	case <-r.ctx.Done():
-		t.Fatal("waiting for the terminal insert")
+	if err := first.deliverResult(t, terminal); !errors.Is(err, lostReply) {
+		t.Fatalf("terminal insert returned %v, want the lost reply", err)
 	}
 	resumed := r.stream(part, BuildWatchPods, terminal.Version)
 	resumed.deliver(t, terminal)
@@ -121,19 +153,67 @@ func TestMergeBotBuildWatchRecoversCommittedCursorAfterLostReply(t *testing.T) {
 	r.wantPassed(part, pod)
 }
 
-func TestMergeBotBuildWatchRejectsReplacedWorkerJob(t *testing.T) {
+func TestMergeBotBuildWatchReplaysObservationAfterCommitFailure(t *testing.T) {
 	r := newBuildWatchRig(t)
-	part := r.toWatchedPart(rigWorker)
-	pod := r.publish(part, r.partObjects(1, 0, nil))
-	r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, part.terminalJobBatch("finished/job"))
-	r.stream(part, BuildWatchPods, "list-pods-1").deliver(t, part.podBatch("finished/pod", pod))
-	replacement := part
-	replacement.job.UID = "replacement-job"
-	replacement.job.Labels = map[string]string{rigLabel: "another-token"}
-	r.showWorkerObjects(replacement, pod)
-	r.completeManagerJob(part)
+	const terminalVersion = "pod/uncommitted"
+	unavailable := errors.New("journal refused the terminal observation before committing")
+	var once sync.Once
+	r.tester.Journal = watchFaultJournal{BuildJournal: r.jr, appendEvent: func(ctx context.Context, e BuildEvent) error {
+		if e.Kind == BuildWorkerWatch && e.Watch != nil && e.Watch.Version == terminalVersion {
+			var err error
+			once.Do(func() { err = unavailable })
+			if err != nil {
+				return err
+			}
+		}
+		return r.jr.AppendBuildEvent(ctx, e)
+	}}
 
-	wantNoResult(t, r.read(), "worker's copy of the Job")
+	part := r.toWatchedPart(rigWorker)
+	r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, part.terminalJobBatch("job/terminal"))
+	first := r.stream(part, BuildWatchPods, "list-pods-1")
+	pod := r.publish(part, r.partObjects(1, 0, nil))
+	running := pod
+	running.Phase, running.Ended = "Running", nil
+	first.deliver(t, part.podBatch("pod/running", running))
+	terminal := part.podBatch(terminalVersion, pod)
+	if err := first.deliverResult(t, terminal); !errors.Is(err, unavailable) {
+		t.Fatalf("terminal insert returned %v, want the commit failure", err)
+	}
+
+	resumed := r.stream(part, BuildWatchPods, "pod/running")
+	resumed.deliver(t, terminal)
+	r.wantOneRecordedPodVersion(part, terminal)
+	r.completeManagerJob(part)
+	r.wantPassed(part, pod)
+}
+
+func TestMergeBotBuildWatchRejectsReplacedWorkerJob(t *testing.T) {
+	for _, changed := range []string{"uid", "token"} {
+		t.Run(changed, func(t *testing.T) {
+			r := newBuildWatchRig(t)
+			part := r.toWatchedPart(rigWorker)
+			pod := r.publish(part, r.partObjects(1, 0, nil))
+			r.showWorkerObjects(part, pod)
+			r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, part.terminalJobBatch("finished/job"))
+			r.stream(part, BuildWatchPods, "list-pods-1").deliver(t, part.podBatch("finished/pod", pod))
+			if got := r.read(); got.State != BuildPending {
+				t.Fatalf("before replacing the live worker Job: %+v, want pending", got)
+			}
+
+			replacement := part
+			switch changed {
+			case "uid":
+				replacement.job.UID = "replacement-job"
+			case "token":
+				replacement.job.Labels = map[string]string{rigLabel: "another-token"}
+			}
+			r.showWorkerObjects(replacement, pod)
+			r.completeManagerJob(part)
+
+			wantNoResult(t, r.read(), "the worker's copy of the Job no longer matches its observed UID and token")
+		})
+	}
 }
 
 func TestMergeBotBuildWatchResumesWithoutDoubleCredit(t *testing.T) {
@@ -152,6 +232,45 @@ func TestMergeBotBuildWatchResumesWithoutDoubleCredit(t *testing.T) {
 	r.wantOneRecordedPodVersion(part, terminal)
 
 	r.completeManagerJob(part)
+	r.wantPassed(part, pod)
+}
+
+func TestMergeBotBuildWatchKeepsTerminalPodAfterLaterRunningObservation(t *testing.T) {
+	r := newBuildWatchRig(t)
+	part := r.toWatchedPart(rigWorker)
+	r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, part.terminalJobBatch("job/terminal"))
+	pods := r.stream(part, BuildWatchPods, "list-pods-1")
+	pod := r.publish(part, r.partObjects(1, 0, nil))
+	pods.deliver(t, part.podBatch("pod/terminal", pod))
+	running := pod
+	running.Phase, running.Ended = "Running", nil
+	later := part.podBatch("pod/later", running)
+	pods.deliver(t, later)
+	r.wantOneRecordedPodVersion(part, later)
+	r.completeManagerJob(part)
+
+	r.wantPassed(part, pod)
+}
+
+func TestMergeBotBuildWatchWaitsForTerminalPodOwnedByWorkerJob(t *testing.T) {
+	r := newBuildWatchRig(t)
+	part := r.toWatchedPart(rigWorker)
+	r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, part.terminalJobBatch("job/terminal"))
+	pods := r.stream(part, BuildWatchPods, "list-pods-1")
+	pod := r.publish(part, r.partObjects(1, 0, nil))
+	foreign := pod
+	foreign.Name, foreign.UID, foreign.OwnerUID = "foreign-pod", "foreign-pod-uid", "foreign-job-uid"
+	if err := r.tester.append(r.ctx, r.s, r.push.N, BuildEvent{Kind: BuildPodEnd, Job: part.key, Pod: &foreign}); err != nil {
+		t.Fatal(err)
+	}
+
+	r.mgr.edit(part.job.Name, func(j *fakeBuildJob) {
+		j.job.Complete, j.job.CompletedAt = true, r.now.Add(time.Second)
+	})
+	if got := r.read(); got.State != BuildPending || len(got.Evidence) != 0 {
+		t.Fatalf("manager completed with only a foreign pod's end recorded: %+v, want pending", got)
+	}
+	pods.deliver(t, part.podBatch("pod/owned-terminal", pod))
 	r.wantPassed(part, pod)
 }
 
@@ -203,7 +322,7 @@ func TestMergeBotBuildWatchRelistsExpiredHistory(t *testing.T) {
 }
 
 func TestMergeBotBuildWatchRejectsOldPushReplay(t *testing.T) {
-	for _, stale := range []string{"job token", "pod token", "pod owner"} {
+	for _, stale := range []string{"job token", "pod token", "pod owner", "old objects alongside current evidence"} {
 		t.Run(stale, func(t *testing.T) {
 			r := newBuildWatchRig(t)
 			old := r.toWatchedPart(rigWorker)
@@ -225,6 +344,8 @@ func TestMergeBotBuildWatchRejectsOldPushReplay(t *testing.T) {
 
 			job := current.terminalJobBatch("current/job-terminal")
 			pod := current.podBatch("current/pod-terminal", currentPod)
+			jobs := r.stream(current, BuildWatchJobs, "list-jobs-1")
+			pods := r.stream(current, BuildWatchPods, "list-pods-1")
 			switch stale {
 			case "job token":
 				job.Objects[0].Token = old.token
@@ -233,17 +354,22 @@ func TestMergeBotBuildWatchRejectsOldPushReplay(t *testing.T) {
 				pod.Objects[0].Token = old.token
 			case "pod owner":
 				pod.Objects[0].Pod.OwnerUID = old.job.UID
+			case "old objects alongside current evidence":
+				jobs.deliver(t, oldJobBatch)
+				pods.deliver(t, oldPodBatch)
 			}
-			jobs := r.stream(current, BuildWatchJobs, "list-jobs-1")
-			pods := r.stream(current, BuildWatchPods, "list-pods-1")
-			jobs.deliver(t, oldJobBatch)
-			pods.deliver(t, oldPodBatch)
 			jobs.deliver(t, job)
 			pods.deliver(t, pod)
 			r.completeManagerJob(current)
+			if stale == "old objects alongside current evidence" {
+				r.wantPassed(current, currentPod)
+				return
+			}
 
-			if got := r.read(); got.State != BuildNoResult || len(got.Evidence) != 0 {
-				t.Fatalf("push %d after replay from push %d = %+v, want no result", r.push.N, r.push.N-1, got)
+			got := r.read()
+			wantNoResult(t, got, fmt.Sprintf("the one-shot claim names pod %s, which Dispatch did not see on the worker", currentPod.Name))
+			if len(got.Evidence) != 0 {
+				t.Fatalf("push %d after replay from push %d gave evidence %+v, want none", r.push.N, r.push.N-1, got.Evidence)
 			}
 		})
 	}
@@ -520,15 +646,21 @@ type buildWatchInput struct {
 
 func (s *buildWatchStream) deliver(t *testing.T, batch BuildWatchBatch) {
 	t.Helper()
+	if err := s.deliverResult(t, batch); err != nil {
+		t.Fatalf("WATCH %+v rejected callback at %q: %v", s.query, batch.Version, err)
+	}
+}
+
+func (s *buildWatchStream) deliverResult(t *testing.T, batch BuildWatchBatch) error {
+	t.Helper()
 	ack := make(chan error, 1)
 	s.send(t, buildWatchInput{batch: batch, ack: ack})
 	select {
 	case err := <-ack:
-		if err != nil {
-			t.Fatalf("WATCH %+v rejected callback at %q: %v", s.query, batch.Version, err)
-		}
+		return err
 	case <-s.ctx.Done():
 		t.Fatalf("waiting for WATCH %+v callback at %q: %v", s.query, batch.Version, s.ctx.Err())
+		return nil
 	}
 }
 

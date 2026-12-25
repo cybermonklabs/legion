@@ -68,7 +68,7 @@ func (r *buildRig) stepBot(b *Bot) {
 	if tester == nil {
 		r.t.Fatalf("a staging of tester %q has no tester to step it", r.s.Tester)
 	}
-	if _, err := tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err != nil {
+	if _, err := tester.step(r.ctx, b, r.s, r.push, r.now, &causeCache{}); err != nil {
 		r.t.Fatalf("step: %v", err)
 	}
 }
@@ -308,10 +308,10 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		b, stagings := r.bot()
 		stagings.failEnds = 1
 		r.now = r.now.Add(time.Second)
-		if _, err := r.tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err == nil {
+		if _, err := r.tester.step(r.ctx, b, r.s, r.push, r.now, &causeCache{}); err == nil {
 			t.Fatal("the cut-off end reported no error")
 		}
-		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Worker: r.wk, Bucket: r.bkt, Journal: r.jr}
+		r.restart(newFakeManager())
 		b.BuildTester = r.tester
 		r.stepBot(b)
 		if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) || len(stagings.pushes) != 0 {
@@ -370,28 +370,30 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		workerUID := r.admit(plan, rigWorker)
-		pod := BuildPod{Name: plan + "-pod", UID: "uid-" + plan + "-pod", OwnerUID: workerUID, Phase: "Running"}
-		r.setPod(workerUID, pod, false)
+		job := r.admit(plan, rigWorker)
+		pod := BuildPod{Name: plan + "-pod", UID: "uid-" + plan + "-pod", OwnerUID: job.UID, Phase: "Running"}
+		r.observePod(plan, rigWorker, pod)
 		r.read()
 		objects := r.planObjects()
-		m := buildManifest{Pod: pod.Name, PodUID: pod.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
+		m := buildManifest{Pod: pod.Name, PodUID: pod.UID, JobUID: job.UID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
 		gen := r.bkt.write(r.tester.Settings.object(plan, BuildPlanObject), objects[BuildPlanObject])
 		m.Objects = []buildManifestObject{{Name: BuildPlanObject, Generation: gen, Size: int64(len(objects[BuildPlanObject])), SHA256: sha256Hex(objects[BuildPlanObject])}}
 		data := mustJSON(m)
 		r.bkt.write(r.tester.Settings.object(plan, BuildManifestObject), data)
 		r.bkt.write(r.tester.Settings.object(plan, BuildClaimObject), []byte(pod.Name+" 2026-12-25T12:00:00Z"))
-		jn := r.jobName(plan)
-		r.wk.afterPods = func() {
+		r.mgr.afterGet = func(name string) {
+			if name != job.Name {
+				return
+			}
+			r.mgr.afterGet = nil
 			ended := pod
 			ended.Phase = "Succeeded"
 			ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(data) + "\n"}}
-			r.wk.pods[workerUID] = []BuildPod{ended}
-			r.mgr.jobs[jn].job.Complete = true
-			r.wk.afterPods = nil
+			r.observePod(plan, rigWorker, ended)
+			r.mgr.edit(name, func(j *fakeBuildJob) { j.job.Complete, j.job.CompletedAt = true, r.now })
 		}
-		if read := r.read(); read.State != BuildPending {
-			t.Fatalf("the pass that saw the Job running: state %v (%s), want it to wait", read.State, read.Reason)
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+			t.Fatalf("the pass that saw the Job running: state %v (%s), %d part Jobs, want it to wait", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
 		}
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
 			t.Fatalf("the next pass: state %v (%s), %d part Jobs; want the plan taken", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))

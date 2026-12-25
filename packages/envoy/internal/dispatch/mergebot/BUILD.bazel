@@ -98,6 +98,7 @@ go_test(
         "build_rig_test.go",
         "build_run_test.go",
         "build_trust_test.go",
+        "build_watch_recovery_test.go",
         "build_watch_test.go",
         "cancelled_reentry_test.go",
         "cause_cancelled_test.go",

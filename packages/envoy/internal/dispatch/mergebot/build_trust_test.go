@@ -34,9 +34,9 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr}
-			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
+			r.restart(r.mgr)
+			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			return r.read()
 		}},
 		{name: "replacement_pod", want: "recorded no end of pod first-pod", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -44,11 +44,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "pod_owner_mismatch", want: "did not see on the worker", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			workerUID := "uid-worker-" + parts[0]
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil), pods: []runPod{{publishes: true, owner: "uid-another-job"}}})
-			r.wk.mu.Lock()
-			delete(r.wk.pods, workerUID)
-			r.wk.mu.Unlock()
 			r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
 			return r.read()
 		}},
@@ -261,6 +257,10 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			kata := r.kataPart()
 			parts := r.toParts(jobRun{})
 			r.renameRun(parts[kata-1], strings.Replace(parts[kata-1], "mbb-kata-", "mbb-", 1))
+			r.restart(r.mgr)
+			if read := r.read(); read.State != BuildPending {
+				t.Fatalf("starting watches after renaming the run key: %+v, want pending", read)
+			}
 			for i, name := range r.jobsOf(BuildRolePart) {
 				run := jobRun{objects: r.partObjects(i+1, 0, nil)}
 				if i == kata-1 {

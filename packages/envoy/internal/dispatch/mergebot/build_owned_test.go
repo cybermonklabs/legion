@@ -12,10 +12,15 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	own := func(t *testing.T) (*buildRig, string) {
+		t.Helper()
 		r := newBuildRig(t)
-		r.read()
+		read := r.read()
+		plans := r.jobsOf(BuildRolePlan)
+		if read.State != BuildPending || len(plans) != 1 || r.jobName(plans[0]) == "" {
+			t.Fatalf("launching the watched plan: %+v, Job intents %v, want one created Job", read, plans)
+		}
 		// The name the API server gave the plan Job, which a delete names.
-		return r, r.jobName(r.jobsOf(BuildRolePlan)[0])
+		return r, r.jobName(plans[0])
 	}
 	uidOf := func(r *buildRig, name string) string {
 		job, _, _ := r.mgr.GetJob(ctx, name)
