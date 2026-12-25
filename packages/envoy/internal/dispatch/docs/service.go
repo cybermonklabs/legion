@@ -1877,7 +1877,6 @@ const (
 )
 
 func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusal uint32, cause error) {
-	// Without the append's room instance, the resident room may be its successor.
 	if instance == nil {
 		return
 	}
@@ -2286,7 +2285,6 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
-	// A later load must see the failure even if the captured room was still loading.
 	target := s.srv.LookupRoom(room)
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)

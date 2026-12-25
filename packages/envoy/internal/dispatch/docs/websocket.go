@@ -116,7 +116,6 @@ type servicePersistenceAdapter struct {
 }
 
 func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
-	// A socket can share a placeholder opened by a resident-only worker.
 	if a.service.srv.roomLoadFenced(room) {
 		return nil, websocket.ErrTooManyRooms
 	}

@@ -153,7 +153,6 @@ func (r *roomServer) retireInstance(ctx context.Context, room string, target web
 
 func (r *roomServer) closeOwned(ctx context.Context, room string, target websocket.RoomHandle, owns func() bool, after func(error) error) error {
 	return r.closeWhenFree(ctx, room, func() error {
-		// A cold socket must retry rather than load while the old room's state is handing over.
 		r.fenceRoomLoad(room, true)
 		defer r.fenceRoomLoad(room, false)
 		if !owns() {

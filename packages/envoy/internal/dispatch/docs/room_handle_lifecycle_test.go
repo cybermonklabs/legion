@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,9 +223,11 @@ type heldResidentRoomLoad struct {
 	*servicePersistenceAdapter
 	started chan<- struct{}
 	resume  <-chan struct{}
+	loads   atomic.Int32
 }
 
 func (a *heldResidentRoomLoad) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
+	a.loads.Add(1)
 	if residentOnly, _ := ctx.Value(residentRoomContextKey{}).(bool); residentOnly {
 		close(a.started)
 		<-a.resume
@@ -238,11 +241,12 @@ func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
 	service := &Service{}
 	started, resume := make(chan struct{}), make(chan struct{})
 	letLoad := sync.OnceFunc(func() { close(resume) })
-	server := websocket.NewServerWithPersistence(&heldResidentRoomLoad{
+	adapter := &heldResidentRoomLoad{
 		servicePersistenceAdapter: &servicePersistenceAdapter{service: service},
 		started:                   started,
 		resume:                    resume,
-	})
+	}
+	server := websocket.NewServerWithPersistence(adapter)
 	service.srv = newRoomServer(server)
 	defer func() {
 		if err := server.Shutdown(testwait.Context(t)); err != nil {
@@ -252,7 +256,6 @@ func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
 
 	joining := make(chan struct{})
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The provider reads Done when it has selected an existing room and is waiting for readiness.
 		server.ServeHTTP(w, r.WithContext(&doneAsked{Context: r.Context(), asked: joining}))
 	}))
 	defer endpoint.Close()
@@ -307,10 +310,13 @@ func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
 
 	letLoad()
 	result := testwait.Receive(t, "the socket's response once the provider load returned", answered)
+	testwait.Receive(t, "the resident-only caller to return", loadDone)
+	if calls := adapter.loads.Load(); calls != 1 {
+		t.Fatalf("provider loaded %d placeholders, want one shared by the worker and socket", calls)
+	}
 	if result.status != http.StatusServiceUnavailable || result.err == nil {
 		t.Fatalf("socket joining a resident-only load under the close fence got HTTP %d (%v), want HTTP 503", result.status, result.err)
 	}
-	testwait.Receive(t, "the resident-only caller to return", loadDone)
 	if loadErr == nil || errors.Is(loadErr, websocket.ErrNoChanges) || server.GetDoc(room) != nil {
 		t.Fatalf("the resident-only caller loaded the fenced room: %v", loadErr)
 	}
