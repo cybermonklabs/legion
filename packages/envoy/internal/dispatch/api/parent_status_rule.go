@@ -229,7 +229,7 @@ func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[stri
 
 func (call *issueWriteCall) unlinkFrom(parent string) {
 	call.fields.Parent = json.RawMessage("null")
-	call.step.leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+	call.step.leaves = func(_ context.Context, _ queryer, before model.Issue) (bool, error) {
 		return before.Status == "done" || before.Parent == nil || *before.Parent != parent, nil
 	}
 }

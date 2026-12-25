@@ -652,11 +652,16 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, attributes, code, state string
-		status                        int
+		name, attributes, code, state, text string
+		status                              int
 	}{
-		{"409", ciCheckOrdinary, closeCheckNotPassing, "no, no_result", http.StatusConflict},
-		{"503", ciCheckKept, closeCheckUnreadable, "unknown, read_failed", http.StatusServiceUnavailable},
+		{"409", ciCheckOrdinary, closeCheckNotPassing, "no, no_result", "%s cannot be done: it has a merged pull request, and 12 of the 12 checks " +
+			"of its Verification document do not pass as Dispatch computes them: %s, and 2 more. dispatch results --issue %s shows each one; " +
+			"close the issue once every check passes, or remove from its Verification document each check that no longer applies.", http.StatusConflict},
+		{"503", ciCheckKept, closeCheckUnreadable, "unknown, read_failed", "%s cannot be done yet: it has a merged pull request, and 12 of the 12 " +
+			"checks of its Verification document could not be read by Dispatch: %s, and 2 more. Retry the close; dispatch results --issue %s shows " +
+			"each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
+			http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database, github := resultsGitHubCheckRuns(t)
@@ -687,6 +692,13 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 					continue
 				}
 				previous = pos
+			}
+			named := make([]string, 0, 10)
+			for _, check := range order[:10] {
+				named = append(named, check+" ("+row.state+")")
+			}
+			if want := fmt.Sprintf(row.text, issue, strings.Join(named, ", "), issue); message != want {
+				t.Errorf("refusal %q, want %q", message, want)
 			}
 			for _, check := range order[10:] {
 				if strings.Contains(message, check+" (") {

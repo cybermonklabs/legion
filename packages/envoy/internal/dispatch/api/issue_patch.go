@@ -121,7 +121,7 @@ type issueWriteCallStep struct {
 	named       string
 	fence       *issueWriteFence
 	claim       *requestKeyClaim
-	leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error)
+	leaves      func(ctx context.Context, q queryer, before model.Issue) (bool, error)
 	moved       func(before model.Issue) statusChangeMove
 	sweepsLater bool
 }

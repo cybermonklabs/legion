@@ -61,6 +61,13 @@ const (
 const matrixDeepBottom = matrixDeepRoot + parentDepthCap
 
 const (
+	matrixCascadeParent = matrixDeepBottom + 1 + iota
+	matrixCascadeChild
+	matrixUnlinkParent
+	matrixUnlinkChild
+)
+
+const (
 	matrixUnprovenArchitectRoot = iota + 1
 	matrixUnprovenArchitectChild
 	matrixProvenArchitectRoot
@@ -78,11 +85,23 @@ const (
 	matrixUnruledClosedChild
 	matrixUnruledDone
 	matrixUnruledMoved
+	matrixUnruledChecksStatusChange
+	matrixUnruledUnmergedStatusChange
+	matrixUnruledChecksClose
+	matrixUnruledUnverifiedClose
+	matrixUnruledBasisMoves
 )
 
 func matrixUnruledIssue(number int) string {
 	return matrixIssuesUnruled + "-" + strconv.Itoa(number)
 }
+
+const (
+	matrixCloseChecksRepo = "acme/matrix-close-checks"
+	matrixElsewhereRepo   = "acme/matrix-elsewhere"
+)
+
+var matrixCloseCheck = ciCheckBlock("k1", `when="before_merge" `+ciCheckOrdinary)
 
 const (
 	matrixTwiceLinkedRepo, matrixTwiceLinkedNumber = "acme/matrix", "7"
@@ -109,7 +128,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	},
 	fill:  fillCapabilityMatrixIssues,
 	cases: capabilityMatrixIssuesCases,
-	apart: []string{"dispatch_issue_update"},
+	apart: []string{"dispatch_issue_update", "dispatch_claim"},
 })
 
 func TestCapabilityMatrixIssues(t *testing.T) {
@@ -120,6 +139,11 @@ func TestCapabilityMatrixIssues(t *testing.T) {
 func TestCapabilityMatrixIssueUpdates(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrixApart(t, "issues", "dispatch_issue_update")
+}
+
+func TestCapabilityMatrixIssueClaims(t *testing.T) {
+	t.Parallel()
+	runCapabilityMatrixApart(t, "issues", "dispatch_claim")
 }
 
 const matrixOutsideAssignee = "matrix-outside-assignee@example.com"
@@ -201,16 +225,36 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixIssue(number))
 		}
 	}
+	for _, each := range []struct {
+		number int
+		issue  map[string]any
+	}{
+		{matrixCascadeParent, map[string]any{"title": "A parent the matrix closes with its open child"}},
+		{matrixCascadeChild, map[string]any{"title": "An open child its parent's close closes", "parent": matrixIssue(matrixCascadeParent)}},
+		{matrixUnlinkParent, map[string]any{"title": "A parent the matrix closes after it unlinks its open child"}},
+		{matrixUnlinkChild, map[string]any{"title": "An open child its parent's close unlinks", "parent": matrixIssue(matrixUnlinkParent)}},
+	} {
+		each.issue["project"], each.issue["force"] = matrixIssues, true
+		if created := createdIssue(t, "file "+matrixIssue(each.number), fill.asPerson(t, http.MethodPost, "/api/v1/issues", each.issue)); created.Key != matrixIssue(each.number) {
+			return fmt.Errorf("filed %s, want %s", created.Key, matrixIssue(each.number))
+		}
+	}
 	createdIssue(t, "file the private child", fill.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixIssuesPrivate, "title": "An open child of a private project", "parent": matrixIssue(matrixPrivateChildParent), "force": true,
 	}))
 	for number, issue := range []map[string]any{
-		matrixUnruledParent:      {"title": "A parent the matrix closes with its child where the rule does not hold"},
-		matrixUnruledParentChild: {"title": "An open child closed with its parent", "parent": matrixUnruledIssue(matrixUnruledParent)},
-		matrixUnruledClosed:      {"title": "A parent the matrix closes over its open child"},
-		matrixUnruledClosedChild: {"title": "An open child its parent's close leaves open", "parent": matrixUnruledIssue(matrixUnruledClosed)},
-		matrixUnruledDone:        {"title": "A done parent where the rule does not hold"},
-		matrixUnruledMoved:       {"title": "An issue the matrix moves under a done parent where the rule does not hold"},
+		matrixUnruledParent:               {"title": "A parent the matrix closes with its child where the rule does not hold"},
+		matrixUnruledParentChild:          {"title": "An open child closed with its parent", "parent": matrixUnruledIssue(matrixUnruledParent)},
+		matrixUnruledClosed:               {"title": "A parent the matrix closes over its open child"},
+		matrixUnruledClosedChild:          {"title": "An open child its parent's close leaves open", "parent": matrixUnruledIssue(matrixUnruledClosed)},
+		matrixUnruledDone:                 {"title": "A done parent where the rule does not hold"},
+		matrixUnruledMoved:                {"title": "An issue the matrix moves under a done parent where the rule does not hold"},
+		matrixUnruledChecksStatusChange:   {"title": "A merged issue whose Verification check has no result, which a status change closes"},
+		matrixUnruledUnmergedStatusChange: {"title": "An issue with a Verification check and no merged pull request, which a status change closes"},
+		matrixUnruledChecksClose:          {"title": "A merged issue whose Verification check has no result, which an update closes"},
+		matrixUnruledUnverifiedClose:      {"title": "A merged issue with no Verification document, which an update closes"},
+		matrixUnruledBasisMoves: {"title": "An issue that links a merged pull request of its own repository and holds a Verification check",
+			"repo": matrixCloseChecksRepo},
 	} {
 		if number == 0 {
 			continue
@@ -220,6 +264,18 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixUnruledIssue(number))
 		}
 	}
+	for _, number := range []int{matrixUnruledChecksStatusChange, matrixUnruledUnmergedStatusChange, matrixUnruledChecksClose} {
+		uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnruledIssue(number), "verification.md", matrixCloseCheck)
+	}
+	for _, number := range []int{matrixUnruledChecksStatusChange, matrixUnruledChecksClose, matrixUnruledUnverifiedClose} {
+		writePullRequestHeads(t, fill.database, pullRequestHead{
+			repo: matrixCloseChecksRepo, number: number, state: "merged", issue: matrixUnruledIssue(number), mergedAt: &mergedHeadsAt,
+		})
+	}
+	basisMoves := matrixUnruledIssue(matrixUnruledBasisMoves)
+	linkPullRequests(t, fill.handler, basisMoves, "https://github.com/"+matrixCloseChecksRepo+"/pull/"+strconv.Itoa(matrixUnruledBasisMoves))
+	uploadDocument(t, fill.handler, "/api/v1/issues/"+basisMoves, "verification.md", matrixCloseCheck)
+	writePullRequestHeads(t, fill.database, pullRequestHead{repo: matrixCloseChecksRepo, number: matrixUnruledBasisMoves, state: "merged", mergedAt: &mergedHeadsAt})
 	for number, issue := range []map[string]any{
 		matrixUnprovenArchitectRoot:  {"title": "A Legion root whose architect has no daemon publication proof", "labels": []string{legion.Label}},
 		matrixUnprovenArchitectChild: {"title": "An unstarted child whose architect needs daemon republication", "parent": matrixProvenIssue(matrixUnprovenArchitectRoot)},
@@ -341,6 +397,13 @@ func wantCloseMoveAtCall(status int) matrixWant {
 	want := wantRuleAtCall("RANK_INPUT")
 	want.status, want.message = status, "a close plans its move on the board only after statements the check cannot read, "+
 		"so only the call decides whether the plan refuses the move"
+	return want
+}
+
+func wantCloseChecksAtCall() matrixWant {
+	want := wantRuleAtCallAnswering("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	want.message = "the close's check results read GitHub-derived state (deploys, default branches, commit attribution and CI discovery) " +
+		"on the call's own pool, which only the call reads"
 	return want
 }
 
@@ -517,6 +580,32 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledMoved)}, policy: map[string]any{"parent": matrixUnruledIssue(matrixUnruledDone)},
 		want:       matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), nil),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "status-change-closing-a-merged-issue-whose-check-has-no-result",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true},
+		want:       matrixIssuesWant(wantCloseChecksAtCall(), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "status-change-closing-an-issue-with-a-check-and-no-merged-pull-request",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledUnmergedStatusChange)}, policy: map[string]any{"status": "done", "include_children": true},
+		want:       matrixIssuesWant(wantAllowed(), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "close-of-a-merged-issue-whose-check-has-no-result",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksClose)}, policy: map[string]any{"status": "done"},
+		want:       matrixIssuesWant(wantCloseChecksAtCall(), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "close-of-a-merged-issue-with-no-verification-document",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledUnverifiedClose)}, policy: map[string]any{"status": "done"},
+		want:       matrixIssuesWant(wantAllowed(), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "close-whose-repository-moves-the-basis-of-its-checks",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledBasisMoves)}, policy: map[string]any{"status": "done", "repo": matrixElsewhereRepo},
+		want:       matrixIssuesWant(wantDenied("ISSUE_CLOSE_BASIS_CHANGED"), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "closed-with-its-open-child",
+		targets: map[string]string{"issue": matrixIssue(matrixCascadeParent)}, policy: map[string]any{"status": "done", "include_children": true},
+		want: matrixIssuesWant(wantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK), nil)},
+	{tool: "dispatch_issue_update", state: "closed-unlinking-its-open-child",
+		targets: map[string]string{"issue": matrixIssue(matrixUnlinkParent)}, policy: map[string]any{"status": "done", "unlink_children": true},
+		want: matrixIssuesWant(wantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK), nil)},
 
 	{tool: "dispatch_issue", state: "near-copy",
 		policy:     map[string]any{"project": matrixIssues, "title": "Rotate the signing keys of the matrix deployment each week"},
@@ -713,7 +802,17 @@ var _ = capabilityMatrixStates{
 	"api.scanIssueRow": {noFixture: "the issues it reads are the path's, which the handler reads first, on the pool before any " +
 		"transaction opens (requireIssueV2), answering 404 ISSUE_NOT_FOUND where no row holds it, and those a status change found " +
 		"under it, and no statement of this server deletes an issue, so each one it reads exists"},
+	"api.server.startCloseCheckRead": {cases: []string{"dispatch_issue_update/close-whose-repository-moves-the-basis-of-its-checks"}},
 	"api.readStatusChange": {noFixture: "it reads the path's issue, which the handler reads first, on the pool before it " +
 		"(requireIssueV2), answering 404 ISSUE_NOT_FOUND where no row holds it, and no statement of this server deletes an issue, " +
 		"so the issue it reads exists"},
+	"PATCH /api/v2/issues/{key} api.server.readCloseCheckInputs": {noFixture: "its statement aggregates the check results of the issue's " +
+		"Verification document with no group by, so it answers one row whatever the issue"},
+	"PATCH /api/v2/issues/{key} the function literal #1 in api.pooledOwnerRead": {noFixture: "on this route it reads the status of an issue " +
+		"a close names: the path's issue, which the handler reads first, on the pool before any transaction opens (requireIssueV2), answering " +
+		"404 ISSUE_NOT_FOUND where no row holds it, or a child the status change's plan read (planStatusChangeOn), and no statement of this " +
+		"server deletes an issue, so the issue it reads exists"},
+	"PATCH /api/v2/issues/{key} refs.IssueRepositoryAfter": {noFixture: "it reads the path's issue, the one a close's proposed basis " +
+		"edits, which the handler reads first, on the pool before any transaction opens (requireIssueV2), answering 404 ISSUE_NOT_FOUND " +
+		"where no row holds it, and no statement of this server deletes an issue, so the issue it reads exists"},
 }

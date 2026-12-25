@@ -11,8 +11,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -663,7 +661,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	}
 	switch step.option {
 	case optionIncludeChildren:
-		call.step.leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+		call.step.leaves = func(_ context.Context, _ queryer, before model.Issue) (bool, error) {
 			return statusGroup(before.Status) == groupDone || statusGroup(before.Status) == statusGroup(status), nil
 		}
 		call.comment.words = func(before model.Issue) string {

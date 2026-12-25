@@ -225,25 +225,9 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if err != nil {
 		return nil, err
 	}
-	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(pool)); err != nil || !open {
-		return nil, err
-	}
-	inputs, err := s.readCloseCheckInputs(ctx, pool, key)
-	if err != nil {
-		return nil, err
-	}
-	read := &closeCheckRead{inputs: inputs, edit: edit}
-	moves, _, err := s.proposedCloseBasis(ctx, pool, key, inputs, edit)
-	if err != nil {
-		return nil, err
-	}
-	if moves {
-		read.basisRefused = true
-		read.refusal = closeBasisChanged(key)
-		return read, nil
-	}
-	if inputs.artifact == "" {
-		return read, nil
+	read, err := s.startCloseCheckRead(ctx, pool, key, edit)
+	if err != nil || read == nil || read.basisRefused || read.inputs.artifact == "" {
+		return read, err
 	}
 	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
 	if err != nil {
@@ -258,6 +242,26 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		}
 	}
 	read.refusal = closeChecksRefusal(key, results)
+	return read, nil
+}
+
+func (s *server) startCloseCheckRead(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
+	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(q)); err != nil || !open {
+		return nil, err
+	}
+	inputs, err := s.readCloseCheckInputs(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	read := &closeCheckRead{inputs: inputs, edit: edit}
+	moves, _, err := s.proposedCloseBasis(ctx, q, key, inputs, edit)
+	if err != nil {
+		return nil, err
+	}
+	if moves {
+		read.basisRefused = true
+		read.refusal = closeBasisChanged(key)
+	}
 	return read, nil
 }
 
@@ -342,15 +346,11 @@ func closeChecksRefusal(key string, results issueCheckResults) error {
 	if unpassed > maxNamed {
 		listed += fmt.Sprintf(", and %d more", unpassed-maxNamed)
 	}
-	code := apicode.IssueChecksNotPassing
-	pending, diagnosis, retry := "", "do not pass as Dispatch computes them", ""
+	const refusal = "%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies."
 	if unpassed == unread {
-		code = apicode.IssueChecksUnreadable
-		pending, diagnosis, retry = " yet", "could not be read by Dispatch", "Retry the close; "
+		return errorf(apicode.IssueChecksUnreadable, refusal, key, " yet", unpassed, len(results.Checks), "could not be read by Dispatch", listed, "Retry the close; ", key)
 	}
-	return errorf(code,
-		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
-		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key)
+	return errorf(apicode.IssueChecksNotPassing, refusal, key, "", unpassed, len(results.Checks), "do not pass as Dispatch computes them", listed, "", key)
 }
 
 func closeCheckReason(check displaymodel.CheckBlock) string {

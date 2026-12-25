@@ -43,7 +43,7 @@ func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	return s.judgeIssueWrite(ctx, q, caller, issueWriteCall{writer: writer, key: key, fields: body.updateIssueInput, gates: gates})
+	return s.judgeIssueWrite(ctx, q, caller, issueWriteCall{writer: writer, key: key, fields: body.updateIssueInput, gates: gates}, false)
 }
 
 func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error) {
@@ -57,7 +57,7 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 	return issueWriter{actor: actor.Recorded(), credential: caller.credential, callerProject: caller.project}, nil
 }
 
-func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall) (*ruleAtCall, error) {
+func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall, afterSteps bool) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
 	if move := input.Rank; move != nil && rankMoveNamesNeighbour(move) {
 		call.rankVisibility = access.VisibilityArgument(caller.viewer)
@@ -66,6 +66,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
+	var closeEdit *closeBasisEdit
 	if read.closes {
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
@@ -78,6 +79,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			if err := s.unauthorizedCloseRefusal(ctx, q, call, read); err != nil {
 				return nil, err
 			}
+		}
+		if closeEdit, err = newCloseBasisEdit(input.ExternalLinks, read.repo, read.repoProvided, read.parent, read.parentProvided); err != nil {
+			return nil, err
 		}
 		if moveAtCall != nil {
 			return moveAtCall, nil
@@ -101,6 +105,12 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
+	step := call.step
+	if step != nil && step.fence != nil {
+		if err := step.fence.refuseForeignEvents(ctx, q, step.named); err != nil {
+			return nil, err
+		}
+	}
 	before, err := s.loadIssue(ctx, q, key)
 	if err != nil {
 		return nil, err
@@ -109,8 +119,14 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if err := issueSequenceRefusal(input.ExpectedSeq, before, false); err != nil {
+	if err := issueSequenceRefusal(input.ExpectedSeq, before, step != nil); err != nil {
 		return nil, err
+	}
+	if step != nil && step.leaves != nil {
+		leaves, err := step.leaves(ctx, q, before)
+		if err != nil || leaves {
+			return nil, err
+		}
 	}
 	if read.parentProvided && read.parent != nil {
 		if err := validateIssueParent(ctx, q, key, callerProject, *read.parent); err != nil {
@@ -138,6 +154,15 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, nil
 		}
 	}
+	if closing {
+		if checks, err := s.closeChecksAtCall(ctx, q, key, closeEdit); err != nil || checks != nil {
+			return checks, err
+		}
+	}
+	plan := issueWritePlanOfPatch(call, read, before)
+	if closes, moves := s.deps.ParentStatusRule.reach(plan.steps[0]); afterSteps && (closes || moves) {
+		return laterStepConflictAtCall(), nil
+	}
 	var needsChange issueNeedsChange
 	if read.changesBlockers {
 		if needsChange, err = mergeNeeds(before.BlockedBy, read.blockerAdds, read.blockerRemoves); err != nil {
@@ -149,7 +174,6 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		return nil, err
 	}
 	mergeRefusal := patchLabelsMergeRefusal(call, read, before)
-	plan := issueWritePlanOfPatch(call, read, before)
 	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen)
 	if err != nil {
 		return nil, err
@@ -253,12 +277,32 @@ func parentWaitPathAtCall() *ruleAtCall {
 		"the write checks the wait path of the parent link it writes, which only the write itself reads")
 }
 
+func laterStepConflictAtCall() *ruleAtCall {
+	return ruleAtCallOf(apicode.ParentStatusConflict,
+		"each step of a status change checks the parent-status rule on what the steps before it wrote, which only the call itself writes")
+}
+
 func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 	if call.fields.Rank == nil {
 		return nil
 	}
 	return ruleAtCallOf(apicode.RankInput, "a close plans its move on the board only after statements the check cannot read, "+
 		"so only the call decides whether the plan refuses the move")
+}
+
+func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*ruleAtCall, error) {
+	read, err := s.startCloseCheckRead(ctx, q, key, edit)
+	if err != nil || read == nil {
+		return nil, err
+	}
+	if read.refusal != nil {
+		return nil, read.refusal
+	}
+	if read.inputs.artifact == "" {
+		return nil, nil
+	}
+	return ruleAtCallOf(apicode.IssueChecksNotPassing, "the close's check results read GitHub-derived state (deploys, default branches, "+
+		"commit attribution and CI discovery) on the call's own pool, which only the call reads"), nil
 }
 
 func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bool) (*ruleAtCall, error) {
@@ -310,52 +354,34 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 	if err != nil {
 		return nil, err
 	}
+	if change.status == "done" {
+		for _, step := range plan.steps {
+			if !step.changesStatus() || *step.statusAfter != "done" {
+				continue
+			}
+			var edit *closeBasisEdit
+			if step.key == key {
+				edit = change.closeEdit
+			}
+			if checks, err := s.closeChecksAtCall(ctx, q, step.key, edit); err != nil || checks != nil {
+				return checks, err
+			}
+		}
+	}
 	if plan.conflict != nil {
 		return nil, plan.conflict
 	}
 	if change.dryRun {
 		return nil, nil
 	}
+	run := &statusChangeRun{server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor)}
+	var fence *issueWriteFence
 	if change.expectedSeq != nil {
-		fence := &issueWriteFence{sequence: *change.expectedSeq, own: map[int64]bool{}}
-		if err := fence.refuseForeignEvents(ctx, q, key); err != nil {
-			return nil, err
-		}
+		fence = run.resumed.fence(*change.expectedSeq)
 	}
 	for index, step := range plan.steps {
-		if closes, moves := s.deps.ParentStatusRule.reach(step.issueWriteStep); closes || moves {
-			if index > 0 {
-				return ruleAtCallOf(apicode.ParentStatusConflict,
-					"each step of a status change checks the parent-status rule on what the steps before it wrote, which only the call itself writes"), nil
-			}
-			conflict, err := parentStatusConflictOf(ctx, q, issueWritePlan{steps: []issueWriteStep{step.issueWriteStep}}, s.deps.ParentStatusRule,
-				writer.callerProject)
-			if err != nil {
-				return nil, err
-			}
-			if conflict != nil {
-				return nil, conflict
-			}
-		}
-		if step.statusAfter == nil || (*step.statusAfter == "done") == (step.statusBefore == "done") {
-			continue
-		}
-		closing := *step.statusAfter == "done"
-		documents, err := issueAskStatesAtCall(ctx, q, step.key, closing)
-		if err != nil {
-			return nil, err
-		}
-		if documents == nil && !closing && s.deps.ParentStatusRule.On() {
-			above, err := refs.IssueAncestors(ctx, q, step.key)
-			if err != nil {
-				return nil, err
-			}
-			if documents, err = reopenAboveAskStatesAtCall(ctx, q, s.deps.ParentStatusRule, above); err != nil {
-				return nil, err
-			}
-		}
-		if documents != nil {
-			return documents, nil
+		if found, err := s.judgeIssueWrite(ctx, q, caller, run.call(step, fence, nil), index > 0); err != nil || found != nil {
+			return found, err
 		}
 	}
 	return nil, nil

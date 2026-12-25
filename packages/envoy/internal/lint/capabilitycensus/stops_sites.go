@@ -90,7 +90,13 @@ var siteStops = map[string]map[string]SiteStop{
 	},
 	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": {Count: 1, Reason: "a bounded retry whose check another writer reworded at every attempt, which no read can judge"}},
 	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}, "": {Count: 20, Reason: unreadOriginsReason}},
-	"api.server.writeIssue":                 {"RANK_CONTENDED": {Count: 1, Reason: "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"}},
+	"api.server.writeIssueWithRank":         {"RANK_CONTENDED": {Count: 1, Reason: "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"}},
+	"api.server.writeIssueAttempt": {
+		"ISSUE_CLOSE_BASIS_CHANGED": {Count: 1, Reason: "the close's recheck after its own transaction writes the links, repository or parent " +
+			"(recheckCloseBasis): the judge refuses first, through startCloseCheckRead, a close whose preview of those writes against the stored " +
+			"heads moves the basis, and a basis the preview leaves in place is the one the writes leave, so only another writer's change between " +
+			"the call's reads makes it refuse, which no read can judge"},
+	},
 	"api.writeReasoningNodes": {
 		"NODE_GONE": {Count: 1, Reason: "the store's write finds the document a lens stands on removed while the write waited for the issue's owner lock (graphstore.NoDocumentRowError), another writer's change, which no read can judge"},
 	},

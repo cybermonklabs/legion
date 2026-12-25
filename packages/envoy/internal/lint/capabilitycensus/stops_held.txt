@@ -10,6 +10,7 @@ atcall api.blankUploadRefusal	api.blankUploadRefusal 400 ARTIFACT_INPUT	1
 atcall api.blankUploadRefusal	api.blankUploadRefusal 400 ARTIFACT_KIND_MISMATCH	1
 atcall api.blankUploadRefusal	api.blankUploadRefusal 400 ARTIFACT_ROLE_NAME	1
 atcall api.claimBlockedBy	api.claimBlockedBy 409 ISSUE_CLAIMED	2
+atcall api.closeChecksRefusal	api.closeChecksRefusal 409 ISSUE_CHECKS_NOT_PASSING	1
 atcall api.delegatedReplierRefusal	api.delegatedReplierRefusal 403 DELEGATION_ONLY_TOKEN	1
 atcall api.findWrittenNode	api.blockIndexOwed 409 BLOCK_INDEX_OWED	1
 atcall api.findWrittenNode	api.findWrittenNode 409 NODE_GONE	1
@@ -25,6 +26,8 @@ atcall api.refuseClosed	api.refuseClosed 409 ISSUE_CLOSED	1
 atcall api.refuseMissingNegativeControl	api.refuseMissingNegativeControl 400 NEGATIVE_CONTROL_REQUIRED	1
 atcall api.replierRefusal	api.replierRefusal 403 REPLY_FORBIDDEN	1
 atcall api.resultRetractionRefusal	api.resultRetractionRefusal 409 RESULT_RETRACTED	1
+atcall api.server.confirmCloseCheckRead	api.closeChecksRefusal 409 ISSUE_CHECKS_NOT_PASSING	1
+atcall api.server.confirmCloseCheckRead	api.server.confirmCloseCheckRead 409 ISSUE_CLOSE_BASIS_CHANGED	1
 atcall api.server.recordDeploy	api.deployRepository 400 DEPLOY_INPUT	1
 atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_COMMIT_UNKNOWN	1
 atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_INPUT	5
@@ -43,6 +46,9 @@ atcall api.server.refuseUnknownCommit	api.server.refuseUnknownCommit 400 RESULT_
 atcall api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 atcall api.specFormRefusal.heldFrom	api.specFormRefusal.heldFrom 409 SPEC_FORM	1
 atcall api.specFormResult.refusal	api.specFormResult.refusal 409 SPEC_FORM	1
+atcall api.storedCheckVersionTree	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall api.storedCheckVersionTree	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+atcall api.storedCheckVersionTree	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall api.suggestionMarkRefusal	api.suggestionMarkRefusal 409 ANCHOR_MISSING	1
 atcall docs.CarryUploadedApproval	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 atcall docs.CarryUploadedApproval	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
@@ -83,6 +89,9 @@ atcall docs.Ledger.CommitReading	pmdoc.parseTypedAttributeValue 400 INVALID_MARK
 atcall docs.MoveApprovalAsk	docs.newerContent 409 DOC_NEWER_CONTENT	1
 atcall docs.MoveApprovalAsk	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall docs.MoveApprovalAsk	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+atcall docs.ReadStoredVersion	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall docs.ReadStoredVersion	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+atcall docs.ReadStoredVersion	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall docs.Service.AcceptSuggestion	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 atcall docs.Service.AcceptSuggestion	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 atcall docs.Service.AcceptSuggestion	api.specFormRefusal.heldFrom 409 SPEC_FORM	1
@@ -1357,6 +1366,8 @@ atcall graphstore.Write	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POI
 atcall graphstore.Write	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 atcall pmdoc.ParseRendering	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall pmdoc.ParseRendering	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+atcall pmdoc.RenderWithBlockOffsets	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+atcall pmdoc.RenderWithBlockOffsets	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 notfound api.SpecForm.approvedSpecTexts	refs.IssueDescendants 404 NOT_FOUND	1
@@ -1370,6 +1381,8 @@ notfound api.outageEndWrite.prepare	api.outageEndWrite.prepare 404 NOT_FOUND	1
 notfound api.readCommentBody	api.readItemBlockRows 404 NOT_FOUND	1
 notfound api.resultRetractionRefusal	api.standingRetraction 404 NOT_FOUND	1
 notfound api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 404 NOT_FOUND	3
+notfound api.server.confirmCloseCheckRead	api.server.readCloseCheckInputs 404 NOT_FOUND	1
+notfound api.server.confirmCloseCheckRead	refs.IssueRepositoryAfter 404 NOT_FOUND	1
 notfound api.server.loadIssue	api.scanIssueRow 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.refuseParentTooDeep 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.resolveIssueRef 404 NOT_FOUND	1
@@ -1401,6 +1414,8 @@ notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedComments 404 
 notfound api.server.settleIssueBeforeClose	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound api.socketProjectCredential.canReadRoom	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound api.specFormRestoreReason	api.specFormRefusal.heldToAskReaders 404 NOT_FOUND	1
+notfound api.storedCheckVersionTree	api.storedCheckVersionTree 404 NOT_FOUND	1
+notfound cievents.Serving	cievents.Serving 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.reviewedArtifact 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	versions.scanStored 404 NOT_FOUND	1
@@ -2057,6 +2072,7 @@ route PATCH /api/v2/issues/{key} api.outageEndWrite.prepare	caller api.server.wr
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	api.specFormRefusal.heldFrom 409 SPEC_FORM	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	api.specFormResult.refusal 409 SPEC_FORM	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	caller api.server.writeIssueAttempt	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	caller api.statusChangeRun.settleClosingChecks	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.Service.flushThrough 409 ISSUE_CLOSED	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.askBlockChildren 400 ASK_BLOCK_TEXT	1

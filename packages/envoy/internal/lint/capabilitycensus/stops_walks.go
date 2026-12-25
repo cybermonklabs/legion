@@ -637,11 +637,8 @@ var depsCalls = map[SiteKey]Call{
 	{Function: "api.server.judgeIssueWrite", Form: "decidePatchReopen", Ordinal: 1}: {
 		Followed: []string{"api.ParentStatusRule.decidePatchReopen"}, Reason: parentStatusRuleMethod,
 	},
-	{Function: "api.server.judgeIssueStatusChange", Form: "reach", Ordinal: 1}: {
+	{Function: "api.server.judgeIssueWrite", Form: "reach", Ordinal: 1}: {
 		Followed: []string{"api.ParentStatusRule.reach"}, Reason: parentStatusRuleMethod,
-	},
-	{Function: "api.server.judgeIssueStatusChange", Form: "On", Ordinal: 1}: {
-		Followed: []string{"api.ParentStatusRule.On"}, Reason: parentStatusRuleMethod,
 	},
 	{Function: "api.server.authorizeChildStatus", Form: "holds", Ordinal: 1}: {
 		Followed: []string{"api.ParentStatusRule.holds"}, Reason: parentStatusRuleMethod,
@@ -650,12 +647,19 @@ var depsCalls = map[SiteKey]Call{
 		Followed: []string{"api.ParentStatusRule.holds"}, Reason: parentStatusRuleMethod,
 	},
 	{Function: "api.server.lookUpResultCommit", Form: "HeadsAttributedTo", Ordinal: 1}: {
-		Followed: []string{"delivery.Attributor.HeadsAttributedTo"},
-		Reason: "Attributor is a *delivery.Attributor, a struct, which NewDeps alone builds (delivery.NewAttributor().WithMergeWindow, server.go; " +
-			"main's own attributor goes to its background passes, startup.attributor), so the call runs its own HeadsAttributedTo, a read of the issue's " +
-			"pull request heads (headsAttributedWriterRead)",
+		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedWriterRead)",
+	},
+	{Function: "api.server.readCloseCheckBasis", Form: "HeadsAttributedTo", Ordinal: 1}: {
+		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedWriterRead, as no answers are passed)",
+	},
+	{Function: "api.server.proposedCloseBasis", Form: "HeadsAttributedTo", Ordinal: 1}: {
+		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedAfterRead, as a proposed basis is passed)",
 	},
 }
+
+const attributorHeadsReason = "Attributor is a *delivery.Attributor, a struct, which NewDeps alone builds (delivery.NewAttributor().WithMergeWindow, server.go; " +
+	"main's own attributor goes to its background passes, startup.attributor), so the call runs its own HeadsAttributedTo, a read of the issue's " +
+	"pull request heads on the queryer it is handed ("
 
 var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.SetAskBlockText", "docs.Ledger.Commit",
@@ -686,8 +690,11 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.closeMoveAtCall", Form: atCallForm, Ordinal: 1}:      {"api.refuseBoardRank"},
 	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit",
 		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
-	{Function: "api.server.judgeIssueStatusChange", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
-	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}:       {"api.nearCopyRefusal"},
+	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 1}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
+		"api.storedCheckVersionTree", "cievents.Serving", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
+		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets"},
+	{Function: "api.laterStepConflictAtCall", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
+	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}: {"api.nearCopyRefusal"},
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: append([]string{"docs.WriteDocumentText", "docs.Ledger.Commit",
 		"graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 2}: {"api.assertNoWaitPath"},
@@ -734,6 +741,10 @@ var atCallReasons = map[string]string{
 	"api.blankUploadRefusal": "an upload with no content is refused where its name lands, and the check does not send the content",
 	"api.claimBlockedBy": "a session holds the claim, and only its liveness, which the Envoy listener answers at the call, decides whether " +
 		"it keeps it",
+	"api.closeChecksRefusal": "it refuses a close by its check results, 409 ISSUE_CHECKS_NOT_PASSING, or 503 ISSUE_CHECKS_UNREADABLE where " +
+		"every check that does not pass could not be read, and those results read GitHub-derived state (the issue's deploys, its repositories' " +
+		"default branches, its commits' attribution and its CI discovery) on the call's own pool (readCloseChecks, readIssueChecks), which a " +
+		"read-only check does not reach",
 	"api.commentAnchorDocument": "it reads the anchored document's name, project and slug as the write's transaction holds them when it " +
 		"projects the comment, which only the call reads",
 	"api.delegatedReplierRefusal": "the delivery names another session, and only the Envoy listener says at the call whether this subject " +
@@ -760,6 +771,13 @@ var atCallReasons = map[string]string{
 		"message's role or replaced that session",
 	"api.resultRetractionRefusal": "the caller retracted this result, and only the reason the call names says whether it repeats that " +
 		"retraction",
+	"api.server.confirmCloseCheckRead": "once the call has read the close's check results on its own pool, it reads the close's basis, " +
+		"inputs, deploys, default branches and commit answers again after the issue's documents settle (in writeIssueAttempt's transaction, " +
+		"or on the status change's pool before its steps), and refuses 409 ISSUE_CLOSE_BASIS_CHANGED " +
+		"where the basis moved between the call's two reads, which only the call compares (a basis the close itself proposes is refused " +
+		"before, by startCloseCheckRead, which the judge reaches); a read that changed makes the call read the checks again, and the write " +
+		"answers 503 ISSUE_CHECKS_CHANGED (closeCheckInputsChanged) once its attempts are spent; after its own writes writeIssueAttempt reads the " +
+		"inputs once more (recheckCloseBasis), whose one refusal of the same code the site stop of writeIssueAttempt holds",
 	"api.server.recordDeploy": "GitHub answers whether the repository holds the commit, which only the call asks",
 	"api.server.recordResultUnderOwnerLocks": "it records the result under the owner locks of the recording issue and the check's issue and " +
 		"refuses by what it reads under them, which only the call takes",
@@ -773,13 +791,19 @@ var atCallReasons = map[string]string{
 	"api.specFormResult.refusal": "it refuses by the spec form's findings over the documents as the write leaves them, which only the call " +
 		"writes",
 	"api.suggestionMarkRefusal": "the anchor's mark is found in the live document, which only the call itself reads",
+	"api.storedCheckVersionTree": "it reads the stored Verification version a check result was recorded against, as the close's read of " +
+		"its check results reaches it on the call's own pool (readIssueChecks), which only the call reads",
+	"cievents.Serving": "it reads which CI lane serves the close's check results (ci_lane_serving), as the close's read of its checks' CI " +
+		"evidence reaches it on the call's own pool, which only the call reads",
 	"docs.CarryUploadedApproval": "it carries the newest approval onto the version the upload itself queues, read in the write's " +
 		"transaction, which only the call writes",
 	"docs.Ledger.Commit": "it runs the writes the write's own transaction queued and their after-write checks, which only the call queues",
 	"docs.Ledger.CommitReading": "it runs the writes the write's own transaction queued, their after-write checks and the read it is " +
 		"handed after them, which only the call queues",
-	"docs.MoveApprovalAsk":          "it moves the open approval ask onto the version the write itself makes, which only the call writes",
-	"docs.ScanArtifact":             "it decodes the document row the write's own statement answers, which only the call reads",
+	"docs.MoveApprovalAsk": "it moves the open approval ask onto the version the write itself makes, which only the call writes",
+	"docs.ScanArtifact":    "it decodes the document row the write's own statement answers, which only the call reads",
+	"docs.ReadStoredVersion": "it parses the stored Verification version a check result was recorded against, which only the call's read " +
+		"of the close's check results reads",
 	"docs.Service.AcceptSuggestion": "the suggestion's replacement is applied to the live document, which only the call itself writes",
 	"docs.Service.ApplyOps": "the document service holds the precondition to the live document's tokens and finds each op's anchor in " +
 		"it, which only the call itself reads",
@@ -816,6 +840,8 @@ var atCallReasons = map[string]string{
 	"graphstore.Write": "the node the lens stands on is reserved for its author, and the store's write refuses a lens wider than it, which " +
 		"only the call writes",
 	"pmdoc.ParseRendering": "it parses the check document's live text, which only the call reads through the document service",
+	"pmdoc.RenderWithBlockOffsets": "it renders the Verification tree the close's read of its check results compares, which only the call " +
+		"reads",
 	"refs.IssueDescendants": "it reads the issue tree under the root in the write's own transaction, after the write's own changes, which " +
 		"only the call reads",
 	"specform.ExtractStoredDocument": "it extracts the spec form from the version text the write itself stores, which only the call reads",
