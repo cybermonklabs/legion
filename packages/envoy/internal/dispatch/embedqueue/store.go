@@ -63,10 +63,11 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 }
 
 func takeItemOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
-	kinds, ids, _ := itemKeys(rows)
-	owners, err := upkeep.ItemOwners(ctx, q, kinds, ids)
-	if err != nil {
-		return nil, err
+	owners := make([]store.Owner, len(rows))
+	for i, row := range rows {
+		if row.kind == issueKind {
+			owners[i] = store.IssueOwner(row.id)
+		}
 	}
 	wanted := make([]store.Owner, 0, len(owners))
 	listed := make(map[store.Owner]bool, len(owners))

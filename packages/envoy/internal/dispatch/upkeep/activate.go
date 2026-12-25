@@ -267,12 +267,8 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err != nil {
 			return err
 		}
-		took, err := store.TryLockOwners(ctx, tx, owners...)
-		if err != nil {
+		if err := store.LockOwners(ctx, tx, owners...); err != nil {
 			return err
-		}
-		if len(took) != len(owners) {
-			return errOwnersHeld
 		}
 		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
