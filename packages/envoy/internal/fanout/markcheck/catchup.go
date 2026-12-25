@@ -82,8 +82,9 @@ const catchupReadBound = 30 * time.Second
 // built with the natslive tag, under which catch-up reads catchupCopyTTLSetting: its retention rules
 // take a copy to live the rig's CopyTTL, as fan-out's copies do. It first hands catch-up's two kinds
 // Cipher's own grants (testnats.UseCatchupKindGrants), which the rig's callout gives each of their
-// CONNECTs and without which it refuses them.
-func (r *Rig) StartCatchup(t *testing.T) *Catchup {
+// CONNECTs and without which it refuses them. args go on catchupmain's command line, such as its
+// -collection-* flags (catchupmain/main.go).
+func (r *Rig) StartCatchup(t *testing.T, args ...string) *Catchup {
 	t.Helper()
 	testnats.UseCatchupKindGrants(catchuptest.StorageGrant(), catchuptest.AnswerGrant(t))
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-catchup-markcheck", Target: "./catchupmain", Flags: []string{"-tags", "natslive"}})
@@ -98,7 +99,7 @@ func (r *Rig) StartCatchup(t *testing.T) *Catchup {
 	port := listener.Addr().(*net.TCPAddr).Port
 	_ = listener.Close()
 	r.putFanoutReadiness(t)
-	cmd := exec.Command(binary)
+	cmd := exec.Command(binary, args...)
 	cmd.Env = []string{
 		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
 		catchup.IdentitySetting + "=" + testnats.CatchupIdentity,

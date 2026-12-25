@@ -43,6 +43,13 @@ func run(parent context.Context, args, environ []string, stderr io.Writer) int {
 	slog.SetDefault(logger)
 	flags := flag.NewFlagSet("envoy-catchup", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	var ages catchup.CollectionAges
+	flags.DurationVar(&ages.Refresh, "collection-refresh", 0, "the age past which the collection stores a key again, 0 for R7's")
+	flags.DurationVar(&ages.Delete, "collection-delete", 0, "the age past which the collection deletes a key, a retired context's head among them, 0 for R7's")
+	flags.DurationVar(&ages.Every, "collection-every", 0, "the time between the starts of two collection passes, 0 for R7's")
+	flags.DurationVar(&ages.SkipWindow, "collection-skip-window", 0, "the fallback sync's skip window, 0 for R7's")
+	flags.DurationVar(&ages.PassHour, "collection-pass-hour", 0, "the time a collection pass runs within, 0 for R7's")
+	flags.StringVar(&ages.MarkerTTL, "collection-marker-ttl", "", "the Nats-TTL of the collection's delete markers, empty for R7's")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		logger.Error("catch-up arguments refused", "error", "unexpected argument")
 		return 2
@@ -58,6 +65,10 @@ func run(parent context.Context, args, environ []string, stderr io.Writer) int {
 			logger.Error("catch-up test settings refused", "error", err)
 			return 2
 		}
+	}
+	if err := setCollectionAges(&config, ages); err != nil {
+		logger.Error("catch-up collection ages refused", "error", err)
+		return 2
 	}
 	service, err := catchup.New(config)
 	if err != nil {
