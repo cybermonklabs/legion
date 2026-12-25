@@ -37,7 +37,7 @@ var errBelowMinSeq = errors.New("the copy that answered has not stored through t
 type streamPair struct{ lastSeq, messages uint64 }
 
 func pairOf(page subjectsPage) streamPair {
-	return streamPair{lastSeq: page.State.LastSeq}
+	return streamPair{lastSeq: page.State.LastSeq, messages: page.State.Msgs}
 }
 
 // ListSubjects lists stream's subjects under filter (wildcards allowed) from the stream's leader,

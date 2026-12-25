@@ -838,6 +838,7 @@ func (l *marksLoop) readSession(ctx context.Context, s MarkStore, r *reconcileRu
 		}
 		return read
 	}
+	read.copy = store.FanoutKey{}
 	if read.copy.Found {
 		c, err := native.DecodeMarkCopy(read.copy.Value)
 		switch {
