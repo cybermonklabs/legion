@@ -38,6 +38,13 @@ It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
+To enable reranking for full searches of the present, set `DISPATCH_RERANKER=azure` with
+`DISPATCH_AZURE_RERANK_ENDPOINT` and `DISPATCH_AZURE_RERANK_DEPLOYMENT` for the separate reranking
+account. Use the existing federated Azure sign-in; the embedding key cannot authenticate the
+reranker. Set `DISPATCH_RERANK_TIMEOUT` to the measured latency budget. The server can reorder the
+first 50 hits, but keeps the fused order if the reranker fails or misses the deadline. Leave
+`DISPATCH_RERANKER` unset to keep the fused order without making a provider call.
+
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.

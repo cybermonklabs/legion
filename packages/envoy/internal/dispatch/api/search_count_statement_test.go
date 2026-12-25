@@ -287,7 +287,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}
-		return response
+		return response.SearchResponse
 	}
 	steps := func(level pgx.TxIsoLevel) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {

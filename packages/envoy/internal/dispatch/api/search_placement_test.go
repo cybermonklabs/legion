@@ -1,13 +1,17 @@
 package api
 
 import (
+	"context"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 )
 
 // RE9 (dispatch://INFRA-5540/spec#b-re9-placement): a search ranks each issue directly above the
@@ -233,6 +237,31 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("identity reranking preserves actual issue and document pages", func(t *testing.T) {
+		for _, offset := range []string{"0", "1", "2"} {
+			query := url.Values{"q": {tieWord}, "limit": {"2"}, "offset": {offset}}.Encode()
+			base := searchResponse(t, handler, query)
+			if len(base.Results) != 2 || base.Degraded != "" {
+				t.Fatalf("control at offset %s must find a full page in meaning search: %+v", offset, base)
+			}
+			calls := 0
+			served.deps.SearchReranking = SearchReranking{Timeout: time.Second, Client: rerankForTest(func(_ context.Context, _ string, input []rerank.Input) ([]int, error) {
+				calls++
+				order := make([]int, len(input))
+				for i := range order {
+					order[i] = i
+				}
+				return order, nil
+			})}
+			got := searchResponse(t, handler, query)
+			served.deps.SearchReranking = SearchReranking{}
+			if calls != 1 || got.RerankFallback != "" || !reflect.DeepEqual(got.Results, base.Results) {
+				t.Errorf("offset %s: identity reranker calls=%d fallback=%q\ngot:\n%s\nwant:\n%s",
+					offset, calls, got.RerankFallback, dumpPlacement(got.Results), dumpPlacement(base.Results))
+			}
+		}
+	})
 
 	served.deps.SearchAddedIssues = false
 	addedStatus := readTestIssue(t, handler, issueAdded.Key).Status

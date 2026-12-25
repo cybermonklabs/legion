@@ -349,12 +349,18 @@ A model change on Azure takes a new deployment name, since the identity names th
 Every match is ranked on one list across the kinds, by one score; no kind has a list of its own.
 A search of the present fuses its available lists by reciprocal rank fusion (`searchBM25Fused`): with all indexes built, the body and title lists in BM25 order and the meaning list by cosine similarity, each one list across every kind, each hit placed in each list among that list's distinct hits and scored the sum of 1/(60 + place) over the lists that hold it (`searchFusionK`), so a hit more lists hold is above one fewer lists hold at the same places.
 A search at a past time weighs each leg's own score onto one scale instead — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity ([`searchKeywordWeight` 1, `searchMeaningWeight` 0.4](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go)) — and divides the sum by 61 (`searchFusionK` + 1), so that a sum of 1 scores 1/61, what reciprocal rank fusion gives the first row of a list, the scale `rank` is published on; a row both legs find scores the sum of both, which is above what either leg alone gives it.
-No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest.
+The fused score gives no kind priority over another.
+With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 lets the provider reorder the first 50 hits before taking the page.
+The winning statement supplies each candidate's kind, owner, optional document name, and the first 600 characters of its indexed search text.
+Reranking preserves each published `rank` score and applies issue placement again before pagination.
+If the provider fails or times out, search keeps the fused order and sets `rerank_fallback` independently of `degraded`.
+Search keeps the existing order when `DISPATCH_RERANKER` is empty or unset, for keyword-only and past-time searches, and for pages starting after the first 50 hits.
 At the present, including with `keywords_only`, an issue ranks directly above its highest-ranked matching document unless it already ranks higher.
 If the issue is not itself a hit, search adds it there only when the server sets `DISPATCH_SEARCH_ADDED_ISSUES=on` (it is off by default), the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and search did not broaden the query.
 An operator query does not add the issue even if it broadens: eligibility would require reading the issue's search vector instead of using only the owner fields the document's row already carries.
 Where one or more of those documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on the page, the one cut for that document's own row, not the issue's title (`searchPresentPageAndTail`).
-Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
+Equal fused scores are ordered by recency and id.
+Consecutive `offset`s walk the order once while the corpus holds still and the reranker, if configured, returns the same order.
 An issue the query names by key leads the page even if it does not match the other words of a plain query, and several named issues lead in the order of their keys in the query (`searchOwnKeyLead`).
 A named issue must still pass the search's filters and access checks.
 For a query that uses a phrase, exclusion or `OR`, the named issue must meet the conditions on that read to get the named-key lead (`searchNamedKeyMeets`).
