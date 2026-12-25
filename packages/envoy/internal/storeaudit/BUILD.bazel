@@ -63,7 +63,8 @@ _BINARIES = [
 # Each test of the binary is a test target of its own (targets.bzl, which
 # TestEachRunHasATopLevelTestOfItsOwn holds to the register and the binary): storeaudit_test runs
 # the first, and storeaudit_test_shard_<n> the nth, each through -test.run on the one inner. A target
-# whose test makes runs starts its clusters (shard_test.go).
+# whose test makes runs starts its clusters (shard_test.go), and one whose runs or hub's fill start
+# Dispatch's program a Postgres server.
 go_test(
     name = "storeaudit_test",
     size = "small",
@@ -151,9 +152,10 @@ _MEMORY = {
             "-test.run",
             anchored([test]),
         ],
+        services = ["postgres"] if database else [],
         shared = True,
         tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + (["resources:memory:%d" % _MEMORY[clusters]] if clusters else []),
     )
-    for n, (test, ci, clusters) in enumerate(TESTS)
+    for n, (test, ci, clusters, database) in enumerate(TESTS)
     if n > 0
 ]

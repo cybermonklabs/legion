@@ -3,9 +3,10 @@ body: |-
   `ENVOY_PERIOD_CAP` on the listener and `DISPATCH_PERIOD_CAP` on Dispatch, timing settings for
   tests that no deployment sets: a Go duration of at least 2s that is the longest wait between two
   passes of each periodic loop that can send a JetStream request, between two tries of each retry
-  loop of that work, between two lines that name a missing store, and of the listener relay's
-  redelivery of a CI copy reference it cannot resolve and Dispatch's outbox and delivery relay
-  retries. A shorter period stays as it is, and no TTL, deadline, window, lookback or failure
+  loop of that work, between two lines that name a missing store (up to one and a half times it for
+  the session relays' line), and of the listener relay's redelivery of a CI copy reference it cannot
+  resolve and Dispatch's outbox and delivery relay retries. A shorter period stays as it is, and no
+  TTL, deadline, window, lookback or failure
   threshold counted from a period changes: the CI reconciles' pass bounds, the delivery reconcile's
   CI-results window, CI repair deadline and owed-delivery backoff, the merge window's hourly
   complete read, the relay's give-up of a role receipt and the listener's self-health restart keep

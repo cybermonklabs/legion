@@ -177,10 +177,13 @@ func TestAnOperatorMadeReadOfALostBucketNamesItsMaker(t *testing.T) {
 		name, bucket string
 		options      []ConnectOption
 		repair       Repair
+		makes        bool
 	}{
-		{"a bucket of a row", MergeStateBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairTopologyJob},
-		{"a copied bucket", SessionBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, 0},
-		{"a bucket of a row, with the variable unset", MergeStateBucket, nil, 0},
+		{"a bucket of a row", MergeStateBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairTopologyJob, false},
+		{"a bucket of the session listener's start", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairSessionListener, false},
+		{"a bucket of that start in a process that makes it too", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment), WithKeptBuckets(LegionAgentBucket)}, RepairSessionListener, true},
+		{"a copied bucket", SessionBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, 0, false},
+		{"a bucket of a row, with the variable unset", MergeStateBucket, nil, 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			client, err := Connect([]string{uri}, row.options...)
@@ -203,8 +206,8 @@ func TestAnOperatorMadeReadOfALostBucketNamesItsMaker(t *testing.T) {
 				t.Fatalf("the read of a lost bucket = %v, want both clients' stream not found", err)
 			}
 			var missing *StoreNotMadeError
-			if named := errors.As(err, &missing); named != (row.repair != 0) || named && (missing.Stream != "KV_"+row.bucket || missing.Repair() != row.repair) {
-				t.Fatalf("the read of a lost bucket = %v, want an error that names its maker: %t", err, row.repair != 0)
+			if named := errors.As(err, &missing); named != (row.repair != 0) || named && (missing.Stream != "KV_"+row.bucket || missing.Repair() != row.repair || missing.ProcessMakesIt != row.makes) {
+				t.Fatalf("the read of a lost bucket = %v, want an error that names its maker: %t, and that the process makes it: %t", err, row.repair != 0, row.makes)
 			}
 			if errors.Is(err, ErrBucketMissing) {
 				t.Fatalf("the read of a lost bucket = %v, which reads as an open's ErrBucketMissing", err)
