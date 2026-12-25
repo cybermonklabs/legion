@@ -226,7 +226,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 }
 
 func (r *WindowReconcile) passesOver(periods int) int {
-	return clock.PassesOver(periods, WindowReconcileInterval, r.period)
+	return clock.PassesOver(periods, r.period, r.period)
 }
 
 func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsThrough, WindowStream, error) {
