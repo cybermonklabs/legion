@@ -1,0 +1,9 @@
+{
+  "id": "20261208021300-cipherwire-proof",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/internal/cipher/wire"],
+  "destinations": ["packages/envoy/cipherwire"],
+  "non_go_targets": ["**/BUILD.bazel", "**/*.bzl"],
+  "reads": ["packages/envoy/**"],
+  "writes": ["packages/envoy", "BUILD.bazel"]
+}

@@ -1,0 +1,60 @@
+INFRA-8350 tester: diagnosis of GitHub Actions run 51816931003 attempt 1
+Run URL: https://github.com/cybermonklabs/legion/actions/runs/51816931003
+Job URL: https://github.com/cybermonklabs/legion/actions/runs/51816931003/job/160194695216
+Job: fixture-native-builds (160194695216)
+Workflow head: f03be20785e13382c9407319a6da0d40adb614b5
+Branch: scratch/INFRA-8350-tester-config-52a719633be5
+Carry source built by the job: H = 52a719633be58224c744abe2fff02f1390024d0b
+Fault source: b38bca3b2971417b2d5d02898f6d29bab90307af
+
+DECISION
+This was a lost hosted runner, not a completed native compilation. No affected-target native build result is available. Do not record a compile pass, a compile failure, a fault-build rejection, or a full c-gazelle-configuration pass from it.
+
+CONFIRMED CAUSE CLASS
+The final check annotation states exactly:
+"The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."
+The one annotation has no raw_details. The exact reason the runner lost communication (CPU starvation, memory pressure/OOM, network loss, host incident or another cause) is not established by the available record.
+
+TIMELINE
+- Job started 2026-12-25T16:47:25Z.
+- Proof step started 16:48:27Z.
+- First affected-target native build began 16:55:14.0985498Z:
+  bazel build --keep_going //packages/envoy/dispatchwire/live:all //packages/envoy/internal/dispatch/api:all
+  cwd=/home/runner/work/_temp/proof/work/extract-aliases-true-positive
+  The wrapper would prepend --jobs=4, and first run a dependency query. Because neither wrapper streams child output, the log does not prove whether this wrapper's pre-build query finished or which Bazel build actions actually started.
+- No EXIT extract-aliases-true-positive-native-build line, no native_build PASS/FAIL line, no PROOF_EXIT and no PROOF_RUN_EXIT appear.
+- At 16:58:58.7219525Z the outer runner log reports: "##[error]Process completed with exit code 143."
+- At 16:58:58.9332632Z: "Cleaning up orphan processes".
+- At 16:58:59.0963161Z: "Terminate orphan process: pid (39542) (java.lang=ALL-UNNAMED)".
+- At 16:58:59.1188636Z: "Terminate orphan process: pid (51533) (bazel)".
+- Job/check metadata completed_at=17:43:26Z with conclusion=failure (later than the local log's end).
+
+EXIT 143
+143 is the shell convention 128+15, consistent with termination by SIGTERM. It is the outer Proof step's status; it is not a recorded Bazel build return code. The log does not identify who sent the signal. No command in run.sh, proof.py or bazel-wrapper.py imposes a 10-minute timeout or sends SIGTERM. Job timeout-minutes is 330; the Proof ran approximately 10m31s, so the configured 330-minute timeout did not expire. There is no compiler diagnostic, native-command EXIT record or completed build to classify.
+
+WHY if:always() DID NOT UPLOAD
+completed-job.json lists Evidence path, actions/upload-artifact and checkout's post step as skipped at 16:58:58Z. Both Evidence path and upload-artifact have if:always() in the exact workflow. A normal command failure would not by itself explain these skips. The lost-runner annotation and simultaneous skipping of post work establish a runner-level failure: always() cannot make a dead/disconnected runner schedule and execute a later action. The skip was not an artifact path validation error: neither action started. completed-artifacts.json returns total_count=0.
+
+HARNESS OBSERVABILITY DEFECTS
+- proof.py:44-61 sends each child stdout/stderr to files and only prints EXIT after subprocess.run returns.
+- bazel-wrapper.py:22-29,71-74 does this a second time for the real Bazel command and the dependency query. A live tee of proof.log therefore cannot expose in-flight Bazel progress, compiler errors, query completion or resource errors.
+- All command bytes, results.json, the label comparison and the build's partial output remain on the hosted runner until the final upload; no earlier checkpoint is uploaded.
+- The resource sampler in proof.py:498-517 reads only cgroup-v2 files at /sys/fs/cgroup. The GitHub host log reports cpu.max and memory.max absent. Its sample JSON therefore has no supported whole-host memory/CPU diagnostic when these files are missing; even those sample files were not uploaded.
+- The machine starts with nproc=4, Mem total=15 GiB, swap=2 GiB. Workflow sets PROOF_CPUS=4, PROOF_JVM=-Xmx3g and PROOF_BAZEL_MEM=8192. These are Bazel scheduling estimates/JVM heap settings, not aggregate process-tree memory/CPU enforcement or headroom for the Actions runner. Memory or CPU starvation is plausible [INFERENCE], not demonstrated. Initial free disk is 107 GiB, with no later measurement; disk exhaustion is not demonstrated either.
+
+CONCRETE REPAIR PROPOSAL (NOT APPLIED, NO NEW RUN)
+1. Fix evidence loss first: use subprocess.Popen with separate stdout/stderr pump threads (or an equivalent standard tee) in both capture layers, preserving byte files while forwarding child bytes live to the Actions job log. Write requested argv/cwd/start metadata before spawn, then write the actual return code on completion. Do not synthesize a completion for an interrupted command.
+2. Add a portable sampler that emits concise periodic free-/proc/meminfo, /proc/loadavg, ps RSS/process-tree and df diagnostics to the live job log, using cgroup v2 or v1 counters only when present. Emit kernel/OOM diagnostics on failure when the host permits reading them.
+3. Upload the provenance/maps/transformed-tree/label/diff checkpoint in a separate completed action before beginning native compilation, and upload each completed fixture's evidence before the next fixture. If this requires splitting the harness into prepare/build phases, keep actual CLI outputs and exact tree IDs as the contract, not hand-edited or reconstructed expected results. A termination trap is useful for ordinary cancellation but is not a substitute for checkpoints and cannot guarantee upload after host loss.
+4. Do not raise the safety timeout or silently reduce the required targets. The smallest missing diagnostic prerequisite for the actual runner-loss cause is the hosted runner's Worker/Listener _diag logs plus VM/kernel OOM/resource/network telemetry for 16:55:14-16:58:59Z. GitHub's final annotation provides none of that. If those cannot be obtained, a later approved run should use the repaired live resource/output capture. Reducing Bazel/Go concurrency to two with explicit runner headroom would test the starvation hypothesis, not prove that starvation caused this run, and is not an applied fix.
+
+EXISTING PROOF REMAINS PARTIAL
+The GitHub log independently records carry/fault source provenance, extraction prepared tree comparison, three missing-tool controls, injected native failure control, extraction aliases=true apply, expected-label comparison, whole-tree native diff and importer edges as PASS before termination. Those do not prove the interrupted native build or any later fixture. The completed route already supplies the other CLI/label/diff arms, but all six affected-target native builds remain without current-head completion evidence.
+
+EVIDENCE AND READS
+- job-160194695216.log: copied from caller artifact://650; 88173 bytes; SHA-256 80b78c89187565cedbc4f6bdcf87e0e81ab9dfb7897e8fdd9f65186fc5533f52.
+- completed-job.json, completed-check-run.json, completed-annotations.json and completed-artifacts.json: one final API read each, all exit 0; no polling/retry of run status.
+- selected-log-lines.txt: numbered excerpts from the preserved job log.
+- source/: exact workflow/run.sh/proof.py/bazel-wrapper.py read for this diagnosis.
+- commands.json records an initial eval subprocess invocation of gh that failed before an API call because LEGION_GH_PATH was unset. The subsequent normal session-shell gh calls succeeded; no credential workaround was used.
+No workflow/harness edits, commits, pushes, reruns or new jobs were made for this diagnosis.
