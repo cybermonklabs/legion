@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -1060,14 +1061,24 @@ type artifactText struct {
 	Blocks         *[]model.ArtifactBlock          `json:"blocks,omitempty"`
 }
 
+type artifactTextWithUpdateRange struct {
+	artifactText
+	UpdateRange *documentUpdateRange `json:"update_range,omitempty"`
+}
+
+type documentUpdateRange struct {
+	First string `json:"first" required:"true" pattern:"^[1-9][0-9]*$"`
+	Last  string `json:"last" required:"true" pattern:"^[1-9][0-9]*$"`
+}
+
 var documentDeleteAnswers = [...]bool{false, true}
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
-	s.writeArtifactText(w, r, func(err error) error { return err })
+	s.writeArtifactText(w, r, func(err error) error { return err }, false)
 }
 
 func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
-	s.writeArtifactText(w, r, textNotFound)
+	s.writeArtifactText(w, r, textNotFound, true)
 }
 
 type outsideSchemaText struct {
@@ -1076,13 +1087,16 @@ type outsideSchemaText struct {
 	Error       string `json:"error"`
 }
 
-func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error) {
+func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error, byID bool) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	withBlocks := r.URL.Query().Get("blocks") == "true"
+	query := r.URL.Query()
+	withBlocks := query.Get("blocks") == "true"
+	withUpdateRange := byID && query.Get("update_range") == "true"
 	var shape readShape
 	shape.flag("blocks", withBlocks)
+	shape.flag("update_range", withUpdateRange)
 	noteReadShape(r.Context(), shape)
 	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
@@ -1116,6 +1130,19 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 		reader.text(&answer.MarkdownTree, answer.Markdown)
 		shapeTextAsks(reader, answer.Asks)
 		reader.resolve()
+	}
+	if withUpdateRange && *answer.DocumentDelete {
+		if _, atCut := asof.CutFrom(r.Context()); !atCut {
+			bounds, err := s.storedDocumentUpdateRange(r.Context(), artifact.ID)
+			if err != nil {
+				s.writeHandlerError(w, r, notFound(err))
+				return
+			}
+			if bounds != nil {
+				WriteJSON(w, http.StatusOK, artifactTextWithUpdateRange{artifactText: answer, UpdateRange: bounds})
+				return
+			}
+		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -1300,6 +1327,27 @@ func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*i
 		return nil, fmt.Errorf("read the document's count of deletes: %w", err)
 	}
 	return &deletes, nil
+}
+
+func (s *server) storedDocumentUpdateRange(ctx context.Context, artifactID string) (*documentUpdateRange, error) {
+	var first, last pgtype.Int8
+	// One statement sees both bounds at the same snapshot. The (artifact_id, version)
+	// primary key lets PostgreSQL find min and max without scanning the history.
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select min(version), max(version) from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&first, &last); err != nil {
+		return nil, fmt.Errorf("read the document's stored update range: %w", err)
+	}
+	if !first.Valid {
+		return nil, nil
+	}
+	if first.Int64 < 1 {
+		return nil, fmt.Errorf("the document's stored update versions must be positive")
+	}
+	return &documentUpdateRange{
+		First: strconv.FormatInt(first.Int64, 10),
+		Last:  strconv.FormatInt(last.Int64, 10),
+	}, nil
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {

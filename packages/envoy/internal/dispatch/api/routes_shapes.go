@@ -287,8 +287,9 @@ type artifactTextQuery struct {
 }
 
 type artifactTextAsOfQuery struct {
-	Blocks bool   `query:"blocks"`
-	AsOf   string `query:"as_of"`
+	Blocks      bool   `query:"blocks"`
+	AsOf        string `query:"as_of"`
+	UpdateRange bool   `query:"update_range" description:"With true, include the first and last stored update versions for a live document in a project with document deletion enabled, if updates exist."`
 }
 
 type artifactChangesQuery struct {
