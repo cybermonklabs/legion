@@ -1745,16 +1745,13 @@ type issueStreamTreeRead struct {
 }
 
 type issueStreamTreeTrace struct {
-	reads chan issueStreamTreeRead
+	read func(issueStreamTreeRead)
 }
 
 func (trace *issueStreamTreeTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.TrimSpace(data.SQL) == strings.TrimSpace(texttrees.ReadStatement) {
 		deadline, bounded := ctx.Deadline()
-		select {
-		case trace.reads <- issueStreamTreeRead{deadline: deadline, bounded: bounded, held: poolguard.HoldsPooledConnection(ctx)}:
-		default:
-		}
+		trace.read(issueStreamTreeRead{deadline: deadline, bounded: bounded, held: poolguard.HoldsPooledConnection(ctx)})
 	}
 	return ctx
 }
@@ -1769,8 +1766,19 @@ func (*issueStreamTreeTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *testing.T) {
+	type streamEvent struct {
+		locked   bool
+		ended    bool
+		read     *issueStreamTreeRead
+		response *http.Response
+		body     []byte
+		err      error
+	}
+	var events testwait.Stream[streamEvent]
 	rawDB := storetest.Open(t)
-	trace := &issueStreamTreeTrace{reads: make(chan issueStreamTreeRead, 1)}
+	trace := &issueStreamTreeTrace{read: func(read issueStreamTreeRead) {
+		events.Add(streamEvent{read: &read})
+	}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: rawDB, identity: headerIdentity(rawDB), tracer: trace,
 	})
@@ -1783,8 +1791,6 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		`insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)`, keys[2], reason); err != nil {
 		t.Fatalf("seed the final issue's component reason: %v", err)
 	}
-	const bound = 2 * time.Second
-	setIssueStreamBound(served, bound)
 	baseAcquired := database.Pool.Stat().AcquiredConns()
 	lockTx, err := rawDB.Pool.Begin(t.Context())
 	if err != nil {
@@ -1796,74 +1802,75 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		_ = lockTx.Rollback(ctx)
 	})
 	defer unlock()
-	locked := make(chan struct{})
-	setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
+	setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) (err error) {
 		if fetch != 2 {
 			return nil
 		}
+		defer func() { events.Add(streamEvent{locked: err == nil, err: err}) }()
 		if _, err := lockTx.Exec(ctx, "lock table public.text_trees in access exclusive mode"); err != nil {
-			return err
+			return fmt.Errorf("lock text_trees before the final fetch: %w", err)
 		}
 		if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+1 {
 			return fmt.Errorf("before the final fetch: acquired=%d, want %d", got, baseAcquired+1)
 		}
-		close(locked)
 		return nil
 	})
 	logged := captureLog(t)
-	ended := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer close(ended)
+		defer func() { events.Add(streamEvent{ended: true}) }()
 		handler.ServeHTTP(w, r)
 	}))
 	defer func() {
+		cancel()
 		unlock()
 		ts.CloseClientConnections()
 		ts.Close()
 	}()
 	client := ts.Client()
-	client.Timeout = 5 * time.Second
 	target := "/api/v1/issues?project=FINAL"
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
 	if err != nil {
 		t.Fatalf("new stream request: %v", err)
 	}
 	req.Header.Set("X-Dispatch-User", "alice")
 	req.Header.Set(displayTreesHeader, "1")
 	req.Header.Set("Accept-Encoding", "identity")
-	response, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("GET the streamed listing: %v", err)
-	}
-	defer response.Body.Close()
-	type bodyRead struct {
-		body []byte
-		err  error
-	}
-	drained := make(chan bodyRead, 1)
 	go func() {
-		body, err := io.ReadAll(response.Body)
-		drained <- bodyRead{body: body, err: err}
-	}()
-	testwait.Receive(t, "the text_trees lock before the final fetch", locked)
-	var body []byte
-	select {
-	case read := <-trace.reads:
-		t.Fatalf("the final reason read text_trees while its table stayed locked: deadline=%v bounded=%v pooled_connection_held=%v",
-			read.deadline, read.bounded, read.held)
-	case result := <-drained:
-		if result.err != nil {
-			t.Fatalf("read the body while text_trees stayed locked: %v", result.err)
+		response, err := client.Do(req)
+		if err != nil {
+			events.Add(streamEvent{err: fmt.Errorf("GET the streamed listing: %w", err)})
+			return
 		}
-		body = result.body
-	case <-time.After(bound + time.Second):
-		t.Fatal("the listing did not complete while text_trees stayed locked")
-	}
-	testwait.Receive(t, "the stream handler to return with text_trees still locked", ended)
-	select {
-	case read := <-trace.reads:
-		t.Fatalf("the final reason queried text_trees: %+v", read)
-	default:
+		defer func() { _ = response.Body.Close() }()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			err = fmt.Errorf("read the body while text_trees stayed locked: %w", err)
+		}
+		events.Add(streamEvent{response: response, body: body, err: err})
+	}()
+	var response *http.Response
+	var body []byte
+	locked, ended := false, false
+	for !locked || !ended || response == nil {
+		event := testwait.Next(t, "the stream's lock, tree reads, response or handler completion", &events, func(streamEvent) bool { return true })
+		if event.err != nil {
+			t.Fatalf("stream event: %v", event.err)
+		}
+		switch {
+		case event.read != nil:
+			t.Fatalf("the final reason read text_trees while its table stayed locked: deadline=%v bounded=%v pooled_connection_held=%v",
+				event.read.deadline, event.read.bounded, event.read.held)
+		case event.locked:
+			locked = true
+		case event.ended:
+			if !locked {
+				t.Fatal("the stream handler returned before the text_trees lock hook ran")
+			}
+			ended = true
+		case event.response != nil:
+			response, body = event.response, event.body
+		}
 	}
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("stream status=%d body=%s, want 200", response.StatusCode, body)

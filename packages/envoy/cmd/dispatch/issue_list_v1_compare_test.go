@@ -637,11 +637,6 @@ func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title strin
 // each.
 //
 // It skips, naming the build of the base, where DISPATCH_BASE_SERVER is unset, as CI leaves it.
-//
-// Base verdict: with the base build as both servers, the byte cases and the two refused rows in
-// the first block pass (the same bytes and the base's own 500; the negative control still finds
-// the changed title), and the two refused rows after the first block fail (the base answers two
-// whole 500s where they want the head's cut body), so those two are the head's alone.
 func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	t.Parallel()
 	baseServer := os.Getenv(v1CompareBaseServerEnv)
