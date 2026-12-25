@@ -202,7 +202,6 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 			state: model.CIStateUnread, ciCase: ciCaseReadFailed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			handler, database, record, github := resultsGitHubCIOf(t, repos)
 			project := "RESOA"
 			if row.repo == "acme/entries" {
