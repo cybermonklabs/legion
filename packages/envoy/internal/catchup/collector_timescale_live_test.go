@@ -130,7 +130,7 @@ func youngCreationSchedule(t *testing.T, scale time.Duration, commits bool, part
 	if err != nil {
 		t.Fatal(err)
 	}
-	collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
+	partAtMarkersEnd(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
 	created := r.writer.Head(c.sid, c.ctx)
 	if created.Creation == nil || created.Creation.Collect != nil {
 		t.Fatalf("the first part request at the delete age after the head's delete left %+v, want a fresh creation record", created)

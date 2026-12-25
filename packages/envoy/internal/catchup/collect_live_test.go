@@ -781,6 +781,23 @@ func collectionAttempt(t *testing.T, collector *catchup.CollectorForTest, cid st
 
 func collectionPart(c *contextClient, verb listenerwire.CatchupVerb, request native.ContextPartRequest) {
 	c.t.Helper()
+	requirePartStored(c, request, askPart(c, verb, request))
+}
+
+// partAtMarkersEnd is collectionPart where the context's head delete marker expires about when the
+// request runs. An expiry between the guard's read of the head key and the creation record's write
+// costs the request one unavailable answer, and the client's retry reads no marker.
+func partAtMarkersEnd(c *contextClient, verb listenerwire.CatchupVerb, request native.ContextPartRequest) {
+	c.t.Helper()
+	raw := askPart(c, verb, request)
+	if refusal, err := native.DecodeContextRefusal(raw); err == nil && refusal.Refused == native.ContextRefusalUnavailable {
+		raw = askPart(c, verb, request)
+	}
+	requirePartStored(c, request, raw)
+}
+
+func askPart(c *contextClient, verb listenerwire.CatchupVerb, request native.ContextPartRequest) []byte {
+	c.t.Helper()
 	body, err := native.EncodeContextPartRequest(request)
 	if err != nil {
 		c.t.Fatal(err)
@@ -789,9 +806,14 @@ func collectionPart(c *contextClient, verb listenerwire.CatchupVerb, request nat
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	answer, err := native.DecodeContextPartAnswer(msg.Data)
+	return msg.Data
+}
+
+func requirePartStored(c *contextClient, request native.ContextPartRequest, raw []byte) {
+	c.t.Helper()
+	answer, err := native.DecodeContextPartAnswer(raw)
 	if err != nil || answer.Change != request.Change || answer.Stored != uint64(len(request.Items)) {
-		c.t.Fatalf("part answer %q = %+v, %v", msg.Data, answer, err)
+		c.t.Fatalf("part answer %q = %+v, %v", raw, answer, err)
 	}
 }
 
