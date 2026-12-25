@@ -101,6 +101,9 @@ type comparison struct {
 	deployHolds  model.ResultCommitStands
 	deployReason string
 	causes       []readCause
+	// namedKey is, in the gate's read at a named commit, the CI group of the pull request the gate
+	// reads for (ciHeadKey); nil elsewhere.
+	namedKey *ciHeadKey
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -121,23 +124,28 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 // for is a parent's whose head is another repository's (a fork's) at that commit, the basis names both
 // repositories, so a result stands there by the rule every reader shares (basisNames); elsewhere it
 // names none, and any result at the commit stands.
-func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) model.CheckBasis {
+func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (model.CheckBasis, *ciHeadKey) {
 	basis := model.CheckBasis{Kind: model.CheckBasisNamed, Commit: c.at}
 	g := c.gateHeads
 	if g == nil {
-		return basis
+		return basis, nil
 	}
 	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {
-		return basis
+		return basis, nil
 	}
+	var key *ciHeadKey
 	for _, head := range heads {
-		if head.Number == g.number && strings.EqualFold(head.Repo, g.repo) && head.HeadSHA == c.at &&
-			head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo) {
+		if head.Number != g.number || !strings.EqualFold(head.Repo, g.repo) || head.HeadSHA != c.at {
+			continue
+		}
+		at := ciHeadKeyAt(head.Newest())
+		key = &at
+		if head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo) {
 			basis.Repo, basis.HeadRepo = head.Repo, head.HeadRepo
 		}
 	}
-	return basis
+	return basis, key
 }
 
 // headSubject is one head the results read derives a check at: its basis, the pull request's
@@ -315,7 +323,8 @@ func fetchSideBySide(ctx context.Context, limit, count int, refused func(index i
 
 func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	if c.at != noCommitNamed {
-		return comparison{bases: []model.CheckBasis{c.namedBasis(ctx, check.IssueKey)}}
+		basis, key := c.namedBasis(ctx, check.IssueKey)
+		return comparison{bases: []model.CheckBasis{basis}, namedKey: key}
 	}
 	scope := ciRepoScope(check)
 	key := comparisonKeyFor(check, scope)

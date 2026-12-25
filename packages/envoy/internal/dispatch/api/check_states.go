@@ -691,8 +691,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 
 // withHeadStates adds head's states to heads, merged into the entry of its key (repo, head) where
 // another head repository's subject at that commit already has one: the pull requests are both
-// subjects', and a check both publish keeps the state of the subject of the lower pull request
-// number, which subjectsOf orders first.
+// subjects', and a check both publish takes the results route's rule for a check's subjects
+// (eachSubjectStands): no where either is no, else unknown where either is unknown, else yes. A
+// pass never hides an unread or failing subject; between equal answers, the subject of the lower
+// pull request number, which subjectsOf orders first, stands.
 func withHeadStates(heads []headStates, head headStates) []headStates {
 	at := slices.IndexFunc(heads, func(held headStates) bool { return held.repo == head.repo && held.head == head.head })
 	if at < 0 {
@@ -706,12 +708,30 @@ func withHeadStates(heads []headStates, head headStates) []headStates {
 	}
 	slices.Sort(merged.pullRequests)
 	for index, check := range head.checks {
-		if !slices.Contains(merged.checks, check) {
+		at := slices.Index(merged.checks, check)
+		switch {
+		case at < 0:
 			merged.checks = append(merged.checks, check)
 			merged.states = append(merged.states, head.states[index])
+		case publishedRank(head.states[index].state) > publishedRank(merged.states[at].state):
+			merged.states[at] = head.states[index]
 		}
 	}
 	return heads
+}
+
+// publishedRank orders a subject's answer as eachSubjectStands combines a check's subjects: no
+// over unknown over any other answer over yes.
+func publishedRank(state string) int {
+	switch state {
+	case model.PassStandsNo:
+		return 3
+	case model.PassStandsUnknown:
+		return 2
+	case model.PassStandsYes:
+		return 0
+	}
+	return 1
 }
 
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, unproven bool, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
