@@ -556,31 +556,63 @@ func TestRecipientsParityLatencyScriptSelectionAndInvocation(t *testing.T) {
 }
 
 func TestRecipientsParityLatencyScriptNewOriginalUpdatesPublicJudgment(t *testing.T) {
-	r := newParityLatencyScriptRig(t)
-	if output, err := r.latency(nil, "1", "answers", ""); err != nil {
-		t.Fatalf("initial absolute pass: %v\n%s", err, output)
-	}
-	before := slices.Clone(r.calls("polls-calls"))
-	id := r.identity("1", "answers", "")
-	r.seedOriginal("1", "answers", "", "| GET /api/v1/agents/{session_id}/answers | 100 | 1 | 301 | 600 | 700 | 0 | 0 | 0 | 1.0 | 100 | 0 | 100 | 100 | 100 | 0 | FAIL: p95 301 ms > 300 ms |\n")
-	if output, err := r.latency(nil, "1", "answers", ""); err == nil {
-		t.Fatalf("new measured breach was erased by earlier derived pass\n%s", output)
-	}
-	if !bytes.Equal(before, r.calls("polls-calls")) {
-		t.Fatal("reconstructing from a newer original repeated completed measurements")
-	}
-	state, err := os.ReadFile(filepath.Join(id, "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	public, err := os.ReadFile(filepath.Join(r.root, "parity", "results", "latency-judgment-answers.json"))
-	if err != nil || !bytes.Equal(state, public) {
-		t.Fatalf("public judgment differs from reconstruction: %v", err)
-	}
-	got := parityLatencyTestRead(t, filepath.Join(id, "state.json"))
-	f := parityLatencyTestFamily(t, got, "GET /api/v1/agents/{session_id}/answers")
-	if got["verdict"] != "OVER" || f["trigger"] == nil || f["samples"] != nil {
-		t.Fatalf("reconstruction did not require fresh comparison for newer breach: %v", got)
+	for _, discovery := range []string{"acquisition", "evidence"} {
+		t.Run(discovery, func(t *testing.T) {
+			r := newParityLatencyScriptRig(t)
+			if output, err := r.latency(nil, "1", "answers", ""); err != nil {
+				t.Fatalf("initial absolute pass: %v\n%s", err, output)
+			}
+			before := slices.Clone(r.calls("polls-calls"))
+			id := r.identity("1", "answers", "")
+			r.seedOriginal("1", "answers", "", "| GET /api/v1/agents/{session_id}/answers | 100 | 1 | 301 | 600 | 700 | 0 | 0 | 0 | 1.0 | 100 | 0 | 100 | 100 | 100 | 0 | FAIL: p95 301 ms > 300 ms |\n")
+			statePath := filepath.Join(id, "state.json")
+			stateBefore, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publicPath := filepath.Join(r.root, "parity", "results", "latency-judgment-answers.json")
+			publicBefore, err := os.ReadFile(publicPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newOriginal := filepath.Join(id, "acquisition-2")
+			path, directory := newOriginal, id
+			if discovery == "evidence" {
+				path, directory = filepath.Join(newOriginal, "head-polls-latency.txt"), newOriginal
+			}
+			env := r.failDiscovery(path, directory)
+			if output, err := r.latency(env, "1", "answers", ""); err == nil {
+				t.Fatalf("failed discovery omitted a new original and retained an earlier pass\n%s", output)
+			}
+			if after, err := os.ReadFile(statePath); err != nil || !bytes.Equal(stateBefore, after) {
+				t.Fatalf("failed discovery replaced saved judgment: %v", err)
+			}
+			if after, err := os.ReadFile(publicPath); err != nil || !bytes.Equal(publicBefore, after) {
+				t.Fatalf("failed discovery replaced public judgment: %v", err)
+			}
+			if !bytes.Equal(before, r.calls("polls-calls")) {
+				t.Fatal("failed discovery ran another measurement")
+			}
+			if output, err := r.latency(nil, "1", "answers", ""); err == nil {
+				t.Fatalf("new measured breach was erased by earlier derived pass\n%s", output)
+			}
+			if !bytes.Equal(before, r.calls("polls-calls")) {
+				t.Fatal("reconstructing from a newer original repeated completed measurements")
+			}
+			state, err := os.ReadFile(filepath.Join(id, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			public, err := os.ReadFile(filepath.Join(r.root, "parity", "results", "latency-judgment-answers.json"))
+			if err != nil || !bytes.Equal(state, public) {
+				t.Fatalf("public judgment differs from reconstruction: %v", err)
+			}
+			got := parityLatencyTestRead(t, filepath.Join(id, "state.json"))
+			f := parityLatencyTestFamily(t, got, "GET /api/v1/agents/{session_id}/answers")
+			if got["verdict"] != "OVER" || f["trigger"] == nil || f["samples"] != nil {
+				t.Fatalf("reconstruction did not require fresh comparison for newer breach: %v", got)
+			}
+		})
 	}
 }
 

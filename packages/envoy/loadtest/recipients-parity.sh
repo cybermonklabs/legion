@@ -414,14 +414,22 @@ latency_identity_dir() {
   mkdir -p -- "$LATENCY_DIR" || die "figure $figure: its identity directory could not be made"
 }
 
+latency_directory_entries() {
+  local dir=$1 entries
+  entries=$(find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\n') ||
+    die "latency directory entries could not be read: $dir"
+  printf '%s\n' "$entries"
+}
+
 latency_acquisition_max() {
-  local dir=$1 path n max=0
-  for path in "$dir"/acquisition-*; do
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    n=${path##*/acquisition-}
-    [[ $n =~ ^[1-9][0-9]*$ ]] || die "invalid acquisition path: $path"
+  local dir=$1 name entries n max=0
+  entries=$(latency_directory_entries "$dir") || die "acquisition inventory could not be read: $dir"
+  while IFS= read -r name; do
+    [[ $name == acquisition-* ]] || continue
+    n=${name#acquisition-}
+    [[ $n =~ ^[1-9][0-9]*$ ]] || die "invalid acquisition path: $dir/$name"
     ((n <= max)) || max=$n
-  done
+  done <<<"$entries"
   printf '%s\n' "$max"
 }
 
@@ -563,10 +571,10 @@ retire_latency_acquisition() {
 }
 
 aggregate_latency() {
-  local figure=$1 dir=$2 superseded=$3 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe disposition journal
+  local figure=$1 dir=$2 superseded=$3 entries=$4 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe disposition journal
   local -a bases=() heads=()
-  [ ! -e "$dir/raw-report.txt" ] && [ ! -L "$dir/raw-report.txt" ] || return 0
-  if [ -e "$dir/disposition" ] || [ -L "$dir/disposition" ]; then
+  [[ $'\n'$entries$'\n' != *$'\nraw-report.txt\n'* ]] || return 0
+  if [[ $'\n'$entries$'\n' == *$'\ndisposition\n'* ]]; then
     [ -f "$dir/disposition" ] && [ -r "$dir/disposition" ] ||
       die "figure $figure: unreadable acquisition disposition: $dir"
     disposition=$(cat -- "$dir/disposition") || die "figure $figure: acquisition disposition could not be read: $dir"
@@ -678,7 +686,7 @@ reconcile_latency_references() {
 recover_latency() {
   local figure=$1 dir acquisition kind evidence flag tmp reference expected_size max=0 n index last_six=0
   local prior="" latest_raw="" references
-  local -a inputs=() flags=() kinds=()
+  local -a inputs=() flags=() kinds=() entries=()
   reconcile_latency_references "$figure"
   dir=$LATENCY_DIR
   references=$LATENCY_REFERENCES
@@ -686,9 +694,9 @@ recover_latency() {
   for ((n = 1; n <= max; n++)); do
     acquisition=$dir/acquisition-$n
     [ -d "$acquisition" ] || die "figure $figure: acquisition directory is missing: $acquisition"
-    if [ ! -e "$acquisition/kind" ] && [ ! -L "$acquisition/kind" ]; then
-      continue
-    fi
+    entries[n]=$(latency_directory_entries "$acquisition") ||
+      die "figure $figure: acquisition entries could not be read: $acquisition"
+    [[ $'\n'${entries[n]}$'\n' == *$'\nkind\n'* ]] || continue
     [ -f "$acquisition/kind" ] && [ -r "$acquisition/kind" ] ||
       die "figure $figure: acquisition kind is unreadable: $acquisition/kind"
     kind=$(cat -- "$acquisition/kind") || die "figure $figure: acquisition kind could not be read"
@@ -707,12 +715,14 @@ recover_latency() {
       original/writes) evidence=$acquisition/parity.json flag=-latency-parity ;;
       original/answers) evidence=$acquisition/head-polls-latency.txt flag=-latency-answers-report ;;
       six-run/*)
-        aggregate_latency "$figure" "$acquisition" "$((n < last_six))"
+        aggregate_latency "$figure" "$acquisition" "$((n < last_six))" "${entries[n]}"
+        entries[n]=$(latency_directory_entries "$acquisition") ||
+          die "figure $figure: acquisition entries could not be read: $acquisition"
         evidence=$acquisition/raw-report.txt flag=-latency-report
         ;;
       *) die "figure $figure: invalid acquisition kind '$kind' in $acquisition" ;;
     esac
-    if [ ! -e "$evidence" ] && [ ! -L "$evidence" ]; then
+    if [[ $'\n'${entries[n]}$'\n' != *$'\n'"${evidence##*/}"$'\n'* ]]; then
       [ "$kind/$figure" = original/answers ] && polls_reached_render "$acquisition" || continue
       recover_answers_render "$acquisition" "$evidence"
     fi

@@ -9,6 +9,41 @@ import (
 	"testing"
 )
 
+func (r *parityLatencyScriptRig) failDiscovery(path, directory string) []string {
+	r.t.Helper()
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	directory, err = filepath.EvalSymlinks(directory)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	fixture := filepath.Join(r.harness, "discovery-failure.sh")
+	r.write(fixture, []byte(`[[ ${0##*/} == recipients-parity.sh ]] || return 0
+unset BASH_ENV
+function [ {
+  if [[ $# == 4 && $1 == '!' && $3 == "$FAKE_DISCOVERY_PATH" && ( $2 == -e || $2 == -L ) ]]; then
+    return 0
+  fi
+  if [[ $# == 3 && $2 == "$FAKE_DISCOVERY_PATH" && ( $1 == -e || $1 == -L || $1 == -f || $1 == -r ) ]]; then
+    return 1
+  fi
+  builtin '[' "$@"
+}
+function find {
+  for arg in "$@"; do
+    if [[ $arg == "$FAKE_DISCOVERY_DIR" ]]; then
+      printf 'synthetic directory discovery failure\n' >&2
+      return 1
+    fi
+  done
+  command find "$@"
+}
+`), 0o644)
+	return []string{"BASH_ENV=" + fixture, "FAKE_DISCOVERY_PATH=" + path, "FAKE_DISCOVERY_DIR=" + directory}
+}
+
 func (r *parityLatencyScriptRig) useRealReplayProducer() {
 	r.t.Helper()
 	source, err := os.ReadFile("run-step.sh")
@@ -232,7 +267,7 @@ func TestRecipientsParityLatencyScriptRetiresIncompleteAcquisitionAcrossWindows(
 					t.Fatal(err)
 				}
 				r.write(filepath.Join(r.harness, "cat"), []byte(`#!/usr/bin/env bash
-if [ "${!#}" = "$FAKE_KIND_READ_PATH" ]; then
+if [ "${!#}" -ef "$FAKE_KIND_READ_PATH" ]; then
   n=0
   if [ -f "$LOADTEST_ROOT/kind-reads" ]; then read -r n <"$LOADTEST_ROOT/kind-reads"; fi
   n=$((n + 1))
@@ -283,67 +318,78 @@ PATH=${PATH#*:} exec cat "$@"
 }
 
 func TestRecipientsParityLatencyScriptJournalReadFailureDoesNotRetireCompletedRuns(t *testing.T) {
-	r := newParityLatencyScriptRig(t)
-	if _, err := r.latency([]string{"FAKE_AGGREGATE_KILL=before"}, "1", "writes", ""); err == nil {
-		t.Fatal("expected interrupted aggregation")
-	}
-	acquisition := filepath.Join(r.identity("1", "writes", ""), "acquisition-1")
-	journal := filepath.Join(acquisition, "completed-inputs.txt")
-	original, err := os.ReadFile(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statePath := filepath.Join(filepath.Dir(acquisition), "state.json")
-	before, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	publicPath := filepath.Join(r.root, "parity", "results", "latency-judgment-writes.json")
-	public, err := os.ReadFile(publicPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replays := slices.Clone(r.calls("replay-calls"))
-	aggregations := slices.Clone(r.calls("aggregate-calls"))
-	if err := os.Remove(journal); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/proc/self/mem", journal); err != nil {
-		t.Fatal(err)
-	}
-	output, runErr := r.latency(nil, "1", "writes", "")
-	if err := os.Remove(journal); err != nil {
-		t.Fatal(err)
-	}
-	r.write(journal, original, 0o644)
-	if runErr == nil {
-		t.Errorf("unsuccessful journal read did not refuse recovery\n%s", output)
-	}
-	if _, err := os.Stat(filepath.Join(acquisition, "disposition")); !os.IsNotExist(err) {
-		t.Errorf("unsuccessful journal read retired completed measurements: %v\n%s", err, output)
-	}
-	if _, err := os.Stat(filepath.Join(acquisition, "raw-report.txt")); !os.IsNotExist(err) {
-		t.Errorf("unsuccessful journal read published a raw report: %v", err)
-	}
-	if after, err := os.ReadFile(statePath); err != nil || !bytes.Equal(before, after) {
-		t.Errorf("unsuccessful journal read changed judgment: %v", err)
-	}
-	if after, err := os.ReadFile(publicPath); err != nil || !bytes.Equal(public, after) {
-		t.Errorf("unsuccessful journal read changed public judgment: %v", err)
-	}
-	if !bytes.Equal(replays, r.calls("replay-calls")) || !bytes.Equal(aggregations, r.calls("aggregate-calls")) {
-		t.Fatal("unsuccessful journal read repeated or aggregated completed measurements")
-	}
-	if output, err := r.latency(nil, "1", "writes", ""); err != nil {
-		t.Fatalf("restored journal did not recover offline: %v\n%s", err, output)
-	}
-	if !bytes.Equal(replays, r.calls("replay-calls")) {
-		t.Fatal("restored journal repeated completed measurements")
+	for _, failure := range []string{"journal read", "kind discovery"} {
+		t.Run(failure, func(t *testing.T) {
+			r := newParityLatencyScriptRig(t)
+			if _, err := r.latency([]string{"FAKE_AGGREGATE_KILL=before"}, "1", "writes", ""); err == nil {
+				t.Fatal("expected interrupted aggregation")
+			}
+			acquisition := filepath.Join(r.identity("1", "writes", ""), "acquisition-1")
+			journal := filepath.Join(acquisition, "completed-inputs.txt")
+			original, err := os.ReadFile(journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statePath := filepath.Join(filepath.Dir(acquisition), "state.json")
+			before, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publicPath := filepath.Join(r.root, "parity", "results", "latency-judgment-writes.json")
+			public, err := os.ReadFile(publicPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replays := slices.Clone(r.calls("replay-calls"))
+			aggregations := slices.Clone(r.calls("aggregate-calls"))
+			var env []string
+			if failure == "journal read" {
+				if err := os.Remove(journal); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("/proc/self/mem", journal); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				env = r.failDiscovery(filepath.Join(acquisition, "kind"), acquisition)
+			}
+			output, runErr := r.latency(env, "1", "writes", "")
+			if failure == "journal read" {
+				if err := os.Remove(journal); err != nil {
+					t.Fatal(err)
+				}
+				r.write(journal, original, 0o644)
+			}
+			if runErr == nil {
+				t.Errorf("unsuccessful journal read did not refuse recovery\n%s", output)
+			}
+			if _, err := os.Stat(filepath.Join(acquisition, "disposition")); !os.IsNotExist(err) {
+				t.Errorf("unsuccessful journal read retired completed measurements: %v\n%s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(acquisition, "raw-report.txt")); !os.IsNotExist(err) {
+				t.Errorf("unsuccessful journal read published a raw report: %v", err)
+			}
+			if after, err := os.ReadFile(statePath); err != nil || !bytes.Equal(before, after) {
+				t.Errorf("unsuccessful journal read changed judgment: %v", err)
+			}
+			if after, err := os.ReadFile(publicPath); err != nil || !bytes.Equal(public, after) {
+				t.Errorf("unsuccessful journal read changed public judgment: %v", err)
+			}
+			if !bytes.Equal(replays, r.calls("replay-calls")) || !bytes.Equal(aggregations, r.calls("aggregate-calls")) {
+				t.Fatal("unsuccessful journal read repeated or aggregated completed measurements")
+			}
+			if output, err := r.latency(nil, "1", "writes", ""); err != nil {
+				t.Fatalf("restored journal did not recover offline: %v\n%s", err, output)
+			}
+			if !bytes.Equal(replays, r.calls("replay-calls")) {
+				t.Fatal("restored journal repeated completed measurements")
+			}
+		})
 	}
 }
 
 func TestRecipientsParityLatencyScriptRetriesIncompleteJournals(t *testing.T) {
-	for _, name := range []string{"empty", "short"} {
+	for _, name := range []string{"empty", "short", "unpublished kind"} {
 		t.Run(name, func(t *testing.T) {
 			r := newParityLatencyScriptRig(t)
 			acquisition := r.acquisition("1", "writes", "", "six-run")
@@ -357,11 +403,21 @@ func TestRecipientsParityLatencyScriptRetriesIncompleteJournals(t *testing.T) {
 			}
 			path := filepath.Join(acquisition, "completed-inputs.txt")
 			r.write(path, journal, 0o644)
+			if name == "unpublished kind" {
+				if err := os.Remove(filepath.Join(acquisition, "kind")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if output, err := r.latency(nil, "1", "writes", ""); err != nil {
 				t.Fatalf("valid %s journal prevented retry: %v\n%s", name, err, output)
 			}
-			if b, err := os.ReadFile(filepath.Join(acquisition, "disposition")); err != nil || string(b) != "incomplete\n" {
-				t.Fatalf("valid %s journal disposition = %q, %v", name, b, err)
+			disposition, err := os.ReadFile(filepath.Join(acquisition, "disposition"))
+			if name == "unpublished kind" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("unpublished registration was retired: %q, %v", disposition, err)
+				}
+			} else if err != nil || string(disposition) != "incomplete\n" {
+				t.Fatalf("valid %s journal disposition = %q, %v", name, disposition, err)
 			}
 			if b, err := os.ReadFile(path); err != nil || !bytes.Equal(journal, b) {
 				t.Fatalf("retry changed its previous %s journal: %v", name, err)

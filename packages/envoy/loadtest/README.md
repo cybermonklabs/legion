@@ -3238,8 +3238,10 @@ retry; a retained earlier six-run acquisition replaced by a later one without a 
 `superseded`.
 Later recovery never probes their reusable step paths again; the retry starts under a new
 `acquisition-<n>/`.
-Recovery reads every registered kind with checked status before it processes acquisitions, then
-reuses that kind inventory.
+Recovery discovers acquisition directories and their entries through checked directory enumeration,
+then reads and reuses the registered kind inventory.
+Failed discovery cannot establish that a registration or its original evidence is absent.
+Interrupted registration without a published kind and genuinely unfinished originals remain valid.
 A six-run journal must be read successfully in full before recovery decides it is incomplete;
 valid empty and shorter journals remain retryable.
 A read failure changes no lifecycle, raw report or judgment.
