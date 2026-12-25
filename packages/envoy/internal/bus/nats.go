@@ -1672,6 +1672,11 @@ func (c *Client) Drain(timeout time.Duration) error {
 	} else {
 		undelivered = c.drainDeliveries(deliveriesDeadline)
 	}
+	if c.operatorMade && strings.HasPrefix(c.name, "envoy-listener ") && os.Getenv("ENVOY_PERIOD_CAP") != "" {
+		fmt.Fprintf(os.Stderr, "tester drain hold begin at=%s client=%q\n", time.Now().UTC().Format(time.RFC3339Nano), c.name)
+		time.Sleep(4 * time.Second)
+		fmt.Fprintf(os.Stderr, "tester drain hold end at=%s client=%q\n", time.Now().UTC().Format(time.RFC3339Nano), c.name)
+	}
 	c.runDrainHooks(conn, deadline)
 	siterecord.Closing(conn)
 	if undelivered != nil {
